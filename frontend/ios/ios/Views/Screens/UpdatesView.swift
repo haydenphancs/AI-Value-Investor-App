@@ -207,7 +207,8 @@ struct UpdatesView: View {
                                         InsightsSummaryCard(
                                             summary: summary,
                                             onOpenSources: { openInsightSources(summary) },
-                                            onAskCay: viewModel.snapshotSavedAt == nil ? { openUpdatesChat(focus: .card) } : nil
+                                            onAskCay: viewModel.snapshotSavedAt == nil ? { openUpdatesChat(focus: .card) } : nil,
+                                            checkIsDue: viewModel.feedCheckIsDue
                                         )
                                         if viewModel.snapshotSavedAt != nil {
                                             askCayPillReserve
@@ -356,6 +357,8 @@ struct UpdatesView: View {
                 // A feed from an earlier ET day holds that day's Insights card (a web-only one
                 // is shown only on the day it was written): reload it (2026-11-13).
                 viewModel.reloadFeedIfDayRolledOver()
+                // A feed of the same day, but minutes old: check again behind the rows.
+                viewModel.refreshFeedIfAged()
             }
             // `loadIfNeeded()` early-returns on `hasLoadedOnce`, which latches on the first
             // successful load and is never reset — and this screen is opacity-mounted, so the

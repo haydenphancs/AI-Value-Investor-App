@@ -58,6 +58,13 @@ class SignalOfConfidenceDataPointSchema(BaseModel):
             "fields are then 0.0 placeholders, non-Optional on shipped iOS, not measurements"
         ),
     )
+    # 2026-12-20: True when this "quarter" is a half-year filer's six-month report (RIO, BHP).
+    # The service's one verdict (`_half_year_dates`): readers take it from here and never work
+    # it out from the labels, which a quarterly filer with missing quarters shares. None = a
+    # quarter.
+    covers_six_months: Optional[bool] = Field(
+        None, description="True when this point's report covers six months, not a quarter"
+    )
     # 2026-10-05 (TestFlight 1.0 (11), CRWV): the market cap this point's yields were
     # divided by — the cap at THIS period end, else the current cap where the history does
     # not reach (a pre-IPO quarter). iOS scales the Capital ($) view against it, so a
@@ -171,7 +178,8 @@ class DividendInfoSchema(BaseModel):
     # The window `five_year_avg_yield` ACTUALLY spans. The field name is legacy (kept for the
     # shipped DTO): the average is over the quarterly points we hold — at most eight — so the
     # card's "5Y Avg Yield" label claimed five years for two. "8Q" = mean of eight quarterly
-    # trailing-12-month yields; "NY" only on the annual fallback; None when there is no average.
+    # trailing-12-month yields; "4Y" = eight half-years, or the annual fallback; None when
+    # there is no average.
     avg_yield_window: Optional[str] = Field(
         None, description="Window of five_year_avg_yield, e.g. '8Q' or '5Y'; None when undefined"
     )

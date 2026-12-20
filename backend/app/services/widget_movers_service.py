@@ -1837,10 +1837,13 @@ class WidgetMoversService:
             z=m.z,
             industry_name=industry[0],
             industry_change_percent=industry[1],
-            market_change_percent=ctx.market_change,
+            # A closed session's S&P move beside a coin's "today" would read as today's.
+            market_change_percent=(
+                None if rolling and market_leg_off else ctx.market_change),
             attribution=a,
             session_word=session_word,
-            session_date=today_iso,
+            # A coin's "today" is the ET calendar day, not the last equity session.
+            session_date=cal_day.isoformat() if rolling else today_iso,
             # Only when the answer USED the card: its headline as the cause (classified or
             # leaned — both COMPANY_NEWS) or its lean on the NONE path. A truthy `lean` alone
             # meant "a card exists", so an earnings or group win was marked too and its turn and

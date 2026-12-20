@@ -4359,6 +4359,7 @@ async def test_a_saturday_retry_claims_only_where_nothing_counted_that_morning(e
                 for i, p in enumerate((p_deg, p_part, p_down))]
 
     monkeypatch.setattr(job, "_read_records", records)
+    monkeypatch.setattr(job, "_read_one_record", lambda uid: records())
     monkeypatch.setattr(job, "_read_tiers", tiers)
     monkeypatch.setattr(job, "_read_portfolios", portfolios)
     for name, value in (("PORTFOLIO_DIGEST_ENABLED", True), ("PORTFOLIO_DIGEST_SCHEDULE_ENABLED", True),

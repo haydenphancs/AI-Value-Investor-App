@@ -405,7 +405,8 @@ def test_a_failed_first_fetch_of_a_new_day_is_retried_on_the_next_open():
 def test_a_server_fallback_is_shown_but_does_not_end_the_day():
     prefetch = _decl_block(_code(_STORE), "func prefetch() async")
     assert re.search(
-        r"if let remote, remoteTradingDate == today, !remote\.isFallback \{ return \}", prefetch
+        r"if let remote, remoteTradingDate == today, !remote\.isFallback, !liveChipsAreStale \{ return \}",
+        prefetch,
     )
     dto = _decl_block(
         _code(_IOS / "Models/ChatStartersModels.swift"), "struct ChatStartersDTO"

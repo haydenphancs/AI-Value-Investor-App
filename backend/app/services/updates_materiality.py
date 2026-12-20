@@ -85,7 +85,9 @@ from app.services.insight_move import (
     MOVE_KINDS,
     MoveTag,
     direction_of,
+    parse_move_tag,
 )
+from app.services.asset_class import detect_asset_class
 
 logger = logging.getLogger(__name__)
 
@@ -361,6 +363,10 @@ MOVE_HOLD_COMPANY_NEWS_SPACING_SECONDS = 60 * 60
 # The lead of a state row's `last_error` when its last attempt judged nothing (see above).
 # Written by the sweeper (`updates_insight_sweeper._finish_claim`'s caller), read here only.
 UNJUDGED_FAILURE_PREFIX = "unjudged: "
+
+# Attempts a day a hidden no-cause card from an earlier ET day may buy on its own: one, and
+# one more only when the first met an outage (`_no_cause_card_expired`).
+AGED_NO_CAUSE_TRIES = 2
 # A fresh-news stamp further in the future than this is a bad clock, never fresh news
 # (it would otherwise break the hold after every attempt). Mirrors `insight_move`.
 _FRESH_NEWS_FUTURE_SKEW_SECONDS = 5 * 60
@@ -1116,6 +1122,36 @@ def decide(
         return Decision(action=ACTION_SKIP, reason="gate_error")
 
 
+def _no_cause_card_expired(
+    scope: str, state: Dict[str, Any], last_gen: Optional[datetime], now: datetime,
+) -> bool:
+    """The stored card is a "no news explains the move yet" one from an earlier ET day.
+
+    The feed hides it from that midnight on (`news_insight_service.move_card_current`), so
+    "unchanged inputs" would leave the scope with no card and nothing on its way. A coin's
+    stays current for 24 hours across midnight, so coins keep the ordinary rule."""
+    tag = parse_move_tag(state.get("last_trigger_reason"))
+    if tag is None or tag.kind != KIND_NONE or last_gen is None:
+        return False
+    if detect_asset_class(scope) == "crypto":
+        return False
+    today = now.astimezone(ET).date()
+    if last_gen.astimezone(ET).date() >= today:
+        return False
+    failed_at = _parse_ts(state.get("last_failure_at"))
+    if failed_at is None or failed_at.astimezone(ET).date() < today:
+        return True
+    # One try per ET day: the same stories refused once are refused again, and a retry every
+    # cooldown would spend the day's attempts before real news lands. An outage judged
+    # nothing, so it alone buys a second try (failures = attempts minus successes).
+    if not failure_unjudged(state.get("last_error")):
+        return False
+    same_day = str(state.get("regen_day") or "") == today.isoformat()
+    attempts = int(state.get("attempts_today") or 0) if same_day else 0
+    successes = int(state.get("regen_count_today") or 0) if same_day else 0
+    return attempts - successes < AGED_NO_CAUSE_TRIES
+
+
 def _decide_inner(
     *,
     scope: str,
@@ -1273,13 +1309,16 @@ def _decide_inner(
             reversal or market_turned or earnings_trigger or web_trigger or news_break
         )
 
+    aged_no_cause = not is_market_scope and _no_cause_card_expired(scope, state, last_gen, now)
+
     # ── 1. Fingerprint short-circuit — the money-saver ──
     # Checked BEFORE every other branch: if the inputs are identical the output
     # is provably identical, so there is nothing to buy at any price. The
     # exceptions are `earnings_trigger` — the inputs the fingerprint covers are
     # identical, but the prompt's EARNINGS line is not — `web_trigger`, whose
-    # new pages are an input the fingerprint deliberately does not cover, and a held
-    # move card's `reversal`, whose sign the fingerprint deliberately drops.
+    # new pages are an input the fingerprint deliberately does not cover, a held
+    # move card's `reversal`, whose sign the fingerprint deliberately drops, and
+    # `aged_no_cause` — the stored card is hidden now, so there is no output to keep.
     stale_refresh = False
     if (
         inputset_id == state.get("last_inputset_id")
@@ -1287,6 +1326,7 @@ def _decide_inner(
         and not web_trigger
         and not reversal
         and not market_turned
+        and not aged_no_cause
     ):
         # Max-staleness floor for the MARKET default tab: if the card is older
         # than MAX_STALENESS_SECONDS, DON'T short-circuit — fall through to the
@@ -1473,6 +1513,8 @@ def _decide_inner(
         reasons.append(f"reversal {held.direction}->{live_dir}")
     if market_turned and not reversal:
         reasons.append("market_turned")
+    if aged_no_cause:
+        reasons.append("aged_no_cause")
     # With the web trigger alone (an unchanged corpus), the new pages ARE the
     # reason; "new_articles" would claim a corpus change that did not happen.
     # A web-only card ALWAYS carries `WEB_ONLY_REASON` (cold start and band change

@@ -143,7 +143,7 @@ def test_a_double_tap_does_not_leave_the_running_question_as_a_draft():
 
 def test_the_chat_input_offers_the_refused_question_until_it_is_sent_or_erased():
     screen = _code(_SCREEN)
-    fill = _block(_block(screen, ".onAppear"),
+    fill = _block(_block(screen, ".onAppear {"),
                   "if inputText.isEmpty, let draft = viewModel.refusedQuestion")
     assert "inputText = draft" in fill and "inputIsRefusedQuestion = true" in fill
     # Reading it must not consume it: the chat can be closed while the first answer still runs.

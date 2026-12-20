@@ -182,10 +182,7 @@ IGNORED_COMPLIANCE_CODES: FrozenSet[str] = frozenset({
 
 # ── identity: first-person self-reference only ───────────────────────────────────────────────
 
-#: Copied VERBATIM from `agents/chat_guardrails._IDENTITY_ENFORCE_PATTERNS` — every row EXCEPT the
-#: un-anchored `\b(?:trained|fine-?tuned)… by (?:google|openai|gemini)` row, which needs no first
-#: person and so refuses "Frontier models trained by OpenAI run on these clusters". Pinned (subset +
-#: the exact excluded row) by `tests/test_learn_weekly_validators.py`; not imported (module doc).
+#: Copied VERBATIM from `agents/chat_guardrails._IDENTITY_ENFORCE_PATTERNS`. Pinned by `tests/test_learn_weekly_validators.py`; not imported (module doc).
 _GUARDRAIL_SELF_PATTERNS: Tuple[str, ...] = (
     r"\bi(?:'m| am) an? ai\b",                                  # "I am an AI"
     r"\bas an ai(?=,? i\b)",                                    # "As an AI, I …"

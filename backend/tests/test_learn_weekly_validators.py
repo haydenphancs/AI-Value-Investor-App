@@ -157,19 +157,14 @@ def test_every_compliance_code_is_a_deliberate_decision():
     assert not stale, f"decided codes compliance no longer emits: {stale}"
 
 
-TRAINED_ROW = r"\b(?:trained|fine-?tuned)(?:\s+\w+){0,3}\s+by (?:google|openai|gemini)\b"
-
-
-def test_self_reference_rows_are_the_guardrail_rows_minus_the_unanchored_trained_row():
+def test_self_reference_rows_are_the_guardrail_short_rows():
+    """The un-anchored "trained by <provider>" row this module always left out is gone from the
+    guardrail too (2026-12-20: it garbled "GPT-5 was trained by OpenAI")."""
     from app.services.agents import chat_guardrails as cg
 
-    theirs = set(cg._IDENTITY_ENFORCE_PATTERNS)
-    ours = set(V._GUARDRAIL_SELF_PATTERNS)
-    assert ours <= theirs, f"rows not copied verbatim: {ours - theirs}"
-    assert theirs - ours == {TRAINED_ROW}, (
-        "exactly the un-anchored trained-by row may be left out; got " + repr(theirs - ours))
-    # Its own reason for exclusion, proven on the guardrail's regex.
-    assert cg._IDENTITY_ENFORCE_RE.search("frontier models trained by openai run here")
+    assert V._GUARDRAIL_SELF_PATTERNS == cg._IDENTITY_ENFORCE_PATTERNS
+    assert not cg._IDENTITY_ENFORCE_RE.search("frontier models trained by openai run here")
+    assert cg._IDENTITY_ENFORCE_RE.search("I was trained by OpenAI")
 
 
 def test_advice_and_suitability_rows_equal_the_guardrail_rows():

@@ -1242,7 +1242,11 @@ async def fetch_ownership(ticker: str, user_tier: Optional[str] = None) -> Dict[
     congressional disclosures. `user_tier` None, "free" or anything unrecognised is LOCKED
     (`congress_holders_unlocked` fails closed): no member's name or trade appears anywhere in
     the result. Never raises."""
-    sym = (ticker or "").strip().upper().replace(".", "-")
+    from app.services.chat_financials_tool import equity_symbol
+
+    # Only a US share class ("BRK.B") becomes the dash form: a blanket replace made "VOD.L" the
+    # invented US security "VOD-L", answered as a company with no filings.
+    sym = equity_symbol((ticker or "").strip().upper())
     if not sym:
         return {"error": "no ticker supplied"}
     if detect_asset_class(sym) != "stock":
@@ -1267,11 +1271,12 @@ async def fetch_ownership(ticker: str, user_tier: Optional[str] = None) -> Dict[
 
         logger.warning(
             "chat tool check_ownership_filings failed for %s: %s: %s",
-            sym, type(e).__name__, e, exc_info=True,
+            sym, type(e).__name__, redact_secrets(str(e))[:300], exc_info=True,
         )
         return {
             "ticker": sym, "available": False, "upstream": True,
-            "error": redact_secrets(f"{type(e).__name__}: {e}")[:200],
+            # Fixed text: an exception's class or message can name a vendor to the model.
+            "error": "ownership filings could not be loaded",
             "note": "Ownership filings could not be loaded right now; do not say there are none.",
         }
 

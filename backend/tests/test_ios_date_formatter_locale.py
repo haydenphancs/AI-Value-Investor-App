@@ -72,7 +72,8 @@ def test_there_are_formatters_to_check():
 # So this is a RATCHET, not an amnesty: the set may shrink, never grow. A new unlocalised
 # formatter fails the build; clearing one of these means deleting its line here.
 _KNOWN_UNLOCALISED = {
-    "Models/ChatConversationModels.swift",
+    # Models/ChatConversationModels.swift — CLEARED 2026-12-20: a chat message's time is a
+    # localized template, and says the day when it is not today's.
     "Models/ChatModels.swift",
     # Models/IndexDetailModels.swift — CLEARED 2026-10-29: its one formatter fed a dead
     # `formattedGeneratedDate` that printed the New York snapshot day in the phone's zone.

@@ -103,6 +103,9 @@ class CommodityDetailViewModel: ObservableObject {
 
     // News state
     @Published var isNewsLoading: Bool = false
+    /// Why the news could not be loaded (routed through `AppError`). With no article on screen
+    /// the tab shows it with a retry instead of "No News Available"; a load that answers clears it.
+    @Published private(set) var newsError: String?
     @Published var hasMoreNews: Bool = false
     private var allNewsArticles: [TickerNewsArticle] = []
     private var newsDisplayCount: Int = 10
@@ -701,6 +704,7 @@ class CommodityDetailViewModel: ObservableObject {
             self.newsDisplayCount = newsPageSize
             self.hasMoreNews = allNewsArticles.count > newsDisplayCount
             self.newsArticles = Array(allNewsArticles.prefix(newsDisplayCount))
+            self.newsError = nil
             self.isNewsLoading = false
 
             // Enrich ONLY the visible batch, ONLY when the News tab is viewed.
@@ -711,11 +715,33 @@ class CommodityDetailViewModel: ObservableObject {
             }
         } catch {
             print("❌ [CommodityDetailVM] Failed to fetch news: \(error)")
+            // A cancelled fetch (the caller went away) changes nothing on screen. APIClient can
+            // wrap it into `.networkError`, so both forms are checked.
+            let failure = AppError.from(error)
+            guard !Task.isCancelled, !failure.isCancellation else {
+                self.isNewsLoading = false
+                return
+            }
+            // Articles already on screen stay (a failed refresh).
+            // A commodity the app no longer covers (FMP_NOT_ENTITLED) has no feed at all: a
+            // retry could never help, so the tab keeps its empty state.
+            if case .featureUnavailable = failure {
+                self.newsError = nil
+            } else {
+                self.newsError = failure.message
+            }
         }
         self.isNewsLoading = false
     }
 
+    /// The News tab's Try Again (shown only with no article on screen).
+    func retryNews() async {
+        guard !isNewsLoading else { return }
+        await fetchCommodityNews()
+    }
+
     private func attemptEnrichment(articleIds: [String], maxAttempts: Int = 2) async {
+        let sent = Set(articleIds)
         for attempt in 1...maxAttempts {
             do {
                 let enrichResponse = try await apiClient.request(
@@ -724,8 +750,9 @@ class CommodityDetailViewModel: ObservableObject {
                 )
                 mergeEnrichment(enrichResponse.articles)
 
-                let enrichedCount = allNewsArticles.prefix(newsDisplayCount)
-                    .filter { $0.aiProcessed }.count
+                // Only the rows sent: rows enriched earlier hid a batch that returned nothing.
+                let enrichedCount = allNewsArticles
+                    .filter { $0.aiProcessed && sent.contains($0.apiId) }.count
                 if enrichedCount > 0 {
                     print("✅ [CommodityDetailVM] Attempt \(attempt) enriched \(enrichedCount) articles")
                     return
@@ -777,11 +804,16 @@ class CommodityDetailViewModel: ObservableObject {
         newsArticles = Array(allNewsArticles.prefix(newsDisplayCount))
         hasMoreNews = newsDisplayCount < allNewsArticles.count
 
-        // Reset AFTER enrichment so the sentinel can't cascade every page at once.
+        // Released once the new rows have laid out, NOT when their summaries arrive: the
+        // sentinel fires only when it appears, so a refusal while the AI batch ran (up to two
+        // attempts) left the list looking finished. Released at once, the sentinel re-appearing
+        // during layout would reveal every remaining page in one tick.
         Task {
-            await enrichVisibleArticles()
+            try? await Task.sleep(nanoseconds: 300_000_000)
             isLoadingMoreNews = false
         }
+        // A run already in flight returns at once here and takes this page next.
+        Task { await enrichVisibleArticles() }
     }
 
     /// Called when the News tab becomes visible — defers AI enrichment to when
@@ -791,18 +823,29 @@ class CommodityDetailViewModel: ObservableObject {
     }
 
     private func enrichVisibleArticles() async {
+        // Re-entrancy guard: the tab-appear trigger, a just-completed fetch and a load-more
+        // can race; without this two of them would send the same ids.
         guard !isEnrichingNews else { return }
-        let unenriched = newsArticles.filter { !$0.aiProcessed }
-        guard !unenriched.isEmpty else { return }
-        let ids = unenriched.map { $0.apiId }
-            .filter { !$0.isEmpty && !$0.hasPrefix("temp_") && !$0.hasPrefix("raw_") }
-        guard !ids.isEmpty else { return }
-
         isEnrichingNews = true
         defer { isEnrichingNews = false }
 
-        await attemptEnrichment(articleIds: ids)
-        newsArticles = Array(allNewsArticles.prefix(newsDisplayCount))
+        // One pass per batch: a page the reader scrolled to while a batch was running is
+        // picked up by the next pass (its own request returned at the guard above). An id is
+        // sent once per run, or a row the model cannot enrich would loop on paid calls.
+        var attempted: Set<String> = []
+        while !Task.isCancelled {
+            // Later passes only while the News tab is still open.
+            guard attempted.isEmpty || selectedTab == .news else { break }
+            let pending = newsArticles.filter { !$0.aiProcessed }.map { $0.apiId }
+            let ids = pending.filter { id in
+                !id.isEmpty && !id.hasPrefix("temp_") && !id.hasPrefix("raw_")
+                    && !attempted.contains(id)
+            }
+            guard !ids.isEmpty else { break }
+            attempted.formUnion(ids)
+            await attemptEnrichment(articleIds: ids)
+            newsArticles = Array(allNewsArticles.prefix(newsDisplayCount))
+        }
     }
 
     // MARK: - Technical Analysis
@@ -999,7 +1042,9 @@ class CommodityDetailViewModel: ObservableObject {
         parts.append("Symbol: \(commoditySymbol)")
         parts.append("Name: \(data.name)")
         parts.append("Price: $\(String(format: "%.2f", data.currentPrice))")
-        parts.append("Change: \(String(format: "%+.2f", data.priceChangePercent))%")
+        // Unknown is not flat: the percent is a 0.0 placeholder when the quote had no change.
+        let change = data.changeKnown ? String(format: "%+.2f%%", data.priceChangePercent) : "not available"
+        parts.append("Change: \(change)")
 
         let allStats = data.keyStatisticsGroups.flatMap { $0.statistics }
         if !allStats.isEmpty {

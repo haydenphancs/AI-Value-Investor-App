@@ -16,6 +16,9 @@ struct InsightsSummaryCard: View {
     /// own Button, so it works on EVERY card: the whole-card tap below only fires when the
     /// card has sources, and a child Button's gesture wins over the parent's tap.
     var onAskCay: (() -> Void)? = nil
+    /// The feed behind this card is old and the server has not answered a new check yet, so
+    /// neither of its claims ("up to date", "catching up") is repeated: the age alone is true.
+    var checkIsDue: Bool = false
 
     private var hasSources: Bool { !summary.sources.isEmpty }
 
@@ -34,6 +37,7 @@ struct InsightsSummaryCard: View {
     /// `isStale` (the sweeper hasn't re-checked recently) and `isRefreshing` (a
     /// new AI card is being produced) still take precedence and say so.
     private var footerText: String {
+        if checkIsDue { return summary.timeAgo }
         if summary.isRefreshing { return "\(summary.timeAgo) · catching up" }
         if summary.isStale { return "\(summary.timeAgo) · checking for updates" }
         return "\(summary.timeAgo) · up to date"

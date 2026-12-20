@@ -15,6 +15,7 @@ import copy
 import json
 import logging
 import math
+import re
 import time
 from datetime import date as date_type, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -24,7 +25,7 @@ from app.database import get_supabase
 from app.services.agents.persona_config import neutral_system_instruction
 from app.integrations.coingecko import get_coingecko_client, CoinGeckoClient
 from app.integrations.fmp import get_fmp_client, FMPClient, FMPUnavailableException
-from app.integrations.gemini import get_gemini_client
+from app.integrations.gemini import _is_clean_finish, get_gemini_client
 from app.services.benchmark_math import format_since, overlapping_cagrs
 from app.schemas.crypto import (
     BenchmarkSummaryResponse,
@@ -50,7 +51,7 @@ logger = logging.getLogger(__name__)
 # chain (ADA, AVAX, DOT and NEAR all sold tokens years earlier and use their mainnet), the
 # protocol launch for an app token (UNI). Never a token sale, ICO, IEO or first-listing date.
 # It reaches two places verbatim: the iOS profile's "Launch Date" row and the AI snapshot
-# prompt ("Launch date: …"), whose answer is saved to `crypto_snapshots` PERMANENTLY — so a
+# prompt ("Launch date: …"), whose answer is stored in `crypto_snapshots` for a month — so a
 # sale date here becomes "its mainnet launched in 2017" in stored text (2026-11-16 model eval:
 # 5 of the snapshots the judge flagged were LINK's ICO date). CoinGecko-built profiles use
 # `genesis_date`, the same meaning.
@@ -756,6 +757,124 @@ _background_tasks: set = set()
 # second viewer within the same process is already covered — but two viewers arriving in
 # the same tick, or a cache expiry mid-flight, would otherwise each spawn a Gemini run.
 _ai_refresh_inflight: set = set()
+
+# Symbol → monotonic time before which no new generation starts. The defaults expire after 300 s,
+# so without it every view of that coin paid again. An unusable answer (cut, or sections missing)
+# holds 1 h on a first writing and 24 h on a rewrite; a good answer that could not be saved, 24 h;
+# an outage, 1 h on a rewrite and nothing on a first writing, which has only defaults to show.
+_AI_BAD_ANSWER_HOLD_SECONDS = 3600
+_ai_bad_answer_until: Dict[str, float] = {}
+
+# The stored texts are rewritten once they are this old, on a view (2026-12-20; they used to be kept
+# for good, so a "planned for March" outlived March). Monthly, not weekly: the model writes from
+# what it knows, not from a news feed, so a shorter cycle pays for the same facts reworded. A coin
+# nobody opens costs nothing, and the viewer always gets the stored text at once.
+_AI_TEXT_MAX_AGE = timedelta(days=30)
+# A rewrite that fails has a good text still standing, so it waits longer than a first writing.
+_AI_REFRESH_RETRY_SECONDS = 24 * 3600
+_SNAPSHOT_CATEGORIES = ("Origin and Technology", "Tokenomics", "Next Big Moves", "Risks")
+
+
+def _ai_on_hold(symbol: str) -> bool:
+    until = _ai_bad_answer_until.get(symbol)
+    if until is None:
+        return False
+    if time.monotonic() >= until:
+        _ai_bad_answer_until.pop(symbol, None)
+        return False
+    return True
+
+
+def _bare_coin(symbol: str) -> str:
+    """"BTCUSD" → "BTC" when that names a known coin. Looked up whole, the PAIR matched a small
+    stablecoin called "BtcUSD", and Bitcoin's screen text described that token. A coin that is
+    itself named "…USD" (TUSD) keeps its name: its remainder is no known coin."""
+    from app.integrations.coingecko import SYMBOL_TO_COINGECKO_ID
+
+    s = symbol.strip().upper()
+    base = s[:-3] if s.endswith("USD") else ""
+    return base if base in SYMBOL_TO_COINGECKO_ID and s not in SYMBOL_TO_COINGECKO_ID else s
+
+
+def _hold_ai(symbol: str, seconds: int = _AI_BAD_ANSWER_HOLD_SECONDS) -> None:
+    _ai_bad_answer_until[symbol] = time.monotonic() + seconds
+
+
+def _text_age(written: List[Any], now: datetime) -> Optional[timedelta]:
+    """The age of the OLDEST of these `generated_at` stamps; None when any is missing or not a date.
+    A stamp without an offset is UTC."""
+    ages = []
+    for stamp in written:
+        try:
+            at = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        ages.append(now - (at if at.tzinfo else at.replace(tzinfo=timezone.utc)))
+    return max(ages) if ages else None
+
+
+# ── Known facts only, for the snapshot text ──────────────────────────
+
+# CoinGecko `asset_platform_id` slugs whose title-cased form is not the chain's name.
+_PLATFORM_NAMES: Dict[str, str] = {
+    "binance-smart-chain": "BNB Smart Chain",
+    "polygon-pos": "Polygon PoS",
+    "arbitrum-one": "Arbitrum One",
+    "optimistic-ethereum": "Optimism",
+    "xdai": "Gnosis Chain",
+    "the-open-network": "TON",
+    "tron": "TRON",
+    "near-protocol": "NEAR",
+    "hedera-hashgraph": "Hedera",
+    "zksync": "zkSync Era",
+    "ordinals": "Bitcoin (Ordinals)",
+    "xrp": "XRP Ledger",
+}
+
+# A list marker is "1." / "2)" NOT followed by a digit, or a bullet, then a space. A bare
+# `lstrip` of digits ate the figure a paragraph opened with ("2009 saw …", "51% attacks …").
+_PARAGRAPH_MARKER_RE = re.compile(
+    r"^\s*(?:\*\*)?(?:\d{1,2}[.)](?!\d)|[-*\u2022])(?:\*\*)?\s+"
+)
+_PROOF_OF_STAKE_RE = re.compile(
+    r"proof[- ]of[- ]stake|staked authority|\b(?:d|n)?pos\b", re.IGNORECASE
+)
+
+
+def _known_text(value: Any) -> Optional[str]:
+    """The string, or None for a blank / "Unknown" placeholder."""
+    text = value.strip() if isinstance(value, str) else ""
+    return text if text and text.lower() != "unknown" else None
+
+
+def _max_supply_text(profile: Dict[str, Any], symbol: str) -> Optional[str]:
+    """"21,000,000 BTC", "no hard cap", or None when it is not known. A curated profile writes
+    None for a genuinely uncapped coin; a CoinGecko null may also mean "not measured", so there
+    "no hard cap" needs its explicit `max_supply_infinite`."""
+    raw = profile.get("max_supply")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw) and raw > 0:
+        return f"{raw:,.0f} {symbol}"
+    if raw is None and "max_supply" in profile and profile.get("max_supply_uncapped", True):
+        return "no hard cap"
+    return None
+
+
+def _has_identity(symbol: str, coin_data: Any) -> bool:
+    """Whether CoinGecko told us WHICH project this ticker is: a real name plus at least one
+    identifying fact. A failed /coins/{id} is `{}`, and text written from the bare ticker would be
+    a guess stored for a month. An empty description alone does not disqualify a small coin."""
+    if not isinstance(coin_data, dict):
+        return False
+    name = _known_text(coin_data.get("name"))
+    if name is None:
+        return False
+    description = coin_data.get("description")
+    description = description.get("en") if isinstance(description, dict) else None
+    return any((
+        _known_text(description), coin_data.get("categories"),
+        coin_data.get("asset_platform_id"), coin_data.get("genesis_date"),
+        coin_data.get("hashing_algorithm"),
+    ))
 
 
 def _on_background_done(task) -> None:
@@ -1675,7 +1794,7 @@ class CryptoService:
           3. Build AI-enhanced snapshots via Gemini
           4. Assemble and return
         """
-        symbol = symbol.upper()
+        symbol = _bare_coin(symbol)
         fmp_symbol = f"{symbol}USD"
 
         # Resolve profile metadata (may be enriched after CoinGecko fetch)
@@ -2286,6 +2405,7 @@ class CryptoService:
             symbol=symbol,
             crypto_name=crypto_name,
             profile_meta=profile_meta,
+            identified=_has_curated_profile or _has_identity(symbol, coin_data),
         )
 
         # ── Step 8: Build profile ─────────────────────────────────
@@ -2652,13 +2772,12 @@ class CryptoService:
         Used for coins without a curated profile in _CRYPTO_PROFILES.
         Returns same shape as _CRYPTO_PROFILES entries.
         """
-        name = coin_data.get("name", symbol)
+        name = coin_data.get("name") or symbol
 
         # Description — truncate to ~500 chars at sentence boundary
-        raw_desc = coin_data.get("description", {}).get("en", "")
+        raw_desc = (coin_data.get("description") or {}).get("en") or ""
         if raw_desc:
             # Strip HTML tags
-            import re
             clean = re.sub(r"<[^>]+>", "", raw_desc).strip()
             if len(clean) > 500:
                 # Cut at sentence boundary
@@ -2692,20 +2811,24 @@ class CryptoService:
                     consensus = "Proof of Work (PoW)"
                     break
 
-        # Blockchain — derive from categories
-        blockchain = name
-        for cat in categories:
-            cat_lower = (cat or "").lower()
-            if "layer 2" in cat_lower or "l2" in cat_lower:
-                blockchain = f"{name} (Layer 2)"
-                break
-            elif "layer 1" in cat_lower or "l1" in cat_lower:
-                blockchain = name
-                break
+        # Blockchain: a token lives on its platform's chain. Only an explicit null platform means
+        # a coin with a chain of its own; an absent field says nothing.
+        platform = coin_data.get("asset_platform_id")
+        is_token = False
+        if any((cat or "").lower().startswith("layer 2") for cat in categories):
+            blockchain = f"{name} (Layer 2)"
+        elif isinstance(platform, str) and platform.strip():
+            is_token = True
+            slug = platform.strip().lower()
+            blockchain = _PLATFORM_NAMES.get(slug) or slug.replace("-", " ").title()
+        elif "asset_platform_id" in coin_data and platform is None:
+            blockchain = name
+        else:
+            blockchain = "Unknown"
 
         # Links
-        links = coin_data.get("links", {})
-        homepages = links.get("homepage", [])
+        links = coin_data.get("links") or {}
+        homepages = links.get("homepage") or []
         website = ""
         for hp in homepages:
             if hp:
@@ -2714,7 +2837,7 @@ class CryptoService:
         whitepaper = links.get("whitepaper") or None
 
         # Max supply
-        md = coin_data.get("market_data", {})
+        md = coin_data.get("market_data") or {}
         max_supply = md.get("max_supply")
 
         return {
@@ -2726,6 +2849,8 @@ class CryptoService:
             "website": website,
             "whitepaper": whitepaper,
             "max_supply": max_supply,
+            "is_token": is_token,
+            "max_supply_uncapped": md.get("max_supply_infinite") is True,
         }
 
     # ── Performance periods builder ──────────────────────────────
@@ -2786,15 +2911,21 @@ class CryptoService:
     # ── Snapshots builder (with Gemini AI) ───────────────────────
 
     async def _build_snapshots(
-        self, *, symbol, crypto_name, profile_meta,
+        self, *, symbol, crypto_name, profile_meta, identified: bool = True,
     ) -> List[CryptoSnapshotResponse]:
         """
         Return snapshots immediately — never block the response.
 
         Lookup order:
           1. In-memory cache (fast)
-          2. Supabase crypto_snapshots table (permanent)
+          2. Supabase crypto_snapshots table. Older than `_AI_TEXT_MAX_AGE`: still returned, and
+             rewritten in the background for the next reader
           3. Template defaults (instant) + fire Gemini background → saves to DB
+
+        `identified` False (the coin lookup failed and there is no curated profile): the stored text
+        or the defaults, with no AI run; defaults are not cached, so the next view after a recovery
+        writes the real text. A failed READ of the table starts no run either: the text is probably
+        there, and a paid rewrite of it for every coin viewed would be the cost of one outage.
         """
         cache_key = f"crypto_snapshots_{symbol}"
 
@@ -2803,17 +2934,9 @@ class CryptoService:
         if cached:
             return cached
 
-        # Tier 2: Supabase (permanent)
-        db_snapshots = await asyncio.to_thread(self._load_snapshots_db, symbol)
-        if db_snapshots and len(db_snapshots) == 4:
-            _cache_set(cache_key, db_snapshots)
-            return db_snapshots
-
-        # Tier 3: return defaults immediately, generate AI in background
-        defaults = self._default_snapshots(symbol, crypto_name, profile_meta)
-        _cache_set(cache_key, defaults)
-
-        if symbol not in _ai_refresh_inflight:
+        def generate(refresh: bool) -> None:
+            if symbol in _ai_refresh_inflight or _ai_on_hold(symbol):
+                return
             _ai_refresh_inflight.add(symbol)
             _spawn_background(
                 self._generate_ai_snapshots(
@@ -2821,82 +2944,125 @@ class CryptoService:
                     crypto_name=crypto_name,
                     profile_meta=profile_meta,
                     cache_key=cache_key,
+                    refresh=refresh,
                 ),
                 name=f"crypto-ai-snapshots:{symbol}",
             )
 
+        # Tier 2: Supabase
+        try:
+            stored = await asyncio.to_thread(self._load_snapshots_db, symbol)
+        except Exception as e:
+            logger.warning(
+                "Crypto snapshots DB read failed for %s: %s: %s — defaults shown, no AI run",
+                symbol, type(e).__name__, e)
+            return self._default_snapshots(symbol, crypto_name, profile_meta)
+        if stored:
+            texts, age = stored
+            _cache_set(cache_key, texts)
+            if identified and (age is None or age > _AI_TEXT_MAX_AGE):
+                generate(refresh=True)
+            return texts
+
+        # Tier 3: return defaults immediately, generate AI in background
+        defaults = self._default_snapshots(symbol, crypto_name, profile_meta)
+        if not identified:
+            logger.warning(
+                "Crypto AI snapshots for %s not started — the coin lookup gave no name or "
+                "identifying fact, and the text is stored; defaults shown", symbol,
+            )
+            return defaults
+        _cache_set(cache_key, defaults)
+        generate(refresh=False)
         return defaults
 
-    def _load_snapshots_db(self, symbol: str) -> Optional[List[CryptoSnapshotResponse]]:
-        """Load snapshots from Supabase (permanent storage)."""
-        try:
-            rows = (
-                self.supabase.table("crypto_snapshots")
-                .select("category, paragraphs")
-                .eq("symbol", symbol)
-                .execute()
-            )
-            if rows.data and len(rows.data) >= 4:
-                # Order: Origin, Tokenomics, Next Big Moves, Risks
-                category_order = {
-                    "Origin and Technology": 0,
-                    "Tokenomics": 1,
-                    "Next Big Moves": 2,
-                    "Risks": 3,
-                }
-                sorted_rows = sorted(
-                    rows.data,
-                    key=lambda r: category_order.get(r.get("category", ""), 99),
-                )
-                return [
-                    CryptoSnapshotResponse(
-                        category=r["category"],
-                        paragraphs=r["paragraphs"],
-                    )
-                    for r in sorted_rows
-                ]
-        except Exception as e:
-            logger.debug(f"Snapshots DB read failed for {symbol}: {e}")
-        return None
+    def _load_snapshots_db(
+        self, symbol: str,
+    ) -> Optional[Tuple[List[CryptoSnapshotResponse], Optional[timedelta]]]:
+        """``(the four stored texts in screen order, their age)``, or None when the coin has no
+        complete, readable set (it is then written anew). Age None = not known, so due for a
+        rewrite. Raises when the table cannot be read: that is not "nothing stored"."""
+        rows = (
+            self.supabase.table("crypto_snapshots")
+            .select("category, paragraphs, generated_at")
+            .eq("symbol", symbol)
+            .execute()
+        ).data or []
+        by_category: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            paragraphs = row.get("paragraphs")
+            if isinstance(paragraphs, list) and paragraphs and all(
+                isinstance(p, str) and p.strip() for p in paragraphs
+            ):
+                by_category[row.get("category")] = row
+        wanted = [by_category.get(c) for c in _SNAPSHOT_CATEGORIES]
+        if not all(wanted):
+            if rows:
+                logger.warning(
+                    "Crypto snapshots for %s are incomplete or unreadable (%d row(s)) — to be "
+                    "written anew", symbol, len(rows))
+            return None
+        return (
+            [CryptoSnapshotResponse(category=r["category"], paragraphs=r["paragraphs"])
+             for r in wanted],
+            _text_age([r.get("generated_at") for r in wanted], datetime.now(timezone.utc)),
+        )
 
-    def _save_snapshots_db(self, symbol: str, snapshots: List[CryptoSnapshotResponse]) -> None:
-        """Save snapshots to Supabase permanently."""
+    def _save_snapshots_db(self, symbol: str, snapshots: List[CryptoSnapshotResponse]) -> bool:
+        """Store the four texts in ONE statement, so a failure half way never mixes two writings.
+        False when nothing was stored."""
+        written = datetime.now(timezone.utc).isoformat()
         try:
-            for snap in snapshots:
-                self.supabase.table("crypto_snapshots").upsert(
+            self.supabase.table("crypto_snapshots").upsert(
+                [
                     {
                         "symbol": symbol,
                         "category": snap.category,
                         "paragraphs": snap.paragraphs,
-                        "generated_at": datetime.now(timezone.utc).isoformat(),
-                        # Provider-neutral: crypto_snapshots is anon-readable.
-                        "generated_by": "Cay AI",
-                    },
-                    on_conflict="symbol,category",
-                ).execute()
-            logger.info(f"Saved {len(snapshots)} snapshots to DB for {symbol}")
+                        "generated_at": written,
+                        "generated_by": "Cay AI",      # provider-neutral
+                    }
+                    for snap in snapshots
+                ],
+                on_conflict="symbol,category",
+            ).execute()
+            logger.info("Saved %d crypto snapshots to DB for %s", len(snapshots), symbol)
+            return True
         except Exception as e:
-            logger.warning(f"Snapshots DB write failed for {symbol}: {e}")
+            logger.warning(
+                "Crypto snapshots DB write failed for %s: %s: %s", symbol, type(e).__name__, e)
+            return False
 
     async def _generate_ai_snapshots(
-        self, *, symbol, crypto_name, profile_meta, cache_key,
+        self, *, symbol, crypto_name, profile_meta, cache_key, refresh: bool = False,
     ) -> None:
         """
         Background task: generate stable AI snapshots via Gemini.
         Focuses on technology, tokenomics, catalysts, risks — NOT volatile market data.
-        Result saved to Supabase permanently.
+        Result saved to Supabase, until `_AI_TEXT_MAX_AGE`. ``refresh`` = it replaces a stored
+        text, which stands untouched unless the new one is complete.
         """
+        hold = _AI_REFRESH_RETRY_SECONDS if refresh else _AI_BAD_ANSWER_HOLD_SECONDS
+        standing = "the stored text" if refresh else "the template defaults"
         try:
             gemini = get_gemini_client()
+            now = datetime.now(ET)
+            background = "\n".join(
+                f"- {label}: {value}" for label, value in (
+                    ("Consensus mechanism", _known_text(profile_meta.get("consensus_mechanism"))),
+                    ("Launch date", _known_text(profile_meta.get("launch_date"))),
+                    ("Blockchain", _known_text(profile_meta.get("blockchain"))),
+                    ("Max supply", _max_supply_text(profile_meta, symbol)),
+                    ("Description", (_known_text(profile_meta.get("description")) or "")[:300]),
+                ) if value
+            )
 
             prompt = f"""You are a cryptocurrency analyst writing educational content about {crypto_name} ({symbol}).
 
+Today's date: {now:%B} {now.day}, {now.year}.
+
 Background:
-- Consensus mechanism: {profile_meta.get('consensus_mechanism', 'Unknown')}
-- Launch date: {profile_meta.get('launch_date', 'Unknown')}
-- Blockchain: {profile_meta.get('blockchain', 'Unknown')}
-- Max supply: {profile_meta.get('max_supply', 'No cap')}
-- Description: {profile_meta.get('description', '')[:300]}
+{background}
 
 Generate content for these 4 categories.
 
@@ -2904,7 +3070,12 @@ FORMATTING RULES:
 - Each paragraph: 2-3 sentences max. Keep it tight.
 - Use 2 to 4 paragraphs per category — choose the count that best fits the content. Some topics need more depth, others are better kept brief. Do NOT use the same count for every category.
 
-Focus on STABLE knowledge: how the technology works, the economic model, upcoming developments, and structural risks. Do NOT mention current prices, market cap, volume, or any volatile market data — this content will be displayed for months.
+Focus on STABLE knowledge: how the technology works, the economic model, upcoming developments, and structural risks. Do NOT mention current prices, market cap, volume, or any volatile market data — this content will be displayed for weeks.
+
+DATES: readers will see this text weeks after today.
+- Give every planned event its announced month or year ("a network upgrade planned for 2027"). Never write "soon", "upcoming", "next month" or "this year" without that date.
+- Anything planned for a date before today is not upcoming: say it "was planned for" that date, unless you know it happened.
+- If you are not sure of a date, describe the plan without one and say the timing is not confirmed.
 
 Write in a confident, conversational tone — like a sharp analyst briefing a smart friend. Be specific: real names, dates, version numbers. No filler sentences.
 
@@ -2917,7 +3088,7 @@ Separate each category with "===CATEGORY===" followed by the category name.
 [supply model, fee/burn mechanics, staking/yield, token utility]
 
 ===CATEGORY===Next Big Moves
-[upcoming upgrades, ecosystem catalysts, institutional signals]
+[planned upgrades with their dates, ecosystem catalysts, institutional signals]
 
 ===CATEGORY===Risks
 [regulatory risks, technical/security risks, competition, adoption challenges]"""
@@ -2939,18 +3110,34 @@ Separate each category with "===CATEGORY===" followed by the category name.
                     "Do NOT include any current market prices or volatile data."
                 ),
                 model_name=settings.CRYPTO_AI_MODEL,
+                cache=False,   # a malformed answer must not be replayed to the retry
                 **({"thinking_level": thinking_level} if thinking_level else {}),
             )
 
+            finish = ai_response.get("finish_reason")
+            if not _is_clean_finish(finish):
+                # A cut answer can still hold all four headings; the rows are stored.
+                logger.warning(
+                    "Crypto AI snapshots for %s were cut (finish_reason=%s) — keeping %s, "
+                    "nothing saved, next try in %d s",
+                    symbol, finish, standing, hold,
+                )
+                _hold_ai(symbol, hold)
+                return
             text = ai_response.get("text", "")
             snapshots = self._parse_ai_snapshots(text)
 
-            if len(snapshots) == 4:
+            # All four headings, once each: a repeated one hid a missing one behind a count of 4.
+            by_category = {s.category: s for s in snapshots}
+            if len(snapshots) == 4 and set(by_category) == set(_SNAPSHOT_CATEGORIES):
+                snapshots = self._dated([by_category[c] for c in _SNAPSHOT_CATEGORIES], now)
                 # Save to memory cache
                 _cache_set(cache_key, snapshots)
-                # Save to Supabase permanently
-                await asyncio.to_thread(self._save_snapshots_db, symbol, snapshots)
-                logger.info(f"Background: AI snapshots generated and saved for {symbol}")
+                if await asyncio.to_thread(self._save_snapshots_db, symbol, snapshots):
+                    logger.info("Background: AI snapshots generated and saved for %s", symbol)
+                else:
+                    # Not stored, so the next cache miss would pay for the same good text again.
+                    _hold_ai(symbol, _AI_REFRESH_RETRY_SECONDS)
             else:
                 # NEVER SILENT. This branch had no `else` at all: a malformed answer was
                 # dropped without a word, `finally` re-armed the spawn, and the template
@@ -2970,18 +3157,33 @@ Separate each category with "===CATEGORY===" followed by the category name.
                 ) or "none"
                 logger.warning(
                     "Crypto AI snapshots for %s parsed %d/4 sections from %d chars — "
-                    "keeping the template defaults and NOT caching, so this will retry "
+                    "keeping %s and NOT caching, so this will retry "
                     "(sections: %s)",
-                    symbol, len(snapshots), len(text or ""), parsed,
+                    symbol, len(snapshots), len(text or ""), standing, parsed,
                 )
+                _hold_ai(symbol, hold)
 
         except Exception as e:
             logger.warning(
-                "Crypto snapshot refresh failed for %s (%s: %s) — defaults stand",
-                symbol, type(e).__name__, e,
+                "Crypto snapshot refresh failed for %s (%s: %s) — keeping %s",
+                symbol, type(e).__name__, e, standing,
             )
+            if refresh:
+                _hold_ai(symbol)         # an hour: the reader has a text, so nothing is urgent
         finally:
             _ai_refresh_inflight.discard(symbol)
+
+    @staticmethod
+    def _dated(
+        snapshots: List[CryptoSnapshotResponse], now: datetime
+    ) -> List[CryptoSnapshotResponse]:
+        """Close "Next Big Moves" with the month it was written: the screen shows no date of its own."""
+        note = f"Written in {now:%B %Y}. Plans and dates may have changed since."
+        return [
+            CryptoSnapshotResponse(category=s.category, paragraphs=[*s.paragraphs[:4], note])
+            if s.category == "Next Big Moves" else s
+            for s in snapshots
+        ]
 
     def _parse_ai_snapshots(self, text: str) -> List[CryptoSnapshotResponse]:
         """Parse Gemini's response into structured snapshots."""
@@ -3014,7 +3216,7 @@ Separate each category with "===CATEGORY===" followed by the category name.
             # Clean up — remove numbered prefixes like "1." or "**1.**"
             paragraphs = []
             for p in raw_paragraphs:
-                cleaned = p.lstrip("0123456789.-) ").strip()
+                cleaned = _PARAGRAPH_MARKER_RE.sub("", p, count=1).strip()
                 cleaned = cleaned.replace("**", "").strip()
                 if len(cleaned) > 20:
                     paragraphs.append(cleaned)
@@ -3030,34 +3232,51 @@ Separate each category with "===CATEGORY===" followed by the category name.
     def _default_snapshots(
         self, symbol: str, name: str, profile: Dict
     ) -> List[CryptoSnapshotResponse]:
-        """Fallback template snapshots when AI is unavailable."""
-        consensus = profile.get("consensus_mechanism", "its consensus mechanism")
-        launch = profile.get("launch_date", "its launch")
-        blockchain = profile.get("blockchain", symbol)
+        """Fallback template snapshots when AI is unavailable: one sentence per KNOWN fact, and a
+        plain "not available" where there is none."""
+        consensus = _known_text(profile.get("consensus_mechanism"))
+        launch = _known_text(profile.get("launch_date"))
+        blockchain = _known_text(profile.get("blockchain"))
+        max_supply = _max_supply_text(profile, symbol)
+
+        origin: List[str] = []
+        own_chain = bool(blockchain) and blockchain.casefold() == str(name).casefold()
+        runs_on = "its own blockchain" if own_chain else blockchain
+        # "November 2021" has no day, so it takes "in".
+        when = f"{'on' if launch and ('-' in launch or ',' in launch) else 'in'} {launch}"
+        if launch and blockchain:
+            origin.append(f"Launched {when}, {name} runs on {runs_on}.")
+        elif launch:
+            origin.append(f"{name} launched {when}.")
+        elif blockchain:
+            origin.append(f"{name} runs on {runs_on}.")
+        if consensus:
+            origin.append(f"Consensus mechanism: {consensus}.")
+        if not origin:
+            origin.append(f"Background on {name}'s technology isn't available right now.")
+
+        tokenomics: List[str] = []
+        if max_supply == "no hard cap":
+            tokenomics.append(f"{name} has no hard cap on its supply.")
+        elif max_supply:
+            tokenomics.append(f"{name}'s maximum supply is {max_supply}.")
+        # A token on someone else's proof-of-stake chain ("ERC-20 (Ethereum PoS)") does not
+        # secure that chain, so the sentence is for the chain's own coin only.
+        token = profile.get("is_token") or "erc-20" in (consensus or "").lower()
+        if consensus and not token and _PROOF_OF_STAKE_RE.search(consensus):
+            tokenomics.append(
+                f"The network is secured by staking, so holders can stake {symbol} to help run it."
+            )
+        if not tokenomics:
+            tokenomics.append(f"Supply details for {name} aren't available right now.")
 
         return [
-            CryptoSnapshotResponse(
-                category="Origin and Technology",
-                paragraphs=[
-                    f"{name} is built on the {blockchain} blockchain using {consensus}.",
-                    f"Launched on {launch}, it has grown into one of the most recognized digital assets in the cryptocurrency ecosystem.",
-                    "The underlying technology continues to evolve through community-driven development and protocol upgrades.",
-                ],
-            ),
-            CryptoSnapshotResponse(
-                category="Tokenomics",
-                paragraphs=[
-                    f"{name} ({symbol}) operates with a defined token supply model that governs issuance and distribution.",
-                    "Transaction fees contribute to the economic model, with mechanisms in place to manage supply dynamics over time.",
-                    "Staking and network participation provide additional economic incentives for holders.",
-                ],
-            ),
+            CryptoSnapshotResponse(category="Origin and Technology", paragraphs=origin),
+            CryptoSnapshotResponse(category="Tokenomics", paragraphs=tokenomics),
             CryptoSnapshotResponse(
                 category="Next Big Moves",
                 paragraphs=[
-                    f"The {name} ecosystem continues to expand with upcoming protocol upgrades and partnerships.",
-                    "Institutional adoption and ETF discussions could serve as significant catalysts for price discovery.",
-                    "Ecosystem growth in DeFi, NFTs, and real-world asset tokenization represents ongoing opportunities.",
+                    f"Planned upgrades and events for {name} aren't available right now.",
                 ],
             ),
             CryptoSnapshotResponse(

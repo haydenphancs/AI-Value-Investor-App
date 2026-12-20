@@ -124,11 +124,11 @@ def test_both_text_paths_gate_their_cache_write():
     import re
 
     src = inspect.getsource(gem.GeminiClient)
-    # generate_json's gate also honours `cache=False` (the sentiment backfill opts out) and
-    # checks the text is really JSON, so its condition reads
+    # Both gates honour `cache=False` (the sentiment backfill, a caller that parses the text);
+    # generate_json's also checks the text is really JSON, so its condition reads
     # `if cache and _cacheable_json_answer(result, tag=usage_tag):` — still gated.
     gated = re.compile(
-        r"if (?:_cacheable_answer\(result\)|cache and _cacheable_json_answer\(result, tag=usage_tag\)):"
+        r"if cache and (?:_cacheable_answer\(result\)|_cacheable_json_answer\(result, tag=usage_tag\)):"
         r"\n                self\._response_cache\.set\(key, result\)"
     )
     assert len(gated.findall(src)) == 2

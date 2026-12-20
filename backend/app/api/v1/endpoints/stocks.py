@@ -1120,7 +1120,7 @@ async def get_stock_news(
     AI enrichment is NOT automatic — use POST /{ticker}/news/enrich
     to enrich specific articles on demand.
     """
-    from app.services.news_cache_service import get_news_cache_service
+    from app.services.news_cache_service import get_news_cache_service, news_outage
 
     symbol = ticker.strip().upper()
     if not _TICKER_RE.match(symbol):
@@ -1134,6 +1134,10 @@ async def get_stock_news(
         # typed body too, never a bare 500 (invariant #3). The helper logs.
         return _detail_error_response(e, ticker=symbol, step="news")
 
+    # An outage with nothing stored must not read as "no news".
+    outage = news_outage(feed, symbol)
+    if outage is not None:
+        return _detail_error_response(outage, ticker=symbol, step="news")
     return news_feed_from_payload(feed, ticker=symbol)
 
 

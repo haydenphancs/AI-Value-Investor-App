@@ -5461,6 +5461,74 @@ thinking card".
   (an automatic turn that never searched, and why), `AUTO_WEB_LEAD_LENS`, and the log-only
   `ungrounded_estimate` subset of `CHAT_GROUNDING`.
 
+### 9b.11b What Cay AI reads and what it may say: the 2026-12-20 deep check
+
+*(Added 2026-12-20.)* A review of every AI surface plus about 60 real answers. The rules it left:
+
+**The turn.**
+- Text written before a tool round is a lead-in, not an answer, when it is at most 300 characters
+  with no heading, table or list of figures (`gemini.is_tool_preamble`, both doors and every
+  synthesis lens). An empty round after tools is asked once more without tools; a turn that still
+  holds only a lead-in goes to the fallback. Each round's text opens its own paragraph.
+- A cut answer is continued WITH the tool results the model saw and a synthesis's lens views, as one
+  fenced block of at most 32,000 characters and the rule to take figures only from it. If they
+  cannot fit, the turn stays cut and refunded. A number split at the seam is joined or kept apart,
+  never fused into another number.
+- A failed tool tells the model one fixed sentence. An exception's class or text names a data vendor
+  and goes to the log only. A ticker the price source ANSWERED it does not know is "no listed
+  company", not an outage, so it stays charged.
+- A quote with no usable price makes no card. `is_market_open` is null for a listing on a foreign
+  exchange; London pence are labelled `GBX`.
+
+**The screen.**
+- ETF, CRYPTO and INDEX blocks are short labelled sections inside the 2,800-character cap, not a
+  dump of the response model (key statistics used to fill the cap, so P/E, holdings and sectors
+  never arrived). An unknown value is said in words, never as 0.
+- An index screen is described as the fund that serves it (SPY, ONEQ, DIA). The index's own level is
+  said to be not shown.
+- A commodity opened with no figures loads the screen's own cached detail, else says `NOT LOADED`.
+- Prices are dated to the last regular close whenever the market is not open.
+- The open News or Analysis tab travels as a capped excerpt parsed from the app's fixed labels.
+  An excerpt, or a block that did not load, bars the shared deep-dive cache (`_resolve_grounding`).
+- `crypto_service._bare_coin` turns a pair into its coin before any lookup: "BTCUSD" matched a
+  stablecoin named "BtcUSD". On a coin's screen a bare ticker is the coin, not the listed company.
+
+**The tools.** `get_market_snapshot` carries the day's move of SPY, ONEQ and DIA (funds, never index
+levels) and monthly macro readings carry a `period` ("November 2026"). `dividends` carries cash
+dividends against free cash flow of the same four quarters. A half-year filer's six months are never
+called a quarter. An un-scored headline is not "neutral", and an unmeasured news change is left out.
+Which rows cover six months is one verdict, the Signal of Confidence service's
+(`covers_six_months` on each point: a fiscal year's rows added up against its annual cash-flow
+statement, so growth cannot blur it; the first half after quarterly reports, before that statement
+is filed, by its opening cash matching the last report's closing cash AND about two quarters of
+depreciation); chat, the report prompt and the research tool read that flag.
+With the market closed, the live-quote block and the snapshot name the session their figures are of.
+
+**The guards.** Identity redaction is anchored to the assistant itself, so "GPT-5 was trained by
+OpenAI" stands and "I was trained by OpenAI" never does. A repeated web ask reuses a search only for
+the same user, session, message, turn marker and lead subject.
+
+**AI text on the detail screens.** The index "Economic Outlook" is one market-wide row
+(`index_macro_forecast_cache`, `US_MARKET_V2`): titles, figures, dates and sentences are code's, from
+dated FRED readings, and the model returns only a signal for each. With no readings it is an empty
+list. The sector sentence is code-written. An ETF's Active/Passive and size tags come only from the
+reference row or the fund's own name; unknown means no tag. Crypto texts are dated when written and
+never saved from a cut answer. A set older than 30 days (`crypto_service._AI_TEXT_MAX_AGE`) is still
+served at once and rewritten in the background, so a coin costs at most one good AI call a month
+and one nobody opens costs nothing (owner 2026-12-20, "yes. do it. weekly? it's up to you to
+decide"; monthly because the model writes from what it knows, not from a news feed). The stored text
+stands unless the new one is complete and saved in one statement; a bad answer waits 24 h, an outage
+1 h, and a failed READ of the table starts no AI run. Both writers pass `cache=False`, so a bad
+answer is never replayed to its own retry.
+
+**News.** A feed that could not be read, with nothing stored, answers 502 `FMP_UNAVAILABLE`
+(`news_cache_service.news_outage`), never an empty 200.
+
+**iOS.** Chat history lists only chats that hold a message. Live starter chips are refetched after
+about 20 minutes and on foreground. The thread follows the newest text only while the reader is at
+the bottom. A send that never left the phone says so at once; a dropped connection is still
+reconciled against saved history and never regenerated.
+
 ### 9b.12 Paid allowances follow the Apple paid period (migrations 196, 198)
 
 *(Added 2026-10-12. Owner decisions, same day: "(b) Per paid period"; on a lapse "Expire at plan
@@ -11407,6 +11475,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-13 | The weekly summary is written every Saturday morning, with no Generate button (§9c.1c, §7.4, migration 220): a `portfolio_digest_schedule` record per account (Insights on + AI consent ≥ 5) kept by `PUT /portfolios/digest/schedule` from the app; a Saturday 07:00 ET job (`PORTFOLIO_DIGEST_SCHEDULE_ENABLED`, off) writes every portfolio with 2+ holdings through the tap path under the same caps; the app writes a week's first summary on its own (once per portfolio-week per run) and never replaces a shown summary with a refusal; AI consent v5 (`PORTFOLIO_DIGEST_MIN_CONSENT_VERSION`; portfolio chat keeps 4) says the summary is written each Saturday while Insights is on. | The owner's screenshot: "why i click on the generate summary then i have this. we don't need the button right? ... like sat morning?" — three test writes had used the 3-a-week cap and the capped answer replaced his saved summary. Answers: "Saturday morning, no button (Recommended)", "this will apply for the users who turn on the portfolio insights", "Every portfolio with 2+ holdings (Recommended)", "Write their first one right away (Recommended)", "Yes, keep it on the server (Recommended)", "New wording, ask once more (Recommended)". | An activity filter ("used the app in the last 30 days"; the owner: not a good idea); keeping the button; reading the Insights switch from a request (the job runs with nobody tapping); sending OFF from a phone whose switch is merely off; rewriting a summary after a holdings change mid-week; the v4 consent for a summary nobody asks for |
 | 2026-12-18 | The Weekly Summary's new layout and the Snapshots "i" (§7.1, §9c.1c, `FACTS_VERSION` 14, no prompt change and no added AI call): the "Change from …" and "Compared with the summary for …" notes are gone (a `subtitle` names the week only when the ratings are compared with an older one than the week before); the Insight no longer repeats a moved rating's own row; the card is "Weekly Top Movers" with "Updated every Saturday", and the rating changes moved into the Snapshots card as "Recent changes" (`PortfolioRatingChangesKey`); the "i" opens "About portfolio Snapshots". Saved summaries get the new wording on read. | Owner: "why we have compared with the summary for Nov 30 to Dec 4? i thought it's for 1 week"; "the UI is very boring"; the drawing approved with "Build it for 1.05 … do them all"; then "move the Snapshot rating to the Snapshot card" and "use one title only". |
 | 2026-12-18 | Dollar holdings follow the price, and the portfolio cards refresh quietly (§7.1, migration 221 `portfolio_amount_basis`, switch `PORTFOLIO_LIVE_AMOUNTS_ENABLED`, on). Owner: "Build both parts". A typed amount is kept as implied shares on the server, with split correction; Edit holdings shows today's value and never re-sends it as typed. Diversification every 5 minutes, Snapshots hourly, old numbers kept until new ones land. No AI call; about 2 FMP calls per dollar holding after a 10-day absence or a split-sized jump, else none |
+| 2026-12-20 | AI features deep check (§9b.11b): a cut answer is continued with its tool data, index screens are described as the fund that serves them, the index economic card is code-written from dated official readings, and a failed news read is an error, never "no news" | Real answers quoted a fund price as an index level, invented a gold trend, and described Bitcoin as a stablecoin of the same name |
 
 ---
 

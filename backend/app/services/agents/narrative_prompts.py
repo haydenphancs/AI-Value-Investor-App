@@ -3079,14 +3079,21 @@ def _stake_pct(row: Dict[str, Any], key: str) -> float:
 
 def _recent_buybacks(data_points: Any) -> Optional[float]:
     """Dollars (millions) spent on buybacks over the newest four quarters, None when that is not
-    known (fewer than four quarters, or one without a cash-flow filing).
+    known (fewer than four quarters, or one without a cash-flow filing). A report that covers six
+    months (`covers_six_months`, a half-year filer) counts as two of them.
 
     The share-count change covers about two years. Read alone it called ENPH "returning capital:
     real buybacks are shrinking the share base" when it had bought back nothing for a year and
     its share count was rising again (2026-12-20)."""
     points = [p for p in data_points if isinstance(p, dict)] if isinstance(data_points, list) else []
-    newest = points[-4:]
-    if len(newest) < 4 or any(p.get("cash_flow_reported") is False for p in newest):
+    newest: List[Dict[str, Any]] = []
+    quarters = 0
+    for p in reversed(points):
+        if quarters >= 4:
+            break
+        newest.append(p)
+        quarters += 2 if p.get("covers_six_months") is True else 1
+    if quarters < 4 or any(p.get("cash_flow_reported") is False for p in newest):
         return None
     amounts = [_num_or_none_np(p.get("buyback_amount")) for p in newest]
     return None if any(a is None for a in amounts) else sum(max(a, 0.0) for a in amounts)
@@ -3190,6 +3197,12 @@ def _key_management_insight_prompt(
         newest = dps[-1] if isinstance(dps, list) and dps and isinstance(dps[-1], dict) else {}
         newest_bb = _num_or_none_np(newest.get("buyback_amount")) or 0
         year_bb = _recent_buybacks(dps)
+        # Eight half-year reports are four years, not two.
+        window_start = (
+            "a few years ago" if isinstance(dps, list) and any(
+                isinstance(p, dict) and p.get("covers_six_months") is True for p in dps)
+            else "about two years ago"
+        )
         if ca.get("yields_known") is False:
             # The 0.0 on the block is a placeholder (amounts and market cap in two
             # currencies): "pays no dividend" would be false of TSM.
@@ -3217,7 +3230,7 @@ def _key_management_insight_prompt(
             )
         elif scc is not None and scc < -2.0 and year_bb == 0:
             steward = (
-                "has fewer shares than about two years ago, but it has bought back NO stock in "
+                f"has fewer shares than {window_start}, but it has bought back NO stock in "
                 "the last four quarters: never say it is buying back stock or returning capital now"
             )
         elif scc is not None and scc < -2.0:

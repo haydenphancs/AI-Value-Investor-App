@@ -49,7 +49,12 @@ def no_macro(monkeypatch):
     async def _absent():
         return {}
 
+    async def _no_funds():
+        return []
+
     monkeypatch.setattr(cmt, "_fetch_macro_block", _absent)
+    # The index-fund leg reads the price service; its tests are in test_ai_service_2026_12_20.py.
+    monkeypatch.setattr(cmt, "_fetch_index_funds", _no_funds)
 
 
 @pytest.fixture
@@ -434,12 +439,12 @@ async def test_explain_price_move_carries_the_session_and_words_the_bottom_line_
     monkeypatch.setattr("app.services.widget_movers_service.get_widget_movers_service", lambda: _WM())
     monkeypatch.setattr(cmt, "fetch_ticker_news", AsyncMock(return_value={"news_available": True, "articles": []}))
     out = await cmt.explain_price_move("NAVN")
-    assert out["session"] == "on Fri" and out["session_date"] == "2026-09-11"
-    assert "on Fri" in out["bottom_line"]
+    assert out["session"] == "on Friday" and out["session_date"] == "2026-09-11"
+    assert "on Friday" in out["bottom_line"]
     # The WHOLE line, not just the arithmetic head: the news clause used to say "today"
-    # under a move worded "on Fri" — a cross-session sentence handed to the model (F07-9).
+    # under a move worded "on Friday" — a cross-session sentence handed to the model (F07-9).
     assert "today" not in out["bottom_line"].lower(), out["bottom_line"]
-    assert "No company news was published on Fri." in out["bottom_line"]
+    assert "No company news was published on Friday." in out["bottom_line"]
 
 
 @pytest.mark.parametrize("news, expect", [
@@ -476,7 +481,7 @@ async def test_an_attribution_crash_is_an_error_result_not_an_unreadable_quote(m
             raise RuntimeError("supabase 520")
     monkeypatch.setattr("app.services.widget_movers_service.get_widget_movers_service", lambda: _WM())
     out = await cmt.explain_price_move("NAVN")
-    assert out["move_readable"] is False and out["error"].startswith("RuntimeError")
+    assert out["move_readable"] is False and out["error"] == cmt._LOAD_FAILED
 
 
 @pytest.mark.asyncio
@@ -534,7 +539,7 @@ async def test_a_news_feed_crash_is_an_error_result(monkeypatch):
             raise RuntimeError("fmp 503")
     monkeypatch.setattr("app.services.news_cache_service.get_news_cache_service", lambda: _NC())
     out = await cmt.fetch_ticker_news("AAPL")
-    assert out["news_available"] is False and out["error"].startswith("RuntimeError")
+    assert out["news_available"] is False and out["error"] == cmt._LOAD_FAILED
 
 
 # ── Which session the snapshot describes (F7-4) ───────────────────────────────
@@ -602,7 +607,7 @@ async def test_a_prior_session_snapshot_is_worded_on_fri_not_today(monkeypatch):
                         lambda now=None: date(2026, 9, 14))
     out = await cmt.fetch_market_snapshot()
     assert out["as_of_session"] == {
-        "date": "2026-09-11", "word": "on Fri",
+        "date": "2026-09-11", "word": "on Friday",
         "note": out["as_of_session"]["note"],
     }
     assert "today" not in out["as_of_session"]["word"]
@@ -645,7 +650,7 @@ async def test_a_saturday_snapshot_of_fridays_session_is_worded_on_fri(monkeypat
     monkeypatch.setattr("app.services.widget_movers_service._et_calendar_day",
                         lambda: date(2026, 9, 12))                   # Saturday
     out = await cmt.fetch_market_snapshot()
-    assert out["as_of_session"] == {"date": "2026-09-11", "word": "on Fri",
+    assert out["as_of_session"] == {"date": "2026-09-11", "word": "on Friday",
                                     "note": out["as_of_session"]["note"]}
 
 
@@ -683,7 +688,7 @@ async def test_the_snapshot_session_is_the_mode_not_the_newest_stamp(monkeypatch
                         lambda now=None: date(2026, 9, 14))
     out = await cmt.fetch_market_snapshot()
     assert out["as_of_session"]["date"] == "2026-09-11"
-    assert out["as_of_session"]["word"] == "on Fri"
+    assert out["as_of_session"]["word"] == "on Friday"
     by_sym = {r["symbol"]: r for r in out["top_gainers"]}
     assert by_sym["EARLY"]["session_date"] == "2026-09-14"
     assert by_sym["NVDA"]["session_date"] == "2026-09-11"
@@ -708,7 +713,7 @@ def test_as_of_session_words_a_prior_session_by_weekday(monkeypatch):
                         lambda now=None: date(2026, 9, 16))
     monkeypatch.setattr("app.services.widget_movers_service._et_calendar_day",
                         lambda: date(2026, 9, 16))
-    assert cmt._as_of_session(Counter({"2026-09-15": 3}))["word"] == "on Tue"
+    assert cmt._as_of_session(Counter({"2026-09-15": 3}))["word"] == "on Tuesday"
     assert cmt._as_of_session(Counter({"2026-09-16": 3}))["word"] == "today"
     # A stamp AHEAD of the live session (clock skew, a stale `session_trading_date`
     # patch) is still "today", never a future weekday.
@@ -752,7 +757,7 @@ async def test_a_quote_source_that_raises_is_an_upstream_error(monkeypatch):
     _movers_with_quotes(monkeypatch, RuntimeError("fmp 503"))
     out = await cmt.explain_price_move("NVDA")
     assert out["move_readable"] is False
-    assert out["upstream"] is True and "QuoteSourceUnavailable" in out["error"]
+    assert out["upstream"] is True and out["error"] == cmt._LOAD_FAILED
 
 
 @pytest.mark.asyncio
@@ -761,7 +766,7 @@ async def test_an_empty_batch_with_no_index_band_is_an_outage(monkeypatch):
     _movers_with_quotes(monkeypatch, {})
     out = await cmt.explain_price_move("NVDA")
     assert out["move_readable"] is False
-    assert out.get("upstream") is True and "index band empty" in out["error"]
+    assert out.get("upstream") is True and out["error"] == cmt._LOAD_FAILED
 
 
 @pytest.mark.asyncio

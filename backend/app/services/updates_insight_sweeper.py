@@ -666,11 +666,13 @@ class InsightSweeper:
         if not symbols:
             return _MarkedRead(complete=True)
         try:
-            result = (
-                self.supabase.table("watchlist_items")
+            # Paged: one row per WATCHER, and the server cuts a plain read at ~1,000 rows
+            # without saying so. `id` is the unique key, so "first real name" is also stable.
+            rows = fetch_all_rows(
+                lambda: self.supabase.table("watchlist_items")
                 .select("ticker, company_name")
-                .in_("ticker", symbols)
-                .execute()
+                .in_("ticker", symbols),
+                order_by="id", what="insight sweeper company names",
             )
         except Exception as e:
             logger.warning(
@@ -682,7 +684,7 @@ class InsightSweeper:
             # empty, so the sweep must not read that as "no news" (web-only cards).
             return _MarkedRead(complete=False)
         names: Dict[str, str] = {}
-        for row in (result.data or []):
+        for row in rows:
             ticker = str(row.get("ticker") or "").strip().upper()
             if not ticker:
                 continue

@@ -18,6 +18,15 @@ struct ChatMarketOverviewWidget: View {
                 .padding(.horizontal, AppSpacing.lg)
                 .padding(.top, AppSpacing.lg)
 
+            // Its own line, so it never squeezes the valuation badge at large text sizes.
+            if let asOfLabel {
+                Text(asOfLabel)
+                    .font(AppTypography.captionSmall)
+                    .foregroundColor(AppColors.textMuted)
+                    .padding(.horizontal, AppSpacing.lg)
+                    .padding(.top, AppSpacing.xs)
+            }
+
             // ── Valuation Metrics ─────────────────────────────
             valuationMetrics
                 .padding(.horizontal, AppSpacing.lg)
@@ -38,6 +47,12 @@ struct ChatMarketOverviewWidget: View {
             Spacer().frame(height: AppSpacing.lg)
         }
         .cardSurface(cornerRadius: AppCornerRadius.large)
+    }
+
+    /// "As of Dec 18, 2026 at 3:45 PM ET", or nil when the payload states no readable time.
+    private var asOfLabel: String? {
+        guard let asOf = data.asOf, let date = BackendISO8601.date(from: asOf) else { return nil }
+        return "As of \(ChatStockWidgetView.marketInstantLabel(date))"
     }
 
     // MARK: - Header
@@ -230,7 +245,7 @@ struct ChatMarketOverviewWidget: View {
         switch data.valuationLevel.lowercased() {
         case "bargain": return AppColors.bullish
         case "fair value": return AppColors.neutral
-        case "expensive": return .orange
+        case "expensive": return AppColors.alertOrange
         case "overheated": return AppColors.bearish
         default: return AppColors.textMuted
         }
@@ -275,7 +290,8 @@ struct ChatMarketOverviewWidget: View {
                 .init(title: "Inflation", signal: "neutral"),
                 .init(title: "Labor Market", signal: "positive"),
                 .init(title: "Trade Policy", signal: "cautious"),
-            ]
+            ],
+            asOf: "2026-12-18T20:45:00Z"
         ))
         .padding()
     }

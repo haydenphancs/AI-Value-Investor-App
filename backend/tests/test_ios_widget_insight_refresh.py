@@ -86,8 +86,10 @@ def test_both_network_card_paths_reach_the_widget():
     assert load.index(assigned) < load.index(noted)
     repoll = _body(src, r"private func repollInsight\(scope: String, token: UUID\) async -> Bool\s*\{")
     assert "noteInsightForWidget(card, stamp: dto.generatedAt, scope: scope)" in repoll
-    # Exactly those two: the disk snapshot and the in-memory cache are not new cards.
-    assert src.count("noteInsightForWidget(") == 3, "two calls and the declaration"
+    aged = _body(src, r"private func refreshAgedFeed\(scope: String, token: UUID\) async\s*\{")
+    assert "noteInsightForWidget(card, stamp: response.insight?.generatedAt, scope: scope)" in aged
+    # Exactly those three: the disk snapshot and the in-memory cache are not new cards.
+    assert src.count("noteInsightForWidget(") == 4, "three calls and the declaration"
     for decl in (r"private func seedFromSnapshot\(\)\s*\{",
                  r"private static func snapshotInsight\(_ dto: AIInsightCardDTO\?\) -> NewsInsightSummary\?\s*\{"):
         assert "noteInsightForWidget" not in _body(src, decl)

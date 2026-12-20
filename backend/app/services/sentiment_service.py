@@ -83,6 +83,43 @@ _OWN_FETCH_TTL = _DB_REFRESH_TTL
 # process-wide singleton and `_fetched_own_window` only READS a stamp, so nothing ever
 # removes an expired one — every ticker ever viewed would stay for the life of the process.
 _OWN_FETCH_MAX_ENTRIES = 1024
+# PostgREST's silent row cap: a read this long was cut, so only its own span is complete.
+_DB_ROW_CAP = 1000
+# How far short of two windows the set may fall and still count as covering them: the DB
+# read itself is cut at exactly 14 days, so its oldest row is always a little younger.
+_COVERAGE_TOLERANCE = timedelta(hours=12)
+
+
+class _CoveredArticles(list):
+    """A list of articles plus the instant since which it is COMPLETE (None = unknown).
+
+    Counts over a span the set does not reach read as zero coverage: a busy ticker's
+    "previous 7 days" was simply never loaded, and its news looked like a surge."""
+
+    def __init__(self, articles=(), covered_since: Optional[datetime] = None):
+        super().__init__(articles)
+        self.covered_since = covered_since
+
+
+class SentimentReading(SentimentAnalysisResponse):
+    """The service's reading: the wire response plus whether each news CHANGE was measured.
+
+    False = the earlier window was not loaded (or held nothing to divide by), and the
+    change travels as 0.0 because shipped apps decode a plain number. Read by chat."""
+
+    news_change_known: bool = True
+    news_change_7d_known: bool = True
+    # False = no news, social or price signal in that window: the 50 / "neutral" is a placeholder.
+    mood_known: bool = True
+    mood_7d_known: bool = True
+
+
+def _oldest_instant(articles: List[Dict[str, Any]]) -> Optional[datetime]:
+    instants = (
+        to_utc_instant(a.get("publishedDate") or a.get("published_at") or "")
+        for a in articles if isinstance(a, dict)
+    )
+    return min((i for i in instants if i is not None), default=None)
 
 
 def _looks_like_timestamp(value: Any) -> bool:
@@ -214,6 +251,9 @@ class SentimentService:
         # do not reach back 7 days — the set would be judged "truncated" forever and
         # every uncached request would refetch.
         self._own_fetch_at: Dict[str, float] = {}
+        # ticker → (monotonic stamp, instant since which that window is complete), set once
+        # the fetched window is actually stored. Same reasons, same bound.
+        self._own_coverage: Dict[str, Tuple[float, datetime]] = {}
 
     def _own_fetch_map(self) -> Dict[str, float]:
         """The memo, created on demand.
@@ -237,6 +277,37 @@ class SentimentService:
     def _fetched_own_window(self, ticker: str) -> bool:
         stamp = self._own_fetch_map().get(ticker.upper())
         return stamp is not None and (time.monotonic() - stamp) < _OWN_FETCH_TTL
+
+    def _note_own_coverage(self, ticker: str, covered_since: datetime) -> None:
+        memo = self.__dict__.setdefault("_own_coverage", {})
+        memo.pop(ticker.upper(), None)
+        memo[ticker.upper()] = (time.monotonic(), covered_since)
+        # A list copy: this runs on the persist thread while requests read the map.
+        for stale in list(memo)[: max(0, len(memo) - _OWN_FETCH_MAX_ENTRIES)]:
+            memo.pop(stale, None)
+
+    def _own_coverage_since(self, ticker: str) -> Optional[datetime]:
+        entry = self.__dict__.get("_own_coverage", {}).get(ticker.upper())
+        if entry is None or (time.monotonic() - entry[0]) >= _OWN_FETCH_TTL:
+            return None
+        return entry[1]
+
+    @classmethod
+    def _news_change(
+        cls, articles: List[Dict[str, Any]], current: int, previous: int, hours: int,
+    ) -> Tuple[float, bool]:
+        """``(percent change, measured)`` against the window before this one.
+
+        Unmeasured → ``(0.0, False)``: the loaded set does not reach back two windows, or
+        the earlier window held nothing (a percentage over zero does not exist)."""
+        covered = getattr(articles, "covered_since", None) or _oldest_instant(articles)
+        needed = datetime.now(timezone.utc) - timedelta(hours=hours * 2)
+        reaches = covered is not None and covered <= needed + (
+            _COVERAGE_TOLERANCE if hours > 24 else timedelta(0)
+        )
+        if not reaches or (previous == 0 and current > 0):
+            return 0.0, False
+        return cls._pct_change(float(current), float(previous)), True
 
     async def get_sentiment(
         self, ticker: str, social_ticker: Optional[str] = None,
@@ -381,6 +452,17 @@ class SentimentService:
             f"combined={combined_7d}"
         )
 
+        news_change_24h, news_change_24h_known = self._news_change(
+            articles, news_cur_24h, news_prev_24h, 24)
+        news_change_7d, news_change_7d_known = self._news_change(
+            articles, news_cur_7d, news_prev_7d, 168)
+        if not (news_change_24h_known and news_change_7d_known):
+            logger.info(
+                "Sentiment for %s: news change unmeasured (24h known=%s, 7d known=%s) — "
+                "the loaded articles do not reach the earlier window",
+                ticker, news_change_24h_known, news_change_7d_known,
+            )
+
         response = SentimentAnalysisResponse(
             symbol=ticker,
             # 24h
@@ -393,9 +475,7 @@ class SentimentService:
             social_mentions_known=bool(social_known_24h),
             news_known=bool(news_known),
             news_articles=news_cur_24h,
-            news_articles_change=self._pct_change(
-                float(news_cur_24h), float(news_prev_24h)
-            ),
+            news_articles_change=news_change_24h,
             news_bullish=news_bull_24h,
             news_bearish=news_bear_24h,
             news_neutral=news_neut_24h,
@@ -408,13 +488,18 @@ class SentimentService:
             ),
             social_mentions_7d_known=bool(social_known_7d),
             news_articles_7d=news_cur_7d,
-            news_articles_change_7d=self._pct_change(
-                float(news_cur_7d), float(news_prev_7d)
-            ),
+            news_articles_change_7d=news_change_7d,
             news_bullish_7d=news_bull_7d,
             news_bearish_7d=news_bear_7d,
             news_neutral_7d=news_neut_7d,
             social_data_available=has_social_24h or has_social_7d,
+        )
+        response = SentimentReading(
+            **response.model_dump(),
+            news_change_known=news_change_24h_known,
+            news_change_7d_known=news_change_7d_known,
+            mood_known=bool(has_news_24h or has_social_24h or price_score_24h is not None),
+            mood_7d_known=bool(has_news_7d or has_social_7d or price_score_7d is not None),
         )
 
         # ⚠️ REFUSE TO CACHE A TOTAL FAILURE. If no arm produced a signal, every score
@@ -486,12 +571,14 @@ class SentimentService:
                 logger.info(
                     f"Using stale DB articles for {ticker}: {len(stale)}"
                 )
+                if (getattr(fmp_articles, "fetch_failed", False)
+                        and isinstance(stale, _CoveredArticles)):
+                    # The newest stories are missing, so no change is measurable.
+                    stale.covered_since = datetime.now(timezone.utc)
                 return stale
-            if getattr(fmp_articles, "fetch_failed", False):
-                # No fresh feed, no stale rows: the count is UNKNOWN, not zero. Return
-                # the marker so `get_sentiment` refuses to cache the reading.
-                return fmp_articles
-            return []
+            # No stale rows either. A FAILED feed keeps its marker, so `get_sentiment` reads
+            # the count as UNKNOWN and refuses to cache it; a measured empty one is zero.
+            return fmp_articles
 
         # Persist to DB in background (fire-and-forget)
         asyncio.get_running_loop().run_in_executor(
@@ -587,7 +674,12 @@ class SentimentService:
                     "sentiment": row.get("sentiment") or "",
                     "site": row.get("source_name") or "",
                 })
-            return articles
+            # Our own stored window knows how far back it is complete; any other set is
+            # trusted only as far as its oldest story.
+            since = self._own_coverage_since(ticker)
+            if since is None or len(result.data) >= _DB_ROW_CAP:
+                since = _oldest_instant(articles)
+            return _CoveredArticles(articles, since)
 
         except Exception as e:
             logger.warning(
@@ -621,6 +713,7 @@ class SentimentService:
         # Match NewsCacheService's 6-hour TTL. Anything longer freezes the News tab.
         expires = (now + _NEWS_CACHE_TTL).isoformat()
         rows = []
+        sources: List[Dict[str, Any]] = []   # the raw article behind each row
         # In-batch dedup on the conflict key. FMP regularly returns the same article
         # URL twice in one response, and `.upsert(rows, on_conflict="ticker,external_id")`
         # then hits Postgres 21000 — "ON CONFLICT DO UPDATE command cannot affect row a
@@ -666,6 +759,7 @@ class SentimentService:
             sentiment_db = _sentiment_label_to_db(classification)
             confidence = 60 if classification != "neutral" else 40
 
+            sources.append(a)
             rows.append({
                 "ticker": ticker,
                 "external_id": external_id,  # the owner's key (url, capped at 500)
@@ -695,6 +789,26 @@ class SentimentService:
         if not rows:
             return
 
+        # A NEW row gets its ticker chips here, or never: the merge below must leave
+        # `related_tickers` out (it would strip the tickers the model added to a row that
+        # exists), so a row it creates takes the column's empty default. Create-only.
+        from app.services.news_cache_service import NewsCacheService
+        try:
+            self.supabase.table("ticker_news_cache").upsert(
+                [
+                    {**row, "related_tickers": NewsCacheService._parse_tickers(raw, ticker)}
+                    for row, raw in zip(rows, sources)
+                ],
+                on_conflict="ticker,external_id",
+                ignore_duplicates=True,
+                returning="minimal",
+            ).execute()
+        except Exception as e:
+            logger.warning(
+                "Sentiment create-only news pre-pass failed for %s: %s: %s — new rows may "
+                "have empty related_tickers", ticker, type(e).__name__, e,
+            )
+
         try:
             # Batch upsert (Supabase handles UNIQUE constraint)
             self.supabase.table("ticker_news_cache").upsert(
@@ -704,6 +818,9 @@ class SentimentService:
                 f"Persisted {len(rows)} articles for {ticker} "
                 f"to ticker_news_cache"
             )
+            since = getattr(articles, "covered_since", None)
+            if since is not None:
+                self._note_own_coverage(ticker, since)
         except Exception as e:
             logger.warning(
                 f"Article persist failed for {ticker}: {e}"
@@ -757,6 +874,8 @@ class SentimentService:
                 # whole reading was CACHED for 15 min (see `get_sentiment`).
                 return articles
             articles = list(articles) if articles else []
+            # A short page ends the feed: everything in the window was returned.
+            complete = len(articles) < _NEWS_PAGE_SIZE
 
             for page in range(1, _NEWS_MAX_PAGES):
                 last = articles[-_NEWS_PAGE_SIZE:] if articles else []
@@ -768,6 +887,7 @@ class SentimentService:
                     default=None,
                 )
                 if oldest is not None and oldest <= window_start:
+                    complete = True
                     break                       # already reaches the window
                 try:
                     more = await _page(page)
@@ -777,10 +897,15 @@ class SentimentService:
                         page, ticker, len(articles), type(e).__name__, e,
                     )
                     break
-                if getattr(more, "fetch_failed", False) or not more:
+                if getattr(more, "fetch_failed", False):
+                    break
+                complete = len(more or []) < _NEWS_PAGE_SIZE
+                if not more:
                     break
                 articles.extend(more)
-            return articles
+            return _CoveredArticles(
+                articles, window_start if complete else _oldest_instant(articles)
+            )
         except Exception as e:
             # A RAISE is a failed fetch too: `get_stock_news` re-raises rate-limit and
             # auth errors (the plan-wide minute budget being exhausted is routine) rather

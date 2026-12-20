@@ -377,7 +377,7 @@ async def get_etf_news(
 
     AI enrichment is NOT automatic — use POST /{symbol}/news/enrich.
     """
-    from app.services.news_cache_service import get_news_cache_service
+    from app.services.news_cache_service import get_news_cache_service, news_outage
 
     symbol = symbol.strip().upper()
     if not _ETF_SYMBOL_RE.match(symbol):
@@ -394,6 +394,11 @@ async def get_etf_news(
             return resp
         raise HTTPException(status_code=500, detail="News service unavailable")
 
+    # An outage with nothing stored must not read as "no news" (as on the stock route).
+    outage = news_outage(feed, symbol)
+    if outage is not None:
+        logger.warning("ETF news for %s: %s", symbol, outage)
+        return error_response_from_exception(outage, ticker=symbol, step="etf_news")
     return news_feed_from_payload(feed, ticker=symbol)
 
 

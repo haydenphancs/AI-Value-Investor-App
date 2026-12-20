@@ -17,6 +17,15 @@ struct ChatMessagesList: View {
     /// a row (a row can be torn down by the lazy stack while it is presenting).
     var onOpenSource: ((URL) -> Void)? = nil
 
+    /// Keep the newest text in view as it arrives. Only a scroll by the user turns it off (the
+    /// answer growing must not), and sending, returning to the bottom or the button turns it on.
+    @State private var followsTail = true
+    @State private var isNearBottom = true
+
+    private var lastUserMessageId: UUID? {
+        messages.last(where: { $0.role == .user })?.id
+    }
+
     /// Changes on a new message AND as the streaming message grows, so the view
     /// stays pinned to the newest content while tokens arrive (the in-place update
     /// of the streaming bubble doesn't change `messages.count`).
@@ -59,14 +68,65 @@ struct ChatMessagesList: View {
             // also pins a short chat to the bottom and moves the text when a card expands.
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .onChange(of: scrollKey) { _, _ in
-                // Follow new messages AND streaming growth to the bottom.
-                if let lastMessage = messages.last {
-                    withAnimation {
-                        proxy.scrollTo(lastMessage.id, anchor: .bottom)
-                    }
+                // Follow new messages AND streaming growth to the bottom — unless the user has
+                // scrolled up to read: every revealed sentence used to pull them back down.
+                if followsTail { scrollToLatest(proxy) }
+            }
+            .onChange(of: lastUserMessageId) { _, _ in
+                // Their own new question: whatever they were reading, they are here now.
+                followsTail = true
+                scrollToLatest(proxy)
+            }
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                Self.isAtBottom(geometry)
+            } action: { _, isNear in
+                isNearBottom = isNear
+            }
+            .onScrollPhaseChange { _, phase, context in
+                switch phase {
+                case .interacting:
+                    followsTail = false
+                case .idle where Self.isAtBottom(context.geometry):
+                    followsTail = true
+                default:
+                    break
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if !followsTail && !isNearBottom {
+                    jumpToLatestButton(proxy)
                 }
             }
         }
+    }
+
+    /// Wide enough that a line or two arriving as the finger lifts still counts as the bottom.
+    nonisolated private static func isAtBottom(_ geometry: ScrollGeometry) -> Bool {
+        geometry.contentSize.height - geometry.visibleRect.maxY <= 120
+    }
+
+    private func scrollToLatest(_ proxy: ScrollViewProxy) {
+        guard let lastMessage = messages.last else { return }
+        withAnimation {
+            proxy.scrollTo(lastMessage.id, anchor: .bottom)
+        }
+    }
+
+    private func jumpToLatestButton(_ proxy: ScrollViewProxy) -> some View {
+        Button {
+            followsTail = true
+            scrollToLatest(proxy)
+        } label: {
+            Image(systemName: "arrow.down")
+                .font(AppTypography.iconSmall).fontWeight(.semibold)
+                .foregroundColor(AppColors.textOnAccent)
+                .frame(width: 44, height: 44)
+                .background(Circle().fill(AppColors.primaryFill).padding(AppSpacing.xs))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Jump to the latest message")
+        .padding(.bottom, AppSpacing.xs)
     }
 }
 

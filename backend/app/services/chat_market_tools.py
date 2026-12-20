@@ -49,6 +49,7 @@ import asyncio
 import json
 import logging
 import math
+import re
 from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -59,6 +60,9 @@ from app.services.chat_budget_service import (
 )
 
 logger = logging.getLogger(__name__)
+
+# What the model reads for a failed read. Never the exception: it names our data vendors.
+_LOAD_FAILED = "this data could not be loaded right now"
 
 # Headlines handed to the model per call. Small on purpose: a tool result is truncated at
 # 8000 chars by `stream_agentic`, and the grounding is re-sent on EVERY turn (chat is not
@@ -183,9 +187,8 @@ async def fetch_ticker_news(ticker: str, is_crypto: bool = False) -> Dict[str, A
         # with its `*_available` flags. `error` is what the doors COUNT: without it a turn
         # whose only tool hit this outage was charged while the identical outage on
         # `get_market_snapshot` was refunded.
-        from app.log_redaction import redact_secrets
         return {"ticker": sym, "news_available": False, "upstream": True,
-                "error": redact_secrets(f"{type(e).__name__}: {e}")[:200],
+                "error": _LOAD_FAILED,
                 "note": "The news feed could not be reached; do not say there is no news."}
 
     if (payload or {}).get("fetch_failed"):
@@ -214,7 +217,8 @@ async def fetch_ticker_news(ticker: str, is_crypto: bool = False) -> Dict[str, A
             item["key_points"] = [_trim(b, _SUMMARY_CAP) for b in bullets[:3]]
         elif row.get("summary"):
             item["summary"] = _trim(row["summary"], _SUMMARY_CAP)
-        if row.get("sentiment"):
+        # A cached row nobody has analysed reads back as "neutral": a label no model produced.
+        if row.get("ai_processed") and row.get("sentiment"):
             item["sentiment"] = row["sentiment"]
         articles.append(item)
 
@@ -255,6 +259,11 @@ _MACRO_SERIES = (
     ("DTWEXBGS", "Nominal broad dollar index (Federal Reserve; not the DXY)",
      "index, Jan 2006 = 100", 2, False),
 )
+#: Series whose reading is a whole MONTH's figure, dated by its source on the 1st ("CPI as of
+#: Nov 1" was answered from that stamp).
+_MACRO_MONTHLY = frozenset({"FEDFUNDS", "UNRATE", "CPIAUCSL", "PCEPILFE"})
+_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
+           "September", "October", "November", "December")
 #: Exchange rates and the dollar index are prices, and an unemployment rate is never 0: a
 #: non-positive reading of these is malformed. Rates and spreads keep their sign.
 _MACRO_POSITIVE_ONLY = frozenset({"DEXUSEU", "DEXJPUS", "DEXUSUK", "DTWEXBGS", "UNRATE"})
@@ -263,12 +272,10 @@ _MACRO_POSITIVE_ONLY = frozenset({"DEXUSEU", "DEXJPUS", "DEXUSUK", "DTWEXBGS", "
 #: and named under `unavailable`.
 _MACRO_WAIT_SECONDS = 5.0
 _MACRO_NOTE = (
-    "Official readings: say 'as of <date>', never 'today'; a monthly as_of is the month's first "
-    "day. Sources: Federal Reserve (rates, noon New York exchange rates, dollar index), US "
-    "Bureau of Labor Statistics (CPI, unemployment), US Bureau of Economic Analysis (core PCE, "
-    "excl. food and energy). A negative spread = an inverted curve. Exchange rates come only "
-    "from these readings. The VIX is not in Caydex data, nor is the DXY — say so, never "
-    "estimate them; the broad dollar index is not the DXY."
+    "Official readings: with a `period` say 'for <period>', else 'as of <date>'; never 'today'. "
+    "Sources: Federal Reserve (rates, noon New York FX rates, dollar index), US Bureau of Labor "
+    "Statistics (CPI, unemployment), US Bureau of Economic Analysis (core PCE). Negative spread "
+    "= inverted curve. The VIX is not in Caydex data, nor is the DXY — say so, never estimate them; the broad dollar index is not the DXY."
 )
 _MACRO_UNAVAILABLE = {
     "available": False,
@@ -357,10 +364,13 @@ def _macro_reading(spec: tuple, snap: Any) -> Optional[Dict[str, Any]]:
     try:
         from datetime import date as _date
 
-        _date.fromisoformat(as_of[:10])
+        day = _date.fromisoformat(as_of[:10])
     except ValueError:
         return None
-    return {"label": label, "value": value, "unit": unit, "as_of": as_of[:10]}
+    reading = {"label": label, "value": value, "unit": unit, "as_of": as_of[:10]}
+    if series in _MACRO_MONTHLY:
+        reading["period"] = f"{_MONTHS[day.month - 1]} {day.year}"
+    return reading
 
 
 async def _fetch_macro_block() -> Dict[str, Any]:
@@ -427,8 +437,59 @@ async def _fetch_macro_block() -> Dict[str, Any]:
     return block
 
 
+#: The broad market as the app shows it: the funds behind the three index screens
+#: (`index_service._INDEX_PROFILES`; index levels themselves are not licensed).
+_INDEX_FUNDS = (
+    ("SPY", "S&P 500"),
+    ("ONEQ", "Nasdaq Composite"),
+    ("DIA", "Dow Jones Industrial Average"),
+)
+_INDEX_FUNDS_WAIT_SECONDS = 4.0
+_INDEX_FUNDS_NOTE = (
+    "The broad market's move, read from funds tracking each index; never an index level or points."
+)
+
+
+async def _bounded_read(coro: Any, seconds: float) -> Any:
+    """`coro`'s result, or `asyncio.TimeoutError` after `seconds`. The read itself is left
+    running (it warms a shared cache) with a strong reference and its late failure consumed."""
+    task = asyncio.ensure_future(coro)
+    _macro_tasks.add(task)
+    task.add_done_callback(_macro_tasks.discard)
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    return await asyncio.wait_for(asyncio.shield(task), timeout=seconds)
+
+
+async def _fetch_index_funds() -> List[Dict[str, Any]]:
+    """The day change of the three index-tracking funds, from the shared quote batch. Optional:
+    bounded, never raises, and a fund with no usable change is left out (never 0)."""
+    from app.services.price_service import get_price_service
+
+    symbols = [s for s, _ in _INDEX_FUNDS]
+    try:
+        quotes = await _bounded_read(get_price_service().get_quotes(symbols),
+                                     _INDEX_FUNDS_WAIT_SECONDS)
+    except Exception as e:  # noqa: BLE001 — the rest of the snapshot must not depend on it
+        logger.warning("chat tool: index-fund quotes unavailable: %s: %s", type(e).__name__, e)
+        return []
+    rows: List[Dict[str, Any]] = []
+    for symbol, index_name in _INDEX_FUNDS:
+        quote = quotes.get(symbol) if isinstance(quotes, dict) else None
+        raw = quote.get("changePercentage") if isinstance(quote, dict) else None
+        pct = None if isinstance(raw, bool) else _num(raw)
+        if pct is None:
+            continue
+        rows.append({"fund": symbol, "tracks": index_name, "change_percent": pct,
+                     "date": quote.get("changeSession")})
+    if len(rows) < len(_INDEX_FUNDS):
+        logger.warning("chat tool: %d of %d index funds have no usable day change — left out",
+                       len(_INDEX_FUNDS) - len(rows), len(_INDEX_FUNDS))
+    return rows
+
+
 async def fetch_market_snapshot() -> Dict[str, Any]:
-    """Sector + industry breadth, today's biggest movers, the Updates AI market card, and
+    """Sector + industry breadth, today's biggest movers, the Updates AI market card, the day
+    change of the three index-tracking funds (`_fetch_index_funds`), and
     the dated official macro readings (`_fetch_macro_block`: rates, inflation, unemployment,
     exchange rates — public-domain FRED series only).
 
@@ -452,9 +513,10 @@ async def fetch_market_snapshot() -> Dict[str, Any]:
         movers.get_scanner_inputs(),
         get_news_insight_service().get_cards([MARKET_SCOPE]),
         _fetch_macro_block(),
+        _fetch_index_funds(),
         return_exceptions=True,
     )
-    sectors, industries, scanner, cards, macro = results
+    sectors, industries, scanner, cards, macro, funds = results
     out: Dict[str, Any] = {}
     # Which SESSION every percentage below describes — see `_stamp_session`.
     session_dates: Counter = Counter()
@@ -547,21 +609,39 @@ async def fetch_market_snapshot() -> Dict[str, Any]:
         logger.warning("chat tool: macro leg raised: %s: %s", type(macro).__name__, macro)
         macro = dict(_MACRO_UNAVAILABLE)
     has_macro = isinstance(macro, dict) and bool(macro.get("readings"))
+    if isinstance(funds, BaseException):
+        logger.warning("chat tool: index-fund leg raised: %s: %s", type(funds).__name__, funds)
+        funds = []
+    broad: Dict[str, Any] = {}
+    if funds:
+        rows = []
+        for f in funds:
+            row = {k: v for k, v in f.items() if k != "date"}
+            _stamp_session(row, f.get("date"), session_dates)
+            rows.append(row)
+        broad = {"index_funds": rows, "index_funds_note": _INDEX_FUNDS_NOTE}
+    if not out and not has_macro and not broad:
+        return {"error": "No market data could be read right now.", "upstream": True}
+    as_of = _as_of_session(session_dates)
+    for row in broad.get("index_funds", []):
+        # Named only when it differs: the result is close to its size cap on a busy day.
+        if as_of and row.get("session_date") == as_of["date"]:
+            row.pop("session_date")
     if not out:
-        if not has_macro:
-            return {"error": "No market data could be read right now.", "upstream": True}
         return {
-            "macro": macro,
+            **broad,
+            **({"as_of_session": as_of} if as_of else {}),
+            **({"macro": macro} if isinstance(macro, dict) and macro else {}),
             "market_breadth_note": ("Sector, industry and mover data could not be read right "
                                     "now — say so; never describe the market's day as flat."),
         }
-    as_of = _as_of_session(session_dates)
+    out = {**broad, **out}
     if as_of:
         out["as_of_session"] = as_of
     if isinstance(macro, dict) and macro:
         out["macro"] = macro
-        if has_macro:
-            _fit_snapshot(out)
+    if has_macro or broad:
+        _fit_snapshot(out)
     return out
 
 
@@ -571,10 +651,10 @@ _SNAPSHOT_MARGIN = 300
 
 
 def _fit_snapshot(out: Dict[str, Any]) -> None:
-    """Make room for the macro readings by giving way from the LEAST essential breadth row up:
-    the tail of `other_industries_that_moved` (sorted by absolute move, so its tail is the
+    """Make room for the macro readings and the index funds by giving way from the LEAST
+    essential breadth row up: the tail of `other_industries_that_moved` (sorted by absolute move, so its tail is the
     smallest movers), counted under `other_industries_not_listed` — never silently. Runs only
-    when the snapshot carries macro readings AND overflows; otherwise the breadth is exactly
+    when the snapshot carries one of them AND overflows; otherwise the breadth is exactly
     what it was. In place; never raises."""
     try:
         from app.config import settings
@@ -598,8 +678,15 @@ def _fit_snapshot(out: Dict[str, Any]) -> None:
                 "listed in this answer (not loaded — never 'flat')")
         if isinstance(rest, list) and not rest:
             out.pop("other_industries_that_moved", None)
+        day = (out.get("as_of_session") or {}).get("date")
+        if day and size() > budget:
+            # Lossless: `as_of_session` already dates every row that has no date of its own.
+            for rows in out.values():
+                for row in rows if isinstance(rows, list) else []:
+                    if isinstance(row, dict) and row.get("session_date") == day:
+                        row.pop("session_date")
         if dropped:
-            logger.info("chat tool: market snapshot made room for macro readings by leaving "
+            logger.info("chat tool: market snapshot made room by leaving "
                         "%d smaller industry moves out", dropped)
     except Exception as e:  # noqa: BLE001 — the generic pruner still bounds the result
         logger.warning("chat tool: snapshot fit failed: %s: %s", type(e).__name__, e)
@@ -624,14 +711,29 @@ def _stamp_session(row: Dict[str, Any], stamp: Any, tally: Counter) -> None:
     tally[stamp] += 1
 
 
+_WEEKDAYS_FULL = {"Mon": "Monday", "Tue": "Tuesday", "Wed": "Wednesday", "Thu": "Thursday",
+                  "Fri": "Friday", "Sat": "Saturday", "Sun": "Sunday"}
+
+
+def _full_weekday(text: Any, session_word: Any) -> Any:
+    """The move's own `session_word` ("on Fri") in full ("on Friday") wherever `text` says it: the
+    model copies the word. Only that exact phrase, and only in sentences WE wrote: a headline may
+    name a company ("on Sun Country"). The widget and the starter chips keep their short form."""
+    short = session_word.removeprefix("on ") if isinstance(session_word, str) else ""
+    if not isinstance(text, str) or short not in _WEEKDAYS_FULL:
+        return text
+    return re.sub(rf"\bon {short}\b", f"on {_WEEKDAYS_FULL[short]}", text)
+
+
 def _as_of_session(tally: Counter) -> Optional[Dict[str, Any]]:
-    """The snapshot's session, worded the way `widget_movers_service._session_of` words it.
+    """The snapshot's session, worded the way `widget_movers_service._session_of` words it,
+    with the weekday in full.
 
     The MODE of the row stamps, not the newest: one thinly-traded group lagging a session
     behind must not relabel the whole snapshot, and one that has already ticked into a
     new session (a single early premarket print) must not either. Compared against the
     live session so the word is "today" whenever the stamped session is the current one
-    and "on Fri" (the weekday) when the numbers are older than the session the clock is
+    and "on Friday" (the weekday) when the numbers are older than the session the clock is
     in.
     """
     if not tally:
@@ -651,9 +753,9 @@ def _as_of_session(tally: Counter) -> Optional[Dict[str, Any]]:
         word = "today"
     else:
         # Older than the live session, OR the live session is not today's calendar day
-        # (a weekend, a holiday): "on Fri", never "today", for the same reason
+        # (a weekend, a holiday): "on Friday", never "today", for the same reason
         # `widget_movers_service._session_of` words it that way.
-        word = f"on {max(stamped, live).strftime('%a') if stamped >= live else stamped.strftime('%a')}"
+        word = f"on {stamped.strftime('%A')}"
     return {
         "date": stamped.isoformat(),
         "word": word,
@@ -783,6 +885,57 @@ def _card_digest(card: Dict[str, Any]) -> Dict[str, Any]:
     return digest
 
 
+# ── A coin's 7-day change ──
+
+_COIN_WEEK_WAIT_SECONDS = 3.0
+
+
+def coin_week_change_percent(
+    rows: Any, price: Any, now: Optional[datetime] = None,
+) -> Optional[float]:
+    """% from the daily print nearest to `now` minus 168 hours (at most 12 hours off) to
+    `price`, or None when that print is missing: never the next one along.
+
+    A coin's daily row is the 00:00 UTC print, which is the evening of the ET day BEFORE, and
+    that ET day is its date. Reading the row dated "today minus 7" made the week 6 days and a
+    few hours long every morning, so a fall on that last day was left out. Pure."""
+    from datetime import timedelta
+
+    now_price = None if isinstance(price, bool) else _num(price, 12)
+    if now_price is None or now_price <= 0:
+        return None
+    week_ago = (now or datetime.now(timezone.utc)).astimezone(timezone.utc) - timedelta(days=7)
+    midnight = (week_ago + timedelta(hours=12)).date()
+    target = (midnight - timedelta(days=1)).isoformat()
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict) and str(row.get("date") or "")[:10] == target:
+            close = _num(row.get("close"), 12)
+            if close is None or close <= 0:
+                return None
+            return _num((now_price - close) / close * 100.0)
+    return None
+
+
+async def _coin_week_change(sym: str, price: Any) -> Optional[float]:
+    """`coin_week_change_percent` from the coin's cached daily series (the one its chat card
+    draws). None for anything but a coin pair; bounded; never raises."""
+    from app.services.asset_class import uses_coingecko_price
+
+    if not uses_coingecko_price(sym) or _num(price, 12) is None:
+        return None
+    try:
+        from app.services.chart_helper import fetch_chart_data
+
+        # No equity client: a coin pair is always served from the coin source.
+        rows = await _bounded_read(fetch_chart_data(None, sym, "3M"),
+                                   _COIN_WEEK_WAIT_SECONDS)
+    except Exception as e:  # noqa: BLE001 — an optional figure
+        logger.warning("chat tool: 7-day change unavailable for %s (%s: %s)",
+                       sym, type(e).__name__, e)
+        return None
+    return coin_week_change_percent(rows, price)
+
+
 # ── Tool 3: why did it move today ─────────────────────────────────────────────
 
 async def explain_price_move(
@@ -811,11 +964,10 @@ async def explain_price_move(
         )
         # A CRASH upstream, not an unreadable quote: carry `error` so the turn's tool
         # accounting counts it (see `fetch_ticker_news`).
-        from app.log_redaction import redact_secrets
         return {
             "ticker": sym,
             "move_readable": False,
-            "error": redact_secrets(f"{type(e).__name__}: {e}")[:200],
+            "error": _LOAD_FAILED,
             "upstream": True,
             "note": (
                 "Today's move for this symbol could not be read. Say so plainly rather "
@@ -843,8 +995,8 @@ async def explain_price_move(
         "move_readable": True,
         "change_percent": _num(exp.change_percent),
         # WHICH session the numbers describe. Pre-market Monday the change is Friday's;
-        # the model must say "on Fri", never "today".
-        "session": session_word,
+        # the model must say "on Friday", never "today".
+        "session": _full_weekday(session_word, session_word),
         "session_date": getattr(exp, "session_date", None),
         # How abnormal this is FOR THIS TICKER — the single most useful framing the model
         # is missing today, and the reason a 3% day is routine for one name and historic
@@ -853,7 +1005,9 @@ async def explain_price_move(
         "sigma_multiple": round(exp.z, 2) if exp.z is not None else None,
         "cause_kind": a.kind.value,
         "cause": a.tag,
-        "explanation": a.detail,
+        # A COMPANY_NEWS detail is the news headline itself: never rewritten.
+        "explanation": (a.detail if a.kind.value == "company_news"
+                        else _full_weekday(a.detail, session_word)),
         "how_unusual": _unusualness_note(exp.tier, exp.z),
     }
     conflict = _direction_conflict(a.tag, exp.change_percent)
@@ -873,7 +1027,7 @@ async def explain_price_move(
     # that key is this tool's instruction to the model on its unreadable paths above.
     move_context = getattr(a, "note", None)
     if move_context:
-        out["move_context"] = move_context
+        out["move_context"] = _full_weekday(move_context, session_word)
     if exp.industry_name is not None:
         out["industry"] = exp.industry_name
         ind = _num(exp.industry_change_percent)
@@ -884,7 +1038,16 @@ async def explain_price_move(
         out["market_change_percent"] = mkt
 
     # ── Tier 2: the cached news corpus ───────────────────────────────────────
-    news = await fetch_ticker_news(sym, is_crypto=is_crypto)
+    news, week = await asyncio.gather(
+        fetch_ticker_news(sym, is_crypto=is_crypto),
+        _coin_week_change(sym, getattr(exp, "price", None)),
+    )
+    if week is not None:
+        out["change_7_days_percent"] = week
+        out["change_7_days_note"] = (
+            "The coin's move over about the last 7 days, to now; `change_percent` is the last 24 "
+            "hours. For a question about the week, give this size and direction first."
+        )
     if news.get("news_available"):
         out["recent_news"] = news.get("articles") or []
     else:
@@ -901,7 +1064,7 @@ async def explain_price_move(
     # Only emitted when nothing upstream found a cause, so it can never talk over a real one.
     if a.kind.value == "none":
         out["no_single_catalyst"] = True
-        out["bottom_line"] = _bottom_line(exp, news)
+        out["bottom_line"] = _full_weekday(_bottom_line(exp, news), session_word)
     if getattr(exp, "web_assisted", False) is True:
         # Built on a web-sourced Insights card (the Updates jump search, 2026-10-28): the
         # chat doors read this to keep the turn out of the grounding audit and the refund

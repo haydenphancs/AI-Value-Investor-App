@@ -1,7 +1,7 @@
 """A curated crypto profile's `launch_date` is when the NETWORK went live, never a token sale.
 
 The field is shown verbatim as the iOS profile's "Launch Date" row and is handed to the AI
-snapshot prompt ("Launch date: …"), whose answer `crypto_snapshots` keeps PERMANENTLY. LINK
+snapshot prompt ("Launch date: …"), whose answer `crypto_snapshots` keeps for about a month. LINK
 held its 2017 ICO date, so the stored "Origin and Technology" text said Chainlink launched in
 2017 — 5 of the snapshots the judge flagged in the 2026-11-16 model eval. Chainlink's mainnet
 went live on May 30, 2019. TRX ("September 2017", the ERC-20 token sale; mainnet May 31, 2018)

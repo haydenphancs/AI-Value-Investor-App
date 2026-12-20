@@ -290,21 +290,24 @@ struct SectorPerformanceSnapshotCard: View {
                     // `cardBackgroundLight` — the surface every text token is audited against
                     // (gain 4.75/6.20, loss 4.86/5.10). A `primaryBlue.opacity(0.15)` tint here
                     // put gain/loss under 4.5:1 in three of four cells, and no guard sees a tint.
-                    HStack(spacing: AppSpacing.xs) {
-                        Text("\(sectorPerformance.advancingSectors) up")
-                            .font(AppTypography.caption)
-                            .foregroundColor(AppColors.gain)
-                        Text("\u{00B7}")
-                            .font(AppTypography.caption)
-                            .foregroundColor(AppColors.textMuted)
-                        Text("\(sectorPerformance.decliningSectors) down")
-                            .font(AppTypography.caption)
-                            .foregroundColor(AppColors.loss)
+                    // Hidden with no sector data, where "0 up · 0 down" would state a flat market.
+                    if !sectorPerformance.sectors.isEmpty {
+                        HStack(spacing: AppSpacing.xs) {
+                            Text("\(sectorPerformance.advancingSectors) up")
+                                .font(AppTypography.caption)
+                                .foregroundColor(AppColors.gain)
+                            Text("\u{00B7}")
+                                .font(AppTypography.caption)
+                                .foregroundColor(AppColors.textMuted)
+                            Text("\(sectorPerformance.decliningSectors) down")
+                                .font(AppTypography.caption)
+                                .foregroundColor(AppColors.loss)
+                        }
+                        .padding(.horizontal, AppSpacing.sm)
+                        .padding(.vertical, AppSpacing.xxs)
+                        .background(AppColors.cardBackgroundLight)
+                        .cornerRadius(AppCornerRadius.small)
                     }
-                    .padding(.horizontal, AppSpacing.sm)
-                    .padding(.vertical, AppSpacing.xxs)
-                    .background(AppColors.cardBackgroundLight)
-                    .cornerRadius(AppCornerRadius.small)
 
                     Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                         .font(AppTypography.iconXS).fontWeight(.semibold)
@@ -409,16 +412,20 @@ struct MacroForecastSnapshotCard: View {
 
                     Spacer()
 
-                    // Indicator count badge
-                    Text("\(macroForecast.indicators.count) indicators")
-                        .font(AppTypography.caption)
-                        .foregroundColor(AppColors.accentCyan)
-                        .padding(.horizontal, AppSpacing.sm)
-                        .padding(.vertical, AppSpacing.xxs)
-                        // Opaque: `accentCyan` on its own 15% tint is 4.35:1 in light
-                        // (test_ios_theme_parity §6c).
-                        .background(AppColors.cardBackgroundLight)
-                        .cornerRadius(AppCornerRadius.small)
+                    // Indicator count badge. None when the readings aren't available: the card's
+                    // own sentence says so, and "0 indicators" reads as a finding.
+                    let count = macroForecast.indicators.count
+                    if count > 0 {
+                        Text(count == 1 ? "1 indicator" : "\(count) indicators")
+                            .font(AppTypography.caption)
+                            .foregroundColor(AppColors.accentCyan)
+                            .padding(.horizontal, AppSpacing.sm)
+                            .padding(.vertical, AppSpacing.xxs)
+                            // Opaque: `accentCyan` on its own 15% tint is 4.35:1 in light
+                            // (test_ios_theme_parity §6c).
+                            .background(AppColors.cardBackgroundLight)
+                            .cornerRadius(AppCornerRadius.small)
+                    }
 
                     Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                         .font(AppTypography.iconXS).fontWeight(.semibold)
@@ -556,7 +563,7 @@ struct IndexSnapshotsInfoSheet: View {
                             SnapshotBulletPoint(
                                 icon: "globe.americas.fill",
                                 title: "Macro Forecast",
-                                description: "AI-analyzed macroeconomic indicators including GDP, inflation, labor markets, and geopolitical risks."
+                                description: "Official US readings on interest rates, Treasury yields, inflation and unemployment, each with its date, and an AI view of what they mean for the market."
                             )
                         }
                     }

@@ -272,7 +272,14 @@ def reads(monkeypatch):
             raise RuntimeError("portfolios down")
         return [p for p in state.portfolios if p["user_id"] in ids]
 
+    async def one_record(user_id):
+        state.calls.append(("one_record", user_id))
+        if state.fail == "one_record":
+            raise RuntimeError("record down")
+        return [r for r in state.records if r.get("user_id") == user_id]
+
     monkeypatch.setattr(job, "_read_records", records)
+    monkeypatch.setattr(job, "_read_one_record", one_record)
     monkeypatch.setattr(job, "_read_tiers", tiers)
     monkeypatch.setattr(job, "_read_portfolios", portfolios)
     return state

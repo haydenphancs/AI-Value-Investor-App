@@ -304,7 +304,11 @@ struct ETFDetailView: View {
                 onArticleTap: viewModel.handleNewsArticleTap,
                 onExternalLinkTap: viewModel.handleNewsExternalLink,
                 onRelatedTickerTap: viewModel.handleNewsTickerTap,
-                onLoadMore: { viewModel.loadMoreNews() }
+                onLoadMore: { viewModel.loadMoreNews() },
+                // A failed load with nothing on screen is a failure card with a retry,
+                // never "No News Available".
+                loadFailureMessage: viewModel.newsError,
+                onRetry: { Task { await viewModel.retryNews() } }
             )
             // Defer AI enrichment to when the News tab is actually viewed.
             .onAppear { viewModel.newsTabAppeared() }
@@ -350,17 +354,17 @@ struct ETFDetailView: View {
     /// This handler was previously `if let onNavigateToResearch { … }` with NO else, and no call
     /// site ever passed that closure — so the button was inert in every shipped build.
     ///
-    /// Guarded on the return value for the same reason as `pendingAIQuery` above: `false` means
-    /// nothing was seeded, and presenting anyway shows the PREVIOUS conversation.
+    /// Always presents. `false` means an earlier answer is still running: the chat opens on it with
+    /// this question waiting in the input. Not presenting made the button look dead.
     private func handleDeepResearchTap() {
-        let seeded = chatViewModel.startNewConversation(
+        _ = chatViewModel.startNewConversation(
             firstMessage: "Give me a comprehensive Deep Analysis of \(etfSymbol). Cover what it holds, how concentrated it is, cost, how it has tracked its benchmark, and the key risks.",
             stockId: etfSymbol,
             context: viewModel.contextForCurrentTab,
             contextType: .etf,
             referenceId: etfSymbol
         )
-        if seeded { showAIChat = true }
+        showAIChat = true
     }
 
     private func handleSearchTapped() {

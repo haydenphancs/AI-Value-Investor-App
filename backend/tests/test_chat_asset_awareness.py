@@ -296,7 +296,7 @@ async def test_crypto_sentiment_requests_the_crypto_news_feed(monkeypatch):
         lambda: SimpleNamespace(get_sentiment=_fake_get_sentiment),
     )
     out = await _svc()._fetch_sentiment_data("BTCUSD")
-    assert out == {"mood": 55}
+    assert out["mood"] == 55 and "percent change" in out["units"]
     assert captured["is_crypto"] is True
     # FMP wants the pair, ApeWisdom wants the bare base — otherwise social mentions are empty.
     assert captured["ticker"] == "BTCUSD"

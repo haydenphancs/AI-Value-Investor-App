@@ -17,7 +17,7 @@ Three properties, and each has its own way of silently regressing:
    background hand-off back into an await restores the whole bug with no other symptom.
 2. **The text persists to Tier-2.** It used to live in the process dict alone, so every
    Railway redeploy and every hour made the next viewer pay for it again.
-3. **One refresh per symbol.** The detail-level `_inflight` is keyed on the RANGE, so
+3. **One refresh per story (index) or symbol (ETF).** The detail-level `_inflight` is keyed on the RANGE, so
    viewers on different range pills of one cold symbol would each spawn a Gemini call.
 
 ⚠️ Every fake below has a real suspension point (`await asyncio.sleep(0)`). Without one,
@@ -37,23 +37,14 @@ from _price_fakes import PriceFromFMPFake
 
 
 class _RecordingGemini:
-    """Answers with a well-formed sector + macro story and records every call."""
+    """Answers with a well-formed macro grade (the index screen's one model call) and records
+    every call."""
 
     def __init__(self, text=None, delay=0.0):
         self.calls: list[dict] = []
         self._delay = delay
-        # TWO parts, because with no cached macro the prompt asks for two (sector, macro;
-        # the valuation sentence is code-owned since 2026-10-21). A one-part answer is
-        # (correctly) rejected by the parser, which is how the first draft of this file
-        # silently proved nothing.
         self._text = text if text is not None else (
-            "{TOP_SECTOR} led at {TOP_SECTOR_CHANGE} while {BOTTOM_SECTOR} lagged at "
-            "{BOTTOM_SECTOR_CHANGE}; {ADVANCING_COUNT} advanced and {DECLINING_COUNT} fell."
-            "\n---\n"
-            '[{"title": "GDP Growth", "description": "Steady expansion.", '
-            '"signal": "positive"}, '
-            '{"title": "Inflation", "description": "Cooling slowly.", "signal": "neutral"}, '
-            '{"title": "Labor", "description": "Resilient.", "signal": "positive"}]'
+            '[{"id": "labor_market", "signal": "positive"}]'
         )
 
     async def generate_text(self, **kwargs):
@@ -84,7 +75,10 @@ _SECTORS = [
 _STORY_ARGS = dict(symbol="^GSPC", index_name="S&P 500", sectors=_SECTORS)
 
 
-def _index_service(monkeypatch, gemini, tier2=None, macro=None):
+_READING = "The US unemployment rate was 4.4% in November 2026."
+
+
+def _index_service(monkeypatch, gemini, macro=None):
     import app.services.index_service as mod
     mod._cache.clear()
     mod._ai_refresh_inflight.clear()
@@ -93,12 +87,14 @@ def _index_service(monkeypatch, gemini, tier2=None, macro=None):
     svc.fmp = None
     svc.price = PriceFromFMPFake(svc.fmp)
     svc.supabase = None
-    svc._tier2_get = staticmethod(lambda symbol, category: tier2)      # type: ignore
-    puts: list = []
-    svc._tier2_put = staticmethod(                                     # type: ignore
-        lambda symbol, category, payload: puts.append((symbol, category, payload)))
     svc._check_macro_cache = staticmethod(lambda symbol: macro)        # type: ignore
-    svc._upsert_macro_cache = staticmethod(lambda *a, **k: None)       # type: ignore
+    puts: list = []
+    svc._upsert_macro_cache = staticmethod(lambda *a: puts.append(a))  # type: ignore
+
+    async def _readings():
+        return {"labor_market": _READING}
+
+    monkeypatch.setattr(mod, "_read_macro_readings", _readings)
     monkeypatch.setattr(mod, "get_gemini_client", lambda: gemini)
     return mod, svc, puts
 
@@ -128,10 +124,11 @@ async def test_index_stories_return_templates_without_awaiting_gemini(monkeypatc
 
     # Returned BEFORE Gemini could possibly have answered.
     assert elapsed < 0.05, f"the request path waited {elapsed:.3f}s on Gemini"
-    assert gem.calls == [], "Gemini must not have been called on the request path yet"
+    assert mod._background_tasks, "the refresh must still be running when the answer returns"
     # …and what came back is the deterministic template, fully formed.
     assert "{TOP_SECTOR}" in sector and "{ADVANCING_COUNT}" in sector
-    assert macro and len(indicators) == 4
+    # The macro card says "not available": it used to state four undated economic claims.
+    assert macro == mod._NO_MACRO_STORY and indicators == []
     await _drain()
 
 
@@ -175,17 +172,14 @@ async def test_the_background_refresh_persists_to_tier2(monkeypatch):
     await _drain()
 
     assert len(gem.calls) == 1
-    assert [c[1] for c in puts] == ["ai_stories"], (
-        "the AI stories must land in the EXISTING index_cache tier-2 under a new "
-        "category — this is the whole reason a redeploy stops costing a Gemini call"
+    assert [p[0] for p in puts] == [mod._MACRO_ROW_KEY], (
+        "the card must land in Supabase — this is the whole reason a redeploy stops costing a "
+        "Gemini call"
     )
-    payload = puts[0][2]
-    assert set(payload) == {"sector", "macro", "indicators"}
-    assert isinstance(payload["indicators"], list) and payload["indicators"]
-    # Tier-1 now holds the AI version, not the template.
-    cached = mod._cache_get("ai_stories_^GSPC")
-    assert cached is not None and "{TOP_SECTOR}" in cached[0]
-    assert "led at" in cached[0], "the Gemini story should have replaced the template"
+    # Tier-1 now holds the card, not "not available".
+    lead, indicators = mod._cache_get(mod._MACRO_OUTLOOK_KEY)
+    assert puts[0][1:] == (lead, indicators) and lead != mod._NO_MACRO_STORY
+    assert indicators[0].description.startswith(_READING)
     # The model is handed no P/E and asked for no valuation story (2026-10-21): it used to
     # compare the market composite with a per-index 10-year average.
     prompt = gem.calls[0]["prompt"]
@@ -196,53 +190,47 @@ async def test_the_background_refresh_persists_to_tier2(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_tier2_hit_serves_without_calling_gemini(monkeypatch):
     gem = _RecordingGemini()
-    # A row written before 2026-10-21 still carries the model's valuation story; it must
-    # restore (its sector and macro are fine) and the stale valuation must be dropped.
-    stored = {
-        "valuation": "{PE_RATIO} vs {VALUATION_LABEL} — persisted.",
-        "sector": "{TOP_SECTOR} led, {ADVANCING_COUNT} advanced — persisted.",
-        "macro": "Macro, persisted.",
-        "indicators": [
-            {"title": "GDP", "description": "Steady.", "signal": "positive"},
-        ],
-    }
-    mod, svc, _ = _index_service(monkeypatch, gem, tier2=stored)
-    restored = await svc._generate_ai_stories(**_STORY_ARGS)
+    macro_row = ("Macro, persisted.", [
+        MacroForecastItemResponse(title="Inflation", description="Steady.", signal="neutral")], True)
+    mod, svc, _ = _index_service(monkeypatch, gem, macro=macro_row)
+    _, macro, indicators = await svc._generate_ai_stories(**_STORY_ARGS)
     await _drain()
 
-    assert len(restored) == 3 and stored["valuation"] not in restored
-    sector, macro, indicators = restored
-    assert sector == stored["sector"]
-    assert macro == stored["macro"]
-    assert [i.title for i in indicators] == ["GDP"]
-    assert isinstance(indicators[0], MacroForecastItemResponse)
+    assert macro == "Macro, persisted."
+    assert [i.title for i in indicators] == ["Inflation"]
     assert gem.calls == [], "a warm tier-2 must not spawn a refresh"
     assert not mod._background_tasks
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bad", [
-    "not-a-dict",
-    {},                                                     # no keys
-    {"valuation": "v", "sector": "s"},                      # missing macro
-    {"sector": "", "macro": "m", "indicators": [{"title": "t"}]},
-    {"sector": 1, "macro": "m", "indicators": [{"title": "t"}]},
-    {"sector": "s", "macro": "m", "indicators": []},
-    {"sector": "s", "macro": "m", "indicators": "nope"},
-    {"sector": "s", "macro": "m", "indicators": [{"nope": "wrong shape"}]},
+    {}, {"cached_at": None}, {"cached_at": "not a date"}, "not-a-dict",
+    {"story_template": "s", "indicators_json": []},
+    {"story_template": "s", "indicators_json": ["wrong shape"]},
+    {"story_template": "s", "indicators_json": [{"title": None, "description": 4, "signal": "x"}]},
 ])
 async def test_an_unusable_tier2_row_rebuilds_instead_of_raising(monkeypatch, bad):
     """A tier-2 row is JSON a PREVIOUS deploy wrote. `Model(**row)` raising out of the
     middle of a build 500s the screen for the life of the row — drop it and rebuild."""
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    if isinstance(bad, dict) and "story_template" in bad:
+        bad = {**bad, "cached_at": datetime.now(timezone.utc).isoformat()}
     gem = _RecordingGemini()
-    mod, svc, _ = _index_service(monkeypatch, gem, tier2=bad)
-    sector, _, indicators = await svc._generate_ai_stories(**_STORY_ARGS)
-    assert "{TOP_SECTOR}" in sector       # fell back to the template
-    assert len(indicators) == 4
+    mod, svc, _ = _index_service(monkeypatch, gem)
+    q = SimpleNamespace(execute=lambda: SimpleNamespace(data=[bad]))
+    for name in ("select", "eq", "limit"):
+        setattr(q, name, lambda *a, **k: q)
+    svc.supabase = SimpleNamespace(table=lambda name: q)
+    del svc._check_macro_cache                             # the real reader, on this row
+    sector, macro, _ = await svc._generate_ai_stories(**_STORY_ARGS)
+    assert "led the way" in sector and macro == mod._NO_MACRO_STORY
     await _drain()
+    assert len(gem.calls) == 1
 
 
-# ── 3. One refresh per symbol ────────────────────────────────────────
+# ── 3. One refresh per story ────────────────────────────────────────
 
 
 @pytest.mark.asyncio
@@ -265,7 +253,7 @@ async def test_the_inflight_marker_clears_so_a_later_refresh_can_run(monkeypatch
     mod, svc, _ = _index_service(monkeypatch, gem)
     await svc._generate_ai_stories(**_STORY_ARGS)
     await _drain()
-    assert "^GSPC" not in mod._ai_refresh_inflight
+    assert mod._ai_refresh_inflight == set()
 
     mod._cache.clear()
     await svc._generate_ai_stories(**_STORY_ARGS)
@@ -297,8 +285,7 @@ async def test_the_background_task_is_owned_and_reports_its_death(monkeypatch, c
 async def test_the_story_call_disables_thinking(monkeypatch):
     """Measured on this exact prompt: 3.91s/4.26s and ~700 thought tokens (billed at the
     OUTPUT rate) with the default dynamic budget, versus 1.21s/1.47s and zero at 0. The
-    output is two templates whose every number is a placeholder token — there is nothing
-    to reason about. See SYSTEM_DESIGN_GUIDELINES §9b.7."""
+    output is one grade per reading — there is nothing to reason about. See SYSTEM_DESIGN_GUIDELINES §9b.7."""
     gem = _RecordingGemini()
     mod, svc, _ = _index_service(monkeypatch, gem)
     await svc._generate_ai_stories(**_STORY_ARGS)
@@ -485,68 +472,3 @@ async def test_the_fakes_actually_suspend():
         "both coroutines must be in flight before either finishes, or every "
         "concurrency test in this file is vacuous"
     )
-
-
-# ── 4. Header cleanup never eats the digits of a figure (2026-11-19) ─────────────
-#
-# The parser ran `text.replace("1.", "")` / `.replace("2.", "")` over the WHOLE answer to drop the
-# prompt's "1. SECTOR STORY" / "2. MACRO ITEMS" headers, which also deleted those characters from
-# every number: a macro description's "CPI rose 2.4%" became "CPI rose 4%" (cached 7 days), and a
-# sector line's "up 1.9%" became "up 9%". Markers are now stripped only where they ARE markers.
-
-from app.services.index_service import _strip_story_headers  # noqa: E402
-
-
-@pytest.mark.parametrize("raw,expected", [
-    ("1. SECTOR STORY\n{TOP_SECTOR} led, up 1.9%.", "{TOP_SECTOR} led, up 1.9%."),
-    ("**1. SECTOR STORY:** {TOP_SECTOR} led.", "{TOP_SECTOR} led."),
-    ("  # 1. SECTOR STORY  \n{TOP_SECTOR} led.", "{TOP_SECTOR} led."),
-    ("SECTOR STORY: {TOP_SECTOR} gained 2.0% and 11. sectors rose.", "{TOP_SECTOR} gained 2.0% and 11. sectors rose."),
-    ("1.9% gains led the day", "1.9% gains led the day"),              # a figure at line start
-    ("2.4% CPI", "2.4% CPI"),
-    ("Rates near 2.25%, GDP at $2.1 trillion in Q2.", "Rates near 2.25%, GDP at $2.1 trillion in Q2."),
-    ("-1.5% for {BOTTOM_SECTOR}", "-1.5% for {BOTTOM_SECTOR}"),
-    ("2. MACRO ITEMS\n[{\"description\": \"CPI rose 2.4% in Q2.\"}]", "[{\"description\": \"CPI rose 2.4% in Q2.\"}]"),
-    ("the sector story today", "the sector story today"),              # lower-case prose is not the label
-    ("", ""), ("   ", ""),
-    # Header on its own line, the NEXT line opening on a figure.
-    ("1. SECTOR STORY\n1.9% gains led the day", "1.9% gains led the day"),
-    ("1. SECTOR STORY\r\n{TOP_SECTOR} up 1.9%.", "{TOP_SECTOR} up 1.9%."),   # CRLF
-    ("1.\n{TOP_SECTOR} led", "{TOP_SECTOR} led"),                        # a bare marker line
-    ("**SECTOR STORY**\n{TOP_SECTOR} gained 12.1%", "{TOP_SECTOR} gained 12.1%"),
-    # Macro JSON with no header at all, and a pretty-printed array whose line opens on 2.4.
-    ('[{"description": "GDP grew 2.1% and 1.2%"}]', '[{"description": "GDP grew 2.1% and 1.2%"}]'),
-    ('2. MACRO ITEMS:\n[\n  2.4,\n  {"title": "CPI"}\n]', '[\n  2.4,\n  {"title": "CPI"}\n]'),
-])
-def test_story_header_cleanup_keeps_every_figure(raw, expected):
-    assert _strip_story_headers(raw) == expected
-
-
-@pytest.mark.parametrize("bad", [None, 123, ["1. x"], b"1. SECTOR STORY"])
-def test_story_header_cleanup_of_a_non_string_is_empty_not_a_crash(bad):
-    assert _strip_story_headers(bad) == ""
-
-
-@pytest.mark.asyncio
-async def test_the_refresh_keeps_the_figures_in_the_cached_stories(monkeypatch):
-    gem = _RecordingGemini(text=(
-        "1. SECTOR STORY\n{TOP_SECTOR} led at {TOP_SECTOR_CHANGE} while {BOTTOM_SECTOR} lagged at "
-        "{BOTTOM_SECTOR_CHANGE}; {ADVANCING_COUNT} advanced, the broad tape up 1.2%."
-        "\n---\n"
-        "2. MACRO ITEMS\n"
-        '[{"title": "Inflation", "description": "CPI rose 2.4% in October, above 2.2% in Q2.", '
-        '"signal": "cautious"}, '
-        '{"title": "Labor", "description": "Unemployment held at 4.1% for 12 months.", '
-        '"signal": "neutral"}, '
-        '{"title": "GDP Growth", "description": "Output grew 2.8% annualised.", "signal": "positive"}]'
-    ))
-    mod, svc, puts = _index_service(monkeypatch, gem)
-    await svc._generate_ai_stories(**_STORY_ARGS)
-    await _drain()
-    payload = puts[0][2]
-    assert payload["sector"].startswith("{TOP_SECTOR} led") and "up 1.2%." in payload["sector"]
-    assert "SECTOR STORY" not in payload["sector"] and not payload["sector"].startswith("1.")
-    descriptions = [i["description"] for i in payload["indicators"]]
-    assert "CPI rose 2.4% in October, above 2.2% in Q2." in descriptions
-    assert "Unemployment held at 4.1% for 12 months." in descriptions
-    assert "Output grew 2.8% annualised." in descriptions

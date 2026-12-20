@@ -84,21 +84,16 @@ async def _run_etf(monkeypatch, gem) -> None:
 
 async def _run_index(monkeypatch, gem) -> None:
     import app.services.index_service as mod
-    from app.schemas.index import SectorPerformanceEntryResponse
+
+    async def _readings():
+        return {"labor_market": "The US unemployment rate was 4.4% in November 2026."}
 
     svc = mod.IndexService.__new__(mod.IndexService)
-    svc._tier2_put = lambda *a, **k: None                       # type: ignore[method-assign]
     svc._upsert_macro_cache = lambda *a, **k: None              # type: ignore[method-assign]
+    monkeypatch.setattr(mod, "_read_macro_readings", _readings)
     monkeypatch.setattr(mod, "get_gemini_client", lambda: gem)
     monkeypatch.setattr(mod, "_cache_set", lambda *a, **k: None)
-    sectors = [
-        SectorPerformanceEntryResponse(sector="Technology", change_percent=1.2),
-        SectorPerformanceEntryResponse(sector="Utilities", change_percent=-0.3),
-    ]
-    await svc._refresh_ai_stories(
-        symbol="^GSPC", sectors=sectors, has_macro=True,
-        fallback=("{TOP_SECTOR} led.", "Macro template.", []),
-    )
+    await svc._refresh_macro_outlook((mod._NO_MACRO_STORY, []))
 
 
 async def _run_crypto(monkeypatch, gem) -> None:
@@ -119,9 +114,10 @@ _RUNNERS = {"etf": (_run_etf, "ETF_AI_MODEL"), "index": (_run_index, "INDEX_AI_M
 #: The exact keyword set each call sent before 2026-11-16 (no thinking_level anywhere; crypto
 #: sends no budget at all — its model thinks dynamically).
 _TODAYS_KEYS = {
-    "etf": {"prompt", "system_instruction", "model_name", "thinking_budget"},
+    "etf": {"prompt", "system_instruction", "model_name", "thinking_budget", "cache"},
     "index": {"prompt", "system_instruction", "model_name", "thinking_budget"},
-    "crypto": {"prompt", "system_instruction", "model_name"},
+    # `cache=False` since 2026-12-20: a malformed answer was replayed to the retry for an hour.
+    "crypto": {"prompt", "system_instruction", "model_name", "cache"},
 }
 
 

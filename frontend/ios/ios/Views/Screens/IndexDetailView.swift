@@ -334,18 +334,16 @@ struct IndexDetailView: View {
                 IndexDetailOverviewContent(
                     indexData: indexData,
                     onAIAnalystTap: {
-                        // Guarded on the return value — `false` means nothing was seeded
-                        // (`guard !isAITyping`) and presenting would show the PREVIOUS
-                        // conversation. Same guard the `pendingAIQuery` handler uses.
-                        if chatViewModel.startNewConversation(
+                        // Always presents. `false` means an earlier answer is still running: the
+                        // chat opens on it with this question waiting in the input.
+                        _ = chatViewModel.startNewConversation(
                             firstMessage: "Give me a comprehensive Market Deep Dive of \(indexSymbol). Analyze the current valuation, breadth and sector rotation, and the macro risks. Include what to watch this week.",
                             stockId: indexSymbol,
                             context: viewModel.contextForCurrentTab,
                             contextType: .index,
                             referenceId: indexSymbol
-                        ) {
-                            showAIChat = true
-                        }
+                        )
+                        showAIChat = true
                     },
                     onWebsiteTap: viewModel.handleWebsiteTap
                 )
@@ -367,7 +365,11 @@ struct IndexDetailView: View {
                 onArticleTap: viewModel.handleNewsArticleTap,
                 onExternalLinkTap: viewModel.handleNewsExternalLink,
                 onRelatedTickerTap: viewModel.handleNewsTickerTap,
-                onLoadMore: viewModel.loadMoreNews
+                onLoadMore: viewModel.loadMoreNews,
+                // A failed load with nothing on screen is a failure card with a retry,
+                // never "No News Available".
+                loadFailureMessage: viewModel.newsError,
+                onRetry: { Task { await viewModel.retryNews() } }
             )
             // Defer AI enrichment to when the News tab is actually viewed.
             .onAppear { viewModel.newsTabAppeared() }

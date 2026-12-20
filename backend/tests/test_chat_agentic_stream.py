@@ -161,7 +161,8 @@ async def test_stream_agentic_handler_exception_becomes_error_result():
 
     events = [ev async for ev in c.stream_agentic("prompt", tools=[_TOOL], tool_handlers={"get_x": boom})]
     tool_payloads = [p for k, p in events if k == "tool"]
-    assert "fmp down" in tool_payloads[0]["result"]["error"]
+    # One fixed sentence: the exception's own words name the data vendor.
+    assert tool_payloads[0]["result"]["error"] == "this data could not be loaded right now"
     assert ("answer", "done") in events  # a failed tool doesn't abort the turn
 
 
@@ -854,7 +855,7 @@ async def test_synthesis_re_yields_every_specialists_tool_events():
     tools = [p for k, p in events if k == "tool"]
     assert len(tools) == 2 and all(t["result"].get("error") for t in tools)
     # No signal is set here: the endpoint derives `no_tools` from the counters it now sees.
-    assert signals == {}
+    assert set(signals) == {"perspectives"}     # nothing degraded
     assert "".join(p for k, p in events if k == "answer") == "merged"
 
 
@@ -869,6 +870,7 @@ async def test_a_specialist_that_never_answered_settles_the_turn_as_partial():
     svc = _synth_svc(per, lambda: [("answer", "merged")])
     signals = {}
     events = [ev async for ev in svc.stream_synthesis(_PREP, "q", _ROUTE2, tools=[], tool_handlers={}, signals=signals)]
+    assert signals.pop("perspectives").startswith("[")     # kept for a continuation
     assert signals == {"degraded": "partial_specialists"}
     assert "".join(p for k, p in events if k == "answer") == "merged"
 
@@ -878,7 +880,7 @@ async def test_both_specialists_answering_is_not_partial():
     svc = _synth_svc(lambda sys: [("answer", "a view")], lambda: [("answer", "merged")])
     signals = {}
     _ = [ev async for ev in svc.stream_synthesis(_PREP, "q", _ROUTE2, tools=[], tool_handlers={}, signals=signals)]
-    assert signals == {}
+    assert set(signals) == {"perspectives"}     # nothing degraded
 
 
 @pytest.mark.asyncio
@@ -897,6 +899,7 @@ async def test_a_merge_that_dies_before_any_text_still_serves_the_top_specialist
     svc = _synth_svc(lambda sys: [("answer", "a view")], lambda: [RuntimeError("503")])
     signals = {}
     events = [ev async for ev in svc.stream_synthesis(_PREP, "q", _ROUTE2, tools=[], tool_handlers={}, signals=signals)]
+    assert signals.pop("perspectives").startswith("[")
     assert signals == {"degraded": "unmerged"}
     assert [p for k, p in events if k == "answer"] == ["a view"]
 

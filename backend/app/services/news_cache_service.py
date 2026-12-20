@@ -31,6 +31,7 @@ from app.integrations.fmp import (
     EmptyAfterFailure,
     FMPAuthException,
     FMPRateLimitException,
+    FMPUnavailableException,
     get_fmp_client,
 )
 from app.integrations.gemini import get_gemini_client
@@ -547,12 +548,33 @@ def _is_withdrawn_commodity(scope: str) -> bool:
     `_commodity_news_proxies` returns "" for these, which is indistinguishable from "not a
     commodity" — and the ordinary stock feed then answers `[]` for a code that never had a
     feed. The two must settle differently: a withdrawn commodity is "unavailable", not
-    "no news".
+    "no news". A covered one (`GCUSD`) HAS a feed, its proxies', so it is never withdrawn:
+    calling it so hid a real outage on gold as "no news" (2026-12-20).
     """
     from app.services.asset_class import detect_asset_class
 
     s = (scope or "").strip().upper()
-    return bool(s) and detect_asset_class(s) == "commodity"
+    return (
+        bool(s)
+        and detect_asset_class(s) == "commodity"
+        and not _commodity_news_proxies(s)
+    )
+
+
+#: The page every cold ticker miss fetches and caches, whatever the caller asked for.
+_COLD_PAGE_ROWS = 50
+
+
+def news_outage(payload: Any, scope: str) -> Optional[FMPUnavailableException]:
+    """The typed error for a page-0 payload that is empty because the feed could NOT be
+    read, else None. The route raises it, so a screen shows its retry state instead of
+    "no news". None for a withdrawn commodity: it has no feed at all, so a retry could
+    never help (its readers keep the empty feed)."""
+    if not isinstance(payload, dict) or payload.get("fetch_failed") is not True:
+        return None
+    if payload.get("articles") or _is_withdrawn_commodity(scope):
+        return None
+    return FMPUnavailableException(f"news feed for {scope} could not be read")
 
 
 def _sanitize_published_at(value: Any) -> Optional[str]:
@@ -743,12 +765,18 @@ class NewsCacheService:
             # Deduped on the cache key: an earnings-day herd on one cold ticker used to
             # fire N identical FMP fetches, one per viewer. `get_market_news` had this
             # guard from the start; the far hotter ticker path never got it.
+            #
+            # Always the full page, sliced per caller: the rows written here ARE the
+            # ticker's feed for 6 hours, and the key is shared by callers with different
+            # limits (the chat tool asks for 8 and left the News tab with 8 stories).
             articles = await self._deduped(
                 ticker,
-                lambda: self._fetch_and_cache_raw(ticker, limit, is_crypto=is_crypto),
+                lambda: self._fetch_and_cache_raw(
+                    ticker, max(limit, _COLD_PAGE_ROWS), is_crypto=is_crypto
+                ),
             )
             out = {
-                "articles": articles,
+                "articles": articles[:limit],
                 "ticker": ticker,
                 "cached": False,
                 "cache_age_seconds": 0,
@@ -825,6 +853,7 @@ class NewsCacheService:
                 "ticker": symbol,
                 "cached": False,
                 "cache_age_seconds": None,
+                "fetch_failed": True,
             }
 
     async def _fetch_and_cache_index_news(
@@ -845,8 +874,9 @@ class NewsCacheService:
             logger.info(f"No FMP news found for index {symbol} (tickers={news_tickers})")
             return []
         # Off-thread: the synchronous batch upsert would otherwise block the loop.
+        # ingest_only: see `_fetch_and_cache_raw`.
         return await self._write_rows_off_loop(
-            symbol, raw_articles, limit, symbol, f"index {symbol}",
+            symbol, raw_articles, limit, symbol, f"index {symbol}", ingest_only=True,
         )
 
     # ── Public: Get general market news ────────────────────────────────
@@ -1288,7 +1318,10 @@ class NewsCacheService:
 
         merged: List[Dict[str, Any]] = []
         seen: set = set()
+        failed_legs: List[str] = []
         for leg_name, leg in (("general", general), ("index", index)):
+            if isinstance(leg, BaseException) or getattr(leg, "fetch_failed", False):
+                failed_legs.append(leg_name)
             if isinstance(leg, BaseException):
                 # Surface a quota failure; a soft failure just loses one leg.
                 if isinstance(leg, (FMPRateLimitException, FMPAuthException)):
@@ -1306,6 +1339,11 @@ class NewsCacheService:
                     continue
                 seen.add(key)
                 merged.append(row)
+
+        if not merged and failed_legs:
+            # Nothing from either leg and at least one could not be read: an outage, not a
+            # quiet market. (An empty list to every reader that does not ask.)
+            return EmptyAfterFailure(f"market news leg(s) failed: {', '.join(failed_legs)}")
 
         # Newest first. `publishedDate` is a sortable "YYYY-MM-DD HH:MM:SS"
         # string; a missing date sorts last rather than crashing the sort.
@@ -1367,11 +1405,18 @@ class NewsCacheService:
         try:
             raw_articles = await self._fetch_market_raw(limit)
             if not raw_articles:
-                logger.warning("FMP returned no general market news")
-                return {
+                failed = getattr(raw_articles, "fetch_failed", False)
+                logger.warning(
+                    "FMP returned no general market news (%s)",
+                    getattr(raw_articles, "reason", "") if failed else "empty answer",
+                )
+                empty: Dict[str, Any] = {
                     "articles": [], "ticker": MARKET_SCOPE,
                     "cached": False, "cache_age_seconds": 0,
                 }
+                if failed:
+                    empty["fetch_failed"] = True  # same envelope flag as get_ticker_news
+                return empty
             # Every NEW row is judged before it is written (its verdict may never change
             # afterwards — `market_news_relevance`). This path can be a person waiting,
             # so smaller batches under a short budget; a batch that misses it leaves its
@@ -1434,7 +1479,7 @@ class NewsCacheService:
             )
             return {
                 "articles": [], "ticker": MARKET_SCOPE,
-                "cached": False, "cache_age_seconds": None,
+                "cached": False, "cache_age_seconds": None, "fetch_failed": True,
             }
 
     async def _market_read_only_page(self, limit: int) -> Dict[str, Any]:
@@ -1456,7 +1501,7 @@ class NewsCacheService:
             logger.error(
                 "Market read-only page failed: %s: %s", type(e).__name__, e, exc_info=True,
             )
-            raw_articles = []
+            raw_articles = EmptyAfterFailure(f"{type(e).__name__}: {e}")
         articles = [
             {
                 "id": f"raw_{i}",
@@ -1482,10 +1527,13 @@ class NewsCacheService:
             "Market cache unreadable — served %d row(s) read-only from FMP (nothing written, "
             "nothing judged)", len(articles),
         )
-        return {
+        out = {
             "articles": articles, "ticker": MARKET_SCOPE, "cached": False,
             "cache_age_seconds": None, "has_more": False,
         }
+        if getattr(raw_articles, "fetch_failed", False):
+            out["fetch_failed"] = True
+        return out
 
     # ── Private: the Market verdict, recorded once at ingest ───────────
 
@@ -1987,6 +2035,12 @@ class NewsCacheService:
                 }
                 for art, ext in zip(response_articles, ext_ids):
                     art["id"] = id_by_ext.get(ext, "")
+                if ingest_only and cache_key != MARKET_SCOPE:
+                    # A row that already existed kept its enrichment: serve it. (The
+                    # Market cold path reads its page back instead.)
+                    self._overlay_stored_enrichment(
+                        response_articles, ext_ids, result.data or []
+                    )
                 logger.info("Cached %d raw articles for %s", len(cache_rows), label)
             except Exception as e:
                 # Best-effort: the articles still render, under the temp ids below, and the
@@ -2002,6 +2056,29 @@ class NewsCacheService:
                 art["id"] = f"temp_{i}"
 
         return response_articles
+
+    def _overlay_stored_enrichment(
+        self,
+        articles: List[Dict[str, Any]],
+        ext_ids: List[str],
+        stored_rows: List[Dict[str, Any]],
+    ) -> None:
+        """Give each response article the AI columns its stored row already holds."""
+        enriched = {
+            r["external_id"]: self._format_single_row(r)
+            for r in stored_rows
+            if isinstance(r, dict) and r.get("external_id") and r.get("ai_processed") is True
+        }
+        for art, ext in zip(articles, ext_ids):
+            stored = enriched.get(ext)
+            if stored is None:
+                continue
+            for key in (
+                "summary_bullets", "sentiment", "sentiment_confidence", "ai_processed",
+            ):
+                art[key] = stored[key]
+            if stored["related_tickers"]:
+                art["related_tickers"] = stored["related_tickers"]
 
     @staticmethod
     def _cache_age_seconds(cached_articles: List[Dict[str, Any]]) -> int:
@@ -2380,8 +2457,11 @@ class NewsCacheService:
             return []
         # Off-thread: the synchronous batch upsert would otherwise block the loop
         # on this request path (the market path already offloads it).
+        # ingest_only: "cold" also means one failed cache read, or expired rows not yet
+        # cleaned up. Those rows exist, and a full write would blank the summaries already
+        # paid for.
         return await self._write_rows_off_loop(
-            ticker, raw_articles, limit, ticker, ticker,
+            ticker, raw_articles, limit, ticker, ticker, ingest_only=True,
         )
 
     # ── Private: Gemini batch enrichment ──────────────────────────────
@@ -2706,7 +2786,8 @@ class NewsCacheService:
         ``strict=True`` (the Market pager) raises `_MarketCacheUnreadable` on a failed
         read instead of returning ``[]``: there, an empty answer means "cold, go and
         write", and a read error must never take that path. The ticker and index callers
-        keep the old non-strict contract.
+        keep the old non-strict contract: their "cold" write is create-only too, so a
+        failed read costs one fetch, never a stored summary.
 
         ``offset`` pages deeper into the retained history. The sweeper refreshes
         on a 96h lookback, so a busy scope holds several days of rows while a
@@ -3010,12 +3091,15 @@ class NewsCacheService:
                     "related_tickers": self._parse_tickers(raw, ticker),
                     "ai_processed": False,
                 })
-            return {
+            out = {
                 "articles": articles,
                 "ticker": ticker,
                 "cached": False,
                 "cache_age_seconds": None,
             }
+            if getattr(raw_articles, "fetch_failed", False):
+                out["fetch_failed"] = True
+            return out
         except (FMPRateLimitException, FMPAuthException):
             raise  # a second swallow here would burn another call over quota
         except Exception as e:
@@ -3025,6 +3109,7 @@ class NewsCacheService:
                 "ticker": ticker,
                 "cached": False,
                 "cache_age_seconds": None,
+                "fetch_failed": True,
             }
 
     # ── Private: Format helpers ───────────────────────────────────────

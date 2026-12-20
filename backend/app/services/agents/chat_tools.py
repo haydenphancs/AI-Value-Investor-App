@@ -454,7 +454,7 @@ TOOL_DESCRIPTIONS: Dict[str, str] = {
         "against analysts' estimates and the next report date), estimates (analysts' forward "
         "revenue and EPS estimates, when available), valuation (multiples and a fair-value "
         "model estimate), segments (revenue by business segment) or dividends (yield, "
-        "per-share history, ex-dividend date and stock splits). Call it before answering any "
+        "per-share history, coverage, ex-dividend date and stock splits). Call it before answering any "
         "question about a company's revenue, earnings, EPS, margins, growth, cash flow, capital "
         "expenditure, debt, "
         "cash, valuation multiples, fair value, dividends, splits, earnings dates or results, "
@@ -884,9 +884,11 @@ def capability_block(allowed: frozenset, *, web_search_mode: Optional[str] = Non
         # The tools stamp WHICH session their percentages describe (`session` on a move,
         # `as_of_session.word` on the snapshot). Pre-market Monday every number is
         # Friday's close-to-close move; a model told nothing else says "today".
+        # Spelled like the tools' own word; the switch-off text is frozen by a golden file.
+        day_word = "on Friday" if answer_first else "on Fri"
         text += (
             "The tools tell you WHICH SESSION a change belongs to (`session`, "
-            "`as_of_session.word`, `session_date`): use that word — 'on Fri', not 'today' "
+            f"`as_of_session.word`, `session_date`): use that word — '{day_word}', not 'today' "
             "— whenever it is not 'today', because pre-market the numbers are still the "
             "previous session's. "
         )
@@ -998,7 +1000,9 @@ def capability_block(allowed: frozenset, *, web_search_mode: Optional[str] = Non
         text += (
             "MACRO READINGS — an interest rate, a Treasury yield, inflation, unemployment or an "
             "exchange rate — mean call get_market_snapshot and give its dated macro reading "
-            "('as of <date>'), never a figure from memory. The VIX and the DXY are not in "
+            + ("('for <period>', else 'as of <date>')" if answer_first
+               else "('as of <date>')")
+            + ", never a figure from memory. The VIX and the DXY are not in "
             "Caydex data: say so plainly rather than estimating them. "
         )
         if "get_market_overview" in allowed:
@@ -1044,7 +1048,7 @@ _CHIP_SCOPE_BY_TOOL: Dict[str, str] = {
         "how the market and its sectors are doing, and the latest official macro readings "
         "(interest rates, inflation, unemployment, exchange rates)"
     ),
-    "get_market_overview": "how the market and its sectors are doing, the index's level, valuation and breadth",
+    "get_market_overview": "how the market and its sectors are doing, and the index's valuation and breadth",
     "get_sentiment_analysis": "the mood in news and social chatter",
     "get_analyst_analysis": "analyst ratings and consensus",
 }
@@ -1063,7 +1067,7 @@ _CHIP_SCOPE_BY_ASSET_TYPE: Dict[str, str] = {
     "NORMAL": "a company's fundamentals, margins, growth, valuation multiples and financial history; ",
     "ETF": "the fund's expense ratio, holdings, sector mix and benchmark comparison; ",
     "CRYPTO": "the coin's tokenomics, supply schedule, adoption, consensus and on-chain activity; ",
-    "INDEX": "the index's constituents, breadth, sector rotation and valuation; the level and today's move shown on screen; ",
+    "INDEX": "the index's constituents, breadth, sector rotation and valuation; the tracking fund's price and today's move shown on screen; ",
     "COMMODITY": "supply and demand, seasonality, geopolitics and the rates/inflation link; the price and move shown on screen; ",
 }
 _CHIP_FORBIDDEN_PRE_ANSWER_FIRST = (
@@ -1228,14 +1232,42 @@ def build_chat_tool_handlers(
     # turn whose only tool was mis-called settles as degraded rather than charged for
     # Apple's sentiment. `symbol` is accepted as a fallback key for the ticker tools
     # because that is the mis-keying the model actually produces.
+    #
+    # On a CRYPTO screen a bare ticker is a COIN: the screen's own first, then any coin the app
+    # prices. `_chat_symbol` knows 16 names, so "SUI" on the Sui screen fetched Sun Communities'
+    # price, news and move (STX Seagate, DASH DoorDash). Never widened for other chats.
+    from app.integrations.coingecko import SYMBOL_TO_COINGECKO_ID
+    from app.services.asset_class import canonical_stored_symbol
+    from app.services.coingecko_adapter import crypto_base_symbol
+
+    screen_coin = crypto_base_symbol(screen) if screen and not screen_is_equity else ""
+
     def _resolve(args: Dict[str, Any]) -> tuple:
         raw = sanitize_symbol(args.get("ticker") or args.get("symbol"))
         if raw is None:
             return None, False
         if screen_is_equity and raw == screen:
             return raw, True
+        if screen_coin and crypto_base_symbol(raw) == screen_coin:
+            return canonical_stored_symbol(screen, "crypto"), False
+        if screen_coin and raw in SYMBOL_TO_COINGECKO_ID:
+            return f"{raw}USD", False
         canon = getattr(svc, "_chat_symbol", None)
         return (canon(raw) if callable(canon) else raw), False
+
+    def _read_as(args: Dict[str, Any], sym: str, result: Any) -> Any:
+        # A coin read for a ticker that is not the screen's own coin: say so, or the Dash coin's
+        # news is told as DoorDash's (NASDAQ: DASH).
+        raw = sanitize_symbol(args.get("ticker") or args.get("symbol"))
+        if (not screen_coin or not isinstance(result, dict) or raw not in SYMBOL_TO_COINGECKO_ID
+                or raw == screen_coin or sym != f"{raw}USD"):
+            return result
+        logger.info("chat tool: %s read as the coin %s on the %s screen", raw, sym, screen)
+        return {**result, "resolved_as": (
+            f"{sym}: {raw} was read as the {raw} coin because this is a crypto screen. It is "
+            f"not a company or fund listed under the ticker {raw}. If the user meant that one, "
+            "say these are the coin's figures and never give them as the company's."
+        )}
 
     def _invalid(args: Dict[str, Any]) -> Dict[str, Any]:
         logger.warning(
@@ -1247,17 +1279,25 @@ def build_chat_tool_handlers(
         return dict(_INVALID_TICKER)
 
     async def _stock(args: Dict[str, Any]) -> Dict[str, Any]:
-        sym, _ = _resolve(args)
+        sym, on_equity = _resolve(args)
         if sym is None:
             return _invalid(args)
         result = await svc._fetch_stock_widget_data(sym)
-        return _with_delisted_note(result)
+        if (not on_equity and isinstance(result, dict) and result.get("no_quote")
+                and sym in SYMBOL_TO_COINGECKO_ID):
+            # No listed security has this ticker, but a coin the app prices does (a bare "BNB").
+            # Only on an ANSWERED "no quote": a listed company (DASH, SUI) keeps its own.
+            logger.info("chat tool: no listed quote for %s — reading the coin", sym)
+            result = await svc._fetch_stock_widget_data(f"{sym}USD")
+        if isinstance(result, dict) and "no_quote" in result:
+            result = {k: v for k, v in result.items() if k != "no_quote"}
+        return _read_as(args, sym, _for_the_model(_with_delisted_note(result)))
 
     async def _analyst(args: Dict[str, Any]) -> Dict[str, Any]:
         sym, _ = _resolve(args)
         if sym is None:
             return _invalid(args)
-        return await svc._fetch_analyst_data(sym)
+        return _read_as(args, sym, await svc._fetch_analyst_data(sym))
 
     async def _sentiment(args: Dict[str, Any]) -> Dict[str, Any]:
         sym, on_equity = _resolve(args)
@@ -1265,7 +1305,7 @@ def build_chat_tool_handlers(
             return _invalid(args)
         if on_equity:
             return await svc._fetch_sentiment_data(sym, is_crypto=False)
-        return await svc._fetch_sentiment_data(sym)
+        return _read_as(args, sym, await svc._fetch_sentiment_data(sym))
 
     screen_is_index = (
         bool(screen) and (screen_asset_type or "").strip().upper() == "INDEX"
@@ -1302,7 +1342,7 @@ def build_chat_tool_handlers(
             return _invalid(args)
         if on_equity:
             return await svc._fetch_ticker_news_data(sym, is_crypto=False)
-        return await svc._fetch_ticker_news_data(sym)
+        return _read_as(args, sym, await svc._fetch_ticker_news_data(sym))
 
     async def _why(args: Dict[str, Any]) -> Dict[str, Any]:
         sym, on_equity = _resolve(args)
@@ -1313,11 +1353,11 @@ def build_chat_tool_handlers(
             # today (its paid tier was retired), so `web_escalation=False` is a no-op — kept so a
             # paid tier added there later can never buy a SECOND search on a web turn.
             kw: Dict[str, Any] = {"is_crypto": False} if on_equity else {}
-            return await svc._fetch_price_move_data(
-                sym, user_id=user_id, web_escalation=False, **kw)
+            return _read_as(args, sym, await svc._fetch_price_move_data(
+                sym, user_id=user_id, web_escalation=False, **kw))
         if on_equity:
             return await svc._fetch_price_move_data(sym, is_crypto=False, user_id=user_id)
-        return await svc._fetch_price_move_data(sym, user_id=user_id)
+        return _read_as(args, sym, await svc._fetch_price_move_data(sym, user_id=user_id))
 
     async def _snapshot(args: Dict[str, Any]) -> Dict[str, Any]:
         return await svc._fetch_market_snapshot_data()
@@ -1421,6 +1461,23 @@ def build_chat_tool_handlers(
 
 # Tool results with these widget_types render as inline widgets; others only inform the answer.
 _RENDERABLE_WIDGET_TYPES = {"stock_chart", "market_overview"}
+
+
+def _for_the_model(result: Any) -> Any:
+    """The quote tool's result as the model reads it: a closed market's numbers name their
+    session, and a volume nobody reported (0) is left out. A COPY; the card keeps its zeros."""
+    if not isinstance(result, dict) or not result.get("current_price"):
+        return result
+    out = {k: v for k, v in result.items() if k not in ("volume", "avg_volume") or v}
+    if out.get("is_market_open") is False and out.get("listing_status") != "delisted":
+        from app.services.chat_service import _closed_session_note
+        from app.utils.market_hours import last_regular_session
+
+        out["session_date"] = last_regular_session().isoformat()
+        out["session_note"] = _closed_session_note()
+    if "volume" not in out:
+        out["volume_note"] = "Trading volume was not reported for this quote; never say it is zero."
+    return out
 
 
 def _with_delisted_note(result: Any) -> Any:

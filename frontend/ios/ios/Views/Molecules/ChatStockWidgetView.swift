@@ -91,16 +91,32 @@ struct ChatStockWidgetView: View {
     }
 
     /// "Live" / "Closed" while the payload is current; an honest "As of <date>" once it isn't.
+    /// A confirmed delisting says so first, at any age: its price is a last close either way.
     @ViewBuilder
     private var freshnessBadge: some View {
-        if isPayloadFresh {
+        if let delisting = widget.delisting {
+            VStack(alignment: .trailing, spacing: 0) {
+                Text(DelistedListing.pillText)
+                    .foregroundColor(AppColors.textSecondary)
+                Text(delisting.lastCloseLine)
+                    .foregroundColor(AppColors.textMuted)
+            }
+            .font(AppTypography.captionSmall)
+            .lineLimit(1)
+            .layoutPriority(1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(delisting.spokenHeadline). \(delisting.lastCloseLine)")
+        } else if isPayloadFresh {
             // Market status: green "Live" only while the US session is open, else a muted "Closed".
-            Circle()
-                .fill((widget.isMarketOpen ?? false) ? AppColors.bullish : AppColors.textMuted)
-                .frame(width: 6, height: 6)
-            Text((widget.isMarketOpen ?? false) ? "Live" : "Closed")
-                .font(AppTypography.captionSmall)
-                .foregroundColor(AppColors.textMuted)
+            // Unknown (a listing on another country's clock) claims neither.
+            if let isOpen = widget.knownMarketOpen {
+                Circle()
+                    .fill(isOpen ? AppColors.bullish : AppColors.textMuted)
+                    .frame(width: 6, height: 6)
+                Text(isOpen ? "Live" : "Closed")
+                    .font(AppTypography.captionSmall)
+                    .foregroundColor(AppColors.textMuted)
+            }
         } else if let asOf = asOfLabel {
             Text("As of \(asOf)")
                 .font(AppTypography.captionSmall)
@@ -176,6 +192,7 @@ struct ChatStockWidgetView: View {
         // The SERIES direction, not the quote's one-day change — see
         // `StockChartWidgetData.isSeriesPositive`.
         let seriesColor = widget.isSeriesPositive ? AppColors.bullish : AppColors.bearish
+        let prefix = widget.currencyPrefix
 
         return Chart {
             // Area first so the line strokes on top of its own fill (the order every sibling
@@ -216,7 +233,7 @@ struct ChatStockWidgetView: View {
             AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { value in
                 AxisValueLabel {
                     if let price = value.as(Double.self) {
-                        Text(Self.axisLabel(price, span: domain.upperBound - domain.lowerBound))
+                        Text(Self.axisLabel(price, span: domain.upperBound - domain.lowerBound, prefix: prefix))
                             .font(AppTypography.captionSmall)
                             .foregroundColor(AppColors.textMuted)
                     }
@@ -233,13 +250,15 @@ struct ChatStockWidgetView: View {
         .frame(height: 140)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(widget.ticker) price chart")
-        .accessibilityValue(Self.accessibilitySummary(closes))
+        .accessibilityValue(Self.accessibilitySummary(closes, prefix: prefix))
     }
 
-    private static func accessibilitySummary(_ closes: [Double]) -> String {
+    private static func accessibilitySummary(_ closes: [Double], prefix: String) -> String {
         guard let first = closes.first, let last = closes.last else { return "No price history" }
         let direction = last >= first ? "up" : "down"
-        return "\(closes.count) days, \(direction) from \(priceString(first)) to \(priceString(last))"
+        let start = StockChartWidgetData.money(first, prefix: prefix)
+        let end = StockChartWidgetData.money(last, prefix: prefix)
+        return "\(closes.count) days, \(direction) from \(start) to \(end)"
     }
 
     /// Decimal places scale with the domain span. A flat `$%.0f` on a ±10% band around a $2.50
@@ -251,7 +270,7 @@ struct ChatStockWidgetView: View {
     /// no negative label from BRK.A down to a $0.02 penny stock. 1 decimal is deliberately
     /// skipped: for money, whole dollars or cents are the natural presentations, and it would
     /// otherwise print "$300.0" where "$300" is what the screenshot rightly showed.
-    private static func axisLabel(_ price: Double, span: Double) -> String {
+    private static func axisLabel(_ price: Double, span: Double, prefix: String) -> String {
         let digits: Int
         switch span {
         case 5...:     digits = 0
@@ -259,7 +278,7 @@ struct ChatStockWidgetView: View {
         case 0.005...: digits = 3
         default:       digits = subCentDigits(span: span)
         }
-        return String(format: "$%.\(digits)f", price)
+        return prefix + String(format: "%.\(digits)f", price)
     }
 
     /// The same rule below half a cent: one more decimal per power of ten the span shrinks. A flat
@@ -272,10 +291,6 @@ struct ChatStockWidgetView: View {
             smallestSpan /= 10
         }
         return digits
-    }
-
-    private static func priceString(_ value: Double) -> String {
-        value.asPriceLevelCurrency
     }
 
     /// `closes` is already filtered to finite, strictly-positive values by `chartPoints`.
@@ -400,6 +415,11 @@ struct ChatStockWidgetView: View {
         f.setLocalizedDateFormatFromTemplate("MMMdyyyyjmm")
         return f
     }()
+
+    /// An instant as "Dec 18, 2026 at 3:45 PM ET", for the market overview card's own vintage.
+    static func marketInstantLabel(_ date: Date) -> String {
+        asOfInstantFormatter.string(from: date) + " ET"
+    }
 
     private static func formatDateLabel(_ dateStr: String) -> String {
         guard let date = isoDayFormatter.date(from: dateStr) else { return dateStr }

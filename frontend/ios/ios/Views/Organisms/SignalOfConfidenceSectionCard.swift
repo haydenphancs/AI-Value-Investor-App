@@ -59,10 +59,10 @@ struct SignalOfConfidenceSectionCard: View {
             // months (it was the quarter x4, which turned payment timing into fake swings)
             // — except where four consecutive quarters of cash flow are not on file (a
             // recent listing's first bars, the three after a missing quarter), which the
-            // server still builds as that quarter x4. The wire does not mark which bars
-            // those are, so the caption names both bases rather than promising one.
+            // server still builds as that quarter x4 (x2 for a six-month report). The wire does
+            // not mark which bars those are, so the caption names both bases.
             if selectedView == .yield && !signalData.dataPoints.isEmpty {
-                Text("Each bar: trailing 12 months of dividends or buybacks ÷ market cap at that quarter's end (that quarter × 4 where four consecutive quarters aren't on file).")
+                Text(signalData.yieldBasisCaption)
                     .font(AppTypography.caption)
                     .foregroundColor(AppColors.textMuted)
                     .fixedSize(horizontal: false, vertical: true)

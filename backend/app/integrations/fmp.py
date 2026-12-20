@@ -1618,7 +1618,7 @@ class FMPClient:
             logger.warning(
                 "General news request failed: %s: %s", type(e).__name__, e
             )
-            return []
+            return EmptyAfterFailure(type(e).__name__)
 
     async def get_crypto_news(
         self,

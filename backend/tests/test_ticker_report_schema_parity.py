@@ -772,9 +772,10 @@ def test_capital_allocation_block_forwards_data_points():
     """The Insider & Management capital-allocation card now carries the
     per-quarter `data_points` series so iOS can draw the dilution mini-chart
     and label the share-count window. The block must forward each point with
-    the exact 8 keys the iOS SignalOfConfidenceDataPointDTO decodes (P19 added
+    the 8 keys the iOS SignalOfConfidenceDataPointDTO decodes (P19 added
     `cash_flow_reported`; 2026-10-05 added the Optional `market_cap`, the yields'
-    denominator the Capital view scales against), preserve oldest→newest order, and
+    denominator the Capital view scales against) plus `covers_six_months` (2026-12-20,
+    optional on iOS: the yield caption), preserve oldest→newest order, and
     validate against CapitalAllocationResponse — drift here is a JSONDecoder crash on
     the report screen."""
     block = _build_capital_allocation_block(_make_signal_of_confidence())
@@ -789,10 +790,11 @@ def test_capital_allocation_block_forwards_data_points():
     expected_keys = {
         "period", "dividend_yield", "buyback_yield",
         "dividend_amount", "buyback_amount", "shares_outstanding",
-        "cash_flow_reported", "market_cap",
+        "cash_flow_reported", "market_cap", "covers_six_months",
     }
     for dp in dps:
         assert set(dp.keys()) == expected_keys
+        assert dp["covers_six_months"] is None
         # The cash fields stay non-null floats: shipped iOS decodes them as `Double`.
         for key in ("dividend_yield", "buyback_yield", "dividend_amount", "buyback_amount"):
             assert isinstance(dp[key], float), (key, dp[key])

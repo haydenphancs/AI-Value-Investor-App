@@ -81,6 +81,7 @@ from app.services.agents.chat_tools import (
 )
 from app.services.asset_class import detect_asset_class
 from app.services.chat_security import neutralize_fences, normalize_text, sanitize_symbol
+from app.services.price_service import price_source
 
 logger = logging.getLogger(__name__)
 
@@ -195,8 +196,9 @@ _EARNINGS_BASIS = (
     "the reported figure against the estimate."
 )
 _ESTIMATES_BASIS = (
-    "Analysts' consensus estimates for future fiscal years: the average, with the low and high, "
-    "and how many analysts. Forecasts by analysts, not company-reported results, and never a "
+    "Analysts' consensus estimates for fiscal years with no results in Caydex's data yet: the "
+    "average, with the low and high, and how many analysts. A row marked 'year ended' is the year "
+    "about to be reported. Forecasts by analysts, not company-reported results, and never a "
     "rating or a price target. Fiscal years follow the company's own numbering, as in the "
     "growth section; trust each row's period end when naming the year."
 )
@@ -226,11 +228,26 @@ _LENDER_SEGMENTS_BASIS = (
     "Revenue by business segment as reported for the fiscal year; shares are of the segments' "
     "total, which is after interest paid out. Reported revenue also includes that interest."
 )
+# KO read 2.80% here beside 2.27% in Key Stats. Both divide by a current market value; what moves
+# them apart is cash timing, when a fiscal quarter ends just after a payment date.
 _DIVIDENDS_BASIS = (
-    "Trailing-twelve-month yields from the cash dividends and buybacks actually paid; dividends "
-    "per share by completed fiscal year, newest first, to 4 decimals as the Signal of "
-    "Confidence card shows them (a year marked '(none paid)' is one with no dividend)."
+    "key_stats_dividends, where shown, is today's dividend yield: the annual dividend per share at "
+    "the live price. dividend_yield_ttm and buyback_yield_ttm, where shown, are cash paid in the "
+    "last four reported quarters over a recent market value, not the live price; payment dates can "
+    "put three or five quarterly dividends in those quarters, so the two dividend yields can "
+    "differ - never call that a contradiction, and give key_stats_dividends as the current yield. "
+    "share_count_change covers the span it names, never twelve months. Dividends per share are by "
+    "completed fiscal year, newest first, to 4 decimals as the Signal of Confidence card shows "
+    "them (a year marked '(none paid)' is one with no dividend)."
 )
+_CASH_COVERAGE_BASIS = (
+    "Cash dividends paid against free cash flow (operating cash flow minus capital expenditure) of "
+    "the SAME period. Where it says EXCEEDED, say so plainly and never call the dividend well "
+    "covered or easily supported by free cash flow. Payment dates can put three or five quarterly "
+    "dividends in four quarters, so prefer the fiscal year when both are shown."
+)
+_CASH_COVERAGE_NOT_COMPUTED = ("not computed: {reason} - do not say whether free cash flow covers "
+                               "the dividend")
 _CAYDEX_FV_LABEL = (
     "a model estimate of intrinsic value from projected cash flows - not a price target or a "
     "forecast"
@@ -255,7 +272,7 @@ _SECTION_SOURCES: Dict[str, Tuple[str, ...]] = {
     "estimates": ("key_facts", "estimates"),
     "valuation": ("key_facts", "valuation"),
     "segments": ("key_facts", "segments"),
-    "dividends": ("key_facts", "dividends", "splits"),
+    "dividends": ("key_facts", "dividends", "splits", "growth"),     # growth: free cash flow
 }
 # Share counts, the float and short interest are the OWNERSHIP tool's (one float source per
 # answer: two reads of the same figure at different times would contradict each other), and
@@ -434,7 +451,13 @@ def _per_share(value: Any) -> Optional[str]:
         logger.warning("chat tool %s: an implausible per-share figure (%.3g) was omitted",
                        FINANCIALS_TOOL, f)
         return None
-    return f"{f:.2f}"
+    if abs(f) >= 0.10:
+        return f"{f:.2f}"
+    # Under ten cents two decimals lie: EPS of 0.004 against 0.002 read "0.00 vs 0.00 - beat by
+    # 100%". Up to four, without padding zeros; never "-0.00".
+    whole, _dot, decimals = f"{f:.4f}".partition(".")
+    text = f"{whole}.{decimals.rstrip('0').ljust(2, '0')}"
+    return "0.00" if text == "-0.00" else text
 
 
 def _dividend_per_share(value: Any) -> Optional[str]:
@@ -524,6 +547,84 @@ def _newest_first(points: Any, label_field: str = "period") -> List[Tuple[str, A
     else:
         items.sort(key=lambda it: it[1], reverse=True)
     return [(label, p) for label, _i, p in items]
+
+
+# A half-year filer (BHP, many European and Australian companies) reaches the statements feed as
+# "quarters" labelled only Q2 and Q4, each covering SIX months.
+_HALF_YEAR_PREFIX = "six months to "
+_HALF_YEAR_NOTE = (
+    "a row marked 'six months to ...' covers a whole half-year, not a quarter: the company filed "
+    "every six months then. Never call it a quarterly figure or set it beside one."
+)
+# The dividends section: `_DIVIDENDS_BASIS` says "the last four reported quarters". Here the card's
+# trailing year is two half-years (`signal_of_confidence_service._trailing_rows`, 2026-12-20).
+_HALF_YEAR_DIVIDENDS_NOTE = (
+    "the company filed every six months in this window, so dividend_yield_ttm and buyback_yield_ttm, "
+    "where shown, are cash paid over its latest twelve months of reports, half-years among them, "
+    "not over four quarters (a half-year whose other half is missing is doubled). Never add up "
+    "more reports than one year."
+)
+_HALF_YEAR_GAP_DAYS = (150, 215)
+_QUARTER_GAP_MAX_DAYS = 135
+
+
+def _half_year_items(items: List[Any], gap: Any) -> frozenset:
+    """The `items` (unique, oldest first) that cover six months; `gap(a, b)` is 1 for one quarter
+    apart, 2 for two, anything else otherwise. Needs two half-year gaps in a row, because a
+    quarterly filer with ONE missing quarter shows one gap too; the first row of a run that
+    follows a quarterly row is still a quarter (the report's `_half_year_rows` rule)."""
+    gaps = [gap(a, b) for a, b in zip(items, items[1:])]
+    out = set()
+    for i in range(len(gaps) - 1):
+        if gaps[i] == 2 and gaps[i + 1] == 2:
+            out.update(items[i + 1:i + 3])
+            if i == 0 or gaps[i - 1] != 1:
+                out.add(items[i])
+    return frozenset(out)
+
+
+def _quarter_index(key: Tuple[int, int]) -> int:
+    return key[0] * 4 + key[1]
+
+
+def _half_year_keys(*series: Any) -> frozenset:
+    """The quarterly period keys that are half-years, judged on the union of `series` (one
+    series may lack a quarter another one has)."""
+    keys = {k for points in series for label, _p in _newest_first(points)
+            if (k := _period_key(label)) is not None and k[1] != 9}
+    return _half_year_items(sorted(keys), lambda a, b: _quarter_index(b) - _quarter_index(a))
+
+
+def _six_month_cash_keys(soc: Any) -> frozenset:
+    """The Signal of Confidence points that cover six months: the service's own verdict, checked
+    against the annual statement. The labels alone cannot tell (a quarterly filer whose Q1 and Q3
+    are missing shows the same Q2 / Q4), so never use `_half_year_keys` on these points."""
+    return frozenset(
+        k for label, p in _newest_first(_get(soc, "data_points"))
+        if _get(p, "covers_six_months") is True and (k := _period_key(label)) is not None)
+
+
+def _date_gap(a: str, b: str) -> int:
+    days = (date.fromisoformat(b) - date.fromisoformat(a)).days
+    low, high = _HALF_YEAR_GAP_DAYS
+    return 2 if low <= days <= high else 1 if days <= _QUARTER_GAP_MAX_DAYS else 0
+
+
+def _half_year_dates(*series: Any) -> frozenset:
+    """The same for the earnings rows, which carry their period-end dates."""
+    days = {d for quarters in series if isinstance(quarters, (list, tuple))
+            for q in quarters if (d := _iso_date(_get(q, "fiscal_date")))}
+    return _half_year_items(sorted(days), _date_gap)
+
+
+def _span_label(label: str, key: Any, half: frozenset) -> str:
+    return f"{_HALF_YEAR_PREFIX}{label}" if key in half else label
+
+
+def _note_half_years(block: Dict[str, Any], shown: Any) -> None:
+    """Explain the six-month rows, when the block shows one."""
+    if _HALF_YEAR_PREFIX in json.dumps(shown, default=str):
+        block["reporting_cadence"] = _HALF_YEAR_NOTE
 
 
 def _peer_word(level: Any) -> str:
@@ -923,6 +1024,10 @@ def _growth_row(label: str, point: Any, fmt: Any, peer: str) -> Optional[str]:
     return ", ".join(parts)
 
 
+def _growth_half_years(resp: Any) -> frozenset:
+    return _half_year_keys(*(_get(resp, f"{attr}_quarterly") for _k, attr, *_r in _GROWTH_SERIES))
+
+
 def _growth_block(resp: Any, kf: Optional[Dict[str, Any]], annual: int, quarterly: int) -> Optional[Dict[str, Any]]:
     levels = _get(resp, "peer_group_levels")
     levels = levels if isinstance(levels, dict) else {}
@@ -930,6 +1035,7 @@ def _growth_block(resp: Any, kf: Optional[Dict[str, Any]], annual: int, quarterl
     any_rows = False
     # A series named not meaningful is never shown, even if a payload still holds rows for it.
     withheld = _not_meaningful(resp)
+    half = _growth_half_years(resp)
     for key, attr, fmt, level_key in _GROWTH_SERIES:
         if key in withheld:
             continue
@@ -938,7 +1044,7 @@ def _growth_block(resp: Any, kf: Optional[Dict[str, Any]], annual: int, quarterl
             peer = _peer_word(levels.get(f"{level_key}_{span}"))
             rows = []
             for label, point in _newest_first(_get(resp, f"{attr}_{span}")):
-                row = _growth_row(label, point, fmt, peer)
+                row = _growth_row(_span_label(label, _period_key(label), half), point, fmt, peer)
                 if row:
                     rows.append(row)
                 if len(rows) >= limit:
@@ -958,6 +1064,7 @@ def _growth_block(resp: Any, kf: Optional[Dict[str, Any]], annual: int, quarterl
     if withheld:
         block[_NOT_MEANINGFUL_KEY] = _not_meaningful_note(withheld)
     block["eps_basis"] = "GAAP diluted EPS (per share)"
+    _note_half_years(block, block)
     # The periods held, from the WHOLE cached series: the rows above are only the newest, and
     # read alone they said "the data goes back to Q4 2024" (eval `hallucination-bait`).
     history = _history({
@@ -1003,12 +1110,13 @@ def _margins_block(resp: Any, annual: int, quarterly: int) -> Optional[Dict[str,
     levels = levels if isinstance(levels, dict) else {}
     fallback_level = _get(resp, "peer_group_level")
     block: Dict[str, Any] = {"basis": _MARGINS_BASIS}
+    half = _half_year_keys(_get(resp, "quarterly"))
     any_rows = False
     for span, limit in (("annual", annual), ("quarterly", quarterly)):
         peers = _margin_peers(levels, span, fallback_level)
         rows = []
         for label, point in _newest_first(_get(resp, span)):
-            row = _margin_row(label, point, peers)
+            row = _margin_row(_span_label(label, _period_key(label), half), point, peers)
             if row:
                 rows.append(row)
             if len(rows) >= limit:
@@ -1022,6 +1130,7 @@ def _margins_block(resp: Any, annual: int, quarterly: int) -> Optional[Dict[str,
     if not any_rows and note:
         raise _Incomplete(note)
     if any_rows:
+        _note_half_years(block, block)
         history = _history({span: _keys_shown(_get(resp, span), _margin_shown, span)
                             for span in ("annual", "quarterly")})
         if history:
@@ -1196,9 +1305,17 @@ def _answer_first_on() -> bool:
     return settings.CHAT_ANSWER_FIRST_ENABLED is True
 
 
+# The quarter a half-year filer never files: not a gap, and not "not reported yet".
+_HALF_YEAR_ABSENCE = ("The company reports every six months around {label}, so it files no separate "
+                      "{label}: never say it is missing, late or unreported. The nearest periods "
+                      "Caydex's data holds are {nearest}; give one only as a six-month figure, "
+                      "never as {label}, and never halve it.")
+
+
 def _absence(period: FiscalPeriod, keys: set, other_keys: set,
-             kf: Optional[Dict[str, Any]]) -> str:
-    """Why `period` has no row, from the series' REAL first and last periods."""
+             kf: Optional[Dict[str, Any]], half: frozenset = frozenset()) -> str:
+    """Why `period` has no row, from the series' REAL first and last periods (`half` = those that
+    are half-years)."""
     span = _span_of(period)
     other_span = "annual" if span == "quarterly" else "quarterly"
     words = _SPAN_WORDS[span]
@@ -1214,6 +1331,16 @@ def _absence(period: FiscalPeriod, keys: set, other_keys: set,
         return (f"Caydex's data for this company starts at {_key_name(first)} ({words}), so "
                 f"{label} is earlier than Caydex's data goes. Say exactly that - never that the "
                 "company did not report it or that the figure does not exist.")
+    before = max((k for k in keys if k < want), default=None)
+    after = min((k for k in keys if k > want), default=None)
+    if period.quarter and before in half:
+        step = _quarter_index(want) - _quarter_index(before)
+        # Between two half-years, or the odd quarter just after the newest one.
+        if step == 1 and (after is None or (after in half and
+                                            _quarter_index(after) - _quarter_index(want) == 1)):
+            nearest = " and ".join(_HALF_YEAR_PREFIX + _key_name(k)
+                                   for k in (before, after) if k is not None)
+            return _HALF_YEAR_ABSENCE.format(label=label, nearest=nearest)
     if want > last:
         today = _today_et()
         # Answer first (2026-12-10): never a licence to estimate. A future or unended period:
@@ -1239,8 +1366,6 @@ def _absence(period: FiscalPeriod, keys: set, other_keys: set,
         return (f"Caydex's data for this company ends at {_key_name(last)} ({words}), so it "
                 f"holds nothing for {label}. Say exactly that - never that the company did not "
                 "report it, and never estimate it.")
-    before = max((k for k in keys if k < want), default=None)
-    after = min((k for k in keys if k > want), default=None)
     nearest = " and ".join(_key_name(k) for k in (before, after) if k is not None)
     return (f"Caydex's data has no row for {label}, although it holds {words} from "
             f"{_key_name(first)} to {_key_name(last)}: a gap in the filed data (for example "
@@ -1305,6 +1430,7 @@ def _growth_period_block(resp: Any, kf: Optional[Dict[str, Any]],
     found: Dict[str, str] = {}
     quarters: Dict[str, List[str]] = {}
     withheld = _not_meaningful(resp)
+    half = _growth_half_years(resp)
     for key, attr, fmt, level_key in _GROWTH_SERIES:
         if key in withheld:
             continue        # named below as not meaningful, never shown
@@ -1317,11 +1443,11 @@ def _growth_period_block(resp: Any, kf: Optional[Dict[str, Any]],
                     continue
                 keys[s].add(pk)
                 if s == span and pk == want:
-                    row = _growth_row(period.label, point, exact, peer)
+                    row = _growth_row(_span_label(period.label, pk, half), point, exact, peer)
                     if row and key not in found:
                         found[key] = row
                 elif span == "annual" and s == "quarterly" and pk[0] == period.year:
-                    row = _growth_row(_key_name(pk), point, exact, peer)
+                    row = _growth_row(_span_label(_key_name(pk), pk, half), point, exact, peer)
                     if row:
                         quarters.setdefault(key, []).append(row)
     degraded = _get(resp, "degraded")
@@ -1357,7 +1483,8 @@ def _growth_period_block(resp: Any, kf: Optional[Dict[str, Any]],
         block["quarters"] = quarters
         block["eps_basis"] = "GAAP diluted EPS (per share)"
     else:
-        block["not_in_data"] = _absence(period, keys[span], keys[other_span], kf)
+        block["not_in_data"] = _absence(period, keys[span], keys[other_span], kf, half)
+    _note_half_years(block, [found, quarters])
     if note:
         block["incomplete"] = note
     history = _history(keys)
@@ -1378,6 +1505,7 @@ def _margins_period_block(resp: Any, kf: Optional[Dict[str, Any]],
     keys = {"annual": set(), "quarterly": set()}
     found: Optional[str] = None
     quarters: List[str] = []
+    half = _half_year_keys(_get(resp, "quarterly"))
     for s in ("annual", "quarterly"):
         peers = _margin_peers(levels, s, fallback_level)
         for label, point in _newest_first(_get(resp, s)):
@@ -1386,9 +1514,9 @@ def _margins_period_block(resp: Any, kf: Optional[Dict[str, Any]],
                 continue
             keys[s].add(pk)
             if s == span and pk == want and found is None:
-                found = _margin_row(period.label, point, peers)
+                found = _margin_row(_span_label(period.label, pk, half), point, peers)
             elif span == "annual" and s == "quarterly" and pk[0] == period.year:
-                row = _margin_row(_key_name(pk), point, peers)
+                row = _margin_row(_span_label(_key_name(pk), pk, half), point, peers)
                 if row:
                     quarters.append(row)
     degraded = _get(resp, "degraded")
@@ -1406,7 +1534,8 @@ def _margins_period_block(resp: Any, kf: Optional[Dict[str, Any]],
         block["note"] = _QUARTERS_NOT_ANNUAL.format(label=period.label)
         block["quarters"] = quarters
     else:
-        block["not_in_data"] = _absence(period, keys[span], keys[other_span], kf)
+        block["not_in_data"] = _absence(period, keys[span], keys[other_span], kf, half)
+    _note_half_years(block, [found, quarters])
     if note:
         block["incomplete"] = note
     history = _history(keys)
@@ -1476,8 +1605,8 @@ _UPCOMING_ROWS = 2
 _UNDATED = "9999-12-31"
 
 
-def _earnings_rows(quarters: Any, fmt: Any, today: str,
-                   limit: int) -> Tuple[List[str], List[Tuple[str, str]]]:
+def _earnings_rows(quarters: Any, fmt: Any, today: str, limit: int,
+                   half: frozenset = frozenset()) -> Tuple[List[str], List[Tuple[str, str]]]:
     """(reported rows newest first, upcoming `(fiscal date, row)` NEAREST first).
 
     A quarter with no actual, or a period that ends after today, is pending — never a miss. Only
@@ -1506,7 +1635,7 @@ def _earnings_rows(quarters: Any, fmt: Any, today: str,
     pending.sort(key=lambda p: (p[0] or _UNDATED, p[1]))
     upcoming: List[Tuple[str, str]] = []
     for fiscal, _i, q in pending[:_UPCOMING_ROWS]:
-        label = _text(_get(q, "quarter"), 16) or "quarter"
+        label = _span_label(_text(_get(q, "quarter"), 16) or "quarter", fiscal, half)
         head = f"{label} (period ending {fiscal})" if fiscal else label
         estimate = fmt(_get(q, "estimate_value")) if _get(q, "has_estimate") is not False else None
         # A period that has not ended is "upcoming"; one that ended with no result yet is "not
@@ -1517,7 +1646,7 @@ def _earnings_rows(quarters: Any, fmt: Any, today: str,
     reported_rows.sort(key=lambda it: (it[0], it[1]), reverse=True)
     reported: List[str] = []
     for fiscal, _i, q, actual in reported_rows[:max(0, limit)]:
-        label = _text(_get(q, "quarter"), 16) or "quarter"
+        label = _span_label(_text(_get(q, "quarter"), 16) or "quarter", fiscal, half)
         head = f"{label} (period ending {fiscal})" if fiscal else label
         has_estimate = _get(q, "has_estimate")
         estimate = fmt(_get(q, "estimate_value")) if has_estimate is not False else None
@@ -1554,8 +1683,10 @@ def _next_report(ned: Any, today: str) -> Optional[str]:
 
 def _earnings_block(resp: Any, kf: Optional[Dict[str, Any]], limit: int) -> Optional[Dict[str, Any]]:
     today = _today_et().isoformat()
-    eps, eps_up = _earnings_rows(_get(resp, "eps_quarters"), _per_share, today, limit)
-    rev, rev_up = _earnings_rows(_get(resp, "revenue_quarters"), _money, today, limit)
+    eps_rows, rev_rows = _get(resp, "eps_quarters"), _get(resp, "revenue_quarters")
+    half = _half_year_dates(eps_rows, rev_rows)
+    eps, eps_up = _earnings_rows(eps_rows, _per_share, today, limit, half)
+    rev, rev_up = _earnings_rows(rev_rows, _money, today, limit, half)
     nxt = _next_report(_get(resp, "next_earnings_date"), today)
     if not (eps or rev or eps_up or rev_up or nxt):
         if _get(resp, "degraded"):
@@ -1578,6 +1709,7 @@ def _earnings_block(resp: Any, kf: Optional[Dict[str, Any]], limit: int) -> Opti
         merged = sorted([(day, 0, "EPS " + r) for day, r in eps_up]
                         + [(day, 1, "revenue " + r) for day, r in rev_up])
         block["upcoming"] = [row for _day, _kind, row in merged]
+    _note_half_years(block, block)
     if nxt:
         block["next_report"] = nxt
     note = _degraded_note(_get(resp, "degraded"))
@@ -1635,10 +1767,29 @@ def _estimate_fiscal_label(day: Optional[str], anchor: Optional[Tuple[int, date]
     return f"FY{fy + round((end - anchor_end).days / 365.25)}"
 
 
+_ENDED_UNREPORTED = ", year ended, results not in Caydex's data yet"
+
+
+def _ended_unreported(period: Any, anchor: Optional[Tuple[int, date]]) -> bool:
+    """A fiscal year that has closed but is later than the last reported one: every December
+    filer from 1 January until its annual report. Compared by fiscal YEAR (an estimate's period
+    end can sit days off the filed one), and only within the reporting lag — a company that
+    stopped reporting has no year "about to be reported"."""
+    day = _iso_date(_get(period, "date"))
+    if anchor is None or day is None or _get(period, "is_forward") is not False:
+        return False
+    end = date.fromisoformat(day)
+    if _months_between(end, _today_et()) >= _REPORTING_LAG_MONTHS:
+        return False
+    label = _estimate_fiscal_label(day, anchor)
+    return label is not None and int(label[2:]) > anchor[0]
+
+
 def _estimates_block(payload: Dict[str, Any], kf: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    periods = [p for p in payload.get("periods") or [] if _get(p, "is_forward") is True]
-    periods.sort(key=lambda p: _iso_date(_get(p, "date")) or "9999-12-31")
     anchor = _fiscal_anchor(kf)
+    periods = [p for p in payload.get("periods") or []
+               if _get(p, "is_forward") is True or _ended_unreported(p, anchor)]
+    periods.sort(key=lambda p: _iso_date(_get(p, "date")) or "9999-12-31")
     rows: List[str] = []
     for p in periods:
         day = _iso_date(_get(p, "date"))
@@ -1657,8 +1808,11 @@ def _estimates_block(payload: Dict[str, Any], kf: Optional[Dict[str, Any]]) -> O
             parts.append(f"EPS {eps}" + (f", {int(n)} analysts" if n and n > 0 else ""))
         if not parts:
             continue
-        head = f"{label} (period ending {day})" if label.startswith("FY") else (
-            f"fiscal year ending {day}" if day else label)
+        if label.startswith("FY"):
+            ended = _ENDED_UNREPORTED if _get(p, "is_forward") is False else ""
+            head = f"{label} (period ending {day}{ended})"
+        else:
+            head = f"fiscal year ending {day}" if day else label
         rows.append(head + ": " + "; ".join(parts))
         if len(rows) >= _ESTIMATE_ROWS:
             break
@@ -1865,6 +2019,127 @@ def _window_text(raw: Any) -> Optional[str]:
     return f"the last {n} quarters" if unit == "Q" else f"{n} years"
 
 
+def _coverage_row(label: str, paid: float, fcf: float) -> Optional[str]:
+    paid_text, fcf_text = _money(paid), _money(fcf)
+    if paid_text is None or fcf_text is None:
+        return None
+    text = f"{label}: dividends paid {paid_text}, free cash flow {fcf_text} - "
+    if fcf < 0:
+        return text + "dividends EXCEEDED free cash flow, which was negative"
+    share = _pct(paid / fcf * 100, signed=False)
+    if paid > fcf:
+        return text + "dividends EXCEEDED free cash flow" + (f" ({share} of it)" if share else "")
+    return text + f"dividends were {share} of free cash flow"
+
+
+def _cash_coverage(soc: Any, growth: Any, kf: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Dividends paid against the free cash flow of the same periods (the live KO answer said a
+    5.30B free cash flow "easily supports" 8.8B of dividends). The latest fiscal year whose four
+    quarters are all measured, and the latest four quarters when they are not that year. None for
+    a non-payer and where free cash flow means nothing (a bank, insurer, lender or broker)."""
+    if _get(soc, "dividend_info") is None:
+        return None
+    kf = kf or {}
+    pays_none = _pays_none_now(soc, kf)
+    if kf.get("fcf_not_meaningful") is True or "free_cash_flow" in _not_meaningful(growth):
+        return None
+
+    def not_computed(reason: str) -> Optional[Dict[str, Any]]:
+        if pays_none:       # a suspended payer keeps its card: a zero dividend is not missing data
+            return None
+        return {"status": _CASH_COVERAGE_NOT_COMPUTED.format(reason=reason)}
+
+    if growth is None:
+        return not_computed("free cash flow did not load in this answer")
+    if kf.get("fcf_not_meaningful") is not False and kf.get("financial_services") is not False:
+        return not_computed("the company could not be told apart from a bank or insurer")
+
+    paid: Dict[Tuple[int, int], Optional[float]] = {}
+    for label, point in _newest_first(_get(soc, "data_points")):
+        key = _period_key(label)
+        if key is None or key[1] == 9:
+            continue
+        # A payer's 0.0 can be a blank dividend line as well as a quarter with no payment, so it
+        # is unknown here: an understated total would read as "covered".
+        amount = _num(_get(point, "dividend_amount"))
+        known = _get(point, "cash_flow_reported") is not False and amount is not None and amount > 0
+        paid[key] = amount * 1e6 if known else None
+
+    def flows(span: str) -> Dict[Tuple[int, int], float]:
+        return {k: v for label, p in _newest_first(_get(growth, f"free_cash_flow_{span}"))
+                if (k := _period_key(label)) is not None and (k[1] == 9) == (span == "annual")
+                and (v := _num(_get(p, "value")))}         # exactly 0 is the data's blank
+
+    def total(keys: List[Tuple[int, int]], values: Dict[Tuple[int, int], Any]) -> Optional[float]:
+        found = [values.get(k) for k in keys]
+        return None if any(v is None for v in found) else sum(found)
+
+    annual, quarterly = flows("annual"), flows("quarterly")
+    half = _six_month_cash_keys(soc)
+    rows: List[str] = []
+    latest = sorted(paid)[-4:]
+    for year in sorted({k[0] for k in paid}, reverse=True):
+        quarters = [(year, q) for q in (1, 2, 3, 4)]
+        if half.issuperset(quarters[1::2]):
+            quarters = quarters[1::2]       # two half-years make the fiscal year
+        spent, fcf = total(quarters, paid), annual.get((year, 9))
+        if spent is None or fcf is None:
+            continue
+        row = _coverage_row(f"FY{year}", spent, fcf)
+        if row:
+            rows.append(row)
+            if latest == quarters:
+                latest = []
+        break
+    if (len(latest) == 4 and not half.intersection(latest)
+            and _quarter_index(latest[-1]) - _quarter_index(latest[0]) == 3):
+        spent, fcf = total(latest, paid), total(latest, quarterly)
+        row = (_coverage_row(f"the four quarters {_key_range(set(latest))}", spent, fcf)
+               if spent is not None and fcf else None)
+        if row:
+            rows.insert(0, row)
+    if not rows:
+        return not_computed("dividends and free cash flow are not both in Caydex's data for the "
+                            "same four quarters or fiscal year")
+    return {"basis": _CASH_COVERAGE_BASIS, "by_period": rows}
+
+
+def _pays_none_now(soc: Any, kf: Dict[str, Any]) -> bool:
+    """Whether the company pays no dividend today: Key Stats says so, or (with no Key Stats row)
+    the last fiscal year and the last four reported quarters are all a measured zero."""
+    rows = kf.get("rows") if isinstance(kf.get("rows"), dict) else {}
+    row = rows.get("Dividends")
+    row = row.strip() if isinstance(row, str) else ""
+    if row and row not in _PLACEHOLDERS:
+        return row == "None"
+    if _num(_get(_get(soc, "dividend_info"), "dividend_per_share")) != 0:
+        return False
+    recent = [p for _label, p in _newest_first(_get(soc, "data_points"))][:4]
+    return len(recent) == 4 and all(
+        _get(p, "cash_flow_reported") is not False and _num(_get(p, "dividend_amount")) == 0
+        for p in recent)
+
+
+def _share_count_text(change: str, data_points: Any, half: frozenset) -> str:
+    """The change with its window. Like the report, only the START is named: the newest point can
+    be an estimate the summary skips."""
+    start = next((_period_label(_get(p, "period")) for p in data_points or []
+                  if (_num(_get(p, "shares_outstanding")) or 0) > 0), None)
+    span = ("up to eight reports, half-years among them" if half
+            else "up to eight quarters")
+    return (f"{change} " + (f"since {start} " if start else "")
+            + f"({span}, not a twelve-month change)")
+
+
+def _trailing_year_has_half_years(points: Any, half: frozenset) -> bool:
+    """Whether a half-year is among the last four reports with cash figures, so the card's
+    trailing year is not four quarters. Until 2026-12-20 the card added those four up as one
+    year and its yields were withheld here."""
+    known = [_period_key(label) for label, p in _newest_first(points)
+             if _get(p, "cash_flow_reported") is not False]
+    return any(k in half for k in known[:4])
+
+
 def _dividends_block(soc: Any, kf: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     block: Dict[str, Any] = {"basis": _DIVIDENDS_BASIS, "currency": _currency_label(kf)}
     rows = (kf or {}).get("rows") if isinstance((kf or {}).get("rows"), dict) else {}
@@ -1884,6 +2159,9 @@ def _dividends_block(soc: Any, kf: Optional[Dict[str, Any]]) -> Optional[Dict[st
     dividend_legs = [d for d in legs if d != "buyback_check"]
     info = _get(soc, "dividend_info")
     summary = _get(soc, "summary")
+    half = _six_month_cash_keys(soc)
+    if _trailing_year_has_half_years(_get(soc, "data_points"), half):
+        block["reporting_cadence"] = _HALF_YEAR_DIVIDENDS_NOTE
     if info is None:
         block["dividend"] = (
             "could not be confirmed in this build" if dividend_legs
@@ -1938,7 +2216,8 @@ def _dividends_block(soc: Any, kf: Optional[Dict[str, Any]]) -> Optional[Dict[st
     if _get(summary, "share_count_change_known") is True:
         scc = _pct(_get(summary, "share_count_change"))
         if scc:
-            block["share_count_change"] = scc
+            block["share_count_change"] = _share_count_text(
+                scc, _get(soc, "data_points"), half)
     return block
 
 
@@ -2058,6 +2337,17 @@ def _start_source(name: str, sym: str) -> "asyncio.Task":
     return task
 
 
+async def _is_unknown_symbol(sym: str) -> bool:
+    """True only when the price source ANSWERED that it has no such listing. Every section of a
+    made-up ticker fails to load, which read as an outage (and refunded the turn)."""
+    try:
+        return not await price_source().get_quote_strict(sym)
+    except Exception as e:  # noqa: BLE001 — an outage is not an answer
+        logger.warning("chat tool %s: could not check whether %s is listed: %s", FINANCIALS_TOOL,
+                       sym, type(e).__name__)
+        return False
+
+
 async def _gather_sources(sym: str, names: Tuple[str, ...]) -> Tuple[Dict[str, Any], Dict[str, str]]:
     """Run the named sources together; wait at most `_block_wait()` for them. Returns the
     loaded values and each source's status: "ok", "not_loaded" (still running — it keeps going
@@ -2116,7 +2406,7 @@ def _plan(sec: str, period: Optional[FiscalPeriod] = None) -> List[Tuple[str, st
 
 
 #: The fixed, vendor-free error of a build that failed outright (the exception stays in the log).
-_BUILD_FAILED = "company financials could not be loaded right now (upstream fetch failed)"
+_BUILD_FAILED = "company financials could not be loaded right now"
 
 # An ANSWERED absence (a complete build with nothing to show) — still never a zero, and never
 # "the company has none": Caydex's data not carrying a figure is not the company lacking it.
@@ -2196,8 +2486,24 @@ async def _build(sym: str, sec: str, period: Optional[FiscalPeriod] = None) -> D
                 continue
             result[key] = block
             shown += 1
+        if sec == "dividends" and isinstance(result.get("dividends"), dict):
+            try:
+                coverage = _cash_coverage(loaded.get("dividends"), loaded.get("growth"), kf)
+            except Exception as e:  # noqa: BLE001 — one figure never costs the section
+                logger.warning("chat tool %s: dividend cash coverage for %s could not be read: "
+                               "%s: %s", FINANCIALS_TOOL, sym, type(e).__name__, e, exc_info=True)
+                coverage = None
+            if coverage is not None:
+                result["dividends"]["cash_coverage"] = coverage
+                if "status" in coverage:
+                    logger.info("chat tool %s: dividend cash coverage for %s %s", FINANCIALS_TOOL,
+                                sym, coverage["status"])
         if sec == "dividends":
             result["splits"] = _splits_text(loaded.get("splits"), status.get("splits", "failed"))
+        if period is not None and period.quarter and any(
+                isinstance(result.get(k), dict) and "reporting_cadence" in result[k]
+                for k in ("growth", "margins")):
+            result["period"] = f"{period.label}: a six-month period, not a fiscal quarter"
         if any(isinstance(result.get(k), dict) and "history" in result[k]
                for k in ("growth", "margins")):
             result["older_periods"] = _HISTORY_NOTE if period is None else _HISTORY_NOTE_PERIOD
@@ -2206,7 +2512,11 @@ async def _build(sym: str, sec: str, period: Optional[FiscalPeriod] = None) -> D
         result["how_to_read"] = _HOW_TO_READ
         if shown == 0 and upstream_missing:
             # Nothing usable reached the model: the doors' refund gate counts this as a failed tool.
-            result["error"] = "company financials could not be loaded right now (upstream fetch failed)"
+            if await _is_unknown_symbol(sym):
+                return {"ticker": sym, "section": sec, "error": "no listed company found under this ticker",
+                        "note": "Say Caydex has no listed company under this ticker and ask the "
+                                "user to check it; never say its data failed to load."}
+            result["error"] = _BUILD_FAILED
             result["upstream"] = True
             result["note"] = "Say the figures could not be loaded right now; never say there are none."
         not_ok = {k: v for k, v in status.items() if v != "ok"}
@@ -2334,7 +2644,7 @@ def _budget() -> int:
 _US_CLASS_DOT_RE = re.compile(r"^([A-Z]{1,6})\.([ABC])$")
 
 
-def _equity_symbol(sym: str) -> str:
+def equity_symbol(sym: str) -> str:
     m = _US_CLASS_DOT_RE.match(sym)
     return f"{m.group(1)}-{m.group(2)}" if m else sym
 
@@ -2344,7 +2654,7 @@ def _refusal(ticker: Any) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
     sym = sanitize_symbol(ticker) if isinstance(ticker, str) else None
     if sym is None:
         return None, {"error": "invalid or missing ticker"}
-    sym = _equity_symbol(sym)
+    sym = equity_symbol(sym)
     if detect_asset_class(sym) != "stock":
         # Answered, not an outage: an index, a commodity or a coin has no company statements.
         return None, {"ticker": sym,

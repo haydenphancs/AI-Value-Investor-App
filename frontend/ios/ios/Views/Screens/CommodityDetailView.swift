@@ -332,7 +332,11 @@ struct CommodityDetailView: View {
                 onArticleTap: viewModel.handleNewsArticleTap,
                 onExternalLinkTap: viewModel.handleNewsExternalLink,
                 onRelatedTickerTap: viewModel.handleNewsTickerTap,
-                onLoadMore: viewModel.loadMoreNews
+                onLoadMore: viewModel.loadMoreNews,
+                // A failed load with nothing on screen is a failure card with a retry,
+                // never "No News Available".
+                loadFailureMessage: viewModel.newsError,
+                onRetry: { Task { await viewModel.retryNews() } }
             )
             // Defer AI enrichment to when the News tab is actually viewed.
             .onAppear { viewModel.newsTabAppeared() }

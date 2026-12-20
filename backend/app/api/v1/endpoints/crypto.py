@@ -298,7 +298,7 @@ async def get_crypto_news(
     Reuses NewsCacheService with FMP symbol format (e.g. BTCUSD).
     AI enrichment is NOT automatic — use POST /{symbol}/news/enrich.
     """
-    from app.services.news_cache_service import get_news_cache_service
+    from app.services.news_cache_service import get_news_cache_service, news_outage
 
     raw_symbol = symbol
     symbol = _normalize_crypto_symbol(symbol)
@@ -317,6 +317,12 @@ async def get_crypto_news(
             return resp
         raise HTTPException(status_code=500, detail="Crypto news service unavailable")
 
+    # An outage with nothing stored must not read as "no news" (as on the stock route).
+    # The BARE coin: a pair can spell a withdrawn futures code (CC + USD), which `news_outage` skips.
+    outage = news_outage(feed, symbol)
+    if outage is not None:
+        logger.warning("Crypto news for %s: %s", symbol, outage)
+        return error_response_from_exception(outage, ticker=symbol, step="crypto_news")
     return news_feed_from_payload(feed, ticker=fmp_symbol)
 
 

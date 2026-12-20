@@ -53,13 +53,15 @@ def _widget() -> str:
 ])
 def test_every_price_on_the_card_scales_its_decimals(header, price):
     body = _block(_widget(), header)
-    assert f"{price}.asPriceLevelCurrency" in body
+    assert f"Self.money({price}, prefix: currencyPrefix)" in body
     assert "%.2f" not in body
+    money = _block(_widget(), "static func money(_ value: Double, prefix: String) -> String")
+    assert 'value.isFinite ? prefix + value.asPriceLevel : "—"' in money
 
 
 def test_the_day_range_keeps_its_unknown_dash():
     for header in ("var formattedDayHigh: String", "var formattedDayLow: String"):
-        assert re.search(r'hasDayRange \? \w+\.asPriceLevelCurrency : "—"', _block(_widget(), header))
+        assert re.search(r'hasDayRange \? Self\.money\(\w+, prefix: currencyPrefix\) : "—"', _block(_widget(), header))
 
 
 def test_the_change_takes_its_precision_from_the_price():
@@ -72,7 +74,9 @@ def test_the_change_takes_its_precision_from_the_price():
 
 
 def test_voiceover_reads_the_same_prices():
-    assert "value.asPriceLevelCurrency" in _block(_code(_CARD), "private static func priceString(")
+    summary = _block(_code(_CARD), "private static func accessibilitySummary(")
+    assert "StockChartWidgetData.money(first, prefix: prefix)" in summary
+    assert "StockChartWidgetData.money(last, prefix: prefix)" in summary
 
 
 def test_the_wider_headline_shrinks_instead_of_wrapping():

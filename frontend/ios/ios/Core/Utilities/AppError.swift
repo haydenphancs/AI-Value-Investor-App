@@ -600,7 +600,8 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
         // URLSession errors
         if let urlError = error as? URLError {
             switch urlError.code {
-            case .notConnectedToInternet, .networkConnectionLost:
+            case .notConnectedToInternet, .networkConnectionLost,
+                 .dataNotAllowed, .internationalRoamingOff:
                 return .noConnection
             case .timedOut:
                 return .timeout

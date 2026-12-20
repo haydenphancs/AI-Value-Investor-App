@@ -109,6 +109,25 @@ class _FakeFRED:
         return value
 
 
+@pytest.fixture(autouse=True)
+def index_funds(monkeypatch):
+    """The index-fund leg, absent unless a test fills the list: none here reaches the price
+    service."""
+    rows = []
+
+    async def _funds():
+        return [dict(r) for r in rows]
+
+    monkeypatch.setattr(cmt, "_fetch_index_funds", _funds)
+    return rows
+
+
+def _fill_funds(index_funds):
+    """The leg at full size: it shares the result's budget with the macro readings."""
+    index_funds.extend({"fund": s, "tracks": name, "change_percent": -0.51,
+                        "date": "2026-10-07"} for s, name in cmt._INDEX_FUNDS)
+
+
 @pytest.fixture
 def fred(monkeypatch):
     fake = _FakeFRED()
@@ -128,7 +147,9 @@ async def test_every_series_is_a_dated_labelled_reading_in_table_order(fred):
     block = await cmt._fetch_macro_block()
     assert [r["label"] for r in block["readings"]] == [s[1] for s in cmt._MACRO_SERIES]
     for r in block["readings"]:
-        assert set(r) == {"label", "value", "unit", "as_of"}
+        # A monthly series also names its month (2026-12-20: "as of Nov 1" was answered from
+        # the 1st-of-month stamp).
+        assert set(r) - {"period"} == {"label", "value", "unit", "as_of"}
         assert isinstance(r["value"], float) and math.isfinite(r["value"])
         assert len(r["as_of"]) == 10
     rows = _by_label(block)
@@ -423,7 +444,7 @@ async def test_the_macro_block_itself_stays_small(fred):
 
 @pytest.mark.asyncio
 async def test_a_busy_day_gives_way_from_the_smallest_industry_moves_and_says_so(
-        fred, monkeypatch):
+        fred, index_funds, monkeypatch):
     """A busy day's breadth already approaches the 8,000-char cap; the macro readings take
     the place of the SMALLEST industry moves at the tail, counted — never the sectors, the
     ends, the movers or the market card, and never silently."""
@@ -436,6 +457,7 @@ async def test_a_busy_day_gives_way_from_the_smallest_industry_moves_and_says_so
     monkeypatch.setattr(cmt, "_fetch_macro_block", _absent)
     before = await cmt.fetch_market_snapshot()
     monkeypatch.setattr(cmt, "_fetch_macro_block", real_macro)
+    _fill_funds(index_funds)
     out = await cmt.fetch_market_snapshot()
 
     encoded = json.dumps(out, allow_nan=False)
@@ -471,11 +493,12 @@ async def test_without_macro_readings_the_breadth_is_never_trimmed(fred, monkeyp
 
 @pytest.mark.asyncio
 async def test_under_a_pathological_breadth_the_macro_readings_survive_whole(
-        fred, monkeypatch):
+        fred, index_funds, monkeypatch):
     """Long names everywhere: after the fit, the result fits without the generic pruner, so
     no list — the macro readings included — is capped blind."""
     from app.integrations.gemini import truncate_tool_result
 
+    _fill_funds(index_funds)
     _stub_full(monkeypatch, n_industries=150, name_len=40, mover_name_len=60)
     out = await cmt.fetch_market_snapshot()
     pruned = truncate_tool_result(out)

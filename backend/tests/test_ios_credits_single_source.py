@@ -931,10 +931,10 @@ _MUTATIONS = [
      (("                guard sessionId == currentSessionId else {\n"
        "                    refreshCreditsAfterAbandonedTurn()\n"
        "                    return\n"
-       "                }\n\n"
-       "                switch event.event {",
-       "                guard sessionId == currentSessionId else { return }\n\n"
-       "                switch event.event {"),),
+       "                }\n"
+       "                receivedFrame = true\n",
+       "                guard sessionId == currentSessionId else { return }\n"
+       "                receivedFrame = true\n"),),
      _T12, "a stream the user navigated away from no longer schedules a settle re-read"),
     ("C4-stale-success-no-refresh", _CHAT,
      (("                // Dropped from the screen, but persisted and charged all the same.\n"

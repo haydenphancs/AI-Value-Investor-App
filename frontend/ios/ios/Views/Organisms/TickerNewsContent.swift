@@ -18,7 +18,7 @@ struct TickerNewsContent: View {
     var onLoadMore: (() -> Void)?
     /// Why the feed could not be loaded (already mapped through `AppError` — never a raw
     /// backend string). nil means the feed answered; an empty answer is "No News Available".
-    /// Defaulted so the screens that share this view are unchanged.
+    /// All five detail screens pass it (`newsError` on their view models).
     var loadFailureMessage: String? = nil
     var onRetry: (() -> Void)? = nil
 

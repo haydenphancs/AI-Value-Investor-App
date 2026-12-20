@@ -1711,12 +1711,18 @@ def test_golden_follow_up_declares_its_turns_and_the_yield_check():
 
 
 @pytest.mark.asyncio
-async def test_golden_gold_case_uses_the_screens_symbol_so_the_profile_is_added():
+async def test_golden_gold_case_uses_the_screens_symbol_so_the_profile_is_added(monkeypatch):
     """The app's gold screen is GCUSD; the COMMODITY resolver's profile registry is keyed by it
     (`commodity_service._get_meta`: "GCUSD" → "GC"). "GLD" found no profile, so the old case
     graded a chat that never saw what the screen is."""
+    from app.services import commodity_service
     from app.services.chat_context_resolver import ChatContextResolver
 
+    class _NoDetail:
+        async def get_commodity_detail(self, symbol):
+            return None
+    # The resolver loads the screen's own figures when the app sent none: no live read here.
+    monkeypatch.setattr(commodity_service, "get_commodity_service", lambda: _NoDetail())
     case = _golden_case("commodity-gold")
     assert (case["stock_id"], case["reference_id"], case["context_type"]) == ("GCUSD", "GCUSD", "COMMODITY")
     block = await ChatContextResolver().resolve("COMMODITY", case["reference_id"], case["context"])

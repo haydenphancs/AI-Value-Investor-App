@@ -2435,7 +2435,7 @@ def test_the_probe_row_is_never_returned(harness):
     ("value of 13", ".49", ".49"),                                 # a digit + '.' is not a word edge
     ("printing\n", "more", "more"),                                # partial ends in whitespace
     ("printing", "\nmore", "\nmore"),                              # continuation opens with whitespace
-    ("**Proof of Work", "**: the miners", " **: the miners"),
+    ("**Proof of Work", "**: the miners", "**: the miners"),       # closes the open bold span
     ("", "anything", "anything"),
     ("anything", "", ""),
     ("the supply is uncapped, so it is", "the supply is uncapped, so it is mildly inflationary",

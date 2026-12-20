@@ -411,6 +411,16 @@ final class UpdatesViewModel: ObservableObject {
     /// enrichment or an insight re-poll keeps the entry's day, and an entry written back with no
     /// day (a late writer after a drop) is never served from memory.
     private var feedCacheDay: [String: String] = [:]
+    /// When each scope's page 0 last came off the network. `feedCache` has no TTL and nothing
+    /// re-asks on the same ET day, so an answer older than `feedMaxAge` is checked again on a
+    /// return to the app, the tab or the chip (`refreshFeedIfAged`). Written only by a network
+    /// page-0 answer; the insight re-poll does not count (it leaves the stories as they were).
+    private var feedFetchedAt: [String: Date] = [:]
+    private let feedMaxAge: TimeInterval = 15 * 60
+    private var agedRefreshTask: Task<Void, Never>?
+    /// The feed on screen is older than `feedMaxAge` and the server has not answered since.
+    /// "up to date" was its claim at fetch time, so the Insights footer drops it.
+    @Published private(set) var feedCheckIsDue = false
     /// The ET day of the feed ON SCREEN: set when a network answer paints (the day its request
     /// was sent) or a cached entry paints (that entry's day), cleared when the rows are cleared.
     /// Only a network success moves it forward, so a failed day-rollover reload still reads as
@@ -446,7 +456,7 @@ final class UpdatesViewModel: ObservableObject {
     }
 
     deinit {
-        refreshPollTask?.cancel(); appearWorkTask?.cancel()
+        refreshPollTask?.cancel(); appearWorkTask?.cancel(); agedRefreshTask?.cancel()
         trendTask?.cancel(); trendPollTask?.cancel()
         enrichTask?.cancel(); initialLoadTask?.cancel(); refreshTask?.cancel()
     }
@@ -726,6 +736,10 @@ final class UpdatesViewModel: ObservableObject {
         deferredPostPaint = nil
         refreshPollTask?.cancel()
         refreshPollTask = nil
+        agedRefreshTask?.cancel()
+        agedRefreshTask = nil
+        feedFetchedAt.removeAll()
+        feedCheckIsDue = false
         appearWorkTask?.cancel()
         appearWorkTask = nil
         isEnriching = false
@@ -1135,6 +1149,9 @@ final class UpdatesViewModel: ObservableObject {
         // dedup guard misses and A is fetched twice.
         defer { if loadToken == token { inFlightScope = nil } }
         refreshPollTask?.cancel()
+        // Superseded by this load (its answer would be dropped on the token anyway).
+        agedRefreshTask?.cancel()
+        agedRefreshTask = nil
         // Drop any pending scroll-driven work from the OUTGOING tab — its index
         // refers to the previous feed, and the token check would discard it anyway.
         appearWorkTask?.cancel()
@@ -1197,6 +1214,8 @@ final class UpdatesViewModel: ObservableObject {
             if allNewsArticles.contains(where: { !$0.aiProcessed && $0.isEnrichable }) {
                 startPostPaintWork(scope: scope, token: token, pollInsight: false)
             }
+            feedCheckIsDue = false
+            refreshFeedIfAged()
             return
         }
 
@@ -1286,6 +1305,8 @@ final class UpdatesViewModel: ObservableObject {
             feedCache[scope] = (articles, insightSummary, loadedOffset, hasMorePages)
             feedCacheDay[scope] = requestDay
             shownFeedDay = requestDay
+            feedFetchedAt[scope] = fetchedAt
+            feedCheckIsDue = false
             isLoading = false
             requiresSignIn = false
             isReconnecting = false
@@ -1392,6 +1413,7 @@ final class UpdatesViewModel: ObservableObject {
         if active {
             reloadFeedIfDayRolledOver()
         }
+        refreshFeedIfAged()     // no-op on a hidden tab
         // A load that painted while the tab was hidden starts its post-paint work now — only if
         // it is still the load on screen (a newer load, or an identity change, owns the token).
         if active, let pending = deferredPostPaint {
@@ -1469,6 +1491,104 @@ final class UpdatesViewModel: ObservableObject {
         Self.log.info("updates: feed is from ET day \(shownDay, privacy: .public) — reloading \(tab.scope, privacy: .public) for \(today, privacy: .public)")
         // Through `selectTab`, the one place a selection load starts.
         selectTab(tab, fresh: true)
+    }
+
+    // MARK: - Same-day refresh
+
+    /// The reader came back to a feed fetched more than `feedMaxAge` ago on the same ET day: a
+    /// morning card said "up to date" all afternoon. The rows stay and page 0 is asked again in
+    /// the background. Called on app foreground (`UpdatesView`), on a tab return and after a
+    /// cached paint; a new ET day is `reloadFeedIfDayRolledOver`'s.
+    func refreshFeedIfAged() {
+        guard isTabActive, !isLoading, agedRefreshTask == nil, snapshotSavedAt == nil,
+              let scope = selectedTab?.scope, shownFeedScope == scope, !feedIsFromEarlierETDay,
+              let fetchedAt = feedFetchedAt[scope],
+              Date().timeIntervalSince(fetchedAt) > feedMaxAge
+        else { return }
+        feedCheckIsDue = true
+        let token = loadToken
+        agedRefreshTask = Task { [weak self] in
+            await self?.refreshAgedFeed(scope: scope, token: token)
+        }
+    }
+
+    /// Quiet on failure: the rows are still valid, the footer has stopped claiming "up to
+    /// date", and the next return tries again.
+    private func refreshAgedFeed(scope: String, token: UUID) async {
+        // A newer load cancelled this task and may own the slot already.
+        defer { if loadToken == token { agedRefreshTask = nil } }
+        do {
+            let response: UpdatesFeedResponse = try await apiClient.request(
+                endpoint: .getUpdatesFeed(scope: scope, limit: feedLimit),
+                responseType: UpdatesFeedResponse.self
+            )
+            // `feedIsFromEarlierETDay`: ET midnight passed on the way, and the day rule reloads.
+            guard loadToken == token, selectedTab?.scope == scope, !feedIsFromEarlierETDay else { return }
+            mergeNewestPage(response)
+            let card: NewsInsightSummary? = response.insight.flatMap { NewsInsightSummary(dto: $0) }
+            applyInsight(card)
+            noteInsightForWidget(card, stamp: response.insight?.generatedAt, scope: scope)
+            feedCache[scope] = (allNewsArticles, insightSummary, loadedOffset, hasMorePages)
+            feedFetchedAt[scope] = Date()
+            feedCheckIsDue = false
+            error = nil          // an earlier failed pull no longer describes these rows
+            // A fallback card gets its two re-checks again: a real one may be on its way.
+            scheduleInsightPollIfNeeded(scope: scope, token: token)
+            Self.log.info("updates: aged feed \(scope, privacy: .public) refreshed in place")
+        } catch {
+            let appError = AppError.from(error)
+            guard !appError.isCancellation else { return }
+            Self.log.warning("updates: aged feed \(scope, privacy: .public) refresh failed: \(appError.message, privacy: .public)")
+        }
+    }
+
+    /// Merge page 0's new stories into the ones on screen, keeping the pages already read. The
+    /// offset stays: the server's rows moved down by the new ones, so the next page repeats a
+    /// few (dropped by id) and never skips one. A page that shares no story with the list
+    /// leaves a gap no append can fill, so it replaces the list.
+    private func mergeNewestPage(_ response: UpdatesFeedResponse) {
+        let dtos = response.articles ?? []
+        let page: [NewsArticle] = dedupedByApiID(dtos.compactMap { NewsArticle(dto: $0) })
+        // Real server ids only: a degraded page's placeholders (`raw_0`) match any other's.
+        guard page.contains(where: { $0.isEnrichable }) else { return }
+        let known: Set<String> = Set(allNewsArticles.filter { $0.isEnrichable }.map { $0.apiId })
+        let overlaps: Bool = page.contains(where: { known.contains($0.apiId) })
+        if loadedOffset == 0 {
+            // A failed pull reset the paging and kept the rows: start it again from page 0.
+            loadedOffset = dtos.count
+            hasMorePages = response.hasMore ?? false
+        }
+        if overlaps {
+            // The cache also grows at its OLD end (the Analysis tab stores two weeks of a thinly
+            // covered ticker), so a list that had ended may page on again.
+            if response.hasMore == true { hasMorePages = true }
+            let fresh: [NewsArticle] = page.filter { $0.isEnrichable && !known.contains($0.apiId) }
+            guard !fresh.isEmpty else { return }
+            // Newest first, like the server: a back-filled story is older than the rows on
+            // screen, and enrichment is paid for from the top of this list.
+            let merged: [NewsArticle] = fresh + allNewsArticles
+            allNewsArticles = merged.sorted { $0.publishedAt > $1.publishedAt }
+        } else {
+            allNewsArticles = page
+            loadedOffset = dtos.count
+            hasMorePages = response.hasMore ?? false
+        }
+        applyFiltersAndGroup()
+    }
+
+    /// The same card again keeps its identity (a new `id` is a remove + insert on screen) and
+    /// only takes the server's fresh claims about it.
+    private func applyInsight(_ card: NewsInsightSummary?) {
+        if let fresh = card, var shown = insightSummary,
+           shown.headline == fresh.headline, shown.bulletPoints == fresh.bulletPoints,
+           shown.updatedAt == fresh.updatedAt, shown.summaryType == fresh.summaryType,
+           shown.isAIGenerated == fresh.isAIGenerated {
+            shown.isStale = fresh.isStale
+            shown.isRefreshing = fresh.isRefreshing
+            insightSummary = shown
+        } else {
+            insightSummary = card
+        }
     }
 
     func setTrendWindow(_ window: SentimentTrendWindow) {
@@ -1649,18 +1769,24 @@ final class UpdatesViewModel: ObservableObject {
     private func loadMoreIfNeeded(scope: String, token: UUID) async {
         guard hasMorePages, !isLoadingMore, !isLoading else { return }
         isLoadingMore = true
-        defer { isLoadingMore = false }
+        // Only for the load that set it: a page answered after a refresh would clear the
+        // NEW load's flag, two requests would leave for one offset, and the offset would
+        // move twice — a page of stories skipped. Every token change resets the flag itself.
+        defer { if loadToken == token { isLoadingMore = false } }
+        let requestedOffset = loadedOffset
 
         do {
             let response: UpdatesFeedResponse = try await apiClient.request(
                 endpoint: .getUpdatesFeed(
-                    scope: scope, limit: feedLimit, offset: loadedOffset
+                    scope: scope, limit: feedLimit, offset: requestedOffset
                 ),
                 responseType: UpdatesFeedResponse.self
             )
             // The user switched tabs (or pulled to refresh) mid-flight —
             // appending now would splice this scope's history into another's.
             guard loadToken == token, selectedTab?.scope == scope else { return }
+            // The aged refresh restarted the list meanwhile: this page no longer follows it.
+            guard loadedOffset == requestedOffset else { return }
 
             let dtos = response.articles ?? []
             let page = dtos.compactMap { NewsArticle(dto: $0) }

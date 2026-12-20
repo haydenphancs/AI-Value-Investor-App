@@ -59,8 +59,8 @@ struct SignalOfConfidenceDataPoint: Identifiable {
     /// Trailing-12-month yield at this quarter's end, % (1.3 = 1.3%): the four quarters'
     /// cash over the market cap at THIS period end. The quarter x4 turned cash-settlement
     /// timing into fake swings (KO 0.12% → 5.85% on a 2.95% yield), so it survives only
-    /// where four consecutive quarters of cash flow are not on file — unmarked on the wire,
-    /// which is why the card's caption names both bases.
+    /// where four consecutive quarters of cash flow are not on file (x2 for a lone six-month
+    /// report) — unmarked on the wire, which is why the card's caption names both bases.
     let dividendYield: Double
     let buybackYield: Double              // Trailing-12-month, same basis
     let dividendAmount: Double            // Dollar amount in millions
@@ -82,6 +82,8 @@ struct SignalOfConfidenceDataPoint: Identifiable {
     /// on a ~$50B company towered over a "$0–$3M" axis). Defaulted and declared before
     /// `cashFlowReported`, so every memberwise init and preview compiles unchanged.
     var marketCap: Double? = nil
+    /// True when this report covers six months, not a quarter. Only the yield caption reads it.
+    var coversSixMonths: Bool = false
     /// False when no cash-flow figures are on hand for this quarter: the vendor has no
     /// cash-flow filing on record for it (an interior or leading-edge hole in the history)
     /// or — for the whole series — the cash-flow fetch failed (`degraded` carries
@@ -469,6 +471,21 @@ struct SignalOfConfidenceSectionData {
         self.dataPoints = dataPoints
         self.summary = summary
         self.dividendInfo = dividendInfo
+    }
+
+    /// What a yield bar is, true for EVERY bar: a trailing year, or what is on file scaled up to
+    /// a year. A lone six-month report is scaled x2, never x4; a company that changed over has
+    /// bars of both kinds, some built from three quarters' worth of reports.
+    var yieldBasisCaption: String {
+        let measured: [SignalOfConfidenceDataPoint] = dataPoints.filter { $0.cashFlowReported }
+        let halfYears: Int = measured.filter { $0.coversSixMonths }.count
+        if halfYears == 0 {
+            return "Each bar: trailing 12 months of dividends or buybacks ÷ market cap at that quarter's end (scaled up to a year, a lone quarter × 4, where four consecutive quarters aren't on file)."
+        }
+        if halfYears == measured.count {
+            return "Each bar: trailing 12 months of dividends or buybacks ÷ market cap at that half-year's end (scaled up to a year, a lone half-year × 2, where two consecutive half-years aren't on file)."
+        }
+        return "Each bar: trailing 12 months of dividends or buybacks ÷ market cap at that report's end (scaled up to a year where 12 months of reports aren't on file)."
     }
 
     /// Get max yield for chart scaling (stacked: dividend + buyback per quarter)

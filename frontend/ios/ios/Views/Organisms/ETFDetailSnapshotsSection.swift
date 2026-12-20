@@ -191,10 +191,12 @@ struct ETFStrategyCard: View {
                         .lineSpacing(4)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    // Tags
-                    HStack(spacing: AppSpacing.sm) {
-                        ForEach(strategy.tags, id: \.self) { tag in
-                            ETFSnapshotTag(text: tag)
+                    // Tags: known facts only, so there may be none (an empty row would leave a gap).
+                    if !strategy.tags.isEmpty {
+                        HStack(spacing: AppSpacing.sm) {
+                            ForEach(strategy.tags, id: \.self) { tag in
+                                ETFSnapshotTag(text: tag)
+                            }
                         }
                     }
                 }

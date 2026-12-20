@@ -45,6 +45,9 @@ class CryptoDetailViewModel: ObservableObject {
     }
     @Published var newsArticles: [TickerNewsArticle] = []
     @Published var isNewsLoading: Bool = false
+    /// Why the news could not be loaded (routed through `AppError`). With no article on screen
+    /// the tab shows it with a retry instead of "No News Available"; a load that answers clears it.
+    @Published private(set) var newsError: String?
     @Published var hasMoreNews: Bool = false
     @Published var fearGreedData: CryptoFearGreedData?
     @Published var isFearGreedLoading: Bool = false
@@ -947,6 +950,7 @@ class CryptoDetailViewModel: ObservableObject {
 
             // Show articles immediately with raw data
             self.newsArticles = Array(allNewsArticles.prefix(newsDisplayCount))
+            self.newsError = nil
             self.isNewsLoading = false
 
             // Enrich ONLY if the News tab is what's being viewed — see
@@ -958,8 +962,23 @@ class CryptoDetailViewModel: ObservableObject {
             }
         } catch {
             print("⚠️ [CryptoDetail] Failed to fetch news for \(cryptoSymbol): \(error)")
+            // A cancelled fetch (the caller went away) changes nothing on screen. APIClient can
+            // wrap it into `.networkError`, so both forms are checked.
+            let failure = AppError.from(error)
+            guard !Task.isCancelled, !failure.isCancellation else {
+                self.isNewsLoading = false
+                return
+            }
+            // Articles already on screen stay (a failed refresh).
+            self.newsError = failure.message
         }
         self.isNewsLoading = false
+    }
+
+    /// The News tab's Try Again (shown only with no article on screen).
+    func retryNews() async {
+        guard !isNewsLoading else { return }
+        await fetchCryptoNews()
     }
 
     func loadMoreNews() {
@@ -970,15 +989,20 @@ class CryptoDetailViewModel: ObservableObject {
         newsArticles = Array(allNewsArticles.prefix(newsDisplayCount))
         hasMoreNews = allNewsArticles.count > newsDisplayCount
 
-        // Reset AFTER enrichment (not synchronously) so the load-more sentinel
-        // can't cascade every remaining page in a single tick.
+        // Released once the new rows have laid out, NOT when their summaries arrive: the
+        // sentinel fires only when it appears, so a refusal while the AI batch ran (up to two
+        // attempts) left the list looking finished. Released at once, the sentinel re-appearing
+        // during layout would reveal every remaining page in one tick.
         Task {
-            await enrichVisibleArticles()
+            try? await Task.sleep(nanoseconds: 300_000_000)
             isLoadingMoreNews = false
         }
+        // A run already in flight returns at once here and takes this page next.
+        Task { await enrichVisibleArticles() }
     }
 
     private func attemptEnrichment(symbol: String, articleIds: [String], maxAttempts: Int = 2) async {
+        let sent = Set(articleIds)
         for attempt in 1...maxAttempts {
             do {
                 let enrichResponse = try await stockRepository.enrichCryptoNews(
@@ -987,8 +1011,9 @@ class CryptoDetailViewModel: ObservableObject {
                 )
                 mergeEnrichment(enrichResponse.articles)
 
-                let enrichedCount = allNewsArticles.prefix(newsDisplayCount)
-                    .filter { $0.aiProcessed }.count
+                // Only the rows sent: rows enriched earlier hid a batch that returned nothing.
+                let enrichedCount = allNewsArticles
+                    .filter { $0.aiProcessed && sent.contains($0.apiId) }.count
                 if enrichedCount > 0 {
                     print("✅ [CryptoDetail] Attempt \(attempt) enriched \(enrichedCount) articles")
                     return
@@ -1016,18 +1041,29 @@ class CryptoDetailViewModel: ObservableObject {
     }
 
     private func enrichVisibleArticles() async {
+        // Re-entrancy guard: the tab-appear trigger, a just-completed fetch and a load-more
+        // can race; without this two of them would send the same ids.
         guard !isEnrichingNews else { return }
-        let unenriched = newsArticles.filter { !$0.aiProcessed }
-        guard !unenriched.isEmpty else { return }
-
-        let ids = unenriched.map { $0.apiId }.filter { !$0.isEmpty && !$0.hasPrefix("temp_") && !$0.hasPrefix("raw_") }
-        guard !ids.isEmpty else { return }
-
         isEnrichingNews = true
         defer { isEnrichingNews = false }
 
-        await attemptEnrichment(symbol: cryptoSymbol, articleIds: ids)
-        newsArticles = Array(allNewsArticles.prefix(newsDisplayCount))
+        // One pass per batch: a page the reader scrolled to while a batch was running is
+        // picked up by the next pass (its own request returned at the guard above). An id is
+        // sent once per run, or a row the model cannot enrich would loop on paid calls.
+        var attempted: Set<String> = []
+        while !Task.isCancelled {
+            // Later passes only while the News tab is still open.
+            guard attempted.isEmpty || selectedTab == .news else { break }
+            let pending = newsArticles.filter { !$0.aiProcessed }.map { $0.apiId }
+            let ids = pending.filter { id in
+                !id.isEmpty && !id.hasPrefix("temp_") && !id.hasPrefix("raw_")
+                    && !attempted.contains(id)
+            }
+            guard !ids.isEmpty else { break }
+            attempted.formUnion(ids)
+            await attemptEnrichment(symbol: cryptoSymbol, articleIds: ids)
+            newsArticles = Array(allNewsArticles.prefix(newsDisplayCount))
+        }
     }
 
     private func mergeEnrichment(_ enrichedArticles: [StockNewsArticle]) {
@@ -1213,6 +1249,13 @@ class CryptoDetailViewModel: ObservableObject {
         return parts.joined(separator: "\n")
     }
 
+    /// Analysis tab context — the technical signal, worded as on the index and commodity
+    /// screens (the server reads this line by its "TECHNICAL:" head).
+    private var analysisContext: String? {
+        guard let tech = technicalAnalysisData else { return nil }
+        return "TECHNICAL: Signal=\(tech.overallSignal.rawValue), Gauge=\(tech.gaugeValue)"
+    }
+
     /// Build context string for the current tab to inject into AI chat
     var contextForCurrentTab: String? {
         var sections: [String] = []
@@ -1234,7 +1277,7 @@ class CryptoDetailViewModel: ObservableObject {
         case .news:
             if let ctx = newsContext { sections.append(ctx) }
         case .analysis:
-            break
+            if let ctx = analysisContext { sections.append(ctx) }
         }
 
         sections.append("User is viewing the \(selectedTab.rawValue) tab.")

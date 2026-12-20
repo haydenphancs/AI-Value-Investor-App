@@ -189,8 +189,10 @@ def _peer_rows(symbols: Any, profiles: Any, sym: str) -> List[Dict[str, Any]]:
             n = _vendor_text(p.get("companyName"), 80)
             if n:
                 names[p["symbol"].strip().upper()] = n
+    from app.services.chat_financials_tool import equity_symbol
+
     out: List[Dict[str, Any]] = []
-    seen = {sym}
+    seen = {sym, equity_symbol(sym)}
     for s in symbols if isinstance(symbols, list) else []:
         peer = _sanitize(s)
         if not peer or peer in seen:
@@ -216,27 +218,38 @@ async def _collection_peers(sym: str) -> List[Dict[str, Any]]:
                       getattr(collection, "peer_profiles", None), sym)
 
 
-async def _peers(sym: str) -> Dict[str, Any]:
-    """``{"peers": [...]}`` or ``{"peers_note": ...}``. Never raises."""
-    hit = _peers_mem.get(sym)
-    if hit is not None and time.monotonic() - hit[0] <= _PEERS_TTL:
-        return {"peers": [dict(r) for r in hit[1]]}
-    rows: List[Dict[str, Any]] = []
+async def _peers_lookup(sym: str) -> List[Dict[str, Any]]:
+    """The cached collection's peers, else the peers list; [] when neither has any. Never raises."""
     try:
         rows = await _collection_peers(sym)
     except Exception as e:  # noqa: BLE001 — fall through to the peers list
         logger.warning("chat tool check_asset_profile: cached collection peers unavailable for "
                        "%s: %s: %s", sym, type(e).__name__, e)
         rows = []
-    if not rows:
-        try:
-            from app.integrations.fmp import get_fmp_client
+    if rows:
+        return rows
+    try:
+        from app.integrations.fmp import get_fmp_client
 
-            rows = _peer_rows(await get_fmp_client().get_stock_peers(sym), None, sym)
-        except Exception as e:  # noqa: BLE001 — peers are optional
-            logger.warning("chat tool check_asset_profile: peers list failed for %s: %s: %s",
-                           sym, type(e).__name__, e)
-            rows = []
+        return _peer_rows(await get_fmp_client().get_stock_peers(sym), None, sym)
+    except Exception as e:  # noqa: BLE001 — peers are optional
+        logger.warning("chat tool check_asset_profile: peers list failed for %s: %s: %s",
+                       sym, type(e).__name__, e)
+        return []
+
+
+async def _peers(sym: str) -> Dict[str, Any]:
+    """``{"peers": [...]}`` or ``{"peers_note": ...}``. Never raises."""
+    hit = _peers_mem.get(sym)
+    if hit is not None and time.monotonic() - hit[0] <= _PEERS_TTL:
+        return {"peers": [dict(r) for r in hit[1]]}
+    from app.services.chat_financials_tool import equity_symbol
+
+    rows = await _peers_lookup(sym)
+    dashed = equity_symbol(sym)
+    if not rows and dashed != sym:
+        # "BRK.B": the caches and the peers list are keyed by the dash form.
+        rows = await _peers_lookup(dashed)
     if not rows:
         # Not cached: the peers client swallows its failures into [], so an empty answer
         # cannot be told from an outage — it is retried on the next question.
@@ -396,8 +409,12 @@ async def _fetch(ticker: Any, screen_symbol: Any, screen_asset_type: Any) -> Dic
         envelope.update({
             "resolved_as": f"{sym} — {what}",
             "error": f"{what} has no company, fund or coin profile",
-            "note": ("For index levels, sector moves and macro readings use the market "
-                     "snapshot tool (get_market_snapshot)."),
+            "note": (
+                "Index levels in points are not in Caydex data: say so. get_market_snapshot has "
+                "the day's move of funds that track the indices, sector moves and macro readings."
+                if kind == "index" else
+                "Use the commodity figures already in this conversation. get_market_snapshot has "
+                "sector and industry moves and macro readings."),
         })
         return envelope
 

@@ -191,9 +191,11 @@ def test_an_unread_macro_backdrop_is_no_low_risk():
 
 # ── Buybacks: the two-year share count and the last year are two facts (ENPH) ────────
 
-def _capital_line(scc, amounts, **last):
+def _capital_line(scc, amounts, half_years=0, **last):
     points = [{"period": f"Q{i}", "buyback_amount": a, "cash_flow_reported": True}
               for i, a in enumerate(amounts)]
+    for p in points[:half_years]:
+        p["covers_six_months"] = True
     if points:
         points[-1].update(last)
     prompt = np_._key_management_insight_prompt(get_persona_config("warren_buffett"), "EV", {
@@ -211,6 +213,20 @@ def test_a_paused_buyback_is_never_returning_capital_now():
     assert "RETURNING capital" in _capital_line(-2.7, [390.0, 199.0, 99.0, 30.0, 0.0])
     assert "RETURNING capital" in _capital_line(-2.7, enph, cash_flow_reported=False)
     assert "RETURNING capital" in _capital_line(-2.7, [0.0, 0.0])
+
+
+def test_a_half_year_filers_last_year_is_two_reports():
+    def line(amounts, scc=-2.7):
+        return _capital_line(scc, amounts, half_years=len(amounts))
+
+    paused = line([900.0, 800.0, 700.0, 800.0, 0.0, 0.0])
+    assert "fewer shares than a few years ago" in paused and "bought back NO stock" in paused
+    assert "RETURNING capital" in line([0.0, 0.0, 0.0, 800.0])
+    assert "RETURNING capital" in line([0.0])                # half a year proves nothing
+    assert "bought back no stock in the last four quarters" in line([500.0, 0.0, 0.0], 4.0)
+    # went quarterly: the half before three quarters completes the year
+    assert "RETURNING capital" in _capital_line(-2.7, [0.0, 5.0, 0.0, 0.0, 0.0], half_years=2)
+    assert "bought back NO stock" in _capital_line(-2.7, [5.0, 0.0, 0.0, 0.0, 0.0], half_years=2)
 
 
 def test_a_diluter_is_judged_on_its_last_year_not_one_quarter():

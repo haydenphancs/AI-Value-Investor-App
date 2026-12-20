@@ -65,6 +65,7 @@ from app.services.news_cache_service import (
     MARKET_SCOPE,
     get_news_cache_service,
     is_crypto_scope,
+    news_outage,
 )
 from app.services.insight_move import KIND_NONE, MOVE_DIRECTIONS, MOVE_KINDS, MoveTag
 from app.services.news_insight_service import (
@@ -778,6 +779,15 @@ async def get_updates_feed(
                     "Updates insight read failed for scope=%s: %s",
                     scope, _insight_failure_detail(e),
                 )
+
+    # An empty page 0 because the feed could not be READ is not "no recent stories": the
+    # app shows its retry state on this error. Not while a card (a web-only one) can still
+    # be served, and never on a deeper page, whose reader already has stories.
+    if offset == 0 and not articles and insight is None:
+        outage = news_outage(feed, scope)
+        if outage is not None:
+            logger.warning("Updates feed for scope=%s: %s", scope, outage)
+            return error_response_from_exception(outage, ticker=scope, step="updates_feed")
 
     # A full page implies there may be another; a short page is provably the
     # end. Also stop at the `offset` ceiling so the client cannot chase a page

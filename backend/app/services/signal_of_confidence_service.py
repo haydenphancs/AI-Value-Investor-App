@@ -196,7 +196,16 @@ logger = logging.getLogger(__name__)
 #:     cash by a US-dollar cap (TSM read a 22% dividend yield for 0.8%). Where no safe rate
 #:     exists the summary carries `yields_known: false`. A filer that changed its reporting
 #:     currency keeps only the quarters since the change (`_newest_currency_run`).
-_PAYLOAD_VERSION = 16
+#: 17 → (2026-12-20) a half-year filer (RIO, BHP: Q2 / Q4 rows six months apart) gets a real
+#:     trailing year, its last two halves: a v16 row summed the last FOUR rows (24 months)
+#:     and annualised each six-month row x4, so every yield, the average and the verdicts
+#:     read about 2x too high. `avg_yield_window` is then in years ("4Y").
+#: 18 → (2026-12-20) the year's annual cash flow decides which rows cover six months, and each
+#:     such point says so (`covers_six_months`). A v17 row could read a switched filer's halves
+#:     as quarters (2x) or a growing quarterly filer with two missing quarters as halves.
+#: 19: the first half of a filer that has just left quarterly reports is read as six months before
+#:     its annual statement exists (`_opens_after_last_close`); a v18 row may hold it x4.
+_PAYLOAD_VERSION = 19
 
 #: A verdict whose yield is unknown (`yields_known` False). Not "Low": that is a reading.
 _VERDICT_UNKNOWN = "N/A"
@@ -310,6 +319,27 @@ _TTM_GAP_MAX_DAYS = 125
 #: …and the first and last period ends of the window at most ~10 months apart (nominal
 #: 273 days, Costco 252-280), so three long steps cannot stretch it past a year.
 _TTM_SPAN_MAX_DAYS = 300
+
+#: A filer that reports every six months arrives as "quarterly" rows this far apart (26 or 27
+#: weeks, a late or early close, and slack; `stock_overview_service`'s bounds).
+_HALF_YEAR_GAP_MIN_DAYS = 150
+_HALF_YEAR_GAP_MAX_DAYS = 215
+#: Six-month gaps a stretch needs when no annual statement settles it: a quarterly filer with
+#: two missing quarters leaves two.
+_HALF_YEAR_MIN_GAPS = 3
+#: The cash-flow lines whose rows are added up against the fiscal year's annual figure. Never
+#: dividends or buybacks: a quarterly filer may pay only in Q2 and Q4.
+_YEAR_SUM_LINES = (
+    "depreciationAndAmortization", "operatingCashFlow", "capitalExpenditure", "netIncome",
+)
+_YEAR_SUM_TOLERANCE = 0.05
+#: The first half after quarterly reports, before an annual statement can settle it: its opening
+#: cash is the previous report's closing cash (within this), where a quarter after a missing one
+#: opens with the missing quarter's close; and its depreciation is at least this many times a
+#: quarter's. Measured 2026-12-20 on 80 companies, 646 simulated gaps each way: 581 halves found,
+#: no missing quarter mistaken for one. Either test alone was wrong 22 to 28 times.
+_HALF_OPENING_CASH_TOLERANCE = 0.01
+_HALF_DEPRECIATION_MIN_RATIO = 1.6
 
 #: An income period end with no cash-flow row on the SAME date may take one this close.
 #: Quarters are >= 56 days apart, so a week can never pick a neighbouring quarter.
@@ -611,6 +641,16 @@ class _ShareGlitch:
     estimate: Optional[float] = None
 
 
+@dataclass(frozen=True)
+class _TrailingCash:
+    """Back-to-back cash-flow rows ending at the newest measured point, half-years among them."""
+
+    dividend: float               # dollars, gated
+    buyback: float
+    quarters: int                 # what they cover: a half-year is 2; 4 = a whole year
+    periods: Tuple[str, ...]      # the displayed labels among them
+
+
 @dataclass
 class _QuarterDiagnostics:
     """What `_build_quarters` could NOT measure, for the builder's degraded gate.
@@ -657,6 +697,13 @@ class _QuarterDiagnostics:
     #: told. The builder marks the build with the failed annual leg's reason, else says so in
     #: a log. A count the annual figure could not change never sets it (round-6 review).
     newest_q4_unjudged_year: Optional[str] = None
+    #: Labels of the displayed points whose row covers SIX months (`_half_year_dates`).
+    #: Empty for a quarterly filer.
+    half_year_periods: Set[str] = field(default_factory=set)
+    #: The newest measured point's trailing cash, set only when a half-year is among the
+    #: rows "the last four points" would add up. None → the summary sums its last four
+    #: quarters, as for every quarterly filer.
+    trailing_cash: Optional["_TrailingCash"] = None
 
 
 # ── Service ───────────────────────────────────────────────────────
@@ -1375,6 +1422,7 @@ class SignalOfConfidenceService:
             annual_share_counts=self._annual_share_counts(
                 annual_ratios, _as_list(annual_cashflow)
             ),
+            annual_cashflow=_as_list(annual_cashflow),
         )
 
         # Only the newest fiscal-Q4 quarter's missing annual weighted average stood between it
@@ -1485,6 +1533,12 @@ class SignalOfConfidenceService:
             ttm_fallback_periods=fallback_x4, ticker=ticker,
             estimated_share_periods=set(diag.estimated_share_periods),
             yields_known=yields_known,
+            trailing_cash=diag.trailing_cash,
+        )
+        # How many of the newest points make up that trailing year (two half-years).
+        trailing_points = (
+            len(diag.trailing_cash.periods) if diag.trailing_cash is not None
+            else _TRAILING_POINTS
         )
 
         # A spin-off inside the window makes every pre-spin historical cap too small
@@ -1495,7 +1549,9 @@ class SignalOfConfidenceService:
         # trailing-twelve-month points. Anything else runs the absolute ladder anyway, and
         # an unknown answer would degrade the build for nothing.
         spinoff_in_window = False
-        newest, baseline = self._verdict_points(data_points, missing_cf, fallback_x4)
+        newest, baseline = self._verdict_points(
+            data_points, missing_cf, fallback_x4, trailing_points
+        )
         if (
             diag.oldest_period_end
             and newest is not None
@@ -1525,6 +1581,8 @@ class SignalOfConfidenceService:
             ttm_fallback_periods=fallback_x4,
             ticker=ticker,
             yields_known=yields_known,
+            trailing_points=trailing_points,
+            half_year_periods=diag.half_year_periods,
         )
 
         # Phase 5: `next_earnings` was stamped from the calendar slot right after the gather.
@@ -1930,6 +1988,190 @@ class SignalOfConfidenceService:
         return (days[-1] - days[0]).days <= _TTM_SPAN_MAX_DAYS
 
     @staticmethod
+    def _proven_spans(
+        cf_by_date: Dict[str, Dict[str, Any]], annual_cashflow: Any,
+    ) -> Dict[str, bool]:
+        """``{cash-flow date: covers six months}`` for the rows that end ~six months after the
+        one before them in a fiscal year whose ANNUAL statement is on file. If the year's rows
+        add up to the annual figures, nothing is missing and those rows are half-years; if they
+        fall short by about the quarters the gaps could hide, they are quarters. Growth and
+        season cannot blur it: both sides are the same year. A date is absent when the year is
+        not comparable (no annual row, another currency, lines blank or restated)."""
+        rows = sorted((day, d) for d in cf_by_date if (day := _day(d)) is not None)
+        proven: Dict[str, bool] = {}
+        for annual in _as_list(annual_cashflow):
+            end = _day(str(annual.get("date") or "")[:10])
+            if end is None:
+                continue
+            year = [
+                (day, d) for day, d in rows
+                if -_CF_DATE_TOLERANCE_DAYS <= (end - day).days < 365 - _TTM_GAP_MIN_DAYS // 2
+            ]
+            if not year or abs((end - year[-1][0]).days) > _CF_DATE_TOLERANCE_DAYS:
+                continue
+            gaps = [
+                (day - before).days for before, (day, _d) in
+                zip([end - timedelta(days=365)] + [day for day, _d in year], year)
+            ]
+            long = [
+                d for gap, (_day_, d) in zip(gaps, year)
+                if _HALF_YEAR_GAP_MIN_DAYS <= gap <= _HALF_YEAR_GAP_MAX_DAYS
+            ]
+            if not long or any(
+                gap > _TTM_GAP_MAX_DAYS and d not in long for gap, (_day_, d) in zip(gaps, year)
+            ):
+                continue
+            parts = [cf_by_date[d] for _day_, d in year]
+            codes = {currency_code(r.get("reportedCurrency")) for r in [annual, *parts]} - {None}
+            if len(codes) > 1:
+                continue
+            whole = short = 0
+            for line in _YEAR_SUM_LINES:
+                total = _safe_float(annual, line)
+                values = [_safe_float(r, line) for r in parts]
+                if not total or not all(values):     # 0 is FMP's blank
+                    continue
+                share = sum(values) / total
+                if abs(share - 1.0) <= _YEAR_SUM_TOLERANCE:
+                    whole += 1
+                elif share < 1.0 - len(long) / 8.0:  # nearer a quarter per gap missing than none
+                    short += 1
+            if whole >= 2 and whole > short:
+                proven.update((d, True) for d in long)
+            elif short > whole:
+                proven.update((d, False) for d in long)
+        return proven
+
+    @staticmethod
+    def _opens_after_last_close(rows: List[Dict[str, Any]], i: int) -> bool:
+        """True when ``rows[i]`` (cash-flow rows, oldest first), ~six months after ``rows[i-1]``,
+        is a six-month report and not a quarter whose neighbour is missing: nothing lies between
+        the two (`_HALF_OPENING_CASH_TOLERANCE`) and the row holds about two quarters of
+        depreciation (`_HALF_DEPRECIATION_MIN_RATIO`). Asked only of the row right after quarterly
+        ones, which are the yardstick; anything blank, or in two currencies, is False."""
+        row, before = rows[i], rows[i - 1]
+        opening = _safe_float(row, "cashAtBeginningOfPeriod")
+        closing = _safe_float(before, "cashAtEndOfPeriod")
+        if not opening or not closing or closing < 0:        # 0 is FMP's blank
+            return False
+        if abs(opening / closing - 1.0) > _HALF_OPENING_CASH_TOLERANCE:
+            return False
+        quarters = [before]
+        for j in range(i - 1, max(0, i - _TRAILING_POINTS), -1):
+            gap = (_day(rows[j]["date"]) - _day(rows[j - 1]["date"])).days
+            if not _TTM_GAP_MIN_DAYS <= gap <= _TTM_GAP_MAX_DAYS:
+                break
+            quarters.append(rows[j - 1])
+        if len(quarters) < 2:
+            return False
+        codes = {currency_code(r.get("reportedCurrency")) for r in [row, *quarters]} - {None}
+        line = "depreciationAndAmortization"
+        own, theirs = _safe_float(row, line), [_safe_float(r, line) for r in quarters]
+        if len(codes) > 1 or not own or not all(t and t > 0 for t in theirs):
+            return False
+        return own / (sum(theirs) / len(theirs)) >= _HALF_DEPRECIATION_MIN_RATIO
+
+    @staticmethod
+    def _stretches(days: List[datetime]) -> List[Tuple[int, int, int]]:
+        """``(first row, last row, six-month gaps)`` of each run of rows with no quarter-length
+        gap. A run that starts right after a quarter leaves out the row it starts from: that
+        row stands three months after another, so it is a quarter."""
+        gaps = [(b - a).days for a, b in zip(days, days[1:])]
+        out, start = [], 0
+        while start < len(gaps):
+            if gaps[start] <= _TTM_GAP_MAX_DAYS:
+                start += 1
+                continue
+            end = start
+            while end < len(gaps) and gaps[end] > _TTM_GAP_MAX_DAYS:
+                end += 1
+            found = sum(
+                _HALF_YEAR_GAP_MIN_DAYS <= g <= _HALF_YEAR_GAP_MAX_DAYS for g in gaps[start:end]
+            )
+            out.append((start + 1 if start else 0, end, found))
+            start = end
+        return out
+
+    @classmethod
+    def _half_year_dates(
+        cls,
+        cf_by_date: Dict[str, Dict[str, Any]], income_by_date: Dict[str, Dict[str, Any]],
+        annual_cashflow: Optional[List[Dict[str, Any]]] = None,
+    ) -> Set[str]:
+        """The period ends whose row covers SIX months (2026-12-20): FMP sends a half-year
+        filer's halves as "quarters" labelled Q2 and Q4, and a quarterly filer with missing
+        quarters leaves the same dates.
+
+        The annual cash-flow statement decides where it can (`_proven_spans`). The first row of a
+        year in progress that stands six months after quarterly ones is settled by its own opening
+        cash and size (`_opens_after_last_close`). Any other row (a later one of that year, a
+        year before the annual history) follows the nearest judged row of its own stretch. A stretch with no judged row goes by the dates of BOTH
+        statements together, so a quarter one of them lacks is not read as a half-year (dates
+        within `_CF_DATE_TOLERANCE_DAYS` are one period): half-years when it shows
+        `_HALF_YEAR_MIN_GAPS` six-month gaps and no row is labelled Q1 or Q3, else quarters. A
+        missing half (a ~365-day gap) does not end a stretch."""
+        judged = cls._proven_spans(cf_by_date, annual_cashflow)
+        cf_rows = sorted((day, d) for d in cf_by_date if (day := _day(d)) is not None)
+        ordered = [{**cf_by_date[d], "date": d} for _day_, d in cf_rows]
+        for first, last, _found in cls._stretches([day for day, _d in cf_rows]):
+            run = cf_rows[first:last + 1]
+            if (
+                first and run[0][1] not in judged
+                and _HALF_YEAR_GAP_MIN_DAYS
+                <= (run[0][0] - cf_rows[first - 1][0]).days <= _HALF_YEAR_GAP_MAX_DAYS
+                and cls._opens_after_last_close(ordered, first)
+            ):
+                judged[run[0][1]] = True
+            known = [(day, judged[d]) for day, d in run if d in judged]
+            if known:
+                for day, d in run:
+                    judged.setdefault(d, min(known, key=lambda k: abs((k[0] - day).days))[1])
+        half: Set[str] = {d for d, six_months in judged.items() if six_months}
+
+        periods: List[Tuple[datetime, List[str]]] = []
+        for date in sorted(set(cf_by_date) | set(income_by_date)):
+            day = _day(date)
+            if day is None:
+                continue
+            if periods and (day - periods[-1][0]).days <= _CF_DATE_TOLERANCE_DAYS:
+                periods[-1][1].append(date)
+            else:
+                periods.append((day, [date]))
+        for first, last, found in cls._stretches([day for day, _dates in periods]):
+            dates = [d for _day_, same in periods[first:last + 1] for d in same]
+            if found < _HALF_YEAR_MIN_GAPS or any(d in judged for d in dates):
+                continue
+            labels = {
+                str((statement.get(d) or {}).get("period") or "").strip().upper()
+                for d in dates for statement in (income_by_date, cf_by_date)
+            }
+            if not labels & {"Q1", "Q3"}:            # a half-year never ends there
+                half.update(dates)
+        return half
+
+    @staticmethod
+    def _trailing_rows(dates: List[str], i: int, half: Set[str]) -> Tuple[List[str], int]:
+        """``(rows, quarters covered)``: the back-to-back rows ending at ``dates[i]``, newest
+        first, that fit in twelve months. Each row must start where the one before it ends: a
+        half-year ~six months after it, a quarter ~three."""
+        rows, covered = [dates[i]], 2 if dates[i] in half else 1
+        while i > 0:
+            cur, prev = _day(dates[i]), _day(dates[i - 1])
+            low, high = (
+                (_HALF_YEAR_GAP_MIN_DAYS, _HALF_YEAR_GAP_MAX_DAYS) if dates[i] in half
+                else (_TTM_GAP_MIN_DAYS, _TTM_GAP_MAX_DAYS)
+            )
+            if cur is None or prev is None or not low <= (cur - prev).days <= high:
+                break
+            i -= 1
+            length = 2 if dates[i] in half else 1
+            if covered + length > _TRAILING_POINTS:
+                break
+            covered += length
+            rows.append(dates[i])
+        return rows, covered
+
+    @staticmethod
     def _eps_implied_shares(rec: Any, min_eps: float = _SHARES_EPS_MIN) -> Optional[float]:
         """``|netIncome / eps|`` — the share count the row's own EPS implies — or None when
         EPS is too coarse to imply one (|EPS| < ``min_eps``), the two disagree in sign, or
@@ -2291,6 +2533,7 @@ class SignalOfConfidenceService:
         dividend_by_year: Optional[Dict[str, float]] = None,
         annual_share_counts: Optional[Dict[str, float]] = None,
         buyback_override: Optional[Dict[str, float]] = None,
+        annual_cashflow: Optional[List[Dict[str, Any]]] = None,
     ) -> Tuple[List[SignalOfConfidenceDataPointSchema], _QuarterDiagnostics]:
         """Build per-quarter data points from FMP data, plus what could not be measured.
 
@@ -2310,6 +2553,9 @@ class SignalOfConfidenceService:
         0.12% / 2.92% / 2.92% / 5.85% against a 2.95% yield, and one accelerated buyback
         read 40% "annualised" and flattened every other bar. When the four rows are not
         consecutive quarters the quarter falls back to x4 and is logged.
+        A half-year filer's year is its last two consecutive halves, and a lone half is x2
+        (`_half_year_dates`, which checks the rows against ``annual_cashflow``;
+        `_trailing_rows`, 2026-12-20).
         `dividend_amount` / `buyback_amount` stay the raw quarter's cash (the Capital view
         and the T12M summary add them up).
 
@@ -2600,6 +2846,8 @@ class SignalOfConfidenceService:
                 )
             return gated_by_date[date]
 
+        half_dates = self._half_year_dates(cf_by_date, income_by_date, annual_cashflow)
+        label_by_cf: Dict[str, str] = {}
         results: List[SignalOfConfidenceDataPointSchema] = []
         interior_missing: List[str] = []
         fell_back_to_current = 0
@@ -2626,7 +2874,10 @@ class SignalOfConfidenceService:
 
             cf_date = cash_flow_date_for(date)
             has_cash_flow = cf_date is not None
+            if date in half_dates or cf_date in half_dates:
+                diag.half_year_periods.add(label)
             if has_cash_flow:
+                label_by_cf[cf_date] = label
                 dividend, buyback, missing_line = gated(cf_date)
                 if missing_line:
                     # Keep the point (the shares line must stay continuous) and say so,
@@ -2656,18 +2907,24 @@ class SignalOfConfidenceService:
                 fell_back_to_current += 1
 
             # Trailing twelve months ending here, or this quarter x4 without a
-            # consecutive window.
+            # consecutive window. With a half-year among those rows: the rows that make up
+            # the year, scaled to four quarters when they cover less (a lone half x2).
             window: Optional[List[str]] = None
+            annualise: float = 1
             if has_cash_flow:
                 i = cf_index[cf_date]
-                if i >= _TRAILING_POINTS - 1:
+                if half_dates.intersection(cf_dates[max(0, i - (_TRAILING_POINTS - 1)): i + 1]):
+                    window, covered = self._trailing_rows(cf_dates, i, half_dates)
+                    if covered < _TRAILING_POINTS:
+                        annualise = _TRAILING_POINTS / covered
+                        diag.ttm_fallback_periods.append(label)
+                elif i >= _TRAILING_POINTS - 1:
                     candidate = cf_dates[i - (_TRAILING_POINTS - 1): i + 1]
                     if self._is_consecutive_window(candidate):
                         window = candidate
             if window is not None:
                 dividend_sum = sum(gated(d)[0] or 0.0 for d in window)
                 buyback_sum = sum(gated(d)[1] for d in window)
-                annualise = 1
             else:
                 dividend_sum = dividend or 0.0
                 buyback_sum = buyback
@@ -2697,6 +2954,7 @@ class SignalOfConfidenceService:
                 buyback_amount=buyback_amount,
                 shares_outstanding=shares_outstanding,
                 cash_flow_reported=has_cash_flow,
+                covers_six_months=True if label in diag.half_year_periods else None,
                 # The yields' own denominator, for the Capital view's scale (iOS). None —
                 # never 0 — when no cap was usable.
                 market_cap=(
@@ -2706,6 +2964,26 @@ class SignalOfConfidenceService:
                 ),
             ))
 
+        if half_dates and label_by_cf:
+            # The rows "the last four points" would add up, from the newest measured one back.
+            known = sorted(label_by_cf)[-_TRAILING_POINTS:]
+            newest = cf_index[known[-1]]
+            if half_dates.intersection(cf_dates[cf_index[known[0]]: newest + 1]):
+                rows, covered = self._trailing_rows(cf_dates, newest, half_dates)
+                diag.trailing_cash = _TrailingCash(
+                    dividend=sum(gated(d)[0] or 0.0 for d in rows),
+                    buyback=sum(gated(d)[1] for d in rows),
+                    quarters=covered,
+                    periods=tuple(label_by_cf[d] for d in rows if d in label_by_cf),
+                )
+            logger.info(
+                "[soc-half-year] ticker=%s step=cadence: %d of %d displayed point(s) cover six "
+                "months — a trailing year is two of them, a lone one is annualised x2%s",
+                tag, len(diag.half_year_periods), len(results),
+                "" if diag.trailing_cash is None else
+                f"; the summary's year is {', '.join(diag.trailing_cash.periods)} "
+                f"({diag.trailing_cash.quarters} of 4 quarters covered)",
+            )
         if fell_back_to_current:
             logger.warning(
                 "signal_of_confidence %s: %d/%d quarters had no historical market "
@@ -2732,8 +3010,8 @@ class SignalOfConfidenceService:
         if diag.ttm_fallback_periods:
             logger.warning(
                 "[soc-ttm-fallback] %s: %d/%d quarter(s) lack four consecutive cash-flow "
-                "quarters (%s) — their yields are the single quarter x4, not trailing "
-                "twelve months",
+                "quarters (%s) — their yields are the single quarter x4 (a half-year x2), not "
+                "trailing twelve months",
                 tag, len(diag.ttm_fallback_periods), len(results),
                 ", ".join(diag.ttm_fallback_periods),
             )
@@ -2819,6 +3097,7 @@ class SignalOfConfidenceService:
         ticker: Optional[str] = None,
         estimated_share_periods: Optional[Set[str]] = None,
         yields_known: bool = True,
+        trailing_cash: Optional[_TrailingCash] = None,
     ) -> SignalOfConfidenceSummarySchema:
         """Build T12M summary from the most recent 4 quarters that HAVE a cash-flow row.
 
@@ -2850,6 +3129,10 @@ class SignalOfConfidenceService:
         currency. The yields stay 0.0 on the wire (non-Optional on shipped iOS) under
         `yields_known=False`, and the buyback verdict is kept only where it rests on the
         share count alone (dilution), else "N/A" — never "Low".
+
+        ``trailing_cash`` (`_QuarterDiagnostics.trailing_cash`, 2026-12-20) replaces "the last
+        four points" when half-years are among them: four half-years are 24 months. Scaled to
+        a year when it covers less, like a partial quarterly window.
         """
 
         if not data_points:
@@ -2876,6 +3159,17 @@ class SignalOfConfidenceService:
 
         if not last_4:
             t12m_div_yield = t12m_bb_yield = 0.0
+        elif trailing_cash is not None and current_market_cap and current_market_cap > 0:
+            if trailing_cash.quarters < _TRAILING_POINTS:
+                logger.warning(
+                    "[soc-ttm-partial] ticker=%s step=summary: the half-year filer's newest "
+                    "back-to-back reports (%s) cover %d of 4 quarters — the T12M is their sum "
+                    "scaled to a year, an annualised estimate, not a reported year",
+                    ticker or "?", ", ".join(trailing_cash.periods), trailing_cash.quarters,
+                )
+            to_yield = _TRAILING_POINTS / trailing_cash.quarters / current_market_cap * 100
+            t12m_div_yield = round(trailing_cash.dividend * to_yield, 2)
+            t12m_bb_yield = round(trailing_cash.buyback * to_yield, 2)
         elif current_market_cap and current_market_cap > 0:
             # Fewer than four known quarters are annualised (x 4/N), never read as a year.
             # `x * 4 / N` is exact for N == 4 (a power-of-two scale), so the full-window
@@ -3239,13 +3533,14 @@ class SignalOfConfidenceService:
         data_points: Optional[List[Any]],
         missing_cash_flow_periods: Optional[Set[str]] = None,
         ttm_fallback_periods: Optional[Set[str]] = None,
+        trailing_points: int = _TRAILING_POINTS,
     ) -> Tuple[Optional[Any], List[Any]]:
         """``(newest, baseline)`` — the two sides of the relative dividend verdict.
 
         ``newest`` is the newest point whose cash is KNOWN (a quarter with no cash-flow row
         — in ``missing_cash_flow_periods`` or flagged ``cash_flow_reported=False`` — is
-        skipped); ``baseline`` the known points at least `_TRAILING_POINTS` older than
-        it, so their trailing windows never overlap the newest one — minus any x4-fallback
+        skipped); ``baseline`` the known points at least ``trailing_points`` older than
+        it (four quarters, or a half-year filer's two halves), so their trailing windows never overlap the newest one — minus any x4-fallback
         point (round-2 R48): a lumpy single quarter x4 is not a trailing twelve months, and
         an annual payer's x4 Q2 (4x its yield) and Q3 (0%) dragged a flat payer's baseline
         to half its real yield ("Very High" for a dividend that never moved). Whether
@@ -3259,7 +3554,7 @@ class SignalOfConfidenceService:
         if not points:
             return None, []
         baseline = [
-            dp for dp in points[:-_TRAILING_POINTS]
+            dp for dp in points[:-trailing_points]
             if getattr(dp, "period", None) not in fallback
         ]
         return points[-1], baseline
@@ -3279,6 +3574,8 @@ class SignalOfConfidenceService:
         ttm_fallback_periods: Optional[Set[str]] = None,
         ticker: str = "",
         yields_known: bool = True,
+        trailing_points: int = _TRAILING_POINTS,
+        half_year_periods: Optional[Set[str]] = None,
     ) -> Optional[DividendInfoSchema]:
         """Build DividendInfo for a company that actually pays a dividend.
 
@@ -3381,6 +3678,11 @@ class SignalOfConfidenceService:
                 sum(dividend_yields) / len(dividend_yields), 2
             )
             avg_yield_window = f"{len(points)}Q"
+            halves = sum(dp.period in half_year_periods for dp in points) if half_year_periods else 0
+            if halves:
+                # A half-year point spans two quarters: eight of them are "4Y", not "8Q".
+                span = len(points) + halves
+                avg_yield_window = f"{span // 4}Y" if span % 4 == 0 else f"{span}Q"
         else:
             # Fallback: use dividend history only
             yearly_yields: dict[str, float] = defaultdict(float)
@@ -3448,7 +3750,7 @@ class SignalOfConfidenceService:
         # ratio outright — one Q4-heavy quarter x4 read "Very High", a Q1-light one "Low".
         fallback = ttm_fallback_periods or set()
         newest_point, baseline_points = self._verdict_points(
-            data_points, missing, fallback
+            data_points, missing, fallback, trailing_points
         )
         comparable_t12m = (
             round(newest_point.dividend_yield, 2)

@@ -83,8 +83,8 @@ class ETFIdentityRatingResponse(BaseModel):
 
 
 class ETFStrategyResponse(BaseModel):
-    hook: str  # ≤120 chars plain English
-    tags: List[str]  # e.g. ["Passive", "Large Cap Blend", "Index"]
+    hook: str  # one plain-English sentence, at most 140 characters
+    tags: List[str]  # known facts only, e.g. ["Passive", "Index", "Small Cap"]; may be empty
 
 
 class ETFDividendPaymentResponse(BaseModel):

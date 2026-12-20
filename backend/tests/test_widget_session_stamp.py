@@ -1060,7 +1060,9 @@ async def test_ask_cay_classifies_a_crypto_rows_saturday_card(monkeypatch):
     exp = await svc.attribute_ticker_move("BTCUSD")
     assert exp.attribution.kind.value == "company_news", exp.attribution.detail
     assert exp.session_word == "today"
-    assert exp.session_date == _FRI_ISO
+    # The coin's "today" is Saturday, not the last equity session (2026-12-20).
+    assert exp.session_date == "2026-09-26"
+    assert exp.market_change_percent is None, "Friday's S&P move is not Saturday's"
 
 
 @pytest.mark.asyncio

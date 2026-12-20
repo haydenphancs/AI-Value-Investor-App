@@ -388,6 +388,44 @@ _FUNDAMENTAL = (
     r"buy\s?backs?|buying\s+back|buy\s+back|repurchases?|repurchas(?:e|ed|ing)|output|production)"
 )
 _FUNDAMENTAL_RE = re.compile(r"\b" + _FUNDAMENTAL + r"\b", re.IGNORECASE)
+# Trial, macro and tariff lines are news, not market data (2026-12-20: "Patients lost 12.4% of
+# their body weight", "Inflation rose 2.9%" and "Tariffs on Chinese EVs rise to 100%" were dropped,
+# so a search reported nothing found). The noun must be the SUBJECT of the move verb: it OPENS the
+# sentence or the clause behind closed modifiers only, and the verb follows it with at most one
+# short place / group phrase between. Anything else before it may be the real subject: "After the
+# jobs report, Tesla rose 3%", "Companies facing tariffs fell 5%", "Firms reporting weak traffic
+# fell 3.5%" are price moves.
+_NEWS_PLACE = (
+    r"(?:chinese|european|canadian|mexican|indian|japanese|korean|brazilian|british|german|french|"
+    r"swiss|american|foreign|imported|most|all|some|new|south|north|united|euro)"
+)
+_NEWS_SUBJECT_RE = re.compile(
+    r"(?:\A\W{0,4}|[,;:\u2014\u2013]\s{1,2}|"
+    r"\b(?:(?<!such )as|while|when|because|said|says|showed|shows|found)\s+(?:that\s+)?)"
+    r"(?:(?:and|but)\s+)?"
+    r"(?:(?:in|on|during|by|last|this)\s+(?:the\s+)?(?:(?:first|second|third|fourth|last|same)\s+)?"
+    r"(?:january|february|march|april|may|june|july|august|september|october|november|december|20\d\d|"
+    r"q[1-4]|month|year|quarter|week|(?:mon|tues|wednes|thurs|fri)day)(?:\s+20\d\d)?\s+)?"
+    r"(?:(?:the|an?|its|their|and|us|u\.s\.|uk|u\.k\.|china|japan|germany|core|annual|headline|monthly|yearly|"
+    r"quarterly|consumer|wholesale|producer|average|total|overall|national|global|web|website|customer|"
+    r"subscriber|employee|staff|foot|store|mall|vehicle|car|auto|ev|trial|obese|treated|adult|youth|steel|"
+    r"alumini?um|real|nominal|jobless|retaliatory|reciprocal|import|" + _NEWS_PLACE +
+    r"|[\w.-]{1,24}(?:['\u2019]s|s['\u2019]))\s+){0,4}"
+    r"(?:inflation|cpi|ppi|unemployment|joblessness|jobless\s+claims|payrolls|gdp|tariffs?|duties|"
+    r"levies|exports|imports|registrations|traffic|footfall|churn|attrition|patients|participants|"
+    r"volunteers|body\s+weight|mortality|enrol?lment|approval\s+ratings?)"
+    r"(?:\s+(?:rates?|levels?))?"
+    r"(?:\s+(?:in|on|at|from|to|of|for|across|among|taking|receiving)\s+(?:the\s+)?"
+    r"(?:" + _NEWS_PLACE + r"\s+)?[\w.'-]{1,24})?"
+    r"(?:\s+(?:has|have|had|is|are|was|were|will|would|could|may|also|then)){0,2}\s+\Z",
+    re.IGNORECASE,
+)
+# "12.4% of their body weight", "10% of its workforce" — a share of a thing that is not a price.
+_SHARE_OF_RE = re.compile(
+    r"\s{0,2}of\s+(?:(?:their|its|the|his|her)\s+)?(?:(?:total|initial|starting|baseline|global)\s+)?"
+    r"(?:(?:body\s+)?weight|workforce|staff|employees|jobs|customers|users|subscribers|votes?|seats)\b",
+    re.IGNORECASE,
+)
 _MCAP_RE = re.compile(r"\bmarket\s+(?:cap(?:s|itali[sz]ation)?|value|valuation)\b", re.IGNORECASE)
 _PRICE_MARKER_RE = re.compile(
     r"\b(?:price\s+targets?|target\s+price|(?:52|fifty[\s-]two)[\s-]week\s+(?:high|low|range)|"
@@ -1295,14 +1333,18 @@ def decide_web_search(
         return WebSearchDecision(reason="error", unavailable=True)
 
 
-def _message_key(user_id: str, session_id: Optional[str], user_message: Any) -> Optional[Tuple[str, ...]]:
+def _message_key(user_id: str, session_id: Optional[str], user_message: Any,
+                 turn_marker: Any = None) -> Optional[Tuple[str, ...]]:
+    """The re-POST alias: the same message at the same POINT of the same session. `turn_marker` is
+    what makes it a point (the newest stored row's `created_at`): a re-POST of an undelivered turn
+    carries the same one, while a later "Can you verify that?" is about something else."""
     if not session_id or not isinstance(user_message, str):
         return None
     norm = _WS_RE.sub(" ", normalize_text(user_message)).strip().casefold()
     if not norm:
         return None
     digest = hashlib.sha256(norm.encode("utf-8", "ignore")).hexdigest()[:32]
-    return ("msg", user_id, str(session_id)[:128], digest)
+    return ("msg", user_id, str(session_id)[:128], digest, str(turn_marker or "")[:64])
 
 
 def _log_decision(decision: WebSearchDecision, session_type: Optional[str],
@@ -1346,10 +1388,12 @@ def open_web_search_turn(
     session_id: Optional[str] = None,
     is_deep_dive: bool = False,
     decision: Optional[WebSearchDecision] = None,
+    turn_marker: Optional[str] = None,
 ) -> Optional[WebSearchTurn]:
     """The gate. A `WebSearchTurn` (carrying the tier and the ask kind) only when the turn's
     decision granted a tier, else None. Pass the turn's `decision` when the caller already holds
-    it (the doors do — one decision per turn); logs the WITHHELD / SHADOW lines. Never raises."""
+    it (the doors do — one decision per turn); logs the WITHHELD / SHADOW lines. `turn_marker`
+    (both doors must pass the same one): see `_message_key`. Never raises."""
     try:
         d = decision if isinstance(decision, WebSearchDecision) else decide_web_search(
             session_type, context_type, user_message, user_id, is_deep_dive=is_deep_dive,
@@ -1364,7 +1408,7 @@ def open_web_search_turn(
         return WebSearchTurn(
             user_id=uid, ticker=sym, session_id=session_id, tier=d.tier, ask_kind=d.ask_kind,
             market_data_ask=bool(d.market_data),
-            _message_key=_message_key(uid, session_id, user_message), context=d.context,
+            _message_key=_message_key(uid, session_id, user_message, turn_marker), context=d.context,
         )
     except Exception as e:  # noqa: BLE001 — a gate must never break a turn
         logger.warning("web search: gate failed (%s: %s) — no web search this turn",
@@ -1570,8 +1614,20 @@ def single_lens_route(route: Any) -> Dict[str, Any]:
 # ═════════════════════════════════════════════════════════════════════════════
 
 
+# Companies whose NAME carries digits: dropping the token searched for "CEO resignation" alone and
+# cited pages about somebody else (2026-12-20). A closed list plus a letter-led web name (C3.ai),
+# so no amount, multiple or phone number can pass.
+_Q_DIGIT_NAMES = frozenset({"23andme", "8x8", "7-eleven", "1-800-flowers", "1-800-flowers.com"})
+_Q_DOT_NAME_RE = re.compile(r"[a-z]{1,10}\d{1,2}\.(?:ai|com|io|net|org|co|app)", re.IGNORECASE)
+
+
 def _keep_numeric_token(tok: str) -> bool:
     low = tok.lower()
+    name = re.sub(r"['\u2019]s$", "", low)
+    if name in _Q_DIGIT_NAMES:
+        return True
+    if _Q_DOT_NAME_RE.fullmatch(name) and not _Q_PREFIXED_FIGURE_RE.search(name):
+        return True
     if _Q_YEAR_RE.fullmatch(tok):
         return True
     if _Q_PERIOD_RE.fullmatch(tok):
@@ -1687,8 +1743,8 @@ def sanitize_web_query(raw: Any) -> Optional[str]:
     scale and percent word). This is the code behind the legal copy's "amounts, percentages,
     links, and email addresses are removed from the query before it is sent" (privacy page, the
     in-app policy, the consent sheet). ≤ 16 words and ≤ 200 chars, cut at a word boundary. None
-    when fewer than two letters remain. Known losses: "S&P 500" → "S&P", "0700.HK" and "3M" are
-    dropped."""
+    when fewer than two letters remain. Company names that carry digits (`_Q_DIGIT_NAMES`, "C3.ai")
+    stay. Known losses: "S&P 500" → "S&P", "0700.HK" and "3M" are dropped."""
     if not isinstance(raw, str):
         return None
     try:
@@ -1760,9 +1816,19 @@ def _sentence_carries_market_figure(sentence: str) -> bool:
         return True
     for m in _MOVE_CLAUSE_RE.finditer(sentence):
         window = sentence[max(0, m.start() - 48):m.start()]
-        if not _FUNDAMENTAL_RE.search(window):
+        if not _FUNDAMENTAL_RE.search(window) and not _news_move(sentence, m):
             return True
     return False
+
+
+def _news_move(sentence: str, m: "re.Match[str]") -> bool:
+    """A move clause about a news subject (a trial, the economy, a tariff), not a price."""
+    if _MOVE_VERB_RE.search(m.group(0), m.end(1) - m.start()):
+        return False                     # "Inflation fell and Tesla rose 3%": the figure is Tesla's
+    if _SHARE_OF_RE.match(sentence, m.end()):
+        return True
+    # Searched in place: `\A` is the sentence's real start, never the edge of the window.
+    return _NEWS_SUBJECT_RE.search(sentence, max(0, m.start() - 160), m.start()) is not None
 
 
 def _last_end(rx: "re.Pattern[str]", text: str, start: int, end: int) -> int:
@@ -1986,6 +2052,50 @@ def _cache_get(key: Optional[Tuple[str, ...]]) -> Optional[WebSearchOutcome]:
         _cache.pop(key, None)
         return None
     return outcome
+
+
+def _cached_for(turn: WebSearchTurn, key: Tuple[str, ...], query: str) -> Optional[WebSearchOutcome]:
+    """This search's cached outcome: the same query, or the turn's re-POST alias. The alias is
+    refused when the two queries name DIFFERENT subjects ("Can you verify that?" about Rivian, then
+    about Ford): one more search is cheap, citing the wrong company is not."""
+    hit = _cache_get(key)
+    if hit is not None:
+        return hit
+    hit = _cache_get(turn._message_key)
+    if hit is None or _same_subject(hit.query or "", query):
+        return hit
+    logger.info("REPORT_WEB_SEARCH alias refused: the query names another subject user=%s",
+                _short(turn.user_id))
+    return None
+
+
+# What a query is ABOUT, never who: shared by "Rivian DOJ investigation" and "Ford DOJ investigation".
+_Q_TOPIC_WORDS = frozenset(
+    "latest recent new news update updates today current status report reports reported statement announcement "
+    "ceo cfo coo cto chief executive officer board chairman founder management change resignation departure "
+    "appointment doj sec fda ftc epa nhtsa irs senate congress court judge lawsuit suit case probe investigation "
+    "inquiry recall recalls settlement fine antitrust approval trial ruling q1 q2 q3 q4 h1 h2 fy quarter quarterly "
+    "annual year earnings results revenue sales guidance deliveries production margin outlook forecast merger "
+    "acquisition deal takeover bid buyback dividend layoffs strike tariff tariffs ipo bankruptcy stock stocks share "
+    "shares price company companies corp inc the and for about did does was has what when who why how general "
+    "american united national first".split()
+)
+
+
+def _same_subject(a: str, b: str) -> bool:
+    """Two queries are about the same company: the lead word of one — topic words, years and
+    periods aside — is in the other. Names only when both queries carry one (a lower-case query
+    has none to compare). No subject left to compare is False: one more search is the cheap miss."""
+    def subject(q: str) -> Tuple[List[str], List[str]]:
+        toks = [re.sub(r"['\u2019]s$", "", w.strip(_Q_EDGE_PUNCT)) for w in q.split()]
+        toks = [w for w in toks if w.casefold() not in _Q_TOPIC_WORDS and any(c.isalpha() for c in w)
+                and not _Q_PERIOD_RE.fullmatch(w)]
+        return ([w.casefold() for w in toks if w[:1].isupper()],
+                [w.casefold() for w in toks if len(w) >= 3 or w[:1].isupper()])
+
+    (names_a, words_a), (names_b, words_b) = subject(a), subject(b)
+    sa, sb = (names_a, names_b) if names_a and names_b else (words_a, words_b)
+    return bool(sa and sb and (sa[0] in sb or sb[0] in sa))
 
 
 def _cache_put(key: Optional[Tuple[str, ...]], outcome: WebSearchOutcome) -> None:
@@ -2280,7 +2390,7 @@ async def _search_once(turn: WebSearchTurn, query: str, freshness: Optional[str]
             outcome = WebSearchOutcome(status=STATUS_DISABLED, query=query)
             return outcome
         key: Tuple[str, ...] = (turn.user_id, query.casefold(), freshness or "")
-        hit = _cache_get(key) or _cache_get(turn._message_key)
+        hit = _cached_for(turn, key, query)
         if hit is not None:
             stats["cached"] = True
             outcome = hit
@@ -2305,7 +2415,7 @@ async def _search_once(turn: WebSearchTurn, query: str, freshness: Optional[str]
         # the leader (in-flight) while it yielded — either way the unit goes back. From here to
         # `_inflight[key] = fut` in `_lead` there is no await on the miss path, so a missing
         # entry means this call IS the leader.
-        hit = _cache_get(key) or _cache_get(turn._message_key)
+        hit = _cached_for(turn, key, query)
         if hit is not None:
             await _release_claims(list(claimed))
             stats["cached"] = True

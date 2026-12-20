@@ -200,11 +200,15 @@ def shareholder_returns_block(soc: Any, currency: Optional[str]) -> Dict[str, An
         quarters = []
         for dp in soc.data_points or []:
             reported = getattr(dp, "cash_flow_reported", True) is not False
-            quarters.append({
+            row: Dict[str, Any] = {
                 "period": dp.period,
                 "dividends_paid": _rounded(dp.dividend_amount) if reported else None,
                 "buybacks": _rounded(dp.buyback_amount) if reported else None,
-            })
+            }
+            if getattr(dp, "covers_six_months", None) is True:
+                # A half-year filer's "Q2" row is six months of cash, not a quarter's.
+                row["covers"] = "six months"
+            quarters.append(row)
 
         s = soc.summary
         div = soc.dividend_info

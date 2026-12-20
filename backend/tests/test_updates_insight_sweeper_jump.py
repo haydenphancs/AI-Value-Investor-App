@@ -971,6 +971,13 @@ def test_the_real_reads_mark_a_success_complete():
         def in_(self, *a):
             return self
 
+        def order(self, *a, **k):
+            return self
+
+        def range(self, start, end):
+            self._data = self._data[start:end + 1]
+            return self
+
         def execute(self):
             return _Result(self._data)
 

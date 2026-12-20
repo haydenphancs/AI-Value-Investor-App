@@ -13,12 +13,15 @@ import hashlib
 import json
 import logging
 import math
+import re
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Dict, Any, Optional, List, Tuple
 
 
 from app.database import get_supabase
-from app.integrations.gemini import get_gemini_client, _is_clean_finish, is_length_cut
+from app.integrations.gemini import (
+    get_gemini_client, _is_clean_finish, is_length_cut, is_tool_preamble,
+)
 # The structural shrink every tool result goes through before the model sees it: the grounding
 # audit's tool evidence is built from the same view (never from a pruned tail the model missed).
 from app.integrations.gemini import truncate_tool_result
@@ -61,6 +64,7 @@ from app.services.agents.chat_tools import (
     widget_key,
 )
 from app.services.chat_chip_filter import filter_answerable_chips
+from app.services.chat_market_tools import coin_week_change_percent
 from app.services.chat_security import (
     cap_prompt,
     humanize_report_date,
@@ -109,7 +113,7 @@ from app.services.price_service import price_source
 from app.services.listing_status_service import DelistedListing, get_delisted
 from app.schemas.listing_status import LISTING_STATUS_DELISTED
 from app.utils.currency import currency_code
-from app.utils.market_hours import ET, session_trading_date
+from app.utils.market_hours import ET, last_regular_session, session_trading_date
 
 logger = logging.getLogger(__name__)
 
@@ -279,6 +283,78 @@ def _chat_thinking_level_kwargs(model_name: Optional[str] = None) -> Dict[str, s
     return {"thinking_level": level} if level else {}
 
 
+def _measured_sentiment(data: Dict[str, Any]) -> Dict[str, Any]:
+    """The sentiment tool's result without its placeholders: an arm that was not measured
+    travels as 0 (and the mood as 50, "neutral") for the app, and the model read both as facts."""
+    news_failed = data.get("news_known") is False
+    unmeasured = data.get("mood_known") is False and data.get("mood_7d_known") is False
+    for flag, mood, window in (("mood_known", "mood_score", "last_24h_mood"),
+                               ("mood_7d_known", "mood_score_7d", "last_7d_mood")):
+        if data.pop(flag, True) is False:
+            data.pop(mood, None)
+            data.pop(window, None)
+    for suffix, flag in (("", "social_mentions_known"), ("_7d", "social_mentions_7d_known")):
+        if data.get(flag) is False:
+            data.pop(f"social_mentions{suffix}", None)
+            data.pop(f"social_mentions_change{suffix}", None)
+    if news_failed:
+        for key in [k for k in data if k.startswith("news_") and k != "news_known"]:
+            data.pop(key)
+    if unmeasured:
+        out = {"ticker": data.get("symbol"), "available": False,
+               "note": "Sentiment could not be measured right now. Say so; never call it neutral."}
+        if news_failed:
+            out.update(upstream=True, error="sentiment could not be loaded right now")
+        return out
+    data["units"] = ("Every *_change field is a percent change against the previous window of the "
+                     "same length. A figure that is absent was not measured.")
+    return data
+
+
+def _closed_session_note(subject: str = "The price and change") -> str:
+    """Which session a closed market's numbers belong to. Beside "Today is Sunday", an undated
+    +2.95% was answered as today's move."""
+    day = last_regular_session()
+    when = f"{day.strftime('%A, %b')} {day.day}"
+    today = datetime.now(ET).date()
+    return (f"{subject} are from the regular session of {when}"
+            + (", which has ended." if day == today else ", not from today."))
+
+
+def _cut_words(text: str, limit: int) -> str:
+    """`text` within `limit`, ending on a sentence, else on a word that is not part of a figure
+    ("$12.45 billion" cut to "$12.45" is a different amount)."""
+    if len(text) <= limit:
+        return text
+    head = text[:limit + 1]
+    ends = [m.end() for m in re.finditer(r"(?<!\bInc)(?<!\bCorp)(?<!\bCo)(?<!\bLtd)(?<=[a-z)%\"'])[.!?](?=\s)", head)]
+    if ends and ends[-1] >= limit // 3:
+        return head[:ends[-1]].strip()
+    words = (head.rsplit(None, 1)[0] if re.search(r"\s", head) else text[:limit]).split()
+    while words and re.search(r"[\d$€£¥]", words[-1]):
+        words.pop()
+    return " ".join(words) + "..."
+
+
+def _price_level(v: float, *, like: Optional[float] = None, signed: bool = False) -> str:
+    """A price as the app's card prints it (iOS `asPriceLevel`), plus thousands separators:
+    2 decimals from 1 up, 6 down to 0.0001, 10 below, trailing zeros trimmed to 2. Never
+    scientific notation. `like` (the price) picks the precision of a CHANGE, as the card does."""
+    v = v if v else 0.0          # -0.0 would print "-0.00"
+    if like is not None and abs(like) >= 1:
+        decimals = 2
+    else:
+        mag = abs(v)
+        decimals = 2 if mag >= 1 or mag == 0 else 6 if mag >= 0.0001 else 10
+        if 0 < mag < 1e-9:       # ten places would print a real value as zero
+            decimals = 3 - math.floor(math.log10(mag))
+    text = f"{v:+,.{decimals}f}" if signed else f"{v:,.{decimals}f}"
+    if decimals > 2:
+        whole, frac = text.split(".")
+        text = f"{whole}.{frac.rstrip('0').ljust(2, '0')}"
+    return text
+
+
 def _day_range(
     quote: Dict[str, Any], historical_data: List[Dict[str, Any]]
 ) -> Dict[str, Any]:
@@ -326,6 +402,17 @@ def _day_range(
     return {"day_high": 0.0, "day_low": 0.0, "day_range_known": False}
 
 
+# Names the profile and screener rows use for venues on New York hours (upper-cased): the US ones
+# and Canada's. Any other non-blank exchange keeps its own hours, so the card shows no
+# "Live"/"Closed" for it.
+_US_HOURS_VENUES = frozenset({
+    "TSX", "TSXV", "NEO", "CNQ", "TORONTO STOCK EXCHANGE",
+    "NASDAQ", "NASDAQ GLOBAL SELECT", "NASDAQ GLOBAL MARKET", "NASDAQ CAPITAL MARKET",
+    "NYSE", "NEW YORK STOCK EXCHANGE", "NYSE ARCA", "NYSEARCA", "NEW YORK STOCK EXCHANGE ARCA",
+    "AMEX", "NYSE AMERICAN", "BATS", "CBOE", "OTC", "PNK", "OTC MARKETS", "OTHER OTC",
+})
+
+
 def _upstream_error(e: BaseException) -> Dict[str, Any]:
     """The tool-result shape for a fetcher that FAILED upstream (FMP, CoinGecko, Supabase).
 
@@ -333,10 +420,11 @@ def _upstream_error(e: BaseException) -> Dict[str, Any]:
     the MODEL shaped — an invalid ticker, a symbol the provider does not cover — carries
     `error` without it and stays charged: those errors are answered ("not covered") and,
     counted, they let a decoy `get_stock_chart_data("QQQQQ")` make every turn free.
-    The text is redacted: an httpx error's message carries the request URL, apikey and all.
+    The text is fixed: an exception's class and message name our data vendors (and carry the
+    request URL), and the model repeats what it is handed. The detail is in the log.
     """
-    from app.log_redaction import redact_secrets
-    return {"error": redact_secrets(f"{type(e).__name__}: {e}")[:200], "upstream": True}
+    logger.warning("chat tool: upstream read failed: %s: %s", type(e).__name__, e)
+    return {"error": "this data could not be loaded right now", "upstream": True}
 
 
 # How an unrated (rating 0) snapshot category is introduced to the model; the summary guard
@@ -424,6 +512,17 @@ def _profitability_row_basis(category: Any, metric: Any) -> str:
     except Exception as e:  # noqa: BLE001
         logger.warning("profitability row basis failed (%s: %s)", type(e).__name__, e)
         return ""
+
+
+def _growth_row_period(category: Any, metric: Any) -> str:
+    """' (FY2025)' for a Growth row that knows its fiscal year, else '' — unlabelled, a year-old
+    figure was answered as the recent one while newer quarters existed. Never raises."""
+    if str(category or "").strip() != "Growth":
+        return ""
+    period = getattr(metric, "period_label", None)
+    if not isinstance(period, str) or not re.fullmatch(r"FY\d{4}", period.strip()):
+        return ""
+    return f" ({period.strip()})"
 
 
 def _chat_metric_name(metric: Any) -> str:
@@ -549,11 +648,15 @@ class ChatService:
         stubs keep working.
         """
         from app.services.chat_context_resolver import get_chat_context_resolver
-        meta: Dict[str, Any] = {}
+        # The key's presence tells the resolver this caller handles app text it appends.
+        meta: Dict[str, Any] = {"client_text_appended": False}
         context = await get_chat_context_resolver().resolve(
             context_type, reference_id, client_context=client_context, user_id=user_id,
             meta=meta,
         )
+        # Both are for the cache decision below only, never part of `meta_out`.
+        client_text_appended = bool(meta.pop("client_text_appended", False))
+        incomplete = bool(meta.pop("grounding_incomplete", False))
         if meta_out is not None and meta:
             meta_out.update(meta)
         server_grounded = bool(context) and context != client_context
@@ -568,7 +671,10 @@ class ChatService:
         replaced = server_grounded and not (client_context and client_context in (context or ""))
         if replaced:
             context_is_replayed = False
-        return context, server_grounded, context_is_replayed, bool(replaced), report_persona_key
+        # An appended tab excerpt is app text, and a block whose figures did not load would
+        # pin a thin brief for everyone for 24 h: neither may enter the shared cache.
+        cache_safe = bool(replaced) and not client_text_appended and not incomplete
+        return context, server_grounded, context_is_replayed, cache_safe, report_persona_key
 
     @staticmethod
     def _report_voice_key(
@@ -727,10 +833,12 @@ class ChatService:
         company_profile_summary = None
         is_stock = asset_type == "STOCK"
         if stock_id and is_stock:
+            from app.services.chat_financials_tool import equity_symbol
+            listed = equity_symbol(stock_id.strip().upper())     # "BRK.B" is filed as "BRK-B"
             profit_summary, snapshot_summary, company_profile_summary = await asyncio.gather(
-                self._get_profit_summary(stock_id),
-                self._get_snapshot_summary(stock_id),
-                self._get_company_profile_summary(stock_id),
+                self._get_profit_summary(listed),
+                self._get_snapshot_summary(listed),
+                self._get_company_profile_summary(listed),
             )
 
         # Check Market Deep Dive cache for index/ETF/crypto/commodity
@@ -760,6 +868,7 @@ class ChatService:
             web_turn = open_web_search_turn(
                 session_type, context_type, user_message, user_id, stock_id,
                 session_id=session_id, decision=web_decision,
+                turn_marker=(history[-1].get("created_at") if history else None),
             )
         web_search_granted = web_turn is not None
         if web_turn is not None and report_as_of:
@@ -1149,10 +1258,12 @@ class ChatService:
         # Stock enrichment (only for STOCK — other types are grounded by the resolver).
         profit_summary = snapshot_summary = company_profile_summary = None
         if stock_id and asset_type == "STOCK":
+            from app.services.chat_financials_tool import equity_symbol
+            listed = equity_symbol(stock_id.strip().upper())     # "BRK.B" is filed as "BRK-B"
             profit_summary, snapshot_summary, company_profile_summary = await asyncio.gather(
-                self._get_profit_summary(stock_id),
-                self._get_snapshot_summary(stock_id),
-                self._get_company_profile_summary(stock_id),
+                self._get_profit_summary(listed),
+                self._get_snapshot_summary(listed),
+                self._get_company_profile_summary(listed),
             )
 
         # Server-side verdict only (see generate_response): the resolver BUILT a report block.
@@ -1166,6 +1277,7 @@ class ChatService:
         web_turn = open_web_search_turn(
             session_type, context_type, user_message, user_id, stock_id, session_id=session_id,
             decision=web_decision,
+            turn_marker=(history[-1].get("created_at") if history else None),
         )
         # The grounded report's as-of date for the web-results caveat (see generate_response),
         # carried on the turn and in prep.
@@ -1630,6 +1742,8 @@ class ChatService:
             extra = ({"on_tool_round": web_turn.note_tool_round} if is_lead else {})
             texts, wgts, tool_events = [], [], []
             finish: Optional[str] = None
+            failed = False
+            tools_after_text = False
             try:
                 async for kind, payload in self.gemini.stream_agentic(
                     prep["prompt"], tools=lens_tools, tool_handlers=lens_handlers,
@@ -1643,6 +1757,8 @@ class ChatService:
                         live.put_nowait(("tool_start", payload))
                     elif kind == "answer":
                         texts.append(payload)
+                        if payload and payload.strip():
+                            tools_after_text = False
                     elif kind == "finish":
                         # The specialist's answer was CUT. Harmless when the merge runs
                         # (its text is clipped to 1200 chars anyway) — but the salvage
@@ -1657,14 +1773,20 @@ class ChatService:
                         # and a turn whose EVERY tool failed was charged in full — the same turn
                         # routed single-mode or through the non-stream door settled `no_tools`.
                         tool_events.append(payload)
+                        tools_after_text = True
                         w = widget_from_tool_result(payload.get("result"))
                         if w is not None:
                             wgts.append(w)
             except Exception as e:
+                # Text streamed before the failure is a lead-in ("Let me check…"), not a view.
+                failed = True
                 logger.warning("Synthesis specialist %s failed: %s: %s", key, type(e).__name__, e)
-            return {"label": get_specialist(key).label, "answer": "".join(texts).strip(),
+            answer = "".join(texts).strip()
+            if tools_after_text and is_tool_preamble(answer):
+                answer = ""     # only a lead-in: this lens never answered
+            return {"label": get_specialist(key).label, "answer": answer,
                     "widgets": wgts, "tool_events": tool_events, "finish": finish,
-                    "lead": is_lead}
+                    "lead": is_lead, "failed": failed}
 
         gathered = asyncio.ensure_future(
             asyncio.gather(*[_run(k) for k in keys], return_exceptions=True))
@@ -1692,7 +1814,7 @@ class ChatService:
                 gathered.cancel()
                 gathered.add_done_callback(_retrieve_quietly)
         ran = [r for r in results if isinstance(r, dict)]
-        answered = [r for r in ran if r.get("answer")]
+        answered = [r for r in ran if r.get("answer") and not r.get("failed")]
         lead_answered = any(r.get("lead") for r in answered)
         # Every specialist's tool events reach the endpoint (thinking card + the all-failed
         # settlement), including those of a specialist whose answer came back empty — except the
@@ -1774,6 +1896,11 @@ class ChatService:
             return f"[{r['label']} view]\n{r['answer'][:1200]}"
 
         perspectives = "\n\n".join(_view(r) for r in results)
+        if signals is not None and not lead_web and not web_card_in_tool_results(
+                [ev.get("result") for r in results for ev in (r.get("tool_events") or [])
+                 if isinstance(ev, dict)]):
+            # A cut merge is continued from these (the stream door); web text never travels there.
+            signals["perspectives"] = perspectives
         # "the 2-3 points that matter most" is a SECOND brevity rule, and on a deep dive it
         # contradicts the structured brief the system instruction just asked for. The two
         # instructions fighting is what produced a shapeless, half-length answer.
@@ -2174,14 +2301,6 @@ class ChatService:
                 return None
             return f if math.isfinite(f) else None
 
-        def _usd(v: float, signed: bool = False) -> str:
-            # Sub-penny prices (OTC/pink-sheet, |v| < $0.01) must keep significant
-            # figures — a fixed .2f would collapse a real 0.0023 to a bogus "$0.00",
-            # the exact false zero the price guard exists to prevent.
-            if abs(v) < 0.01:
-                return f"{v:+.4g}" if signed else f"{v:.4g}"
-            return f"{v:+,.2f}" if signed else f"{v:,.2f}"
-
         price = _fin(widget.get("current_price"))
         if not price:  # None or 0.0 → don't assert a bogus price
             return None
@@ -2205,19 +2324,22 @@ class ChatService:
             # line. No reason is given: the data cannot tell an acquisition, a move to another
             # exchange and a regulatory delisting apart (owner decision D4, 2026-11-13).
             return ChatService._delisted_grounding_line(
-                widget, ticker, f"{sym}{_usd(price)}{tail}",
+                widget, ticker, f"{sym}{_price_level(price)}{tail}",
             )
-        parts = [f"{ticker} {sym}{_usd(price)}{tail}".strip()]
+        parts = [f"{ticker} {sym}{_price_level(price)}{tail}".strip()]
         chg, chg_pct = _fin(widget.get("change")), _fin(widget.get("change_percent"))
         if widget.get("change_known") is False:
             # The card's 0.00 is a placeholder; telling the model "($+0.00, +0.00%)" made it
             # narrate a flat day the quote never claimed.
             parts.append("(day change unknown)")
         elif chg is not None and chg_pct is not None:
-            parts.append(f"({_usd(chg, signed=True)}, {chg_pct:+.2f}%)")
+            parts.append(f"({_price_level(chg, like=price, signed=True)}, {chg_pct:+.2f}%)")
+        week = _fin(widget.get("change_7d_percent"))
+        if week is not None:
+            parts.append(f"7-day change {week:+.2f}%")
         hi, lo = _fin(widget.get("day_high")), _fin(widget.get("day_low"))
         if hi and lo:
-            parts.append(f"day range {sym}{_usd(lo)}–{sym}{_usd(hi)}{tail}")
+            parts.append(f"day range {sym}{_price_level(lo)}–{sym}{_price_level(hi)}{tail}")
         vol = _fin(widget.get("volume"))
         if vol and vol > 0:
             parts.append(f"volume {int(vol):,}")
@@ -2227,7 +2349,8 @@ class ChatService:
         return (
             f"\n\nLIVE QUOTE shown on the interactive price-chart card the user is looking "
             f"at right now: {', '.join(parts)}{status}. "
-            "These are the current numbers — prefer them over any older figures above, and "
+            + (_closed_session_note() + " " if live is False else "")
+            + "These are the current numbers — prefer them over any older figures above, and "
             "never say a chart is unavailable: it is already on screen."
         )
 
@@ -2294,7 +2417,21 @@ class ChatService:
             strict = getattr(src, "get_quote_strict", None)
             quote = await (strict(ticker) if callable(strict) else src.get_quote(ticker))
             if not quote:
-                return {"error": f"No quote data found for {ticker}"}
+                # `no_quote` lets the tool handler try the coin of that name (a bare "BNB").
+                return {"error": f"No quote data found for {ticker}", "no_quote": True}
+            live_price = _finite_or_none(quote.get("price"))
+            if live_price is None or live_price <= 0:
+                # A halted or delisted listing is priced 0 upstream: no card, or it reads "$0.00".
+                # Not `upstream`: the source answered, so this is not an outage.
+                gone = await get_delisted(ticker, quote=quote)
+                logger.warning("chat widget: no usable price for %s (delisted=%s) — no card",
+                               ticker, gone is not None)
+                return {
+                    "error": (f"{ticker} is delisted; no price is available for it"
+                              if gone is not None
+                              else f"No current price is available for {ticker}"),
+                    "note": "Say the price is not available; never state a price or a day move.",
+                }
 
             # Historical 30-day chart. Degrades on its own rather than sharing the quote's fate:
             # a rate-limited / failed history call used to propagate to the outer handler and
@@ -2382,11 +2519,18 @@ class ChatService:
             else:
                 from app.services.home_dashboard_service import _market_status
                 is_market_open = _market_status()[1]
+                # The US clock says nothing about a listing on a foreign exchange.
+                venue = quote.get("exchange")
+                if (isinstance(venue, str) and venue.strip()
+                        and venue.strip().upper() not in _US_HOURS_VENUES):
+                    is_market_open = None
 
             # The trading currency the quote is in: the profile row's code (`PriceService.
             # _from_profile` carries it), US dollars for a coin pair priced by CoinGecko (its
             # vs-currency), else None — never a guess.
-            currency = currency_code(quote.get("currency"))
+            raw_currency = quote.get("currency")
+            # London quotes in PENCE ("GBp"); upper-cased it would read as pounds, 100x too much.
+            currency = "GBX" if raw_currency == "GBp" else currency_code(raw_currency)
             if currency is None and uses_coingecko_price(ticker):
                 currency = "USD"
             # A CONFIRMED delisting (zero I/O for anything that traded in the latest session;
@@ -2400,6 +2544,8 @@ class ChatService:
             return self._build_stock_widget(
                 ticker, quote, historical_data, avg_volume, is_market_open, currency=currency,
                 listing=listing,
+                change_7d_percent=(coin_week_change_percent(historical_data, live_price)
+                                   if uses_coingecko_price(ticker) else None),
             )
 
         except Exception as e:
@@ -2478,6 +2624,7 @@ class ChatService:
         is_market_open: Optional[bool],
         currency: Optional[str] = None,
         listing: Optional[DelistedListing] = None,
+        change_7d_percent: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Build the StockChartWidget payload from a raw FMP quote + normalized history. Null-coerces
         the REQUIRED numeric fields (`or 0`) so a null price/change/volume degrades to 0 instead of
@@ -2520,6 +2667,7 @@ class ChatService:
             # A delisted listing is never "Live" (belt and braces: the fetcher forces it too).
             is_market_open=False if listing is not None else is_market_open,
             currency=currency_code(currency),
+            change_7d_percent=change_7d_percent,
             historical_data=[HistoricalDataPoint(**d) for d in historical_data],
             **(listing.wire() if listing is not None else {}),
         )
@@ -2603,7 +2751,13 @@ class ChatService:
             analysis = await service.get_sentiment(
                 ticker, social_ticker=social_ticker, is_crypto=is_crypto
             )
-            return analysis.model_dump()
+            data = analysis.model_dump()
+            # An unmeasured change is left out: its 0.0 placeholder would read as "no change".
+            if data.pop("news_change_known", True) is False:
+                data.pop("news_articles_change", None)
+            if data.pop("news_change_7d_known", True) is False:
+                data.pop("news_articles_change_7d", None)
+            return _measured_sentiment(data)
         except Exception as e:
             logger.error(f"Sentiment data fetch failed for {ticker}: {e}")
             return _upstream_error(e)
@@ -2645,7 +2799,7 @@ class ChatService:
                 MarketOverviewSector(sector=s.sector, change_percent=s.change_percent)
                 for s in sp.sectors
             ]
-            advancing = sum(1 for s in sp.sectors if s.change_percent >= 0)
+            moves = [round(s.change_percent or 0.0, 2) for s in sp.sectors]   # as displayed
             macro_items = [
                 MarketOverviewMacroItem(title=m.title, signal=m.signal)
                 for m in macro.indicators
@@ -2684,13 +2838,15 @@ class ChatService:
                 historical_avg_pe_known=historical_avg_pe_known,
                 pe_basis=MARKET_PE_BASIS if pe_known else None,
                 sectors=sectors,
-                advancing=advancing,
-                declining=len(sectors) - advancing,
+                advancing=sum(1 for m in moves if m > 0),   # a flat sector is neither
+                declining=sum(1 for m in moves if m < 0),
                 macro_indicators=macro_items,
                 # The macro "signals" are outlook labels the index pipeline WRITES with the
                 # model, not readings — said so beside them, for the model that reads this card.
                 macro_indicators_basis=MACRO_INDICATORS_BASIS if macro_items else None,
                 symbol=(symbol or "").strip().upper() or None,
+                as_of=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                sectors_session_date=last_regular_session().isoformat() if sectors else None,
             )
             return widget.model_dump()
         except Exception as e:
@@ -3329,6 +3485,7 @@ class ChatService:
                 # upstream yield (another endpoint, its own clock) — `app.utils.earnings_yield`.
                 metrics_str = ", ".join(
                     f"{_chat_metric_name(m)}: {m.value}{_profitability_row_basis(category, m)}"
+                    f"{_growth_row_period(category, m)}"
                     for m in with_derived_earnings_yield(snap.metrics, ticker)
                 )
                 # What period the figures cover and when the card was built — so a TTM margin
@@ -3523,7 +3680,7 @@ class ChatService:
 
         desc = _profile_value(profile.get("description"), limit=None)
         if desc and len(desc) > 500:
-            desc = desc[:500] + "..."
+            desc = _cut_words(desc, 500)
         if not parts and not desc:
             return None
         text = " | ".join([f"Company Profile for {ticker}:"] + parts)
@@ -3702,19 +3859,22 @@ class ChatService:
             # The brief quotes the price/level it was written against, and the card
             # beside it is fetched fresh — so a replay must SAY when it was written, or
             # a 09:36 "up 1.2% at $510" reads as this minute's under a $504 card.
-            return self._as_of_banner(cached_at) + entry["report_markdown"]
+            return self._as_of_banner(cached_at, asset_type) + entry["report_markdown"]
         except Exception as e:
             logger.warning(f"Deep dive cache check failed: {e}")
             return None
 
     @staticmethod
-    def _as_of_banner(written_at: datetime) -> str:
-        """One italic line dating a replayed brief, in ET like every other stamp the app shows."""
+    def _as_of_banner(written_at: datetime, asset_type: str = "") -> str:
+        """One italic line dating a replayed brief, in ET like every other stamp the app shows.
+        It points at the card only where the card has a price: an index card has none."""
         from app.utils.market_hours import ET
         local = written_at.astimezone(ET)
+        card = ("; the card shows the live price"
+                if (asset_type or "").strip().upper() in _QUOTED_WIDGET_ASSET_TYPES else "")
         return (
             f"_Brief written {local.strftime('%a %b %-d, %-I:%M %p')} ET — its figures are as "
-            "of then; the card shows the live price._\n\n"
+            f"of then{card}._\n\n"
         )
 
     def _upsert_deep_dive_cache(
@@ -5173,11 +5333,23 @@ class ChatService:
                 # wrong, and an uncapped runaway here is spend with no reader.
                 max_output_tokens=settings.CHAT_MAX_OUTPUT_TOKENS,
             ), timeout=self._HELPER_TIMEOUT_SECONDS)
-                summary = (res.get("text") or "").strip()
-                if summary:
+                text = (res.get("text") or "").strip()
+                finish = res.get("finish_reason")
+                if text and _is_clean_finish(finish):
+                    summary = text
                     await asyncio.to_thread(
                         self._store_cached_summary, session_id, summary, newest_older
                     )
+                else:
+                    # A blank (safety block) or cut answer is a FAILED refresh, never stored:
+                    # with the new watermark it would stand for messages it does not cover.
+                    logger.warning(
+                        "History condense gave no usable summary for session=%s (finish=%s, "
+                        "%d chars) — %s", session_id, finish, len(text),
+                        "stale summary + lagging turns" if cached_summary else "not stored")
+                    summary = cached_summary or text
+                    if cached_summary and lagging:
+                        recent = lagging + recent
             except Exception as e:
                 logger.warning("History condense failed (%s: %s) — stale summary + lagging turns",
                                type(e).__name__, e)

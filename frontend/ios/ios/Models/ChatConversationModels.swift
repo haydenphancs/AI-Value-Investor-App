@@ -507,7 +507,8 @@ struct ChatThinking: nonisolated Codable, Sendable {
 
 // MARK: - Rich Chat Message
 struct RichChatMessage: Identifiable {
-    let id: UUID
+    /// `var` only for `keepingRowIds(of:)`: a saved copy takes the id its row has on screen.
+    var id: UUID
     let role: ChatMessageRole
     /// `var` so the streaming path can grow the text in place (same id → no ForEach re-insert).
     var content: [RichContentType]
@@ -551,11 +552,25 @@ struct RichChatMessage: Identifiable {
         self.serverId = serverId
     }
 
+    /// The reader's own clock. A message from another day says the day too: a reopened chat's
+    /// figures read as today's beside a bare "2:37 PM".
     var formattedTime: String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "h:mm a"
-        return formatter.string(from: timestamp)
+        Calendar.current.isDateInToday(timestamp)
+            ? Self.timeFormatter.string(from: timestamp)
+            : Self.dayAndTimeFormatter.string(from: timestamp)
     }
+
+    private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.setLocalizedDateFormatFromTemplate("jmm")
+        return formatter
+    }()
+
+    private static let dayAndTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.setLocalizedDateFormatFromTemplate("MMMdyyyyjmm")
+        return formatter
+    }()
 
     /// Concatenated plain text of this message (user bubbles are always a single `.text`). Used by
     /// the stream-failure reconcile to count how many turns carry the same text.
@@ -599,8 +614,16 @@ struct StockChartWidgetData: nonisolated Codable, Identifiable {
     /// (a CoinGecko `null` 24 h move, a single FRED observation). Optional for the same
     /// reason as `dayRangeKnown`; nil reads as known, matching servers that predate it.
     let changeKnown: Bool?
-    /// nil = unknown; true = US session open → the card shows a green "Live" dot, else "Closed".
+    /// nil = unknown (no dot); true = US session open → a green "Live" dot, else "Closed".
     let isMarketOpen: Bool?
+    /// The currency every price on the card is in ("JPY"). nil (an older server, or not stated)
+    /// reads as dollars, as the card always has.
+    let currency: String?
+    /// The four delisting keys, all nil unless one is confirmed. Read only through `delisting`.
+    let listingStatus: String?
+    let delistedDate: String?
+    let delistedExchange: String?
+    let lastTradeDate: String?
     let historicalData: [HistoricalDataPointDTO]
 
     enum CodingKeys: String, CodingKey {
@@ -621,10 +644,39 @@ struct StockChartWidgetData: nonisolated Codable, Identifiable {
         case dayRangeKnown = "day_range_known"
         case changeKnown = "change_known"
         case isMarketOpen = "is_market_open"
+        case currency
+        case listingStatus = "listing_status"
+        case delistedDate = "delisted_date"
+        case delistedExchange = "delisted_exchange"
+        case lastTradeDate = "last_trade_date"
         case historicalData = "historical_data"
     }
 
     // Computed helpers for the UI
+
+    /// Non-nil only for a confirmed delisting — the one wire rule, `DelistedListing.from`.
+    var delisting: DelistedListing? {
+        DelistedListing.from(status: listingStatus, delistedDate: delistedDate,
+                             exchange: delistedExchange, lastTradeDate: lastTradeDate)
+    }
+
+    /// The code as sent, or nil for US dollars and for a currency nobody stated.
+    private var foreignCurrency: String? {
+        let code = (currency ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return code.isEmpty || code.uppercased() == "USD" ? nil : code
+    }
+
+    /// "$", or the code and a space: "JPY 2,800.00" is never dressed as dollars. The same rule
+    /// as the server's `money_prefix`, so the card agrees with the answer beside it.
+    var currencyPrefix: String { foreignCurrency.map { $0 + " " } ?? "$" }
+
+    static func money(_ value: Double, prefix: String) -> String {
+        value.isFinite ? prefix + value.asPriceLevel : "—"
+    }
+
+    /// Whether the market is open, when that is known. The server's flag is the US session, which
+    /// says nothing about a listing that trades in another currency.
+    var knownMarketOpen: Bool? { foreignCurrency == nil ? isMarketOpen : nil }
 
     /// Whether the day change is a real number. `changeKnown == false` is the server saying
     /// the 0.0 is a placeholder; every reader below (sign, colour, arrow, text) is neutral then.
@@ -633,7 +685,7 @@ struct StockChartWidgetData: nonisolated Codable, Identifiable {
     var isPositive: Bool { changePercent >= 0 }
 
     /// Two decimals from $1 up, more below it: a flat `%.2f` printed "$0.00" for a sub-cent coin.
-    var formattedPrice: String { currentPrice.asPriceLevelCurrency }
+    var formattedPrice: String { Self.money(currentPrice, prefix: currencyPrefix) }
 
     var formattedChange: String {
         guard hasKnownChange else { return "—" }
@@ -667,8 +719,8 @@ struct StockChartWidgetData: nonisolated Codable, Identifiable {
         dayRangeKnown != false && dayHigh > 0 && dayLow > 0
     }
 
-    var formattedDayHigh: String { hasDayRange ? dayHigh.asPriceLevelCurrency : "—" }
-    var formattedDayLow: String { hasDayRange ? dayLow.asPriceLevelCurrency : "—" }
+    var formattedDayHigh: String { hasDayRange ? Self.money(dayHigh, prefix: currencyPrefix) : "—" }
+    var formattedDayLow: String { hasDayRange ? Self.money(dayLow, prefix: currencyPrefix) : "—" }
 
     var formattedVolume: String { Self.abbreviate(Double(volume)) }
     var formattedAvgVolume: String { Self.abbreviate(Double(avgVolume)) }
@@ -802,6 +854,9 @@ struct MarketOverviewWidgetData: nonisolated Codable, Identifiable, Sendable {
     let advancing: Int
     let declining: Int
     let macroIndicators: [MarketOverviewMacroEntry]
+    /// When the server read these figures (ISO-8601, UTC). The card is stored with its message and
+    /// replayed, so without it last month's sector moves read as today's. nil = an older server.
+    let asOf: String?
 
     /// The multiple is real only when the backend says so AND it is a positive number —
     /// `0` is the unknown sentinel on this wire, exactly as for `forwardPe`.
@@ -821,6 +876,7 @@ struct MarketOverviewWidgetData: nonisolated Codable, Identifiable, Sendable {
         case historicalAvgPeKnown = "historical_avg_pe_known"
         case sectors, advancing, declining
         case macroIndicators = "macro_indicators"
+        case asOf = "as_of"
     }
 }
 
@@ -1421,6 +1477,11 @@ extension StockChartWidgetData {
         dayRangeKnown: true,
         changeKnown: true,
         isMarketOpen: true,
+        currency: "USD",
+        listingStatus: nil,
+        delistedDate: nil,
+        delistedExchange: nil,
+        lastTradeDate: nil,
         historicalData: [
             HistoricalDataPointDTO(date: "2026-01-30", open: 220, high: 223, low: 218, close: 220, volume: 80_000_000),
             HistoricalDataPointDTO(date: "2026-01-31", open: 221, high: 227, low: 220, close: 225, volume: 85_000_000),

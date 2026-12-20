@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import math
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
@@ -18,7 +19,7 @@ from app.utils.inflight import fail_shared_future
 from app.services.agents.persona_config import neutral_system_instruction
 from app.services.benchmark_math import format_since, overlapping_cagrs
 from app.config import settings
-from app.integrations.gemini import get_gemini_client
+from app.integrations.gemini import _is_clean_finish, get_gemini_client
 from app.schemas.etf import (
     BenchmarkSummaryResponse,
     ETFAssetAllocationResponse,
@@ -388,6 +389,11 @@ _background_tasks: set = set()
 _ai_refresh_inflight: set = set()
 
 
+# The prompt asks for 120 characters; a small overshoot is kept WHOLE (the card wraps). The
+# tier-2 read uses the same bound, or it would cut what the refresh kept.
+_HOOK_MAX_CHARS = 140
+
+
 def _hook_from_tier2(payload: Any, symbol: str) -> Optional[str]:
     """The persisted hook, or None if the row is unusable.
 
@@ -403,7 +409,7 @@ def _hook_from_tier2(payload: Any, symbol: str) -> Optional[str]:
             "ETF ai_hook tier-2 row for %s is unusable (%r) — rebuilding", symbol, hook,
         )
         return None
-    return hook[:120]
+    return hook[:_HOOK_MAX_CHARS]
 
 
 def _on_background_done(task) -> None:
@@ -686,6 +692,72 @@ _ETF_REFERENCE: Dict[str, Dict[str, Any]] = {
 
 
 # ── Helpers ──────────────────────────────────────────────────────
+
+
+def _index_kind(index_tracked: Any) -> Tuple[Optional[str], Optional[str]]:
+    """``("index", name)``, ``("active", None)`` or ``(None, None)`` when unknown.
+
+    FMP sends no index field, so outside `_ETF_REFERENCE` the value is a dash — which means
+    "not known", never "actively managed". ARKK's reference value is the text "Active (No Index)".
+    """
+    text = index_tracked.strip() if isinstance(index_tracked, str) else ""
+    if text.lower() in ("", "—", "-", "n/a", "none", "unknown"):
+        return None, None
+    if text.lower().startswith("active"):
+        return "active", None
+    return "index", text
+
+
+#: Size is stated only from words in the fund's or index's own name, or from an index that IS a
+#: size by definition. The holdings count said "Large Cap" for every small-cap fund.
+_SIZE_TAGS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
+    ("Large Cap", re.compile(r"\b(?:large|mega)[- ]?cap\b|\bs&p 500\b")),
+    ("Mid Cap", re.compile(r"\bmid[- ]?cap\b")),
+    ("Small Cap", re.compile(r"\b(?:small|micro)[- ]?cap\b|\brussell 2000\b")),
+)
+_INTERNATIONAL_RE = re.compile(
+    r"\binternational\b|\bglobal\b(?! x\b)|\bemerging\b|\bex[- ]u\.?s\b|\beafe\b"
+)
+
+
+def _strategy_tags(*, name: Any, asset_class: Any, index_tracked: Any) -> List[str]:
+    """At most four facts about the fund; an unknown one is left out, so this may be empty.
+
+    Style words are read from the NAMES only: a description's "net asset value" or "long-term
+    growth of capital" is not a Value or a Growth fund.
+    """
+    kind, index_name = _index_kind(index_tracked)
+    words = " ".join(f"{name or ''} {index_name or ''}".lower().split())
+    ac = (asset_class or "").lower()
+    tags: List[str] = []
+
+    if kind == "index":
+        tags.append("Passive")
+        if "spot price" not in words:       # a bullion trust follows a price, not an index
+            tags.append("Index")
+    elif kind == "active":
+        tags.append("Active")
+
+    if "bond" in ac or "fixed" in ac:
+        tags.append("Bond")
+    elif "commodity" in ac or "gold" in ac:
+        tags.append("Thematic")
+    elif "real estate" in ac or "reit" in ac:
+        tags.append("Sector")
+    elif "equity" in ac or ac == "":
+        sizes = [tag for tag, pattern in _SIZE_TAGS if pattern.search(words)]
+        if len(sizes) == 1:                 # "Small/Mid-Cap" is neither
+            tags.append(sizes[0])
+
+    if re.search(r"\bdividends?\b", words):
+        tags.append("Dividend")
+    if re.search(r"(?<!dividend )\bgrowth\b", words):
+        tags.append("Growth")
+    if re.search(r"\bvalue\b", words):
+        tags.append("Value")
+    if _INTERNATIONAL_RE.search(words):
+        tags.append("International")
+    return tags[:4]
 
 
 def dividend_yield_from_profile(
@@ -1937,7 +2009,8 @@ class ETFService:
         )
         strategy = await self._build_strategy(
             symbol=symbol,
-            name=etf_company,
+            # The fund's own name, not the issuer's ("SPDR").
+            name=(etf_info.get("name") or profile.get("companyName") or etf_company),
             description=description,
             asset_class=asset_class,
             index_tracked=index_tracked,
@@ -2745,10 +2818,20 @@ class ETFService:
                 ticker = _text(row.get("asset") or row.get("symbol"), 16)
                 if not label and not ticker:
                     continue
-                key = (ticker or "", (label or "").lower())
-                if key in seen:
-                    continue
-                seen.add(key)
+                # Two lots of one issuer (a Treasury fund) share a name and carry no symbol:
+                # without a symbol, only the same security id at the same weight is a repeat.
+                ident = None if ticker else _text(row.get("isin") or row.get("securityCusip"), 32)
+                key: Optional[Tuple[str, ...]] = None
+                if ticker:
+                    key = (ticker, (label or "").lower())
+                elif ident:
+                    raw = row.get("weightPercentage")
+                    key = ("", (label or "").lower(), ident.upper(),
+                           str(raw if raw is not None else row.get("weight")))
+                if key is not None:
+                    if key in seen:
+                        continue
+                    seen.add(key)
                 item: Dict[str, Any] = {}
                 if ticker:
                     item["symbol"] = ticker
@@ -3616,59 +3699,10 @@ class ETFService:
     ) -> ETFStrategyResponse:
         """
         Build strategy snapshot.
-        Tags: derived from FMP data (asset class, index, holdings).
+        Tags: `_strategy_tags` (asset class, index, the fund's own name); may be empty.
         Hook: Gemini generates a punchy one-liner; falls back to template.
         """
-        # ── Tags from FMP data ───────────────────────────────────
-        tags = []
-        ac = asset_class.lower()
-
-        # Passive vs Active
-        if index_tracked and index_tracked != "—":
-            tags.append("Passive")
-            tags.append("Index")
-        else:
-            tags.append("Active")
-
-        # Asset class tags
-        if "bond" in ac or "fixed" in ac:
-            tags.append("Bond")
-        elif "commodity" in ac or "gold" in ac:
-            tags.append("Thematic")
-        elif "real estate" in ac or "reit" in ac:
-            tags.append("Sector")
-        elif "equity" in ac or ac == "":
-            # Size classification from holdings count
-            if holdings_count >= 500:
-                tags.append("Large Cap")
-                tags.append("Blend")
-            elif holdings_count >= 100:
-                tags.append("Blend")
-            elif holdings_count < 50:
-                tags.append("Thematic")
-
-        # Check for dividend focus from name
-        name_lower = name.lower() + " " + (description or "").lower()
-        if "dividend" in name_lower or "yield" in name_lower:
-            tags.append("Dividend")
-        if "growth" in name_lower:
-            tags.append("Growth")
-        if "value" in name_lower:
-            tags.append("Value")
-        if "international" in name_lower or "global" in name_lower or "emerging" in name_lower:
-            tags.append("International")
-
-        # Deduplicate and limit
-        seen = set()
-        unique_tags = []
-        for t in tags:
-            if t not in seen:
-                seen.add(t)
-                unique_tags.append(t)
-        tags = unique_tags[:4]
-
-        if not tags:
-            tags = ["Index", "Blend"]
+        tags = _strategy_tags(name=name, asset_class=asset_class, index_tracked=index_tracked)
 
         # ── Hook: Gemini for creative text, fallback to template ──
         fallback_hook = self._build_hook_fallback(
@@ -3694,10 +3728,16 @@ class ETFService:
     def _build_hook_fallback(
         self, *, asset_class: str, index_tracked: str, holdings_count: int,
     ) -> str:
-        """Template-based hook when Gemini is unavailable."""
-        if index_tracked and index_tracked != "—":
-            return f"Tracks the {index_tracked}. {holdings_count} holdings for broad market exposure."[:120]
-        return f"A {asset_class.lower()} fund with {holdings_count} holdings."[:120]
+        """Template-based hook when Gemini is unavailable. States only what is known."""
+        kind, index_name = _index_kind(index_tracked)
+        # 0 = unknown; 1 is a bullion trust's single line, which says nothing useful.
+        tail = f", with {holdings_count:,} holdings." if holdings_count > 1 else "."
+        if kind == "index":
+            return f"Tracks the {index_name}{tail}"
+        what = f"{(asset_class or '').strip().lower()} fund".strip()
+        if kind == "active":
+            return f"An actively managed {what}{tail}"
+        return f"{'An' if what[0] in 'aeiou' else 'A'} {what}{tail}"
 
     async def _generate_hook_text(
         self, *, symbol: str, name: str, description: str,
@@ -3771,18 +3811,23 @@ class ETFService:
                 gemini = get_gemini_client()
 
                 holdings_text = ", ".join(
-                    f"{h.symbol} ({h.weight}%)" for h in top_holdings[:5]
-                )
+                    f"{h.symbol if h.symbol != '—' else h.name} ({h.weight}%)"
+                    for h in top_holdings[:5]
+                    if h.weight > 0 and (h.symbol != "—" or h.name != "—")
+                ) or "Unknown"
                 sectors_text = ", ".join(
                     f"{s.name} ({s.weight}%)" for s in top_sectors[:3]
-                )
+                ) or "Unknown"
+                kind, index_name = _index_kind(index_tracked)
+                index_line = {"index": index_name, "active": "none (actively managed)"}.get(
+                    kind, "Unknown")
 
                 prompt = f"""Write ONE sentence (max 120 characters) that explains what this ETF does in plain English for a beginner investor.
 
 ETF: {symbol} — {name}
 Asset Class: {asset_class}
-Index Tracked: {index_tracked or 'Actively managed'}
-Holdings: {holdings_count}
+Index Tracked: {index_line}
+Holdings: {holdings_count if holdings_count > 0 else 'Unknown'}
 Top Holdings: {holdings_text}
 Top Sectors: {sectors_text}
 Description: {(description or 'N/A')[:200]}
@@ -3791,6 +3836,7 @@ RULES:
 - Max 120 characters total
 - Plain English, no jargon
 - Be direct and specific about what this fund actually does
+- Use only the facts above. Leave out anything marked Unknown: never guess an index, a holdings count, or whether the fund is active or passive
 - Do NOT start with "This ETF" or "This fund"
 - Output ONLY the sentence, nothing else"""
 
@@ -3803,17 +3849,25 @@ RULES:
                     # Read per call (Railway variable, default "gemini-2.5-flash" = the
                     # string that was hard-coded here until 2026-11-16).
                     model_name=settings.ETF_AI_MODEL,
+                    cache=False,   # a malformed answer must not be replayed to the retry
                     # No thinking — the output is ONE sentence of at most 120 characters.
                     # See index_service for the measurement behind this.
                     thinking_budget=0,
                 )
 
+                finish = ai_response.get("finish_reason")
+                if not _is_clean_finish(finish):
+                    logger.warning(
+                        "Gemini hook for %s was cut (finish_reason=%s) — the fallback stands",
+                        symbol, finish,
+                    )
+                    return
                 text = ai_response.get("text", "").strip().strip('"').strip("'")
                 # Remove any markdown or extra content
                 text = text.split("\n")[0].strip()
 
-                if text and len(text) <= 140:
-                    hook = text[:120]
+                if text and len(text) <= _HOOK_MAX_CHARS:
+                    hook = text
                     _cache_set(cache_key, hook, _AI_CACHE_TTL_SECONDS)
                     # Persist so a redeploy, a new Railway instance or the next hour does
                     # not re-pay for this. 12h via `_TIER2_TTL_HOURS`.

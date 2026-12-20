@@ -454,7 +454,7 @@ enum APIEndpoint: Sendable {
 
     // MARK: - Chat
     /// Daily-rotating starter questions for the empty chat state and the detail AI bars.
-    /// Fetched once per ET day by `ChatStartersStore`, not per screen.
+    /// Fetched by `ChatStartersStore`, which decides when its copy is old; never per screen.
     case getChatStarters
     case listChatSessions(limit: Int, offset: Int)
     case createChatSession(stockId: String?, contextType: String? = nil, referenceId: String? = nil)

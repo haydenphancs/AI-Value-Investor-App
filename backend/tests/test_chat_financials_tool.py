@@ -445,7 +445,8 @@ async def test_dividends_section_carries_yield_history_and_splits(monkeypatch):
     assert d["latest_ex_dividend_date"] == "2025-08-11"
     assert d["average_yield"] == "0.55% (average over the last 8 quarters)"
     assert d["currency"] == "USD"
-    assert d["dividend_growth"] == "+20.0% over 4 years" and d["share_count_change"] == "-2.6%"
+    assert d["dividend_growth"] == "+20.0% over 4 years"
+    assert d["share_count_change"] == "-2.6% (up to eight quarters, not a twelve-month change)"
     assert d["key_stats_dividends"].startswith("1.04 (0.45%)")
     assert out["splits"] == ["2020-08-31: 4-for-1 split"]
 

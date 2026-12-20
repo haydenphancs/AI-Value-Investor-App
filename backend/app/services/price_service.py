@@ -730,7 +730,10 @@ class PriceService:
         # `yearLow`/`yearHigh`. Read by the chat's quote card and its LIVE QUOTE line, which
         # used to print "$" for every listing (final review 2026-10-09).
         from app.utils.currency import currency_code
-        code = currency_code(row.get("currency"))
+        raw_code = row.get("currency")
+        # London lists in PENCE: upper-cased, "GBp" became pounds and the price 100x too high.
+        code = ("GBX" if isinstance(raw_code, str) and raw_code.strip() == "GBp"
+                else currency_code(raw_code))
         if code is not None:
             out["currency"] = code
         # FMP's "not actively trading" flag, carried ONLY for a profile that says so (absent

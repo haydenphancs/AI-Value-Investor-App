@@ -2994,6 +2994,9 @@ struct SignalOfConfidenceDataPointDTO: nonisolated Codable {
     /// floor. Optional: an older backend, a cached DTO or a stored report has no key, and
     /// nil means "no floor" (the chart scales to its data, as before).
     let marketCap: Double?
+    /// True when this report covers six months (Rio Tinto, Unilever). Optional: null on a
+    /// quarter, and absent from an older backend, a cached DTO or a stored report.
+    let coversSixMonths: Bool?
 
     enum CodingKeys: String, CodingKey {
         case period
@@ -3004,6 +3007,7 @@ struct SignalOfConfidenceDataPointDTO: nonisolated Codable {
         case sharesOutstanding = "shares_outstanding"
         case cashFlowReported = "cash_flow_reported"
         case marketCap = "market_cap"
+        case coversSixMonths = "covers_six_months"
     }
 
     /// The ONE DTO → display mapping, shared by the Financials-tab card
@@ -3018,6 +3022,7 @@ struct SignalOfConfidenceDataPointDTO: nonisolated Codable {
             buybackAmount: buybackAmount,
             sharesOutstanding: sharesOutstanding,
             marketCap: marketCap,
+            coversSixMonths: coversSixMonths ?? false,
             cashFlowReported: cashFlowReported ?? true
         )
     }

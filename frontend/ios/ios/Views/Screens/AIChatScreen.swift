@@ -25,11 +25,12 @@ import SwiftUI
 struct AIChatScreen: View {
     @ObservedObject var viewModel: ChatViewModel
 
-    /// Daily-rotating starter questions. Shared with the five detail AI bars, fetched
-    /// once per ET day regardless of how many screens ask for it.
+    /// Daily-rotating starter questions. Shared with the five detail AI bars; the store decides
+    /// when to fetch, however many screens ask.
     private var startersStore: ChatStartersStore { ChatStartersStore.shared }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appState) private var appState
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var inputText: String = ""
     /// The input was filled with the question the last screen could not send (`refusedQuestion`), so
@@ -149,6 +150,8 @@ struct AIChatScreen: View {
                     )
                     .transition(.opacity)
                     .zIndex(500)
+                    // The keyboard of the question just sent covered half of what gets sent where.
+                    .onAppear(perform: hideKeyboard)
                 }
             }
             .animation(.easeInOut(duration: 0.15), value: showingHistory)
@@ -181,8 +184,7 @@ struct AIChatScreen: View {
             // active conversation — reopening resumes whatever the caller's ViewModel holds.
             viewModel.loadHistory()
             // Today's starter questions. Cheap to call from every entry point: the store
-            // joins an in-flight fetch, returns immediately when warm, and is keyed on the
-            // ET date — so six call sites still cost one request per day.
+            // joins an in-flight fetch and returns immediately while its set is current.
             Task { await ChatStartersStore.shared.prefetch() }
         }
         // Erased by the user, not by a send (`handleSend` clears the flag first): they do not want it.
@@ -369,6 +371,11 @@ struct AIChatScreen: View {
                 showsAudioControl: false
             )
         }
+        // A chat left open in the background comes back with chips about this morning's moves.
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            Task { await ChatStartersStore.shared.prefetch() }
+        }
     }
 
     // MARK: - Conversation Area
@@ -474,6 +481,12 @@ struct AIChatScreen: View {
                 .font(AppTypography.caption)
                 .foregroundColor(AppColors.textSecondary)
             Spacer()
+            if viewModel.failedSessionId != nil {
+                Button("Try Again") { viewModel.retryFailedLoad() }
+                    .font(AppTypography.labelSmallEmphasis)
+                    .foregroundColor(AppColors.textPrimary)
+                    .buttonStyle(.plain)
+            }
             Button {
                 viewModel.errorMessage = nil
             } label: {
@@ -746,14 +759,25 @@ struct AIChatScreen: View {
         .padding(.vertical, AppSpacing.md)
     }
 
+    /// One spelling for both sides of the search. The iOS keyboard types a curly apostrophe
+    /// where our chip questions, and so the chats named after them, carry a straight one.
+    /// No locale: Turkish case rules would stop "info" matching "Info".
+    private static func searchKey(_ text: String) -> String {
+        text.replacingOccurrences(of: "\u{2018}", with: "'")
+            .replacingOccurrences(of: "\u{2019}", with: "'")
+            .replacingOccurrences(of: "\u{201C}", with: "\"")
+            .replacingOccurrences(of: "\u{201D}", with: "\"")
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+    }
+
     /// Search-filtered copy of the history groups (matches title or preview, case-insensitive).
     /// Empty query returns the full list unchanged; empty groups are dropped.
     private var filteredHistoryGroups: [ChatHistoryGroup] {
-        let query = historySearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let query = Self.searchKey(historySearchText.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !query.isEmpty else { return viewModel.historyGroups }
         return viewModel.historyGroups.compactMap { group in
             let items = group.items.filter {
-                $0.title.lowercased().contains(query) || $0.preview.lowercased().contains(query)
+                Self.searchKey($0.title).contains(query) || Self.searchKey($0.preview).contains(query)
             }
             return items.isEmpty ? nil : ChatHistoryGroup(section: group.section, items: items)
         }
@@ -761,7 +785,17 @@ struct AIChatScreen: View {
 
     // MARK: - Action Handlers
 
+    private func hideKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                        to: nil, from: nil, for: nil)
+    }
+
     private func handleHistoryTap() {
+        if !showingHistory {
+            // The chat stays mounted under the panel, and so would its keyboard focus: typing to
+            // search went into the hidden message field, and Return sent it.
+            hideKeyboard()
+        }
         withAnimation(.easeInOut(duration: 0.15)) {
             showingHistory.toggle()
         }
@@ -799,6 +833,8 @@ struct AIChatScreen: View {
     }
 
     private func handleSend() {
+        // Never a paid message from behind the history panel, whatever has the keyboard.
+        guard !showingHistory else { return }
         guard !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
 
         let message = inputText

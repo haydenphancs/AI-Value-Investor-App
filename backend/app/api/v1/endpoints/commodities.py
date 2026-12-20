@@ -109,7 +109,7 @@ async def get_commodity_news(
     FMP has no commodity-specific news, so we fetch news for related
     ETFs and mining/energy stocks (e.g., Gold → GLD, IAU, NEM).
     """
-    from app.services.news_cache_service import get_news_cache_service
+    from app.services.news_cache_service import get_news_cache_service, news_outage
 
     base = _normalize_commodity_symbol(symbol)
     if not _COMMODITY_SYMBOL_RE.match(base):
@@ -141,6 +141,12 @@ async def get_commodity_news(
             return resp
         raise HTTPException(status_code=500, detail="News service unavailable")
 
+    # An outage with nothing stored must not read as "no news" (as on the stock route).
+    # A withdrawn commodity never gets here: it was refused above, with no retry to offer.
+    outage = news_outage(feed, cache_key)
+    if outage is not None:
+        logger.warning("Commodity news for %s: %s", base, outage)
+        return error_response_from_exception(outage, ticker=base, step="commodity_news")
     return news_feed_from_payload(feed, ticker=cache_key)
 
 

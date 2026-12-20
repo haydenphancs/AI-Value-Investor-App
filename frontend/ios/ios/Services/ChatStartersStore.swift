@@ -2,8 +2,8 @@
 //  ChatStartersStore.swift
 //  ios
 //
-//  One fetch per ET day of the rotating starter questions, shared by the global chat
-//  cover and all five asset detail AI bars.
+//  The rotating starter questions, shared by the global chat cover and all five asset detail
+//  AI bars. Fetched once per ET day, and again after a while when the set quotes live moves.
 //
 //  ⚠️ `@Observable`, NOT a plain class — and the difference is load-bearing.
 //  `MoneyMovesContentStore` (the store this mirrors) is a plain `final class`, which is
@@ -45,6 +45,26 @@ final class ChatStartersStore {
 
     private let apiClient: APIClient
     private let log = Logger(subsystem: "com.phan.caydex", category: "chat-starters")
+
+    /// When `remote` was adopted. See `liveChipsAreStale`.
+    private var remoteFetchedAt: Date?
+
+    /// Chips written from today's tape ("Why is X up 15% today?"). The others hold all day.
+    private static let liveKinds: Set<String> = ["hot_ticker", "hot_sector", "hot_topic", "trending"]
+
+    /// How long a live chip may be repeated without asking again. The server rebuilds its own
+    /// set every 15 minutes.
+    private static let liveChipMaxAge: TimeInterval = 20 * 60
+
+    /// The set on screen quotes a move from long enough ago that it may be over.
+    private var liveChipsAreStale: Bool {
+        guard let remote, remote.globalStarters.contains(where: { Self.liveKinds.contains($0.kind) })
+        else { return false }
+        guard let remoteFetchedAt else { return true }
+        // A negative age is a clock that was moved back: ask again rather than trust it.
+        let age = Date().timeIntervalSince(remoteFetchedAt)
+        return age < 0 || age >= Self.liveChipMaxAge
+    }
 
     private var prefetchTask: Task<Void, Never>?
     private var lastAttemptAt: Date?
@@ -102,14 +122,14 @@ final class ChatStartersStore {
 
     // MARK: - Fetching
 
-    /// Fetch today's starters if we do not already have them.
+    /// Fetch today's starters if we do not already have them, or if their live half is old.
     ///
-    /// Safe to call from every screen's `onAppear`: concurrent callers join the same task,
-    /// a warm store returns immediately, and the whole thing is gated on the ET date. That
-    /// is what makes six call sites cost one request per day rather than six per launch.
+    /// Safe to call from every screen's `onAppear`: concurrent callers join the same task and
+    /// a warm store returns immediately, so six call sites cost one request per ET day, plus
+    /// at most one per `liveChipMaxAge` while chips that quote a move are on the row.
     func prefetch() async {
         let today = Self.currentETDate()
-        if let remote, remoteTradingDate == today, !remote.isFallback { return }
+        if let remote, remoteTradingDate == today, !remote.isFallback, !liveChipsAreStale { return }
 
         // Only while what we hold is today's: after a rollover there is nothing worth waiting
         // on, so a failed first fetch of the new day is retried on the next open, as on a cold
@@ -148,7 +168,14 @@ final class ChatStartersStore {
                 log.warning("starters response carried no chips — keeping what we have")
                 return
             }
+            if payload.isFallback, let remote, !remote.isFallback, isRemoteCurrent {
+                // The server could not build today's set in time; the one we hold was built
+                // today. Its age is left alone, so the next appearance asks again.
+                log.warning("starters refresh returned the fallback set: keeping today's")
+                return
+            }
             remote = payload
+            remoteFetchedAt = Date()
             // Trust the SERVER's date, not ours. If the two disagree — a device in another
             // timezone, a wrong clock — adopting the server's is what stops `prefetch`
             // deciding it is still stale and refetching on every appearance.
@@ -172,6 +199,7 @@ final class ChatStartersStore {
         remote = nil
         remoteTradingDate = ""
         remoteRequestedDay = ""
+        remoteFetchedAt = nil
         lastAttemptAt = nil
     }
 

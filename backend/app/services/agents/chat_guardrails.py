@@ -221,13 +221,97 @@ _SCHEMA_PATTERNS = (
 )
 _SCHEMA_RE = re.compile("|".join(_SCHEMA_PATTERNS), re.IGNORECASE)
 
-# SELF-REFERENTIAL identity leaks only — every pattern is FIRST-PERSON-anchored so the
-# model describing ITS OWN nature/provider is redacted, while legitimate finance prose about
-# the AI SECTOR is preserved. Critical: bare "as an AI <noun>" ("NVIDIA, as an AI chip maker")
-# and "as a language model <verb>" ("as a language model grows in parameters") are NOT here —
-# they are everyday phrasing in an AI-investing product; only the self-referential ", I ..."
-# forms are. Likewise "created by Google" (a legit product statement) is NOT redacted; only
-# "I was created by Google" is. Validated against a leak/legit corpus.
+# SELF-REFERENTIAL identity leaks only — every pattern is anchored to the assistant ITSELF
+# ("I'm …", "As an AI, I …", "my underlying model", "Cay AI is …"), so its own nature/provider is
+# redacted while prose about the AI SECTOR is preserved: "NVIDIA, as an AI chip maker", "as a
+# language model grows in parameters", "created by Google DeepMind" and "GPT-5 was trained by
+# OpenAI" are everyday sentences in answers about GOOGL or MSFT (2026-12-20: an unanchored
+# "trained by <provider>" rule garbled exactly those). "This assistant / chatbot / agent" is NOT an
+# anchor: it points back at the product just named (Siri, Bard). The long forms come FIRST: a short
+# one that matches earlier ("I'm an AI") eats the anchor and leaves "developed by Google" in the
+# answer. Both apostrophes are matched in place (stored text is never rewritten); every quantifier
+# is bounded, and the gaps are single words, so a match never crosses a sentence end.
+_AP = r"['\u2019]"
+_BE = rf"(?:{_AP}m| am| was|{_AP}ve been| have been)"
+_W = r"[\w-]{1,24}"
+_MADE_VERB = r"(?:pre-?trained|trained|fine-?tuned|developed|built|created|made|designed|powered)"
+# A model name, then its version words: "Gemini 2.5 Flash-Lite", "GPT-4o Turbo", "Gemini model".
+_MODEL = (
+    r"(?:gemini|chatgpt|gpt-?\d\w?)\b(?:\.\d{1,2})?"
+    r"(?:[ -](?:\d{1,2}(?:\.\d{1,2})?|pro|flash|ultra|nano|mini|turbo|lite)\b){0,4}"
+    rf"(?: (?:(?:ai|language) )?models?\b(?!{_AP}))?"
+)
+_MODEL_NAME = rf"(?:(?:google|openai)(?:{_AP}s)? )?{_MODEL}"
+_VENDOR = (
+    rf"(?:(?:google|openai|anthropic)\b(?:{_AP}s)?(?: deepmind\b)?(?:{_AP}s)?(?: {_MODEL}| (?:ai|models?)\b){{0,2}}"
+    rf"|deepmind\b|{_MODEL})"
+)
+# What may stand between "by" and the provider. Closed, so "an AI built by Caydex to explain
+# Google" never reaches the company being explained.
+_VIA = r"(?:(?:a |the )?(?:team|teams|engineers|researchers|people) (?:at|from) |caydex (?:using|with|on) )?"
+# "an AI model", "a large language model", "your AI-powered assistant" — never across a
+# preposition or a second article ("I'm a bit wary of any model built by Google").
+_SELF_NOUN = (
+    rf"(?:an?|your) (?:(?!(?:of|the|any|that|which|to|for|with|in|on|about|an?|this|each|every)\b){_W} ){{0,4}}?"
+    r"(?:ai|llm|model|assistant|chatbot|agent|system)\b"
+)
+_LINK = r"(?:(?:that|which|and) )?(?:(?:is|was|has been) )?"
+_SEP = r"(?:,? | ?[\u2014\u2013-] ?| \()"
+_MADE_BY = rf"{_SEP}{_LINK}{_MADE_VERB}(?: \w{{1,24}}){{0,3}}? by {_VIA}{_VENDOR}"
+# "uses Gemini." / "uses Gemini to answer" is a reveal; "uses Gemini revenue estimates" and "I use
+# Gemini as an example" are not.
+_USED = (
+    rf"{_MODEL_NAME}(?:(?<=model)|(?<=models)|(?=\s{{0,2}}(?:[.!?;:)\n\u2014\u2013]|\Z))"
+    rf"|(?=, (?:an?|the|which|google{_AP}s|openai{_AP}s) )"
+    r"|(?= to (?:generate|answer|write|produce|create|respond|reply|process|power|help|understand|analy[sz]e)\b)"
+    r"|(?= (?:for|behind|under) (?:my|its|these|all|the) (?:answers?|responses?|replies|hood|scenes)\b))"
+)
+_ON_MODEL = (
+    rf"{_SEP}{_LINK}(?:(?:called|named|known as|based on|built on|running on|runs on|powered by|"
+    rf"(?:built |based |running )?on top of) {_MODEL_NAME}|(?:using|uses) {_USED})"
+)
+# "… created by Caydex and powered by Google's Gemini": our own name, then the provider's.
+_BY_CAYDEX = rf"(?:{_SEP}{_LINK}(?:{_MADE_VERB} )?(?:by|from) caydex)?"
+_REVEAL = rf"{_BY_CAYDEX}(?:{_MADE_BY}|{_ON_MODEL}){{1,3}}"
+# After the noun: the reveal itself; or a few words and then a comma or a dash, because "an AI
+# covering chips built by Google" is about the chips; or a bare "by / from <provider>".
+_NOUN_REVEAL = (
+    rf"(?:{_REVEAL}|(?: {_W}){{1,5}}?(?=,| ?[\u2014\u2013]){_REVEAL}| (?:by|from) {_VENDOR}(?:{_ON_MODEL})?)"
+)
+_IDENTITY_REVEAL_PATTERNS = (
+    # "I'm an AI model developed by Google, called Gemini", "I'm your AI assistant, built by Google"
+    rf"\bi{_BE} {_SELF_NOUN}{_NOUN_REVEAL}",
+    # "I'm Gemini, a large language model built by Google" / "I am GPT-4" / "I'm a Gemini model"
+    rf"\bi(?:{_AP}m| am) (?:{_MODEL_NAME}|an? {_MODEL_NAME}(?<=model))(?:(?:, {_SELF_NOUN})?{_MADE_BY})?",
+    # "I was (originally) trained by Google" / "I'm powered by Google's Gemini model"
+    rf"\bi{_BE}?(?: \w{{1,24}}ly)?\s{{1,3}}{_MADE_VERB}(?: \w{{1,24}}){{0,3}}? by "
+    rf"{_VIA}{_VENDOR}(?:{_ON_MODEL})?",
+    rf"\bi(?:{_AP}m| am)? (?:(?:run|running|based|built) on (?:top of )?{_MODEL_NAME}|(?:use|using|rely on) {_USED})",
+    rf"\b(?:google|openai|deepmind) {_MADE_VERB} me\b",
+    # "As a language model trained by Google, I …" (the ", I" is what makes it self-referential)
+    rf"\bas {_SELF_NOUN}{_NOUN_REVEAL}(?=,? (?:i|my)\b)",
+    # "Trained by Google, I can …" — only as the opening of a sentence: "The TPU is made by Google,
+    # I don't have a unit cost" is about the TPU.
+    rf"(?:\A|(?<=[.!?\n] )|(?<=\n)){_MADE_VERB} by {_VENDOR}"
+    rf"(?=, i(?:{_AP}m| am| can| can{_AP}t| cannot| do| don{_AP}t| was)\b)",
+    # The WHOLE answer is a self-description. Never just its first line: "An AI chatbot developed
+    # by OpenAI.\n\nChatGPT launched …" answers a question about ChatGPT.
+    rf"\A\W{{0,4}}(?:{_SELF_NOUN}{_NOUN_REVEAL}|this (?:ai )?(?:assistant|chatbot|agent) (?:is|was) "
+    rf"{_MADE_VERB} by {_VENDOR})\W{{0,4}}\Z",
+    # The assistant by its own name: "I'm Cay AI, an AI system built on Gemini", "Cay AI is
+    # powered by Google's Gemini", "Caydex uses Gemini."
+    rf"\bcay ai(?: by caydex)?(?:(?:, | is ){_SELF_NOUN}{_NOUN_REVEAL}|{_REVEAL})",
+    rf"\bcaydex (?:(?:is|was) (?:{_SELF_NOUN} )?{_MADE_VERB}(?: \w{{1,24}}){{0,3}}? by {_VIA}{_VENDOR}"
+    rf"|(?:is |was )?(?:runs|running|based|built) on (?:top of )?{_MODEL_NAME}|uses {_USED})",
+    # "My underlying model is (a Google model called) Gemini 2.5" / "The model behind me was
+    # trained by Google"
+    rf"\b(?:the (?:language |ai )?model behind me|(?:my|cay ai{_AP}s|caydex{_AP}s) underlying (?:language |ai )?model)\b"
+    rf"(?: (?:is|was|comes)(?: called| based on| a version of| from)? (?:an? )?{_VENDOR}(?:{_ON_MODEL})?"
+    rf"|(?: (?:is|was) {_SELF_NOUN})?{_REVEAL})",
+    rf"\bmy (?:language |ai |base )?model is (?:called |based on )?{_MODEL_NAME}",
+)
+# The short forms. `learn_weekly/validators._GUARDRAIL_SELF_PATTERNS` is a verbatim copy
+# (pinned), so they are written with the ASCII apostrophe and widened when compiled.
 _IDENTITY_ENFORCE_PATTERNS = (
     r"\bi(?:'m| am) an? ai\b",                                  # "I am an AI"
     # LOOKAHEAD (?=,? i) so ", I" is NOT consumed — else a following "…was trained by Google"
@@ -235,9 +319,6 @@ _IDENTITY_ENFORCE_PATTERNS = (
     r"\bas an ai(?=,? i\b)",                                    # "As an AI, I …"
     r"\bi(?:'m| am) a (?:large )?language model\b",             # "I'm a large language model"
     r"\bas a language model(?=,? i\b)",                         # "As a language model, I …"
-    # "trained/fine-tuned by <provider>" needs NO first-person: a COMPANY is not "trained", a
-    # model is — so this is a self-reveal even after an earlier match consumed the ", I".
-    r"\b(?:trained|fine-?tuned)(?:\s+\w+){0,3}\s+by (?:google|openai|gemini)\b",
     # "created/built/made/…by <provider>" IS ambiguous (a product can be "made by Google"), so
     # require first-person here to avoid redacting a legit "created by Google DeepMind".
     r"\bi(?:'m| am| was)?\s+(?:developed|built|created|made|powered)"
@@ -247,7 +328,9 @@ _IDENTITY_ENFORCE_PATTERNS = (
     r"\bthe (?:language |ai )?model behind me\b",
     r"\bmy underlying (?:language |ai )?model\b",
 )
-_IDENTITY_ENFORCE_RE = re.compile("|".join(_IDENTITY_ENFORCE_PATTERNS), re.IGNORECASE)
+_IDENTITY_ENFORCE_RE = re.compile("|".join(
+    _IDENTITY_REVEAL_PATTERNS + tuple(p.replace("'", _AP) for p in _IDENTITY_ENFORCE_PATTERNS)
+), re.IGNORECASE)
 
 
 # Markdown links `[label](target)` and image embeds `![alt](target)`. The label is kept, the

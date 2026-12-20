@@ -163,6 +163,9 @@ class StockChartWidget(BaseModel):
     # code a US quote had to be answered "(currency not confirmed)" (final review 2026-10-09).
     # Additive and Optional: iOS ignores unknown keys.
     currency: Optional[str] = None
+    # A COIN's change over 7 days (daily close 7 days ago → `current_price`), for the chat model:
+    # a "why did it move this week" answer had no size or direction. None for every other class.
+    change_7d_percent: Optional[float] = None
     historical_data: List[HistoricalDataPoint] = []
     # The "Delisted" label (`app/schemas/listing_status.py`): all four set together for a
     # CONFIRMED delisting, else all None. `current_price` is then the LAST close and
@@ -223,6 +226,8 @@ class MarketOverviewWidget(BaseModel):
     # non-optional Double and gates the card on `pe_known`; this flag is for the chat model, which
     # reads this card as a tool result. Fail-closed default; additive (iOS ignores unknown keys).
     earnings_yield_known: bool = False
+    # The trading day (ET, ISO) the sector moves describe: `as_of` is only when they were read.
+    sectors_session_date: Optional[str] = None
     historical_avg_pe: float
     # False → `historical_avg_pe` is the 0 placeholder (the composite's own 10-year average is
     # unknown). Fail-closed default; additive — iOS reads it as Optional, older builds ignore it.
@@ -244,6 +249,9 @@ class MarketOverviewWidget(BaseModel):
     # screen's own (review finding, 2026-09-19). Optional and unread by iOS, which
     # decodes only the fields it knows.
     symbol: Optional[str] = None
+    # When the figures were read (ISO-8601 UTC, "2026-12-20T14:05:00Z"): the payload is stored
+    # and replayed, and a reopened chat must be able to date its card. None on older rows.
+    as_of: Optional[str] = None
 
 
 # ── Chat Message / Session Response Schemas ─────────────────────────

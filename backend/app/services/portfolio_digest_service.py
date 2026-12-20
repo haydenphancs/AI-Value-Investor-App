@@ -1053,8 +1053,8 @@ class PortfolioDigestService:
         `ScheduledSkipResponse` (already tried this morning — by this job or by the app's own
         POST: a degraded write, a failed model call included, or a partial one whose hour-long
         row expired, is never paid for again by a retry); an unreadable ledger →
-        `unavailable`. The caller has already checked the switches, the plan and the
-        permission."""
+        `unavailable`. The caller has checked the switches, the plan and the
+        permission just before this call."""
         if (not isinstance(tried_since, datetime) or tried_since.tzinfo is None
                 or tried_since.utcoffset() is None):
             raise ValueError(f"build_scheduled: tried_since must be a timezone-aware datetime, "

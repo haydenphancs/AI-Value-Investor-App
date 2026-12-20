@@ -46,6 +46,11 @@ from app.services.chat_intent import WEB_ASK_EXPLICIT, is_trade_intent, web_ask_
 
 logger = logging.getLogger(__name__)
 
+_NOT_A_MULTIPLE = (
+    r"(?!\s+(?:(?:its|their|the|this|next|forward|trailing|last|year's)\s+){0,3}"
+    r"(?:earnings|sales|revenues?|book|cash|ebitda|ebit|fcf|free|eps|profits?|multiples?|p/?e|peers?|"
+    r"jump|growth|increase|leverage|debt|coverage|valuation|forward|trailing|be|cheap|expensive)\b)"
+)
 _UNANSWERABLE_CHIP_RE = re.compile(
     "|".join((
         # price predictions / forecasts / targets — a PRICE-shaped subject, or a price tail
@@ -69,7 +74,15 @@ _UNANSWERABLE_CHIP_RE = re.compile(
         r"\bprice\s+(?:in|by)\s+(?:20\d\d|\d+\s+(?:years?|months?|weeks?))\b",
         r"\b(?:predict|forecast)\s+(?:the\s+)?(?:price|stock|value|market)\b",
         r"\b(?:projected|predicted|expected|future)\s+price\b",
-        r"\b\d+x\b",                                            # "a 10x from here?"
+        # "Could DOGE 10x from here?", "the next 100x" — a price call, never a valuation multiple
+        # or a fundamentals move ("Why does NVDA trade at 38x earnings?", "the 3x jump in revenue").
+        r"\b(?:will|would|could|can|may|might|gonna|go|goes|going|hit|reach|return|do\s+a|next|another)"
+        r"\s+(?:\S{1,30}\s+){0,4}?\d{1,5}x\b" + _NOT_A_MULTIPLE,
+        r"\b\d{1,5}x\s+(?:from\s+(?:here|now)|by\s+20\d\d|in\s+(?:\d+|a|one|two|three|five|ten|the\s+next)\b"
+        r"|potential|possible|upside|gains?|returns?|coins?|again|soon|this\s+(?:year|cycle))",
+        # "Is NVDA a 10x?", "How likely is a 10x from SOL?" — the multiple as a noun of its own;
+        # "a 38x multiple" and "a 38x P/E" name what they multiply.
+        r"\ban?\s+\d{1,5}x(?:\s{0,3}(?:\?|$)|\s+(?:likely|realistic|achievable|from)\b" + _NOT_A_MULTIPLE + r")",
         r"\breach\s+\$\d",                                     # "Will DOGE reach $1?"
         # the model refuses these decision shapes even where the disclaimer classifier
         # sees no first-person frame

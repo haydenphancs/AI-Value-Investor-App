@@ -146,6 +146,25 @@ def sanitize_symbol(raw: Optional[str]) -> Optional[str]:
 
 # ── Message validation (friendly length ceiling) ─────────────────────────────
 
+# NFKC folds "10²" to "102" and "5½" to "51⁄2": a DIFFERENT number reaches the model and the stored
+# row. Rewritten first, on the user's message only (`normalize_text` also runs over filings and
+# news, where a superscript is usually a footnote mark).
+_SUPERSCRIPT_RUN_RE = re.compile("(?<=[0-9)])\u207b?[\u2070\u00b9\u00b2\u00b3\u2074-\u2079]+")
+_VULGAR_FRACTION_RE = re.compile("([0-9]?)([\u00bc-\u00be\u2150-\u215e\u2189])(?=([0-9]?))")
+
+
+def _spell_number_glyphs(text: str) -> str:
+    """"10²" → "10^2", "5½%" → "5 1/2%", "½" → "1/2"."""
+    def power(m: "re.Match[str]") -> str:
+        return "^" + unicodedata.normalize("NFKC", m.group(0)).replace("\u2212", "-")
+
+    def fraction(m: "re.Match[str]") -> str:
+        ratio = unicodedata.normalize("NFKC", m.group(2)).replace("\u2044", "/")
+        return (m.group(1) + " " if m.group(1) else "") + ratio + (" " if m.group(3) else "")
+
+    return _VULGAR_FRACTION_RE.sub(fraction, _SUPERSCRIPT_RUN_RE.sub(power, text))
+
+
 def validate_message(raw: Optional[str]) -> Tuple[str, Optional[ErrorCode]]:
     """Normalize + validate the user message.
 
@@ -154,7 +173,7 @@ def validate_message(raw: Optional[str]) -> Tuple[str, Optional[ErrorCode]]:
     The caller uses ``clean_text`` for the rest of the turn (so the model + the
     persisted row both see the sanitized text).
     """
-    clean = normalize_text(raw).strip()
+    clean = normalize_text(_spell_number_glyphs(raw) if isinstance(raw, str) else raw).strip()
     if not clean:
         return "", ErrorCode.INVALID_INPUT
     if len(clean) > settings.CHAT_MESSAGE_MAX_CHARS:
@@ -308,7 +327,31 @@ def _is_disclaimer_block(block: str) -> bool:
         return False
     if not any(m in s.lower() for m in _STRIP_MARKERS):
         return False
-    return len(_SENTENCE_SPLIT_RE.split(s)) <= _MAX_DISCLAIMER_SENTENCES
+    sentences = _SENTENCE_SPLIT_RE.split(s)
+    return len(sentences) <= _MAX_DISCLAIMER_SENTENCES and not _has_real_content(s, sentences)
+
+
+# Wording a pure closing note is made of. Deliberately closed: an unknown clause means CONTENT.
+_NOTE_WORDING_RE = re.compile(
+    r"\b(?:advice|advis[eo]rs?|advis[eo]ry|educational|education|informational|recommendations?|"
+    r"disclaimer|consult\w*|professionals?|due\s+diligence|your\s+own\s+(?:research|judge?ment)|"
+    r"ai[\s-]generated|inaccurate|past\s+performance|loss\s+of\s+principal|invest(?:ing|ments?)\s+(?:involves?|carr(?:y|ies)))\b",
+    re.IGNORECASE,
+)
+_CLAUSE_SPLIT_RE = re.compile(r",?\s(?:but|however)\s|;|:\s", re.IGNORECASE)
+
+
+def _has_real_content(s: str, sentences: List[str]) -> bool:
+    """A marker-bearing block that also SAYS something: a figure, or a sentence / clause with no
+    note wording ("I'm not a financial advisor, but the number to watch is Q4 margin guidance").
+    Deleting it loses the takeaway, so it stays. A lead-in of ≤ 3 words ("Please note:") is none."""
+    if any(c.isdigit() for c in s):
+        return True
+    for sentence in sentences:
+        for clause in _CLAUSE_SPLIT_RE.split(sentence):
+            if len(clause.split()) > 3 and not _NOTE_WORDING_RE.search(clause):
+                return True
+    return False
 
 
 def _drop_trailing_rule(body: str) -> str:

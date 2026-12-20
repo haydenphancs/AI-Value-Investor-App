@@ -38,7 +38,7 @@ private enum ChatStreamError: LocalizedError {
             return "The answer was cut off. Please try again."
         case .unconfirmed:
             return "We couldn't confirm whether your answer was saved. "
-                + "Refresh the conversation before sending again."
+                + "Reopen this chat from your history before sending it again."
         case .sessionGone:
             return "This conversation no longer exists — start a new one."
         }
@@ -87,21 +87,6 @@ class ChatViewModel: ObservableObject {
         "PORTFOLIO_CHAT_UNAVAILABLE",
     ]
 
-    /// Codes whose refusal of a NEW session (`createChatSession`) carries a sentence the user
-    /// must read — the portfolio chat is switched off, or this device's AI permission is older
-    /// than a portfolio chat needs — instead of the seed's generic "Failed to start".
-    private static let sessionRefusalCodes: Set<String> = [
-        "AI_CONSENT_REQUIRED",
-        "PORTFOLIO_CHAT_UNAVAILABLE",
-    ]
-
-    static func isSessionRefusalToExplain(_ error: Error) -> Bool {
-        if case APIError.businessError(let code, _) = error {
-            return sessionRefusalCodes.contains(code)
-        }
-        return false
-    }
-
     /// A failure of the TRANSPORT, not a verdict from the server: the request may have
     /// completed server-side. Matched on the `AppError` the client would render, since that
     /// is where `URLError.timedOut` / `.networkConnectionLost` land after `AppError.from`.
@@ -109,6 +94,24 @@ class ChatViewModel: ObservableObject {
         switch AppError.from(error) {
         case .timeout, .noConnection: return true
         default: return false
+        }
+    }
+
+    /// The request provably never left this phone, so nothing was generated, saved or charged,
+    /// and there is nothing to look for in history. NOT `.networkConnectionLost` or `.timedOut`:
+    /// those can strike after the server received the question.
+    ///
+    /// Returns the error to show: a phone with no usable network is told so, whichever of the
+    /// codes it failed with.
+    static func errorIfNeverSent(_ error: Error) -> Error? {
+        guard let code = (error as? URLError)?.code else { return nil }
+        switch code {
+        case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff, .dnsLookupFailed:
+            return AppError.noConnection
+        case .cannotFindHost, .cannotConnectToHost:
+            return error
+        default:
+            return nil
         }
     }
 
@@ -239,7 +242,14 @@ class ChatViewModel: ObservableObject {
     @Published var isLoadingSession: Bool = false
 
     /// Error message (nil if no error)
-    @Published var errorMessage: String?
+    @Published var errorMessage: String? {
+        // The retry belongs to the banner: whatever clears one clears the other.
+        didSet { if errorMessage == nil, failedSessionId != nil { failedSessionId = nil } }
+    }
+
+    /// The history chat that failed to load, for the banner's "Try Again". Never
+    /// `currentSessionId`: kept there, the next question was sent into that unseen chat.
+    @Published private(set) var failedSessionId: String?
 
     /// Transient error for history-row actions (pin / rename / delete). Kept separate from
     /// `errorMessage` so a failed row action never disturbs the main chat surface.
@@ -643,14 +653,9 @@ class ChatViewModel: ObservableObject {
                 // is cleared by whichever seed IS current.)
                 guard !Task.isCancelled, seed == seedGeneration else { return }
                 isAITyping = false
-                // A portfolio chat refused at session create (switched off, or this device's
-                // AI permission is older than it needs) says WHY, in the server's words —
-                // "Please try again" there invites a retry that meets the same refusal.
-                if Self.isSessionRefusalToExplain(error) {
-                    reportTurnFailure(error)
-                } else {
-                    errorMessage = "Failed to start conversation. Please try again."
-                }
+                // Every cause says WHY (offline, the rate limit, a busy server, a refused
+                // portfolio chat), with its action, like a failed later turn does.
+                reportTurnFailure(error)
             }
         }
         // Seeded: `messages` now holds this conversation's first turn, so presenting shows
@@ -744,6 +749,9 @@ class ChatViewModel: ObservableObject {
 
     /// Load a previous conversation from the history panel.
     func loadConversation(sessionId: String) {
+        // The chat that is answering right now: the user is going BACK to it. Reloading would
+        // cancel the answer, and the server has saved neither the question nor the reply yet.
+        guard !(isAITyping && sessionId == currentSessionId) else { return }
         // Cancel any in-flight turn for the PREVIOUS session so its abandoned SSE stream actually
         // stops (cancelling the consumer trips APIClient.stream's onTermination → the byte-task
         // cancels) and can't later resume to clobber this session's reveal/typing state. The
@@ -813,9 +821,25 @@ class ChatViewModel: ObservableObject {
                 print("❌ [ChatVM] Failed to load conversation \(sessionId): \(error)")
                 guard load == seedGeneration else { return }
                 isLoadingSession = false
-                errorMessage = "Failed to load conversation."
+                if case APIError.notFound = error {
+                    // Deleted on another device. The reset inside clears the banner, so it
+                    // is set after.
+                    removeSessionLocally(sessionId)
+                    errorMessage = AppError.from(ChatStreamError.sessionGone).message
+                    return
+                }
+                // The screen now reads as a new chat, so a question asked here must open one.
+                currentSessionId = nil
+                errorMessage = AppError.from(error).message
+                failedSessionId = sessionId
             }
         }
+    }
+
+    /// The banner's "Try Again" after a history chat failed to load.
+    func retryFailedLoad() {
+        guard let sessionId = failedSessionId else { return }
+        loadConversation(sessionId: sessionId)
     }
 
     /// Page size for the history walk. The server caps `limit` at 100.
@@ -934,6 +958,7 @@ class ChatViewModel: ObservableObject {
                 historySessions.removeAll { $0.id == sessionId }
                 historyGroups = groupSessionsByDate(historySessions)
                 historyActionError = nil
+                restartHistoryWalkIfRunning()
 
                 // If we deleted the current session, clear the conversation
                 if currentSessionId == sessionId {
@@ -971,6 +996,7 @@ class ChatViewModel: ObservableObject {
                     historyGroups = groupSessionsByDate(historySessions)
                 }
                 historyActionError = nil
+                restartHistoryWalkIfRunning()
                 print("✅ [ChatVM] \(pinned ? "Pinned" : "Unpinned") session \(sessionId)")
             } catch {
                 print("❌ [ChatVM] Failed to set pin on \(sessionId): \(error)")
@@ -996,6 +1022,7 @@ class ChatViewModel: ObservableObject {
                     historyGroups = groupSessionsByDate(historySessions)
                 }
                 historyActionError = nil
+                restartHistoryWalkIfRunning()
                 print("✅ [ChatVM] Renamed session \(sessionId)")
             } catch {
                 print("❌ [ChatVM] Failed to rename \(sessionId): \(error)")
@@ -1071,6 +1098,13 @@ class ChatViewModel: ObservableObject {
         if currentSessionId == sessionId {
             resetConversation()
         }
+        restartHistoryWalkIfRunning()
+    }
+
+    /// A walk in flight read its pages BEFORE the row just changed, and would publish the old
+    /// copy over it: a deleted chat back on the list, a new pin or name undone.
+    private func restartHistoryWalkIfRunning() {
+        if isLoadingHistory { loadHistory() }
     }
 
     /// On a pin/rename failure: if the session is gone server-side (404), drop the ghost row and stay
@@ -1142,7 +1176,7 @@ class ChatViewModel: ObservableObject {
                     if Self.historyContainsTurn(history.messages, userMessage: message,
                                                 knownAssistantServerIds: known) {
                         print("✅ [ChatVM] Send timed out but the turn was persisted — adopting history")
-                        messages = history.messages.map { $0.toRichChatMessage() }
+                        messages = history.messages.map { $0.toRichChatMessage() }.keepingRowIds(of: messages)
                         adoptGroundingVerdict(ChatMessageDTO.latestGroundingVerdict(in: history.messages))
                         isAITyping = false
                         refreshCreditsIfMoved(nil)
@@ -1227,6 +1261,8 @@ class ChatViewModel: ObservableObject {
         /// This turn's cost, from the `credits` frame. Held until `done` so the chip and
         /// the answer appear together rather than the chip flashing in a beat early.
         var turnCost: ChatTurnCostDTO?
+        /// The server answered this turn's POST: at least one frame arrived.
+        var receivedFrame = false
 
         // Fresh reveal buffer for this turn.
         cancelReveal()
@@ -1263,6 +1299,7 @@ class ChatViewModel: ObservableObject {
                     refreshCreditsAfterAbandonedTurn()
                     return
                 }
+                receivedFrame = true
 
                 switch event.event {
                 case "thinking":
@@ -1566,7 +1603,23 @@ class ChatViewModel: ObservableObject {
                 return
             }
 
-            print("⚠️ [ChatVM] Stream failed (\(error)); reconciling with the server")
+            print("⚠️ [ChatVM] Stream failed (\(error)), frames received: \(receivedFrame)")
+            // Offline: nothing was sent, so say that, at once. Reconciling spent seconds on
+            // history reads that failed the same way and then claimed an answer might exist.
+            if !receivedFrame, let unsent = Self.errorIfNeverSent(error) {
+                isAITyping = false
+                reportTurnFailure(unsent)
+                return
+            }
+            // A 5xx instead of a stream: generation runs inside the stream body, so there is
+            // nothing to wait for.
+            if !receivedFrame, case APIError.serverError = error {
+                await settleFailedOpen(
+                    sessionId: sessionId, message: serverNormalizedMessage ?? message, error: error
+                )
+                return
+            }
+
             // Show the thinking indicator again while we reconcile / regenerate.
             isAITyping = true
             // Prefer the server's normalized copy when the meta frame arrived; fall back
@@ -1588,6 +1641,29 @@ class ChatViewModel: ObservableObject {
                 mayRegenerate: serverVerdict
             )
         }
+    }
+
+    /// The stream door answered a plain 5xx and no frame ever arrived. ONE look at history, not
+    /// the reconcile's 47 s poll, because an edge 5xx does not strictly prove the origin did
+    /// nothing; then the real error. Never regenerates.
+    private func settleFailedOpen(sessionId: String, message: String, error: Error) async {
+        let known = knownAssistantServerIds()
+        let read = await fetchHistoryForReconcile(sessionId: sessionId)
+        guard sessionId == currentSessionId, !Task.isCancelled else {
+            refreshCreditsAfterAbandonedTurn()
+            return
+        }
+        isAITyping = false
+        let target = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        if case .fetched(let history) = read,
+           Self.historyContainsTurn(history.messages, userMessage: target, knownAssistantServerIds: known) {
+            messages = history.messages.map { $0.toRichChatMessage() }.keepingRowIds(of: messages)
+            adoptGroundingVerdict(ChatMessageDTO.latestGroundingVerdict(in: history.messages))
+            refreshCreditsIfMoved(nil)
+            return
+        }
+        reportTurnFailure(error)
+        refreshCreditsAfterAbandonedTurn()
     }
 
     /// After a stream failure, reconcile with server truth BEFORE re-sending. The
@@ -1637,7 +1713,7 @@ class ChatViewModel: ObservableObject {
                 if Self.historyContainsTurn(history.messages, userMessage: target,
                                             knownAssistantServerIds: known) {
                     // The stream DID persist this turn — adopt server state, don't re-send.
-                    messages = history.messages.map { $0.toRichChatMessage() }
+                    messages = history.messages.map { $0.toRichChatMessage() }.keepingRowIds(of: messages)
                     adoptGroundingVerdict(ChatMessageDTO.latestGroundingVerdict(in: history.messages))
                     isAITyping = false
                     // The `credits` frame never arrived (it precedes `done`), so the
@@ -1947,7 +2023,8 @@ class ChatViewModel: ObservableObject {
     ///  • up to & including the earliest boundary — a newline OR a sentence end (". "/"! "/"? "/": ")
     ///    so even a short, single-line answer reveals progressively, else
     ///  • the whole remainder once the stream has finished, else
-    ///  • a word-bounded chunk when a fragment grows long (so it doesn't stall), else
+    ///  • a chunk when a fragment grows long (so it doesn't stall): up to the next space, or a
+    ///    plain cut for a language written without spaces, else
     ///  • "" to wait for the current sentence/line to complete.
     private static func nextRevealChunk(_ pending: inout String, finished: Bool) -> String {
         if let end = firstBoundaryIndex(in: pending) {
@@ -1960,23 +2037,27 @@ class ChatViewModel: ObservableObject {
         }
         if pending.count > 140 {
             let soft = pending.index(pending.startIndex, offsetBy: min(80, pending.count))
-            if let space = pending[soft...].firstIndex(of: " ") {
-                let upto = pending.index(after: space)
-                let chunk = String(pending[..<upto])
-                pending.removeSubrange(pending.startIndex..<upto)
-                return chunk
-            }
+            let upto = pending[soft...].firstIndex(of: " ").map { pending.index(after: $0) } ?? soft
+            let chunk = String(pending[..<upto])
+            pending.removeSubrange(pending.startIndex..<upto)
+            return chunk
         }
         return ""
     }
 
     /// Index just past the earliest reveal boundary: the first newline, or the first
-    /// sentence terminator (`.` `!` `?` `:`) immediately followed by a space. nil = none yet.
+    /// sentence terminator (`.` `!` `?` `:`) immediately followed by a space, or a Japanese or
+    /// Chinese one (`。` `！` `？`), which no space follows. nil = none yet.
     private static func firstBoundaryIndex(in s: String) -> String.Index? {
         var best: String.Index? = s.firstIndex(of: "\n").map { s.index(after: $0) }
         var i = s.startIndex
         while i < s.endIndex {
             let c = s[i]
+            if c == "。" || c == "！" || c == "？" {
+                let boundary = s.index(after: i)
+                if best == nil || boundary < best! { best = boundary }
+                break
+            }
             if c == "." || c == "!" || c == "?" || c == ":" {
                 let next = s.index(after: i)
                 if next < s.endIndex, s[next] == " " {
@@ -2169,5 +2250,37 @@ class ChatViewModel: ObservableObject {
             groups.append(ChatHistoryGroup(section: .older, items: olderItems))
         }
         return groups
+    }
+}
+
+// MARK: - Adopting saved history
+
+extension Array where Element == RichChatMessage {
+    /// The server's copy of a thread already on screen, with the ids its rows have there. A fresh
+    /// id on the user's question reads as a NEW question to `ChatMessagesList`, which then pulled
+    /// someone reading an earlier answer down to the bottom.
+    ///
+    /// Newest first, and only ever upwards, so a repeated question keeps its own row and no id is
+    /// used twice. A row with no match keeps its fresh id.
+    func keepingRowIds(of shown: [RichChatMessage]) -> [RichChatMessage] {
+        var rows = self
+        var end = shown.count
+        for index in rows.indices.reversed() {
+            let saved = rows[index]
+            guard let match = shown[..<end].lastIndex(where: { $0.isSameRow(as: saved) }) else { continue }
+            rows[index].id = shown[match].id
+            end = match
+        }
+        return rows
+    }
+}
+
+private extension RichChatMessage {
+    /// The server's id decides when both sides have one. A question just sent has none, so its
+    /// text does, folded as the reconcile folds it (the server stores a normalized copy).
+    func isSameRow(as saved: RichChatMessage) -> Bool {
+        if let mine = serverId, let theirs = saved.serverId { return mine == theirs }
+        guard role == .user, saved.role == .user else { return false }
+        return ChatViewModel.reconcileKey(plainText) == ChatViewModel.reconcileKey(saved.plainText)
     }
 }

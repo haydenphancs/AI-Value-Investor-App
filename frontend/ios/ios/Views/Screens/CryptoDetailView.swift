@@ -359,7 +359,11 @@ struct CryptoDetailView: View {
                 onArticleTap: viewModel.handleNewsArticleTap,
                 onExternalLinkTap: viewModel.handleNewsExternalLink,
                 onRelatedTickerTap: viewModel.handleNewsTickerTap,
-                onLoadMore: { viewModel.loadMoreNews() }
+                onLoadMore: { viewModel.loadMoreNews() },
+                // A failed load with nothing on screen is a failure card with a retry,
+                // never "No News Available".
+                loadFailureMessage: viewModel.newsError,
+                onRetry: { Task { await viewModel.retryNews() } }
             )
             // Defer AI enrichment to when the News tab is actually viewed.
             .onAppear { viewModel.newsTabAppeared() }
@@ -428,18 +432,17 @@ struct CryptoDetailView: View {
     /// Crypto stays on Cay AI: the research report needs an FMP company profile and income
     /// statements, which a coin has none of.
     ///
-    /// Guarded on the return value — `false` means `startNewConversation` bailed on its
-    /// `guard !isAITyping` and seeded NOTHING, so presenting would show the previous
-    /// conversation. Same guard the `pendingAIQuery` handler already uses.
+    /// Always presents. `false` means an earlier answer is still running: the chat opens on it with
+    /// this question waiting in the input. Not presenting made the button look dead.
     private func handleDeepResearchTap() {
-        let seeded = chatViewModel.startNewConversation(
+        _ = chatViewModel.startNewConversation(
             firstMessage: "Give me a comprehensive Deep Analysis of \(cryptoSymbol). Analyze the current price action, market position, key risks, and outlook.",
             stockId: CryptoSymbol.pair(cryptoSymbol),
             context: viewModel.contextForCurrentTab,
             contextType: .crypto,
             referenceId: cryptoSymbol
         )
-        if seeded { showAIChat = true }
+        showAIChat = true
     }
 
     private func handleSearchTapped() {

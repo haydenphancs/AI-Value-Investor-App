@@ -117,6 +117,12 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 
 ### 2.1 Do now / verify once
 
+- [ ] **AI features deep check: Cay AI on every screen, chat history, AI cards (2026-12-20; PUSHED to `main`, your "commit all the AI changes" and "push too").** No migration, no switch.
+  1. The push deploys the backend. Older app versions keep working. The first index view after it makes one AI call for the new shared "Economic Outlook" card, then about one a week.
+  2. Ship the next iOS build (answers with tables, live starter questions, history without empty chats, the fixed News retry).
+  3. Nothing to do for old crypto texts: after the deploy, a coin's text older than 30 days is rewritten the next time someone opens it (one AI call per coin, at most once a month).
+  4. Optional clean-up: rows stored under the pair name "BTCUSD" in `crypto_coin_id_cache` and `crypto_snapshots` describe a stablecoin of the same name. The new code never reads them.
+
 - [ ] **Investor Journey deep check (2026-12-20; PUSHED to `main`, your "commit the journey changes and push").** No migration, no switch. In this order:
   1. DONE 2026-12-20: corrected word timings and the 8 text fixes are in the live database (your "yes, publish").
   2. Ship the next iOS build (next-lesson row, full card texts, "Next" button, narration recovery, offline progress kept).

@@ -434,6 +434,8 @@ _CURATED_TABLES = {
     "device_tokens",
     # §11.4 (2026-12-10): the 13F sector donut reads company profiles from it (read only).
     "company_profile_cache",
+    # §9b.11b (2026-12-20): the one market-wide "Economic Outlook" row the index screens share.
+    "index_macro_forecast_cache",
     # 2026-09-11: `news_articles` was removed from the §7.1 cache tree — it is a DEAD table
     # (no read or write anywhere in app/ or scripts/) that migration 168 drops. The exemplar
     # is the live per-ticker cache. Curated so the doc line and the table stay coupled.

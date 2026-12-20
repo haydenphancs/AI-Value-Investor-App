@@ -243,6 +243,13 @@ class _Table:
         self.filtered = (col, list(values))
         return self
 
+    def order(self, col, desc=False):
+        return self
+
+    def range(self, start, end):
+        self._rows = self._rows[start:end + 1]
+        return self
+
     def execute(self):
         class _R:
             data = self._rows

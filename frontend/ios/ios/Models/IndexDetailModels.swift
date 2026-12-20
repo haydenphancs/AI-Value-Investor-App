@@ -218,11 +218,12 @@ struct IndexSectorPerformanceSnapshot {
     }
 
     var advancingSectors: Int {
-        sectors.filter { $0.isPositive }.count
+        // On the two decimals the row shows: a flat sector (0.00%) is neither up nor down.
+        sectors.filter { ($0.changePercent * 100).rounded() > 0 }.count
     }
 
     var decliningSectors: Int {
-        sectors.filter { !$0.isPositive }.count
+        sectors.filter { ($0.changePercent * 100).rounded() < 0 }.count
     }
 
     /// Resolves the template by replacing placeholders with live data

@@ -236,14 +236,6 @@ def _check_chat_vm(vm: str) -> None:
     assert "if offerConsentAgainAfterServerRefusal(appError) { return }" in report, (
         "the consent sheet would be shown TOGETHER with the banner and the global toast"
     )
-    # Brace-bind the set and the predicate behind the session-start fix, or emptying either
-    # silently brings back "Failed to start conversation. Please try again.".
-    refusals = _block(vm, "private static let sessionRefusalCodes: Set<String> =", "[", "]")
-    for code in _NEW_CODES:
-        assert f'"{code}"' in refusals, f"a refused session start no longer explains {code}"
-    predicate = _block(vm, "static func isSessionRefusalToExplain(")
-    assert "if case APIError.businessError(let code, _) = error" in predicate
-    assert "return sessionRefusalCodes.contains(code)" in predicate
     offer = _block(vm, "private func offerConsentAgainAfterServerRefusal(")
     assert "guard case .aiConsentRequired = appError else { return false }" in offer
     # Only while this build's consent is NOT held — otherwise the sheet would loop forever
@@ -252,9 +244,12 @@ def _check_chat_vm(vm: str) -> None:
     assert "needsAIConsent = true" in offer and "pendingConsentSend = nil" in offer
     seed = _block(vm, "func startNewConversation(")
     catch = seed[seed.index("} catch {"):]
-    assert re.search(r"if Self\.isSessionRefusalToExplain\(error\)\s*\{\s*reportTurnFailure\(error\)", catch), (
+    # EVERY cause, not only these two codes (2026-12-20): offline and the rate limit read
+    # "Failed to start conversation. Please try again." too.
+    assert re.search(r"isAITyping = false\s*reportTurnFailure\(error\)\s*\}", catch), (
         "a refused portfolio session start must say why, not 'Failed to start conversation'"
     )
+    assert "errorMessage =" not in catch[: catch.index("reportTurnFailure(error)")]
 
 
 def _check_models(conv: str, chat_models: str, screen: str) -> None:
@@ -384,13 +379,8 @@ def _mutations():
          (re.sub(r'"PORTFOLIO_CHAT_UNAVAILABLE",(\s*\])', r"\1", vm, count=1),)),
         ("re-ask loops", _check_chat_vm, (vm,), (_drop_offer_consent_guard(vm),)),
         ("generic start failure", _check_chat_vm, (vm,),
-         (vm.replace("if Self.isSessionRefusalToExplain(error) {", "if false {"),)),
-        # The skeptic's three (2026-12-10): each passed the first version of this guard.
-        ("session refusal set emptied", _check_chat_vm, (vm,),
-         (re.sub(r"(sessionRefusalCodes: Set<String> = \[)[^\]]*(\])", r"\1\2", vm, count=1),)),
-        ("session refusal predicate stubbed", _check_chat_vm, (vm,),
-         (_mutate_in_block(vm, "static func isSessionRefusalToExplain(",
-                           "return sessionRefusalCodes.contains(code)", "return false"),)),
+         (_mutate_in_block(vm, "func startNewConversation(", "reportTurnFailure(error)",
+                           'errorMessage = "Failed to start conversation. Please try again."'),)),
         ("sheet plus banner plus toast", _check_chat_vm, (vm,),
          (_mutate_in_block(vm, "private func reportTurnFailure(",
                            "if offerConsentAgainAfterServerRefusal(appError) { return }",

@@ -284,7 +284,7 @@ async def test_send_door_a_raising_handler_becomes_its_own_error_response():
     out = await client.generate_with_tools(prompt="p", tools=[],
                                            tool_handlers={"get_x": boom, "get_y": ok})
     sent = _sent_results(calls[1]["contents"][-1].parts, stream=False)
-    assert "FMP 502 upstream" in sent[0]["error"] and sent[0]["upstream"] is True
+    assert sent[0]["error"] == "this data could not be loaded right now" and sent[0]["upstream"] is True
     assert sent[1] == {"ok": True}
     assert sent[2] == {"error": "unknown tool: ghost"}
     assert out["tool_results"] == [{"ok": True}]
@@ -607,7 +607,7 @@ async def test_stream_door_one_timeout_and_one_raise_leave_the_third_intact(monk
     tools = [p for k, p in events if k == "tool"]
     assert [p["name"] for p in tools] == ["slow_tool", "boom", "get_y"]
     assert tools[0]["result"]["error"] == "timed_out" and tools[0]["result"]["upstream"] is True
-    assert "bad payload from upstream" in tools[1]["result"]["error"]
+    assert tools[1]["result"]["error"] == "this data could not be loaded right now"
     assert tools[2]["result"] == {"tool": "get_y", "ticker": "AAPL"}
     assert len(sent[1]) == 3
 

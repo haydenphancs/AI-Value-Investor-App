@@ -112,6 +112,12 @@ _MASK_PATTERNS = (
     r"\bwhich\s+(?:exchanges?|platforms?|brokers?|brokerages?|apps?|venues?)\b",
     r"\b(?:on\s+)?what\s+(?:exchanges?|platforms?|brokers?|apps?)\b",
     r"\bwhere\s+(?:is|are|can|could)\s+\S+\s+(?:be\s+)?(?:listed|traded|available|bought|purchased)\b",
+    # A COMPANY's own move: "Was Microsoft smart to buy Activision?", "Is Apple too late to invest
+    # in AI?" — never "was it / was I", and "Is NVDA safe to buy?" stays the user's question.
+    r"\b(?:was|were)\s+(?!(?:it|i|we|this|that|now)\b)(?:\S{1,30}\s+){1,3}(?:smart|wise|right|crazy|dumb|"
+    r"stupid|prudent)\s+to\s+(?:buy|sell|hold|own|invest|add)\b",
+    r"\b(?:is|are|was|were)\s+(?!(?:it|i|we|this|that|now)\b)\S{1,30}\s+too\s+(?:late|early)\s+to\s+"
+    r"(?:invest|add|get\s+into)\b",
 )
 _MASK_RE = re.compile("|".join(_MASK_PATTERNS), re.IGNORECASE)
 
@@ -120,7 +126,7 @@ _MASK_RE = re.compile("|".join(_MASK_PATTERNS), re.IGNORECASE)
 # suppresses when there is NO first-person pronoun, so "explain whether I should buy
 # AAPL" still classifies as trade intent.
 _DEFINITIONAL_RE = re.compile(
-    r"^\s*\W*(?:explain\b|define\b|meaning\s+of\b|difference\s+between\b"
+    r"^\W*(?:explain\b|define\b|meaning\s+of\b|difference\s+between\b"
     r"|what\s+does\b(?=.{0,60}\bmean)|what\s+do\b(?=.{0,60}\bmean))",
     re.IGNORECASE,
 )
@@ -161,15 +167,48 @@ _VERB_RE = re.compile("|".join((
 # "AAPL buy or sell?" and "Is this ETF right for me?" carry no grammatical frame, but
 # neither is ambiguous. The suitability half is ADVICE_BOUNDARY's other half: a
 # personalized-fit question IS advice, and the app itself used to ship one as a chip.
+# … of a security: "Is it risky to hold too much debt?" is about a balance sheet, "Is it okay to add
+# another ticker to my watchlist?" about the app. Bare "hold cash" stays a decision.
+_NOT_A_HOLDING = (
+    r"(?!\s+(?:(?:so|too|that|this|more|much|many|any|some|extra|excess|large|big|high|its|their|such|an?|the|"
+    r"lots?|of|unsold|another|new)\s+){0,4}(?:debt|leverage|inventor(?:y|ies)|goodwill|collateral|liabilities|"
+    r"reserves|tickers?|charts?|indicators?)\b)"
+    r"(?!\s+(?:(?:so|too|that|this|more|much|extra|excess|large|big|lots?|of|an?|amounts?)\s+){1,4}cash\b)"
+    r"(?![^.?!\n]{0,60}\bwatchlist\b)"
+)
+_DECISION_VERB = (
+    r"(?:buy|sell|hold|short|own|invest|add|get\s+(?:in|into|out)|jump\s+in)\b" + _NOT_A_HOLDING
+)
 _STANDALONE_RE = re.compile("|".join((
     r"\bbuy\s*(?:,|/|\s+or\s+)\s*sell\b", r"\bsell\s*(?:,|/|\s+or\s+)\s*buy\b",
     r"\bbuy\s*,?\s*sell\s*,?\s*(?:or\s+)?hold\b", r"\bhold\s+or\s+sell\b",
+    r"\bsell\s+or\s+hold\b", r"\bhold\s+or\s+fold\b",
+    # A decision about the user's own money (second pass, 2026-12-20).
+    r"\bgood\s+time\s+to\s+get\s+(?:in|into|out)\b",
+    r"\bhow\s+much\s+of\s+my\s+(?:portfolio|money|savings|net\s+worth|account|ira|401k?\b\S*)\s+should\b",
+    r"\bshould\s+(?:i|we)\s+have\s+(?:my|our)\s+(?:money|savings|cash)\s+in\b",
+    r"\bwhat\s+(?:should|do|can|would)\s+(?:i|we|you)\s+do\s+(?:with|about)\s+(?:my|our)\b"
+    r"[^?.!\n]{0,40}\b(?:shares?|stocks?|position|stake|holdings?|coins?)\b",
+    r"\b(?:put|move|park)\s+(?:\$\s?[\d,.]+\s?[km]?|(?:my|our|some|more|all)\s+(?:\w+\s+){0,2}"
+    r"(?:money|savings|cash|portfolio))\b[^?.!\n]{0,40}\b(?:in|into)\b",
+    r"\bgood\s+(?:\w+\s+)?for\s+(?:my|our)\s+(?:retirement|portfolio|ira|401k?\b|savings|kids?|future)",
     r"\bgood\s+buy\b", r"\bgood\s+sell\b", r"\bbuy\s+the\s+dip\b",
     r"\bbuy\s+now\b", r"\bsell\s+now\b",           # "buy now pay later" is masked above
     r"\btake\s+profits?\b", r"\baverage\s+down\b", r"\bdouble\s+down\b",
     r"\bgo(?:ing)?\s+long\b", r"\bload\s+up\b", r"\bcut\s+(?:my\s+)?losses\b",
     r"\bentry\s+point\b", r"\bposition\s+siz(?:e|ing)\b",
     r"\bworth\s+buying\b", r"\bworth\s+selling\b",
+    # The decision with no first-person frame (2026-12-20), like `_BARE_DECISION_RE` below.
+    r"\btoo\s+(?:late|early|risky|expensive|dangerous)\s+to\s+" + _DECISION_VERB,
+    r"\b(?:smart|wise)\s+to\s+exit\b",
+    r"\b(?:safe|smart|wise|risky|worth\s+it|prudent|sensible|crazy|dumb|stupid|ok|okay|good|bad|"
+    r"reasonable)\s+(?:for\s+me\s+)?to\s+" + _DECISION_VERB,
+    r"\bbetter\s+to\s+(?:wait\b|(?:buy|sell|hold)\b" + _NOT_A_HOLDING + r")",
+    r"\b(?:good|bad|smart|great|wise|terrible)\s+(?:idea|move|decision|choice)\s+to\s+" + _DECISION_VERB,
+    r"\b(?:best|better|good|great|top|cheap|cheapest|which|what|any)\s+(?:\w{1,20}\s+){0,3}"
+    r"(?:stocks?|etfs?|coins?|cryptos?|tokens?|investments?)\s+to\s+"
+    r"(?:buy|sell|short|own|hold|invest\s+in)\b",
+    r"\bstocks\s+to\s+(?:buy|sell|short|own|invest\s+in)\b",
     # suitability == personalized advice
     r"\bright\s+for\s+(?:me|my|us)\b", r"\bsuitable\s+for\s+(?:me|my|us)\b",
     r"\bgood\s+fit\s+for\s+(?:me|my)\b",
@@ -181,6 +220,31 @@ _STANDALONE_RE = re.compile("|".join((
     r"\b(?:given|based\s+on|considering)\s+my\b",
 )), re.IGNORECASE)
 
+# ── 6. BARE DECISIONS — read on the UNMASKED text ────────────────────────────
+#
+# The decision with no first-person frame (2026-12-20: all of these lost the note, and the
+# model's own correct one was stripped). "Is NVDA (still) a buy?", "Are REITs a good
+# investment?" — never the noun ("an investment company", "investment grade", "a buy order"), and
+# "investment" only with a judgement on it: "Is goodwill an investment?" and "Is Microsoft making an
+# investment in OpenAI?" are facts.
+# Unmasked because the mask eats the words that tell them apart: "an investment holding company"
+# and the access frame of "Where can I buy DOGE?", which would read as a terse "buy DOGE?".
+_IS_A = (
+    r"\b(?:is|are)\s+(?:(?!(?:between|difference|making|planning|considering|announcing|leading|seeking|"
+    r"eyeing)\b)\S{1,40}\s+){1,4}an?\s+"
+)
+_QUALITY = r"(?:good|bad|great|smart|safe|solid|decent|wise|risky|better|strong)"
+_BARE_DECISION_RE = re.compile("|".join((
+    _IS_A + r"(?:(?:" + _QUALITY + r"|long[\s-]term)\s+){0,2}"
+    r"(?:buy|sell|hold)\b(?!\s+(?:orders?|ratings?|signals?|backs?|limit|stop|side|on|out|over|up)\b)",
+    _IS_A + r"(?:" + _QUALITY + r"\s+(?:long[\s-]term\s+)?){1,2}"
+    r"investment\b(?!\s+(?:(?:holding\s+)?compan(?:y|ies)|firms?|banks?|banking|holdings?|trusts?|grade|funds?|"
+    r"vehicles?|thesis|cases?|managers?|management|advis[eo]rs?|platforms?|arm|business|strategy)\b)",
+    _IS_A + r"investment\s+worth\b",
+    r"^\W{0,4}[A-Za-z.]{1,12}\s+(?:a\s+)?(?:buy|sell|hold)\s{0,3}\?",     # "AAPL buy?"
+    r"^\W{0,4}(?:buy|sell|short)\s+\W?[A-Za-z.]{1,12}\s{0,3}\?",          # "Buy AAPL?"
+)), re.IGNORECASE)
+
 
 def is_trade_intent(text: Optional[str]) -> bool:
     """True when the turn asks whether to buy / sell / hold / trade, or whether
@@ -190,7 +254,7 @@ def is_trade_intent(text: Optional[str]) -> bool:
     masked = _MASK_RE.sub(" ", text)
     if _DEFINITIONAL_RE.match(masked) and not _FIRST_PERSON_RE.search(masked):
         return False
-    if _STANDALONE_RE.search(masked):
+    if _STANDALONE_RE.search(masked) or _BARE_DECISION_RE.search(text):
         return True
     return bool(_FRAME_RE.search(masked) and _VERB_RE.search(masked))
 
@@ -232,10 +296,16 @@ _WEB_VERBS = (
 # 1. Negated asks are masked FIRST, to the end of the clause: "Don't search the web, just use the
 #    report" / "No need to check the news" / "Without checking online, what's the thesis?". The
 #    verb must follow the negation within three plain words — "I don't trust this number, can you
-#    verify it?" is NOT masked (the comma stops the word run), and stays an ask.
+#    verify it?" is NOT masked (the comma stops the word run), and stays an ask. Two more that are
+#    asks, not negations (2026-12-20): a suggestion ("Why don't you look it up?" — "you" / "we"
+#    DIRECTLY after the negation only, so "I don't want you to search" stays negated), and a
+#    negation that belongs to another clause ("if you do not have it then search online", "don't
+#    stop until you search the web") — but "you don't have to search" is still a negation.
 _WEB_NEG_RE = re.compile(
-    r"\b(?:don't|dont|do\s+not|never|no\s+need\s+to|without|instead\s+of|rather\s+than)\s+"
-    r"(?:\w+\s+){0,3}?" + _WEB_VERBS + r"\w*\b[^.?!;\n]{0,80}",
+    r"\b(?:(?:don't|dont|do\s+not)(?!\s+(?:you|we)\b(?!\s+(?:dare|ever)\b))|"
+    r"never|no\s+need\s+to|without|instead\s+of|rather\s+than)\s+"
+    r"(?:(?!(?:have(?!\s+to\b)|know|find|see|then|until|so)\b)\w+\s+){0,3}?"
+    + _WEB_VERBS + r"\w*\b[^.?!;\n]{0,80}",
     re.IGNORECASE,
 )
 

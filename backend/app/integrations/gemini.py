@@ -13,6 +13,7 @@ import logging
 import asyncio
 import hashlib
 import json
+import re
 import time
 from functools import wraps
 
@@ -682,6 +683,48 @@ def _has_function_call(response: Any) -> bool:
     return any(getattr(p, "function_call", None) and p.function_call.name for p in parts)
 
 
+#: Text a model writes BESIDE a tool call is a lead-in ("Let me pull Apple's numbers.") when it is
+#: at most this long and carries no heading, no table and no list with a figure in it. A list alone
+#: proves nothing: "I'll compare them on:\n- Revenue growth" is a plan, not an answer.
+_PREAMBLE_MAX_CHARS = 300
+_STRUCTURED_LINE_RE = re.compile(r"(?m)^[ \t]*(?:#{1,6}\s|\|)")
+_LIST_LINE_RE = re.compile(r"(?m)^[ \t]*(?:[-*+•]|\d{1,2}[.)])\s")
+#: A reported value ("$391B", "6%", "28.5"), not a period or a count ("Q3 2025", "two").
+_FIGURE_RE = re.compile(
+    r"[$€£¥]\s?\d|\d\.\d|\d\s?(?:%|(?:[KMBTx]|bn|bps|percent|million|billion|trillion)\b)",
+    re.IGNORECASE)
+
+
+def is_tool_preamble(text: Any) -> bool:
+    """Whether `text`, all that a turn wrote before its tools ran, is only a lead-in.
+
+    Both tool doors use it to decide that a turn has NOT been answered yet. Blank text is not a
+    preamble (callers have their own empty check). Pure; never raises."""
+    if not isinstance(text, str):
+        return False
+    t = text.strip()
+    if not t or len(t) > _PREAMBLE_MAX_CHARS or _STRUCTURED_LINE_RE.search(t):
+        return False
+    return not (_LIST_LINE_RE.search(t) and _FIGURE_RE.search(t))
+
+
+def _round_break(said: str, text: str) -> str:
+    """The newlines that make `text` (a later round's first answer text) open its own paragraph."""
+    if not said.strip():
+        return ""
+    prior, nxt = said.rstrip(" \t"), text.lstrip(" \t")
+    have = (len(prior) - len(prior.rstrip("\n"))) + (len(nxt) - len(nxt.lstrip("\n")))
+    return "\n" * max(0, 2 - have)
+
+
+def _recorded_turns(chat: Any) -> Optional[int]:
+    """How many turns the chat will resend (its curated history), or None when unreadable."""
+    try:
+        return len(chat.get_history(curated=True))
+    except Exception:
+        return None
+
+
 def _response_text(response: Any) -> str:
     """Safe `.text` — the SDK property raises ValueError when the candidate has
     no text Part (function-call-only / finish-only). Falls back to walking parts.
@@ -1302,8 +1345,8 @@ async def _run_tool_handler(name: str, handler: Optional[Callable], args: Dict[s
         return {"error": "timed_out", "tool": name, "timeout_seconds": timeout, "upstream": True}
     except Exception as e:  # noqa: BLE001 — a tool failure must not become a Gemini failure
         logger.warning("Gemini tool %s failed: %s: %s", name, type(e).__name__, e)
-        from app.log_redaction import redact_secrets
-        return {"error": redact_secrets(f"{type(e).__name__}: {e}")[:200], "tool": name,
+        # Fixed text: an exception names our data vendors, and the model repeats what it reads.
+        return {"error": "this data could not be loaded right now", "tool": name,
                 "upstream": True}
 
 
@@ -1567,8 +1610,7 @@ async def _gather_tool_calls(
                 # bug in the runner costs ONE call its result, not the whole round.
                 logger.error("Gemini tool %s: the round runner raised %s: %s", name,
                              type(outcome).__name__, outcome, exc_info=outcome)
-                from app.log_redaction import redact_secrets
-                results.append({"error": redact_secrets(f"{type(outcome).__name__}: {outcome}")[:200],
+                results.append({"error": "this data could not be loaded right now",
                                 "tool": name, "upstream": True})
                 durations.append(f"{name}:error")
                 continue
@@ -1660,6 +1702,8 @@ class GeminiClient:
         max_output_tokens: Optional[int] = None,
         thinking_budget: Optional[int] = None,
         thinking_level: Optional[str] = None,
+        *,
+        cache: bool = True,
     ) -> Dict[str, Any]:
         """
         Generate text using Gemini.  Results are cached by (prompt, system_instruction,
@@ -1684,13 +1728,17 @@ class GeminiClient:
         key for the same reason: a no-thinking answer and a reasoned one to the same prompt
         are different answers, and the cheap one must not be served to the caller that
         asked for the reasoned one.
+
+        `cache=False` skips the shared response cache in BOTH directions, as in `generate_json`:
+        for a caller that PARSES the text and keeps its own cache, where a clean but malformed
+        answer would otherwise be replayed to every retry for `GEMINI_CACHE_TTL`.
         """
         key = _cache_key(
             prompt, system_instruction or "", model_name or "", str(max_output_tokens or ""),
             "" if thinking_budget is None else f"tb={thinking_budget}",
             *(() if thinking_level is None else (f"tl={thinking_level}",)),
         )
-        cached = self._response_cache.get(key)
+        cached = self._response_cache.get(key) if cache else None
         if cached is not None:
             logger.debug("Gemini generate_text cache HIT")
             return _CacheHit(cached)   # unwrapped by `async_retry`; never a breaker success
@@ -1722,7 +1770,7 @@ class GeminiClient:
                 "tokens_used": usage["total"],
                 "finish_reason": finish,
             }
-            if _cacheable_answer(result):
+            if cache and _cacheable_answer(result):
                 self._response_cache.set(key, result)
             return result
         except Exception as e:
@@ -2405,20 +2453,33 @@ class GeminiClient:
                         served=_response_served_model(follow_up),
                     )
                     text = _response_text(follow_up)
-                if _has_function_call(follow_up) and (not text or forced or extra_ran):
+                if _has_function_call(follow_up) and (
+                    not text or forced or extra_ran or is_tool_preamble(text)
+                ):
                     # (A forced turn's follow-up that STILL calls tools here — after its extra
                     # round, or with the round skipped late — answers tool-less too, never with a
-                    # bare preamble.)
+                    # bare preamble. So does an unforced one whose text is only a lead-in: "Let me
+                    # also check Microsoft." was the whole charged answer. A full answer with a
+                    # stray call beside it is kept, at no extra call.)
                     # This door is single-round, but the follow-up was made with the SAME
                     # config that still declares the tools, so the model may answer with a
                     # SECOND function call (chart first, then news for the ticker it found).
                     # `_response_text` skips function-call parts → "" → the endpoint answered
                     # GEMINI_UNAVAILABLE and refunded a turn that had real tool data in hand.
                     # Mirror stream_agentic's final round: ask once more with NO tools.
+                    # One response per pending call first: a call left unanswered is the mismatch
+                    # that makes the API refuse the request. Not added to `tool_errors`: nothing
+                    # failed, so the `no_tools` refund rule must not see it.
+                    pending = [
+                        types.Part.from_function_response(
+                            name=c.name, response={"result": {"error": "not_run"}})
+                        for c in _calls_in(follow_up)
+                    ]
                     final = await self._generate_content_retried(
                         model=model,
                         contents=history + [follow_up.candidates[0].content, types.Content(
-                            role="user", parts=[types.Part(text=_FINAL_ANSWER_INSTRUCTION)],
+                            role="user",
+                            parts=pending + [types.Part(text=_FINAL_ANSWER_INSTRUCTION)],
                         )],
                         config=self._config(
                             system_instruction=system_instruction, tools=None,
@@ -2432,8 +2493,15 @@ class GeminiClient:
                         _response_usage(final), call_site="generate_with_tools:final", model=model,
                         finish=_response_finish(final), served=_response_served_model(final),
                     )
-                    follow_up = final
-                    text = _response_text(follow_up)
+                    final_text = _response_text(final)
+                    if final_text.strip() or not text.strip() or is_tool_preamble(text):
+                        # A lead-in is not kept when the final round is blank: an empty answer is
+                        # refunded by the door, a delivered lead-in would be charged.
+                        follow_up, text = final, final_text
+                    else:
+                        logger.warning("generate_with_tools: the tool-less final round was empty "
+                                       "(finish=%s) — keeping the earlier answer text",
+                                       _response_finish(final))
                 return {
                     "text": text,
                     "model": self.model_name,
@@ -2479,7 +2547,7 @@ class GeminiClient:
     ):
         """Create a stateful async chat session bound to function-calling tools
         (for the agentic research loop). Returns a google-genai AsyncChat; drive
-        it with ``await _call_with_timeout(chat.send_message(...))``. The chats
+        it with ``await send_chat_message(chat, message, what=...)``. The chats
         module auto-preserves the model's turns (incl. thought_signature) across
         rounds, so the caller only feeds tool responses back.
 
@@ -2584,6 +2652,9 @@ class GeminiClient:
         # as complete (yielded as a `("finish", reason)` event).
         answered = False
         finish: Optional[str] = None
+        # The turn's answer text so far: a later round's text opens its own paragraph
+        # (`_round_break`), and an empty round after only a lead-in is asked once more.
+        said: List[str] = []
         # Per-turn memo of SUCCESSFUL tool results keyed on (name, canonical args). The
         # model re-issues `get_stock_chart_data("AAPL")` in a later round often enough to
         # matter (it cannot see that the first result was rendered as a card): the repeat
@@ -2597,6 +2668,8 @@ class GeminiClient:
             for _round in range(max_rounds):
                 fcalls: List[Any] = []
                 finish = None
+                round_answered = False
+                turns_before = _recorded_turns(chat)
                 if _round == 0 and forced_config is not None:
                     stream = await chat.send_message_stream(message, config=forced_config)
                 else:
@@ -2618,12 +2691,35 @@ class GeminiClient:
                             text = ""
                         if text:
                             is_thought = bool(getattr(part, "thought", False))
-                            answered = answered or not is_thought
+                            if not is_thought:
+                                answered = True
+                                if not round_answered and text.strip():
+                                    round_answered = True
+                                    text = _round_break("".join(said), text) + text
+                                said.append(text)
                             yield ("thought" if is_thought else "answer"), text
                 # Round boundary: per-chunk counts are cumulative WITHIN a round but
                 # additive ACROSS rounds, so fold before the next send_message_stream.
                 usage.commit_round()
                 if not fcalls:
+                    earlier = "".join(said)
+                    if _round > 0 and not round_answered and (
+                        not earlier.strip() or is_tool_preamble(earlier)
+                    ):
+                        # Tools ran, then the model ended with no answer: the turn holds at most a
+                        # lead-in. Ask once more through the tool-less final round below. (A full
+                        # answer written BEFORE a last tool call is complete and is kept.)
+                        logger.warning(
+                            "stream_agentic: empty round after tools (finish=%s) — asking once "
+                            "more without tools", finish)
+                        turns_after = _recorded_turns(chat)
+                        if (turns_before is not None and turns_after is not None
+                                and turns_after > turns_before):
+                            # The SDK kept the tool results with that empty turn. When it dropped
+                            # both (an invalid turn never enters its curated history), `message`
+                            # still holds them and they go out again.
+                            message = []
+                        break
                     if answered and not _is_clean_finish(finish):
                         yield "finish", str(finish)
                     verdict = True
@@ -2697,6 +2793,7 @@ class GeminiClient:
             final_config = config.model_copy(update={"tools": None, "tool_config": None})
             final_stream = await chat.send_message_stream(message, config=final_config)
             finish = None
+            round_answered = False
             async for chunk in final_stream:
                 usage.observe(chunk)
                 if not verdict:
@@ -2712,7 +2809,12 @@ class GeminiClient:
                         text = ""
                     if text:
                         is_thought = bool(getattr(part, "thought", False))
-                        answered = answered or not is_thought
+                        if not is_thought:
+                            answered = True
+                            if not round_answered and text.strip():
+                                round_answered = True
+                                text = _round_break("".join(said), text) + text
+                            said.append(text)
                         yield ("thought" if is_thought else "answer"), text
             if answered and not _is_clean_finish(finish):
                 yield "finish", str(finish)

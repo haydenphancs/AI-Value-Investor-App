@@ -110,7 +110,7 @@ async def get_index_news(
     Fetches from FMP, caches in Supabase (same as stock news).
     AI enrichment is NOT automatic — use POST /{symbol}/news/enrich.
     """
-    from app.services.news_cache_service import get_news_cache_service
+    from app.services.news_cache_service import get_news_cache_service, news_outage
 
     raw_symbol = symbol
     symbol = _normalize_index_symbol(symbol)
@@ -129,6 +129,11 @@ async def get_index_news(
             return resp
         raise HTTPException(status_code=500, detail="News service unavailable")
 
+    # An outage with nothing stored must not read as "no news" (as on the stock route).
+    outage = news_outage(feed, symbol)
+    if outage is not None:
+        logger.warning("Index news for %s: %s", symbol, outage)
+        return error_response_from_exception(outage, ticker=symbol, step="index_news")
     return news_feed_from_payload(feed, ticker=symbol)
 
 

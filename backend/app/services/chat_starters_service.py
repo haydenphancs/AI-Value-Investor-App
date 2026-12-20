@@ -153,6 +153,18 @@ _BUILD_HARD_TIMEOUT_SECONDS = 30.0
 _POOL_MAX_ROWS = 2000
 
 
+#: A stored template the pool no longer serves → what it serves instead. The table is seeded by
+#: hand, so a rewording in the JSON alone would leave the old row live until a reseed. This one is
+#: filled per coin on the device: on the Bitcoin screen it read "How does BTC differ from Bitcoin?".
+_REPLACED_TEMPLATES: Dict[str, str] = {
+    "how does {symbol} differ from bitcoin?": "What makes {symbol} different from other coins?",
+}
+
+
+def _current_template(text: str) -> str:
+    return _REPLACED_TEMPLATES.get(" ".join(text.split()).casefold(), text)
+
+
 def _load_bundled_catalogue() -> Dict[str, List[str]]:
     """Read the vendored JSON once at import. Never raises."""
     try:
@@ -388,7 +400,7 @@ class ChatStartersService:
             scope = (row.get("scope") or "").strip()
             text = row.get("text")
             if scope in by_scope and isinstance(text, str):
-                by_scope[scope].append(text)
+                by_scope[scope].append(_current_template(text))
         # normalize_pool dedupes and sorts; sorting is what makes the walk independent
         # of PostgREST's unspecified row order.
         return {scope: normalize_pool(items) for scope, items in by_scope.items()}

@@ -622,7 +622,9 @@ async def test_index_dumps_name_price_sectors_macro(resolver, monkeypatch):
     monkeypatch.setattr(ixs, "get_index_service", lambda: _Svc())
 
     block = await resolver.resolve("INDEX", "^GSPC", None)
-    assert "S&P 500" in block and "Level 5,200.00 (+0.30%)" in block
+    # ^GSPC is served by a fund: its price is never called the index's level (2026-12-20).
+    assert "S&P 500" in block and "Fund share price $5,200.00 (+0.30%)" in block
+    assert "Level 5,200.00" not in block
     for v in ("18.5", "Technology", "Energy", "Inflation", "cooling", "neutral",
               "500 large-cap US stocks", "Market-cap"):
         assert v in block, v
@@ -639,6 +641,11 @@ async def test_commodity_appends_bundled_profile(resolver, monkeypatch):
         "major_producers": "China, Australia, Russia", "major_consumers": "China, India, USA",
         "category": "metals", "exchange": "COMEX", "fmp_symbol": "GCUSD",
     })
+
+    class _Down:
+        async def get_commodity_detail(self, symbol):
+            raise RuntimeError("down")
+    monkeypatch.setattr(cms, "get_commodity_service", lambda: _Down())
     client = "COMMODITY CONTEXT: Symbol GCUSD, Price $2000."
     block = await resolver.resolve("COMMODITY", "GCUSD", client)
     assert client in block                       # iOS context preserved, not replaced

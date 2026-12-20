@@ -72,6 +72,14 @@ _DUMP_CAP = 2800            # the flattened-payload portion (per screen). Lead a
 # the figures lead up to 3.2k more (`_REPORT_FIGURES_LEAD_CAP`).
 _REPORT_DUMP_CAP = 3000
 _STR_CAP = 400              # any single string field is trimmed to this in the dump
+# The COMMODITY screen's own figures, read only when the app sent none. Inside the resolve
+# ceiling, so a cold build costs the figures, never the bundled profile.
+_COMMODITY_DETAIL_TIMEOUT_SECONDS = 3.0
+# What the app said about the open News / Analysis tab (headlines, the technical signal). It is
+# taken OUT of `_DUMP_CAP`, never added on top of it.
+_TAB_EXCERPT_CAP = 900
+_TAB_HEADLINES_MAX = 5
+_TAB_HEADLINE_CAP = 160
 # Fair mode never cuts a string to fewer than this many characters: a 12-char stub of a
 # narrative is noise, so the line is dropped instead.
 _MIN_CUT_CHARS = 40
@@ -237,6 +245,8 @@ _NO_CONTEXT = {"", "NONE", "GENERAL", "NORMAL"}
 #: the phone's text (the privacy copy promises no name, share count or dollar amount reaches
 #: the AI, and a client string could carry any of them).
 _CONTROL_CONTEXT = {"UPDATES_SCOPE", "PORTFOLIO"}
+# Screens whose server block replaces the app's string, and may end with its open-tab excerpt.
+_TAB_EXCERPT_CONTEXT = {"ETF", "CRYPTO", "INDEX"}
 _UPDATES_WINDOW_RE = re.compile(r"window=(\d{1,3})")
 
 
@@ -294,9 +304,9 @@ def _price(v: Any) -> Optional[str]:
     # `price <= 0` as absent; this now matches them.
     if v <= 0:
         return None
-    if 0 < abs(v) < 0.01:
-        return f"{v:.8f}".rstrip("0").rstrip(".")
-    return f"{v:,.2f}"
+    # One rule with the chat card and its LIVE QUOTE line, so a prompt never holds two prices.
+    from app.services.chat_service import _price_level
+    return _price_level(float(v))
 
 
 def _as_of_et() -> str:
@@ -310,6 +320,391 @@ def _as_of_et() -> str:
     now = datetime.now(ET)
     return f"as of {now.strftime('%-I:%M %p')} ET, {now.strftime('%b %-d')}"
 
+
+# ── Market screens (ETF / CRYPTO / INDEX / COMMODITY) ───────────────
+#
+# These payloads used to go through the raw dump, where each key statistic costs three lines
+# ("…statistics[3].label", ".value", ".is_highlighted") and the ETF sends its statistics twice:
+# the 2,800 characters were gone before the P/E, sectors, holdings, yields and returns
+# (2026-12-20). Each section is now one compact line, the statistics last, and the flags that
+# say "this 0 is a placeholder" are read here rather than dumped beside the zero.
+
+# The index an index screen's fund tracks. The screen's own name is the FUND's.
+_TRACKED_INDEX = {
+    "^GSPC": "S&P 500",
+    "^IXIC": "Nasdaq Composite",
+    "^DJI": "Dow Jones Industrial Average",
+}
+_STAT_ROWS_MAX = 12
+_STAT_GROUPS_MAX = 6
+_SCREEN_ROWS_MAX = 12
+
+
+def _screen_text(value: Any, cap: int) -> Optional[str]:
+    """A displayed value as one clean token; None for a placeholder glyph ("—", "N/A")."""
+    text = _clean_label(value, cap)
+    return None if text is None or text.lower() in _FIG_EMPTY_VALUES else text
+
+
+def _node(payload: Any, key: str) -> Dict[str, Any]:
+    value = payload.get(key) if isinstance(payload, dict) else None
+    return value if isinstance(value, dict) else {}
+
+
+def _pct2(value: Any, signed: bool = True) -> Optional[str]:
+    """A percentage as the screen prints it (two decimals, never "-0.00%"), or None."""
+    f = _fig_float(value)
+    if f is None:
+        return None
+    f = round(f, 2) + 0.0
+    return f"{f:+,.2f}%" if signed else f"{f:,.2f}%"
+
+
+_EXTENDED_PHASES = {"pre_market": "it is pre-market now", "after_hours": "it is after-hours now"}
+
+
+def _close_stamp(what: str, at_et: Any) -> str:
+    return f"at the last {what}, {at_et.strftime('%-I:%M %p')} ET, {at_et.strftime('%a %b %-d')}"
+
+
+def _closed_at(market_status: Any) -> Optional[str]:
+    """"at the last close, 4:00 PM ET, Fri Dec 18" for a CLOSED status that names its close, the
+    same with the phase said for pre-market / after-hours, else None. Never raises: a stamp must
+    not cost the block."""
+    get = (market_status.get if isinstance(market_status, dict)
+           else lambda k: getattr(market_status, k, None))
+    status, raw = get("status"), get("date")
+    phase = _EXTENDED_PHASES.get(status.lower()) if isinstance(status, str) else None
+    if phase:
+        # These screens show the regular-session price in every phase, so before the bell a clock
+        # stamp dates Friday's move Monday morning. The payload names no close in these phases.
+        from app.utils.market_hours import ET, last_completed_close
+        return f"{_close_stamp('regular close', last_completed_close().astimezone(ET))} ({phase})"
+    if not isinstance(status, str) or status.lower() != "closed" or not isinstance(raw, str):
+        return None
+    from datetime import datetime
+    from app.utils.market_hours import ET
+    try:
+        at = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if at.tzinfo is None:   # a bare date / wall clock does not name an instant
+        return None
+    return _close_stamp("close", at.astimezone(ET))
+
+
+def _quote_tail(detail: Any, *, window: str = "", stamp: Optional[str] = None) -> str:
+    """" (+0.45%) as of …" — or "(day change unknown)" when the quote carried no change: the
+    payload's 0.0 is then a placeholder, not a flat day."""
+    chg = _pct2(getattr(detail, "price_change_percent", None))
+    if getattr(detail, "change_known", True) is False or chg is None:
+        move = "(day change unknown)"
+    else:
+        move = f"({chg}{window})"
+    return f" {move} {stamp or _as_of_et()}."
+
+
+def _screen_stats(payload: Dict[str, Any]) -> List[str]:
+    """One "label: value | label: value" line per statistics group. The flat `key_statistics`
+    list repeats the groups, so it is read only when no group has a row."""
+    groups = [_dicts(g.get("statistics")) for g in _dicts(payload.get("key_statistics_groups"))]
+    if not any(groups):
+        groups = [_dicts(payload.get("key_statistics"))]
+    out: List[str] = []
+    for rows in groups[:_STAT_GROUPS_MAX]:
+        pairs: List[str] = []
+        for row in rows[:_STAT_ROWS_MAX]:
+            label, value = _clean_label(row.get("label"), 60), _screen_text(row.get("value"), 60)
+            if label and value:
+                pairs.append(f"{label}: {value}")
+        if pairs:
+            out.append("Key statistics: " + " | ".join(pairs))
+    return out
+
+
+def _screen_performance(payload: Dict[str, Any], head: str = "Performance",
+                        bench: str = "S&P 500") -> Optional[str]:
+    """"Performance: 1 Month +1.20% (S&P 500 +0.90%); YTD …"."""
+    items: List[str] = []
+    for row in _dicts(payload.get("performance_periods"))[:_SCREEN_ROWS_MAX]:
+        label, move = _clean_label(row.get("label"), 40), _pct2(row.get("change_percent"))
+        if not label or move is None:
+            continue
+        other = _pct2(row.get("sp_return_percent"))
+        name = _clean_label(row.get("benchmark_label"), 40) or bench
+        items.append(f"{label} {move}" + (f" ({name} {other})" if other else ""))
+    return f"{head}: " + "; ".join(items) if items else None
+
+
+def _screen_benchmark(payload: Dict[str, Any]) -> Optional[str]:
+    """The annualised-return row. `benchmark_available` False means the benchmark's 0.0 is a
+    placeholder: said, never printed."""
+    b = _node(payload, "benchmark_summary")
+    own = _pct2(b.get("avg_annual_return"))
+    if own is None:
+        return None
+    since = _clean_label(b.get("since_date"), 40)
+    window = ", ".join(x for x in (_clean_label(b.get("window_label"), 30),
+                                   f"since {since}" if since else None) if x)
+    name = _clean_label(b.get("benchmark_name"), 40) or "S&P 500"
+    line = f"Average annual return{f' ({window})' if window else ''}: {own}"
+    other = _pct2(b.get("sp_benchmark"))
+    if b.get("benchmark_available") is False or other is None:
+        line += f"; the {name} comparison is not available"
+    else:
+        line += f"; {name} over the same window {other}"
+    all_own, all_other = _pct2(b.get("alltime_annual_return")), _pct2(b.get("alltime_benchmark"))
+    if all_own is not None:
+        all_since = _clean_label(b.get("alltime_since_date"), 40)
+        line += f". All-time{f' (since {all_since})' if all_since else ''}: {all_own}"
+        if all_other is not None and b.get("benchmark_available") is not False:
+            line += f" vs {name} {all_other}"
+    return line
+
+
+def _etf_yield_line(payload: Dict[str, Any]) -> Optional[str]:
+    ny = _node(payload, "net_yield")
+    if not ny:
+        return None
+    bits: List[str] = []
+    fee = _fig_float(ny.get("expense_ratio"))
+    if fee is not None and fee > 0 and ny.get("expense_ratio_known") is not False:
+        bits.append(f"Expense ratio {_num(fee)}%")
+    else:
+        bits.append("Expense ratio not available")
+    dy = _fig_float(ny.get("dividend_yield"))
+    if dy is None or ny.get("dividend_yield_known") is False:
+        bits.append("dividend yield not available")
+    else:
+        bits.append(f"dividend yield {_num(dy)}%")
+        freq = _screen_text(ny.get("pay_frequency"), 30)
+        if freq and dy > 0:
+            bits.append(f"paid {freq}")
+    last = _node(ny, "last_dividend_payment")
+    amount = _screen_text(last.get("dividend_per_share"), 30)
+    if amount:
+        ex, pay = (_screen_text(last.get(k), 30) for k in ("ex_dividend_date", "pay_date"))
+        bits.append(f"last dividend {amount} per share" + (f", ex-date {ex}" if ex else "")
+                    + (f", paid {pay}" if pay else ""))
+    verdict = _clean_label(ny.get("verdict"), 200)
+    return "Cost and yield: " + "; ".join(bits) + (f". {verdict}" if verdict else "")
+
+
+def _etf_holdings_lines(payload: Dict[str, Any]) -> List[Optional[str]]:
+    risk = _node(payload, "holdings_risk")
+
+    def _weighted(rows: Any, with_symbol: bool) -> List[str]:
+        items: List[str] = []
+        for row in _dicts(rows)[:_SCREEN_ROWS_MAX]:
+            weight = _fig_float(row.get("weight"))
+            name = _screen_text(row.get("name"), 40)
+            symbol = _screen_text(row.get("symbol"), 15) if with_symbol else None
+            label = f"{name} ({symbol})" if name and symbol else name or symbol
+            if label and weight is not None and weight > 0:
+                items.append(f"{label} {_num(weight)}%")
+        return items
+
+    top, sectors = _weighted(risk.get("top_holdings"), True), _weighted(risk.get("top_sectors"), False)
+    conc = _node(risk, "concentration")
+    conc_line = None
+    n, weight = _fig_float(conc.get("top_n")), _fig_float(conc.get("weight"))
+    if n and weight and n > 0 and weight > 0:
+        insight = _clean_label(conc.get("insight"), 200)
+        conc_line = (f"Concentration: the top {_num(n)} holdings are {_num(weight)}% of the fund"
+                     + (f". {insight}" if insight else ""))
+    alloc = _node(risk, "asset_allocation")
+    mix = [f"{k} {_num(v)}%" for k in ("equities", "bonds", "crypto", "commodities", "cash")
+           for v in (_fig_float(alloc.get(k)),) if v is not None and v > 0]
+    return [
+        "Top holdings: " + ", ".join(top) if top else None,
+        conc_line,
+        "Sector weights: " + ", ".join(sectors) if sectors else None,
+        "Asset mix: " + ", ".join(mix) if mix else None,
+    ]
+
+
+def _etf_rating_line(payload: Dict[str, Any]) -> Optional[str]:
+    r = _node(payload, "identity_rating")
+    score, top = _fig_float(r.get("score")), _fig_float(r.get("max_score"))
+    if score is None or top is None or score <= 0:
+        return None
+    vol = _clean_label(r.get("volatility_label"), 40)
+    return f"Identity rating: {_num(score)}/{_num(top)}" + (f", {vol}" if vol else "")
+
+
+def _index_valuation_line(payload: Dict[str, Any]) -> Optional[str]:
+    """The valuation card. Its P/E is ONE US-market composite, the same on every index screen.
+    `forward_pe` is a 0 sentinel (no forward estimates are licensed), and a 0 is never printed."""
+    v = _node(_node(payload, "snapshots_data"), "valuation")
+    if not v:
+        return None
+    pe = _fig_float(v.get("pe_ratio"))
+    what = ("US-market composite P/E (the average of the sector median P/Es, the same on every "
+            "index screen, not this index's or this fund's own P/E)")
+    if pe is None or pe <= 0 or v.get("pe_known") is False:
+        return f"Valuation: the {what} is not available right now"
+    bits = [f"{what} {_num(pe)}x"]
+    avg = _fig_float(v.get("historical_avg_pe"))
+    if avg is not None and avg > 0 and v.get("historical_avg_pe_known") is True:
+        period = _clean_label(v.get("historical_period"), 30)
+        bits.append(f"its own {period + ' ' if period else ''}average {_num(avg)}x")
+    ey, fwd = _fig_float(v.get("earnings_yield")), _fig_float(v.get("forward_pe"))
+    if ey is not None and ey > 0:
+        bits.append(f"earnings yield {_num(ey)}%")
+    if fwd is not None and fwd > 0:
+        bits.append(f"forward P/E {_num(fwd)}x")
+    return "Valuation: " + "; ".join(bits)
+
+
+def _index_sector_line(payload: Dict[str, Any]) -> Optional[str]:
+    rows = _dicts(_node(_node(payload, "snapshots_data"), "sector_performance").get("sectors"))
+    items = [f"{name} {move}" for r in rows[:_SCREEN_ROWS_MAX]
+             for name, move in ((_clean_label(r.get("sector"), 40), _pct2(r.get("change_percent"))),)
+             if name and move]
+    return "US sector day moves: " + ", ".join(items) if items else None
+
+
+def _index_macro_line(payload: Dict[str, Any]) -> Optional[str]:
+    rows = _dicts(_node(_node(payload, "snapshots_data"), "macro_forecast").get("indicators"))
+    items: List[str] = []
+    for r in rows[:8]:
+        title = _clean_label(r.get("title"), 60)
+        if not title:
+            continue
+        signal, text = _clean_label(r.get("signal"), 20), _clean_label(r.get("description"), 280)
+        items.append(title + (f" [{signal}]" if signal else "") + (f": {text}" if text else ""))
+    return ("Economic outlook card (dated official readings; the signal is Cay AI's view): " + " | ".join(items)
+            if items else None)
+
+
+def _crypto_snapshot_lines(payload: Dict[str, Any], room: int) -> List[str]:
+    """Every snapshot category, each cut to an equal share: first-come spent the room on the
+    first two and "Risks", the last one, never reached the model."""
+    cats: List[Tuple[str, str]] = []
+    for row in _dicts(payload.get("snapshots"))[:8]:
+        name = _clean_label(row.get("category"), 60)
+        paragraphs = row.get("paragraphs")
+        text = _clean_label(" ".join(p for p in paragraphs if isinstance(p, str)), 2000) if (
+            isinstance(paragraphs, list)) else None
+        if name and text:
+            cats.append((name, text))
+    if not cats:
+        return []
+    share = room // len(cats)
+    out: List[str] = []
+    for name, text in cats:
+        cap = share - len(name) - 4   # ": ", the "…" `_cap` may add, and the newline
+        if cap >= _MIN_CUT_CHARS:
+            out.append(f"{name}: {_cap(text, cap)}")
+    return out
+
+
+def _fit_screen_line(line: str, room: int) -> Optional[str]:
+    """The line, or as many of its WHOLE items as fit `room` (its newline included). A cut only
+    ever falls on a separator, so no figure is shortened."""
+    if len(line) + 1 <= room:
+        return line
+    cut = line[:max(room - 3, 0)]
+    at = max(cut.rfind(sep) for sep in (" | ", "; ", ", "))
+    # ", " also splits "1,234" never (no space) but may split a holding's name: harmless text.
+    return cut[:at] + " …" if at >= _MIN_CUT_CHARS else None
+
+
+def _screen_block(lines: List[Optional[str]], payload: Dict[str, Any], cap: int,
+                  handled: Tuple[str, ...]) -> str:
+    """`lines` in order inside `cap`, then whatever the screen carries that no line handled (a
+    new field grounds itself), in the old `key: value` shape."""
+    out: List[str] = []
+    room = cap
+    for line in lines:
+        fitted = _fit_screen_line(line, room) if line else None
+        if fitted:
+            out.append(fitted)
+            room -= len(fitted) + 1
+    # Its last line may overshoot by one string, so it only runs with that much to spare.
+    if room > _STR_CAP + 100:
+        rest = _flatten_for_grounding(payload, room - _STR_CAP - 100, skip_top=handled)
+        if rest:
+            out.append(rest)
+    return "\n".join(out)
+
+
+# Top-level keys a lead or a compact line already speaks for. The related-asset rows are left
+# out on purpose: an unread quote in them is a 0.0 price with no flag.
+_SCREEN_HANDLED = (
+    "symbol", "name", "index_name", "current_price", "price_change", "price_change_percent",
+    "change_known", "market_status", "key_statistics", "key_statistics_groups",
+    "performance_periods", "benchmark_summary", "snapshots", "snapshots_data", "net_yield",
+    "holdings_risk", "identity_rating", "related_etfs", "related_cryptos", "related_commodities",
+    "etf_profile", "strategy", "crypto_profile", "index_profile", "commodity_profile",
+)
+
+
+def _profile_text(payload: Dict[str, Any], *keys: str) -> List[str]:
+    """What the asset IS (profile, strategy): the descriptive nodes, one `key: value` a line."""
+    nodes = {k: payload.get(k) for k in keys if payload.get(k)}
+    return _flatten_for_grounding(nodes, 1000, priority_top=keys).split("\n") if nodes else []
+
+
+def _status_line(payload: Dict[str, Any]) -> Optional[str]:
+    status = payload.get("market_status")
+    status = status.get("status") if isinstance(status, dict) else status
+    text = _clean_label(status, 40)
+    return f"Market status: {text.replace('_', ' ')}" if text else None
+
+
+_TAB_LINE = re.compile(r"User is viewing the (News|Analysis) tab\b")
+_TAB_NEWS_HEAD = re.compile(r"^\s*recent (?:news|headlines):\s*$", re.IGNORECASE)
+
+
+def _client_tab_excerpt(client_context: Optional[str]) -> str:
+    """The app's News headlines or technical signal, when that tab is the open one; else "".
+
+    An ETF / CRYPTO / INDEX block is built by the server and REPLACES the app's string, so a
+    question about the headlines or the signal on screen had nothing to read. Only those lines
+    are taken: the app's prices are older than the block's. Nothing on the Overview tab, so its
+    canned brief stays free of caller-written text (the shared 24 h deep-dive cache)."""
+    if not isinstance(client_context, str) or not client_context:
+        return ""
+    tabs = _TAB_LINE.findall(client_context)
+    if not tabs:
+        return ""
+    tab, lines = tabs[-1], client_context.split("\n")
+    found: List[str] = []
+    if tab == "News":
+        start = next((i for i, l in enumerate(lines) if _TAB_NEWS_HEAD.match(l)), None)
+        for line in lines[start + 1:] if start is not None else []:
+            text = _clean_label(line, _TAB_HEADLINE_CAP)
+            if not text or not text.startswith("- "):
+                break
+            found.append(text)
+            if len(found) >= _TAB_HEADLINES_MAX:
+                break
+    else:
+        tech = next((_clean_label(l, _STR_CAP) for l in lines if l.startswith("TECHNICAL:")), None)
+        if tech:
+            found.append(tech)
+    if not found:
+        return ""
+    head = (f"On the user's {tab} tab (as the app sent it, possibly when this chat was first "
+            "opened; the figures above are newer and take precedence):")
+    return _cap_lines([head] + found, _TAB_EXCERPT_CAP)
+
+
+# What the app's own commodity string carries ("PERFORMANCE: 1M: …", "Price: $…").
+_COMMODITY_PERFORMANCE_SENT = re.compile(r"^PERFORMANCE:\s*\S", re.MULTILINE)
+_COMMODITY_PRICE_SENT = re.compile(r"\bPrice\b[^\n]{0,10}\d")
+_COMMODITY_FIGURES_CAP = 1100
+
+
+def _cap_lines(lines: List[str], cap: int) -> str:
+    """As many whole lines as fit in `cap`."""
+    out: List[str] = []
+    for line in lines:
+        if len("\n".join(out + [line])) > cap:
+            break
+        out.append(line)
+    return "\n".join(out)
 
 
 # ── UPDATES_SCOPE helpers ───────────────────────────────────────────
@@ -1952,7 +2347,12 @@ class ChatContextResolver:
         Two keys, both TICKER_REPORT only: `report_persona_key` — the persona of the row the block
         was built from (its stored `agent` tag), which decides the report chat's mode voice — and
         `report_as_of` — the report's own as-of date (`_report_date`), which the web-results
-        caveat names. PORTFOLIO writes its `portfolio_*` keys (`portfolio_chat_context`). Written
+        caveat names. PORTFOLIO writes its `portfolio_*` keys (`portfolio_chat_context`).
+        COMMODITY writes `grounding_incomplete` True when the screen's figures did not load.
+        `client_text_appended` is different: the CALLER must put the key there first (False).
+        Its presence says the caller knows an ETF / CRYPTO / INDEX block may END with text the
+        app wrote and keeps such a turn out of the shared deep-dive cache; without the key
+        nothing is appended. Written
         only when the handler finished inside the ceiling: a timed-out or failed resolve leaves
         it untouched, so a late-finishing shielded task can never change a turn already built."""
         if not context_type:
@@ -1994,6 +2394,14 @@ class ChatContextResolver:
             # and the refund judge (Brave §3(b)(xiii): never evaluate an AI answer built on web
             # results).
             coro = self._resolve_updates_scope(reference_id, client_context, meta=handler_meta)
+        elif ctype == "COMMODITY":
+            coro = self._resolve_commodity(reference_id, client_context, meta=handler_meta)
+        elif ctype in _TAB_EXCERPT_CONTEXT:
+            excerpt = (_client_tab_excerpt(client_context)
+                       if meta is not None and "client_text_appended" in meta else "")
+            if excerpt:
+                handler_meta["client_text_appended"] = True
+            coro = handler(self, reference_id, client_context, excerpt=excerpt)
         else:
             coro = handler(self, reference_id, client_context)
 
@@ -2022,6 +2430,8 @@ class ChatContextResolver:
             return None if ctype in _CONTROL_CONTEXT else client_context
         # Copied only HERE, after the handler returned inside the ceiling (see the docstring).
         if meta is not None and handler_meta:
+            if not block:
+                handler_meta.pop("client_text_appended", None)   # there was no block to end
             meta.update(handler_meta)
         if ctype in _CONTROL_CONTEXT:
             return block
@@ -2534,7 +2944,7 @@ class ChatContextResolver:
 
     # ── ETF ──────────────────────────────────────────────────────────
     async def _resolve_etf(
-        self, reference_id: Optional[str], client_context: Optional[str]
+        self, reference_id: Optional[str], client_context: Optional[str], *, excerpt: str = "",
     ) -> Optional[str]:
         symbol = (reference_id or "").strip().upper()
         if not symbol:
@@ -2552,22 +2962,32 @@ class ChatContextResolver:
             # brief for every user for 24 h. No grounding beats wrong grounding.
             logger.warning("chat grounding: ETF %r build has no usable price — not grounding", _log_ref(symbol, 64))
             return None
-        chg = detail.price_change_percent
-        price_str = (f" Price ${px} ({chg:+.2f}%) {_as_of_et()}."
-                     if isinstance(chg, (int, float)) and math.isfinite(chg) else "")
-        lead = f"The user is viewing the ETF detail screen for {detail.name} ({detail.symbol})." + price_str
-        dump = _flatten_for_grounding(
-            self._as_dict(detail), _DUMP_CAP,
-            skip_top=("symbol", "name", "current_price", "price_change_percent"),
-            # What the fund IS and its strategy hook, before the statistics / holdings
-            # arrays that can fill the cap on their own.
-            priority_top=("etf_profile", "strategy"),
+        lead = (f"The user is viewing the ETF detail screen for {detail.name} ({detail.symbol})."
+                f" Price ${px}"
+                + _quote_tail(detail, stamp=_closed_at(getattr(detail, "market_status", None))))
+        payload = self._as_dict(detail)
+        # What the fund IS, then the cards, then the statistics: those repeat some of the cards.
+        dump = _screen_block(
+            [*_profile_text(payload, "etf_profile", "strategy"),
+             _status_line(payload),
+             _screen_performance(payload),
+             _screen_benchmark(payload),
+             _etf_yield_line(payload),
+             *_etf_holdings_lines(payload),
+             *_screen_stats(payload),
+             _etf_rating_line(payload)],
+            payload, _DUMP_CAP - len(excerpt), _SCREEN_HANDLED,
         )
-        return lead + ("\nScreen data the user can see:\n" + dump if dump else "")
+        return self._market_block(lead, dump, excerpt)
+
+    @staticmethod
+    def _market_block(lead: str, dump: str, excerpt: str = "") -> str:
+        block = lead + ("\nScreen data the user can see:\n" + dump if dump else "")
+        return f"{block}\n\n{excerpt}" if excerpt else block
 
     # ── CRYPTO ────────────────────────────────────────────────────────
     async def _resolve_crypto(
-        self, reference_id: Optional[str], client_context: Optional[str]
+        self, reference_id: Optional[str], client_context: Optional[str], *, excerpt: str = "",
     ) -> Optional[str]:
         symbol = (reference_id or "").strip().upper()
         if not symbol:
@@ -2581,74 +3001,168 @@ class ChatContextResolver:
         if px is None:
             logger.warning("chat grounding: crypto %r build has no usable price — not grounding", _log_ref(symbol, 64))
             return None
-        chg = detail.price_change_percent
-        price_str = (f" Price ${px} ({chg:+.2f}%) {_as_of_et()}."
-                     if isinstance(chg, (int, float)) and math.isfinite(chg) else "")
-        lead = f"The user is viewing the crypto detail screen for {detail.name} ({detail.symbol})." + price_str
-        # `crypto_profile` (the coin's description — origin, consensus, supply policy) sits
-        # AFTER `key_statistics_groups` / `performance_periods` / `snapshots` in the schema
-        # order, and those three can fill the 2800-char cap on their own, so the one block
-        # that answers "who maintains / how does it work" was the one most often starved
-        # (TestFlight 2026-09-16, E5). Emit it first; the numbers still follow.
-        dump = _flatten_for_grounding(
-            self._as_dict(detail), _DUMP_CAP,
-            skip_top=("symbol", "name", "current_price", "price_change_percent"),
-            priority_top=("crypto_profile",),
-        )
-        return lead + ("\nScreen data the user can see:\n" + dump if dump else "")
+        # It trades around the clock: the stamp is always now, and the move is 24 hours'.
+        lead = (f"The user is viewing the crypto detail screen for {detail.name} ({detail.symbol})."
+                f" Price ${px}" + _quote_tail(detail, window=" in 24 h"))
+        payload = self._as_dict(detail)
+        # `crypto_profile` first: the one node that answers "who maintains / how does it work"
+        # (TestFlight 2026-09-16, E5). The written snapshots share what the figures leave.
+        lines = [*_profile_text(payload, "crypto_profile"),
+                 _screen_performance(payload, bench="BTC"),
+                 _screen_benchmark(payload),
+                 *_screen_stats(payload)]
+        cap = _DUMP_CAP - len(excerpt)
+        used = sum(len(line) + 1 for line in lines if line)
+        lines += _crypto_snapshot_lines(payload, cap - used)
+        dump = _screen_block(lines, payload, cap, _SCREEN_HANDLED)
+        return self._market_block(lead, dump, excerpt)
 
     # ── INDEX ────────────────────────────────────────────────────────
     async def _resolve_index(
-        self, reference_id: Optional[str], client_context: Optional[str]
+        self, reference_id: Optional[str], client_context: Optional[str], *, excerpt: str = "",
     ) -> Optional[str]:
         symbol = (reference_id or "").strip().upper()
         if not symbol:
             return None
-        from app.services.index_service import get_index_service
+        from app.services.index_service import get_index_service, profiled_proxy_symbol
 
         detail = await get_index_service().get_index_detail(symbol)
         if not detail:
             return None
         name = (getattr(detail, "index_name", "") or "").strip()
-        lead = f"The user is viewing the market/index detail screen for {name or symbol}."
         px = _price(getattr(detail, "current_price", None))
         if px is None:
             logger.warning("chat grounding: index %r build has no usable level — not grounding", _log_ref(symbol, 64))
             return None
-        chg = getattr(detail, "price_change_percent", None)
-        if isinstance(chg, (int, float)) and math.isfinite(chg):
-            lead += f" Level {px} ({chg:+.2f}%) {_as_of_et()}."
-        dump = _flatten_for_grounding(
-            self._as_dict(detail), _DUMP_CAP,
-            skip_top=("symbol", "index_name", "current_price", "price_change_percent"),
-            priority_top=("index_profile",),   # what the index is, before the snapshot arrays
+        tail = _quote_tail(detail, stamp=_closed_at(getattr(detail, "market_status", None)))
+        payload = self._as_dict(detail)
+        proxy = profiled_proxy_symbol(symbol)
+        if proxy:
+            # The screen is a FUND's: its $727 was answered as "the index trades at 727.39".
+            tracked = _TRACKED_INDEX.get(symbol)
+            lead = (f"The user is viewing the {tracked or symbol} screen. Its figures are those of "
+                    f"a fund that tracks the index: {name or proxy} (ticker {proxy}). Fund share "
+                    f"price ${px}{tail} The price, averages, highs, lows, volume and returns below "
+                    f"are the FUND's. The {tracked or 'index'}'s own level in points is not shown "
+                    "and is a different number.")
+            profile = payload.get("index_profile")
+            if isinstance(profile, dict):   # the fund's sponsor and launch, not the index's
+                renamed = {"index_provider": "fund_sponsor", "inception_date": "fund_launch_date"}
+                payload = {**payload, "index_profile": {
+                    renamed.get(k, k): v for k, v in profile.items()}}
+        else:
+            lead = (f"The user is viewing the market/index detail screen for {name or symbol}. "
+                    f"Level {px}{tail}")
+        dump = _screen_block(
+            [*_profile_text(payload, "index_profile"),
+             _status_line(payload),
+             _screen_performance(payload, head=f"Returns of the fund ({proxy})" if proxy
+                                 else "Performance"),
+             _index_valuation_line(payload),
+             _index_sector_line(payload),
+             *_screen_stats(payload),
+             # Last: it is cut at whole items, so a long news excerpt shortens it, not the figures.
+             _index_macro_line(payload)],
+            payload, _DUMP_CAP - len(excerpt), _SCREEN_HANDLED,
         )
-        return lead + ("\nScreen data the user can see:\n" + dump if dump else "")
+        return self._market_block(lead, dump, excerpt)
 
     # ── COMMODITY ────────────────────────────────────────────────────
     async def _resolve_commodity(
-        self, reference_id: Optional[str], client_context: Optional[str]
+        self, reference_id: Optional[str], client_context: Optional[str], *,
+        meta: Optional[Dict[str, Any]] = None,
     ) -> Optional[str]:
-        # iOS already passes a rich commodity context (price / stats / performance / news). Enrich it
-        # with the curated commodity PROFILE (what it is + who produces / consumes it) that the client
-        # context lacks — read from the BUNDLED static registry (`_get_meta`, no FMP fetch, honoring
-        # the never-recompute contract). Never replaces the client context; degrades to it on any miss.
+        # iOS passes a rich commodity context (price / stats / performance / news) once the screen
+        # has loaded. It is never replaced; the curated PROFILE (what it is + who produces /
+        # consumes it) is added from the BUNDLED static registry (`_get_meta`, no fetch).
         symbol = (reference_id or "").strip().upper()
         if not symbol:
             return client_context
         try:
             from app.services.commodity_service import _get_meta
-            meta = _get_meta(symbol)
+            profile = _get_meta(symbol)
         except Exception as e:
             logger.warning("chat_context: commodity profile lookup failed for %r: %s", _log_ref(symbol, 64), e)
             return client_context
-        if not isinstance(meta, dict) or not meta:
+        if not isinstance(profile, dict) or not profile:
             return client_context
-        dump = _flatten_for_grounding(meta, _DUMP_CAP, skip_top=("fmp_symbol", "related", "tick_size", "unit"))
-        if not dump:
-            return client_context
-        profile_block = "Commodity profile (what the user is viewing):\n" + dump
-        return f"{client_context}\n\n{profile_block}" if client_context else profile_block
+        # A chat opened before the screen loaded, or reopened from history, carries no figure,
+        # and the model then invented a "robust upward trend" for gold (2026-12-20).
+        figures = self._commodity_price_basis(symbol) if client_context else ""
+        if not _COMMODITY_PERFORMANCE_SENT.search(client_context or ""):
+            figures = await self._commodity_figures(symbol, profile, client_context, meta)
+        dump = _flatten_for_grounding(
+            profile, _DUMP_CAP - len(figures),
+            skip_top=("fmp_symbol", "related", "tick_size", "unit"))
+        parts = [client_context, figures,
+                 "Commodity profile (what the user is viewing):\n" + dump if dump else ""]
+        return "\n\n".join(p for p in parts if p) or None
+
+    @staticmethod
+    def _commodity_price_basis(symbol: str) -> str:
+        """What the app's own "Price: … Change: …" lines are, and of which day: they carry neither."""
+        from app.services.commodity_service import etf_ref_for
+        from app.utils.market_hours import market_status_fields
+
+        fund = etf_ref_for(symbol)
+        if not fund:
+            return ("About the price above: it is the latest published daily spot price, dated by "
+                    "the As Of row, not a live quote.")
+        stamp = _closed_at(market_status_fields())
+        return (f"About the price and change above: they are the share price of the fund {fund}, "
+                "not the commodity's own price" + (f", {stamp}." if stamp else "."))
+
+    @staticmethod
+    async def _commodity_figures(
+        symbol: str, profile: Dict[str, Any], client_context: Optional[str],
+        meta: Optional[Dict[str, Any]],
+    ) -> str:
+        """The screen's price, returns and statistics from its own cached service; when they do
+        not load in time, a line that says so. Never raises."""
+        from app.services.commodity_service import etf_ref_for, get_commodity_service
+
+        name = _clean_label(profile.get("name"), 60) or symbol
+        try:
+            task = asyncio.ensure_future(get_commodity_service().get_commodity_detail(symbol))
+            # An abandoned build may still fail later: read its error so asyncio does not log it.
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+            # Shielded like the ceiling in `resolve`: this may be the screen's own shared build.
+            detail = await asyncio.wait_for(
+                asyncio.shield(task), timeout=_COMMODITY_DETAIL_TIMEOUT_SECONDS)
+            px = _price(getattr(detail, "current_price", None))
+            if px is None:
+                raise ValueError("no usable price")
+            payload = ChatContextResolver._as_dict(detail)
+            fund = etf_ref_for(symbol)
+            if fund:
+                from app.utils.market_hours import market_status_fields
+                tail = _quote_tail(detail, stamp=_closed_at(market_status_fields()))
+                lead = f"{name}: fund share price (ticker {fund}) ${px}{tail}"
+            else:
+                # A government daily spot print, days behind: its own date is the "As Of" row.
+                chg = _pct2(getattr(detail, "price_change_percent", None))
+                known = getattr(detail, "change_known", True) is not False and chg is not None
+                lead = (f"{name}: latest published daily spot price ${px} ("
+                        + (f"{chg} from the previous print" if known else "day change unknown")
+                        + "), not a live quote.")
+            lines = [lead,
+                     _screen_performance(payload) or "Performance: not available",
+                     _screen_benchmark(payload), *_screen_stats(payload)]
+            return _screen_block(
+                ["Figures of the commodity screen, loaded by the server for this answer:", *lines],
+                {}, _COMMODITY_FIGURES_CAP, ())
+        except Exception as e:   # includes the timeout
+            logger.warning(
+                "chat_context: commodity %r figures not loaded (%s: %s) — saying so in the block",
+                _log_ref(symbol, 64), type(e).__name__, e,
+            )
+        if meta is not None:
+            meta["grounding_incomplete"] = True
+        missing = ("recent performance" if _COMMODITY_PRICE_SENT.search(client_context or "")
+                   else "price, day change and performance")
+        return (f"NOT LOADED: the {missing} of {name}. This data holds no such figure, so any "
+                "statement about its recent trend, gains or losses, or what drove them, would "
+                "be a guess.")
 
     # ── MONEY_MOVES_ARTICLE ──────────────────────────────────────────
     async def _resolve_money_move(

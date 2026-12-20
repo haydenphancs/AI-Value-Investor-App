@@ -35,7 +35,11 @@ Two parts:
   `PortfolioDigestService.build_scheduled`, `PORTFOLIO_DIGEST_SCHEDULE_CONCURRENCY` at a time.
   `build_scheduled` is the tap's own path (fewer than two holdings → nothing; this week's summary
   for these holdings already saved → free; the weekly caps of 3 per portfolio and 10 per account
-  still claim each write), awaited to its end, with two checks before any claim: a cache it cannot
+  still claim each write), awaited to its end. Just before each build the account's own record and
+  plan are read AGAIN (`_still_eligible`): an account that turned Insights off, withdrew the
+  permission or lost the plan since the run started ends `opted_out`, unwritten and not retried;
+  a failed re-read builds nothing and is a retry. A build whose model call has already started is
+  not recalled. `build_scheduled` makes two checks before any claim: a cache it cannot
   read is a retry (never a blind claim), and a portfolio the attempts ledger shows TRIED since
   07:00 ET that day (a non-void attempt: ready, degraded or still pending) is `already_tried` —
   nothing claimed, nothing written; an unreadable ledger is a retry. At most
@@ -103,9 +107,11 @@ IN_CHUNK = 200                          # ids per `in_` filter (URL length)
 #: `ScheduledSkipResponse`, whose `job_outcome` is this; `portfolio_digest_service` mirrors it).
 ALREADY_TRIED = "already_tried"
 SWITCHED_OFF = "switched_off"
+OPTED_OUT = "opted_out"     # off, withdrawn or no longer on the plan when its turn came
 # How one portfolio's write ended (`PortfolioDigestResponse.status`, `already_tried`, plus "error"
 # for a raise).
-CONTENT_OUTCOMES = frozenset({"ready", "not_enough_data", "capped", "degraded", ALREADY_TRIED})
+CONTENT_OUTCOMES = frozenset({"ready", "not_enough_data", "capped", "degraded", ALREADY_TRIED,
+                              OPTED_OUT})
 #: Ended for an infrastructure reason: the run is not a success and the next slot retries.
 RETRY_OUTCOMES = frozenset({"unavailable", "generating", "error"})
 
@@ -341,6 +347,12 @@ async def _read_records() -> List[Dict[str, Any]]:
         start += READ_PAGE
 
 
+async def _read_one_record(user_id: str) -> List[Dict[str, Any]]:
+    res = await sb_exec(_sb().table(TABLE).select("user_id,consent_version")
+                        .eq("user_id", user_id).limit(1))
+    return list(res.data or [])
+
+
 async def _read_tiers(user_ids: Sequence[str]) -> Dict[str, Any]:
     tiers: Dict[str, Any] = {}
     for i in range(0, len(user_ids), IN_CHUNK):
@@ -431,10 +443,34 @@ class _RunContext:
     tried_since: datetime
 
 
+async def _still_eligible(user_id: str) -> bool:
+    """`eligible_users` again for ONE account, on fresh reads: a run takes up to an hour and a
+    half, and a withdrawal during it must hold. Raises when a read fails."""
+    records = await _read_one_record(user_id)
+    if not records:
+        return False
+    tiers = await _read_tiers([user_id])
+    users, _ = eligible_users(records, tiers, portfolio_digest_min_consent_version())
+    return user_id in users
+
+
 async def _build_one(service: Any, user_id: str, portfolio_id: str, run: _RunContext) -> str:
     async with run.gate:
         if not switches_on() or not await run.kill.allows():
             return SWITCHED_OFF
+        try:
+            eligible = await _still_eligible(user_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 — fail closed: no build without a current opt-in
+            logger.warning("[portfolio_digest_schedule] opt-in re-read failed user=%s "
+                           "portfolio=%s — not written, retried at the next slot: %s: %s",
+                           user_id, portfolio_id, type(e).__name__, e)
+            return "unavailable"
+        if not eligible:
+            logger.info("[portfolio_digest_schedule] user=%s portfolio=%s opted out (or lost the "
+                        "plan) during the run — not written", user_id, portfolio_id)
+            return OPTED_OUT
         try:
             answer = await service.build_scheduled(user_id, portfolio_id,
                                                    tried_since=run.tried_since)
@@ -513,11 +549,11 @@ async def run_scheduled_digests(now: datetime, *, service: Any = None) -> Dict[s
     ok = not failures
     logger.info(
         "[portfolio_digest_schedule] run %s: records=%d eligible_accounts=%d skipped=%s "
-        "portfolios=%d planned=%d past_ceiling=%d already_tried=%d switched_off=%d "
+        "portfolios=%d planned=%d past_ceiling=%d already_tried=%d switched_off=%d opted_out=%d "
         "kill_switch_rereads=%d tried_since=%s outcomes=%s",
         "ok" if ok else "with failures", len(records), len(users), skipped, len(portfolios),
         len(planned), len(dropped), counts.get(ALREADY_TRIED, 0), counts.get(SWITCHED_OFF, 0),
-        run.kill.reads, tried_since.isoformat(), counts,
+        counts.get(OPTED_OUT, 0), run.kill.reads, tried_since.isoformat(), counts,
     )
     return {"ok": ok, "items": counts.get("ready", 0), "failures": failures[:20],
             "counts": counts, "skipped": skipped, "past_ceiling": len(dropped),

@@ -81,7 +81,9 @@ async def test_a_raising_handler_becomes_an_error_result_not_an_exception():
         raise FMPRateLimitException("FMP rate limit hit on /quote")
 
     out = await _run_tool_handler("get_stock_chart_data", boom, {"ticker": "AAPL"})
-    assert "FMP rate limit" in out["error"] and out["tool"] == "get_stock_chart_data"
+    assert out["tool"] == "get_stock_chart_data"
+    # The model repeats what it is handed: never our vendor's name or the exception class.
+    assert out["error"] and "FMP" not in out["error"] and "Exception" not in out["error"]
     assert out["upstream"] is True, "a raising handler is OUR failure — refundable"
 
 
@@ -204,7 +206,7 @@ async def test_a_tool_that_raises_a_rate_limit_is_not_retried_and_does_not_touch
     assert gem._quota_circuit._consecutive == 0, "an FMP failure is not a Gemini quota error"
     # The model still received one function_response per call, carrying the error.
     sent = calls[1]["contents"][-1].parts[0].function_response.response["result"]
-    assert "FMP rate limit" in sent["error"]
+    assert sent["error"] and "FMP" not in sent["error"]
     assert out["tool_results"] == [], "an error result is not a widget payload"
 
 
@@ -851,12 +853,14 @@ async def test_a_forced_round_two_preamble_with_another_call_answers_tool_less()
 
 
 @pytest.mark.asyncio
-async def test_an_unforced_follow_up_with_text_and_a_call_keeps_its_text():
-    """Unchanged for every non-web turn: text beside a call is returned as before."""
+async def test_an_unforced_follow_up_with_a_lead_in_and_a_call_answers_tool_less():
+    """A short line beside a call is a lead-in on a non-web turn too (2026-12-20): it was
+    returned as the whole charged answer. A full answer is kept (`test_ai_engine_2026_12_20`)."""
     gem._quota_circuit.reset()
     responses = [
         _Resp([_Part(fc=_FC("get_stock_chart_data", {"ticker": "MSFT"}))]),
         _Resp([_Part(text="Here is the chart."), _Part(fc=_FC("get_ticker_news", {}))]),
+        _Resp([_Part(text="Final.")]),
     ]
     client, calls = _client(responses)
 
@@ -866,7 +870,7 @@ async def test_an_unforced_follow_up_with_text_and_a_call_keeps_its_text():
     out = await client.generate_with_tools(
         prompt="p", tools=_real_tools(), tool_handlers={"get_stock_chart_data": h, "get_ticker_news": h},
     )
-    assert out["text"] == "Here is the chart." and len(calls) == 2
+    assert out["text"] == "Final." and len(calls) == 3
 
 
 @pytest.mark.asyncio
@@ -1022,11 +1026,12 @@ async def test_an_automatic_web_call_after_caydex_tools_earns_the_extra_round():
 
 
 @pytest.mark.asyncio
-async def test_an_unforced_follow_up_calling_another_tool_keeps_its_text_and_runs_nothing_more():
+async def test_an_unforced_follow_up_calling_another_tool_runs_nothing_more():
     gem._quota_circuit.reset()
     responses = [
         _Resp([_Part(fc=_FC("check_company_financials", {"ticker": "MSFT"}))]),
-        _Resp([_Part(text="Here is the answer."), _Part(fc=_FC("get_ticker_news", {"ticker": "MSFT"}))]),
+        _Resp([_Part(text="Let me check the news."), _Part(fc=_FC("get_ticker_news", {"ticker": "MSFT"}))]),
+        _Resp([_Part(text="Final.")]),
     ]
     client, calls = _client(responses)
     ran, handlers = _named("check_company_financials", "get_ticker_news", "web_search")
@@ -1034,7 +1039,7 @@ async def test_an_unforced_follow_up_calling_another_tool_keeps_its_text_and_run
         prompt="p", tools=_real_tools(), tool_handlers=handlers,
         extra_round_tools=frozenset({"web_search"}),
     )
-    assert out["text"] == "Here is the answer." and ran == ["check_company_financials"] and len(calls) == 2
+    assert out["text"] == "Final." and ran == ["check_company_financials"] and len(calls) == 3
 
 
 @pytest.mark.asyncio

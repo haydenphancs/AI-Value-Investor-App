@@ -771,7 +771,10 @@ def key_stats_currencies(
     annual one's). Either is None when absent — never assumed USD. Pure."""
     profile = profile if isinstance(profile, dict) else {}
     quote = quote if isinstance(quote, dict) else {}
-    trading = _currency_code(profile.get("currency")) or _currency_code(quote.get("currency"))
+    raw = profile.get("currency")
+    # London prices are in PENCE ("GBp") beside EPS in pounds: never one currency.
+    trading = ("GBX" if isinstance(raw, str) and raw.strip() == "GBp" else _currency_code(raw)
+               ) or _currency_code(quote.get("currency"))
     statements = None
     for rows in (income_quarterly, income_annual):
         if isinstance(rows, list):

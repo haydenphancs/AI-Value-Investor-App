@@ -104,21 +104,28 @@ def test_the_etf_button_is_no_longer_a_no_op():
     assert "showAIChat = true" in body
 
 
-# ── A tap during a live answer must not present a stale conversation ────────
+# ── A tap during a live answer is never dead ────────────────────────────────
 
-@pytest.mark.parametrize("path", [_ETF, _CRYPTO])
-def test_seeded_chat_is_guarded_on_the_return_value(path):
-    """`startNewConversation` returns false when a previous turn is still streaming, meaning
-    NOTHING was seeded. Presenting anyway shows the PREVIOUS conversation."""
-    body = _decl_body(_code(path), "private func handleDeepResearchTap()")
-    assert re.search(r"if\s+seeded\s*\{", body), body
+_CHAT_VM = _ETF.parents[2] / "ViewModels" / "ChatViewModel.swift"
 
 
-def test_index_button_is_guarded_too():
-    """The index handler is written inline in `tabContent`, not as a named func."""
-    body = _decl_body(_code(_INDEX), "onAIAnalystTap:")
-    assert "startNewConversation" in body
-    assert re.search(r"if\s+chatViewModel\.startNewConversation", body), body
+def test_a_seed_refused_by_a_running_answer_is_kept_for_the_input():
+    """What makes presenting safe: the chat opens on the running answer WITH the question waiting
+    in its input, so it does not pass the previous conversation off as the new one."""
+    body = _decl_body(_code(_CHAT_VM), "func startNewConversation(")
+    guard = body[body.index("guard !isAITyping else"):]
+    assert "keepRefusedSeed(" in guard[:guard.index("return false")]
+
+
+@pytest.mark.parametrize("path, decl", [
+    (_ETF, "private func handleDeepResearchTap()"), (_CRYPTO, "private func handleDeepResearchTap()"),
+    (_INDEX, "onAIAnalystTap:"),
+])
+def test_the_button_presents_the_chat_even_while_an_answer_runs(path, decl):
+    """Not presenting on `false` made the button look dead (2026-12-20)."""
+    body = _decl_body(_code(path), decl)
+    assert "startNewConversation" in body and "showAIChat = true" in body
+    assert not re.search(r"\bif\b", body), body
 
 
 # ── The route plumbing exists on both ends ──────────────────────────────────

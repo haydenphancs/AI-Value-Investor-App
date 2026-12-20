@@ -6,11 +6,12 @@ Serves the IndexDetailView screen on iOS.
 """
 
 import asyncio
+import json
 import logging
 import math
-import re
 import time
-from datetime import datetime, timedelta, timezone
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.integrations.fmp import get_fmp_client, FMPClient, FMPUnavailableException
@@ -18,7 +19,7 @@ from app.utils.inflight import fail_shared_future
 from app.integrations.fmp_entitlements import INDEX_CONSTITUENT_PATHS, is_entitled
 from app.services.agents.persona_config import neutral_system_instruction
 from app.config import settings
-from app.integrations.gemini import get_gemini_client
+from app.integrations.gemini import _is_clean_finish, get_gemini_client
 from app.schemas.index import (
     ChartDataPointResponse,
     IndexDetailResponse,
@@ -144,18 +145,6 @@ _INDEX_PROFILES: Dict[str, Dict[str, Any]] = {
 }
 
 
-def _strip_story_headers(text: str) -> str:
-    """Remove the item markers and labels the AI-stories prompt asks for, and nothing else.
-
-    It used to run `text.replace("1.", "")` / `.replace("2.", "")` over the WHOLE answer, which
-    deleted those characters from every number: "+1.9%" became "+9%" and a macro description's
-    "CPI rose 2.4%" became "CPI rose 4%" — a wrong figure on the index screen, cached 7 days.
-    """
-    if not isinstance(text, str) or not text:
-        return ""
-    return _STORY_LABEL_RE.sub("", _STORY_MARKER_RE.sub("", text)).strip()
-
-
 def _proxy_for(symbol: str) -> str:
     """The entitled ETF that actually serves this screen.
 
@@ -199,16 +188,12 @@ def profiled_proxy_symbol(symbol: str) -> Optional[str]:
 _cache: Dict[str, Tuple] = {}
 _CACHE_TTL_SECONDS = 300  # default when a writer declares nothing
 _AI_CACHE_TTL_SECONDS = 3600  # 1 hour for AI-generated stories
-#: The prompt numbers its two items ("1. SECTOR STORY", "2. MACRO ITEMS"). A list marker is
-#: stripped only where it IS a marker — at the start of a line, not followed by a digit — so a
-#: figure such as "rose 1.9%" or "CPI at 2.4%" survives. The labels are the prompt's own
-#: upper-case words, removed wherever they appear, with an optional colon.
-_STORY_MARKER_RE = re.compile(r"(?m)^[ \t]*(?:[*#]+[ \t]*)?[12]\.(?!\d)[ \t]*")
-_STORY_LABEL_RE = re.compile(r"(?:\*\*)?(?:SECTOR STORY|MACRO ITEMS)(?:\*\*)?[ \t]*:?[ \t]*(?:\*\*)?")
-# A template fallback is cheap to regenerate but must not re-call Gemini on every request;
-# short enough that a transient quota failure does not pin prose for an hour.
+# Short, so an outage (the official readings or Gemini) is tried again soon, and long enough that
+# not every request asks.
 _AI_FALLBACK_TTL_SECONDS = 300
 _MACRO_CACHE_TTL_DAYS = 7  # 7 days for macro forecast (changes weekly)
+# Past its TTL a row is still shown while it is rebuilt: every sentence in it carries its own date.
+_MACRO_STALE_MAX_DAYS = 35
 
 # Per-section TTLs, ordered by how fast the underlying data actually moves.
 _QUOTE_TTL = 45             # live level + the quote-derived key-stat rows
@@ -336,8 +321,8 @@ def _cache_get_settled(key: str) -> Optional[Any]:
 
 # ── Background AI refresh: task ownership + per-symbol dedup ─────────
 #
-# The AI stories are DECORATIVE prose wrapped around numbers the response already
-# carries, and every one of them has a deterministic template fallback that is built
+# The AI text is DECORATIVE prose wrapped around numbers the response already
+# carries, and it has a deterministic fallback that is built
 # BEFORE Gemini is ever called. Awaiting Gemini therefore bought nothing and cost
 # everything: measured against production, a cold `^GSPC` build was 5.63s and the same
 # assembly with these caches warm was 0.36s — ~5.3s of a user-visible shimmer spent on
@@ -355,9 +340,9 @@ def _cache_get_settled(key: str) -> Optional[Any]:
 #    marker, because silent degradation is the hardest bug to find.
 _background_tasks: set = set()
 
-# Keyed on the SYMBOL, deliberately not on the assembled request. `_inflight` below is
-# keyed on the full (symbol, range, interval) shape, so ten cold viewers sitting on ten
-# different range pills of one index would each spawn their own Gemini call. This is the
+# Keyed on the STORY (it is market-wide), deliberately not on the assembled request.
+# `_inflight` below is keyed on the full (symbol, range, interval) shape, so ten cold viewers
+# on ten different range pills or indices would each spawn their own Gemini call. This is the
 # same class of hole `_get_history` needed its own dedup for.
 _ai_refresh_inflight: set = set()
 
@@ -389,55 +374,170 @@ def _spawn_background(coro, *, name: str) -> None:
     task.add_done_callback(_on_background_done)
 
 
-# ── AI stories <-> Tier-2 JSON ───────────────────────────────────────
+# ── The sector and macro stories: one per MARKET, never per index ────
 #
-# The AI text is the one expensive index section that was never persisted: it lived in
-# the process dict alone on a 1h TTL, so every Railway restart, every redeploy and every
-# hour handed the next viewer the full Gemini bill. `index_cache` already holds `derived`,
-# `constituents` and `chart:*` through the generic `_tier2_get`/`_tier2_put` pair, so this
-# needs a new CATEGORY and no migration.
+# The sector moves and the economy are the same on every index screen ("For all indices").
+#
+# The sector sentence is code's alone. It is built per response from the sectors beside it. A model
+# used to word it without being shown one value, so anything it added to the placeholders ("a broad
+# rally", "most sectors finished higher") was a guess beside live numbers.
+#
+# The macro card states dated official readings. The model only grades each one; the sentence after
+# a reading is ours, picked by that grade.
 
-def _ai_stories_to_tier2(result) -> Dict[str, Any]:
-    sector, macro, indicators = result
-    return {
-        "sector": sector,
-        "macro": macro,
-        "indicators": [i.model_dump() for i in indicators],
-    }
+_MACRO_OUTLOOK_KEY = "ai_macro_outlook"
+# Bump when the stored wording changes: a row lives for weeks.
+_MACRO_ROW_KEY = "US_MARKET_V2"
+# The model ANSWERED, unusably: asking again five minutes later buys the same answer.
+_AI_BAD_ANSWER_HOLD_SECONDS = 3600
+
+_NO_SECTORS_STORY = "Sector performance isn't available right now."
+_NO_MACRO_STORY = "Official economic readings aren't available right now. Please check back later."
 
 
-def _ai_stories_from_tier2(payload: Any, symbol: str):
-    """Rebuild the (sector, macro, indicators) tuple from a persisted row, or None if it
-    is unusable.
+# ── Macro outlook: dated official readings ───────────────────────────
 
-    Re-validated rather than trusted: a Tier-2 row is JSON that a PREVIOUS deploy wrote,
-    and a `Model(**row)` raising out of the middle of a build 500s the whole screen for
-    the life of the row. Drop it loudly and let the caller rebuild instead.
+#: (id, title, the FRED series it is read from). The series are chat's own
+#: (`chat_market_tools._MACRO_SERIES`), so the card and Ask Cay AI state the same readings.
+_MACRO_GROUPS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
+    ("interest_rates", "Interest Rates", ("FEDFUNDS",)),
+    ("treasury_yields", "Treasury Yields", ("DGS10", "T10Y2Y")),
+    ("inflation", "Inflation", ("CPIAUCSL", "PCEPILFE")),
+    ("labor_market", "Labor Market", ("UNRATE",)),
+)
+_MACRO_PARTIAL_TTL_DAYS = 1    # a set missing a group is asked for again the next day
 
-    A row written before 2026-10-21 also carries a `valuation` story — the model's
-    comparison of the market composite with a per-index average. It is ignored: the
-    valuation sentence is `_valuation_story`, built per response.
-    """
-    if not isinstance(payload, dict):
-        return None
+#: What a reading like this means, by group and signal. Reviewed words, never the model's: shown
+#: one latest reading, it still wrote "at a two-decade high" and "the Fed will not cut soon" from
+#: memory beside an official figure. Each is true at any time: no level, trend, record or forecast.
+_MACRO_COMMENTS: Dict[str, Dict[str, str]] = {
+    "interest_rates": {
+        "positive": "Affordable borrowing tends to support company spending and share prices.",
+        "neutral": "This rate sets the base cost of borrowing for companies and households.",
+        "cautious": "Costly borrowing can weigh on company spending and share prices.",
+    },
+    "treasury_yields": {
+        "positive": "When safe bonds pay less, stocks face less competition for investors' money.",
+        "neutral": "Treasury yields show what investors can earn without taking stock-market risk.",
+        "cautious": "When safe bonds pay more, stocks face more competition for investors' money.",
+    },
+    "inflation": {
+        "positive": "Contained price growth tends to protect household budgets and company margins.",
+        "neutral": "Price growth shapes household budgets, company costs and interest-rate decisions.",
+        "cautious": "Fast price growth can squeeze household budgets and company margins.",
+    },
+    "labor_market": {
+        "positive": "When most people who want a job have one, consumer spending tends to hold up.",
+        "neutral": "Jobs drive household income, and household income drives consumer spending.",
+        "cautious": "When more people are out of work, consumer spending tends to weaken.",
+    },
+}
+
+
+def _macro_sentence(series: str, value: float, as_of: date) -> str:
+    """One official reading in words, with its date. Monthly series name the month."""
+    month = f"{as_of:%B %Y}"
+    day = f"{as_of:%B} {as_of.day}, {as_of.year}"
+
+    def _yoy(what: str) -> str:
+        if value == 0:
+            return f"{what} were unchanged from a year earlier in {month}."
+        return (f"{what} were {abs(value):.1f}% {'higher' if value > 0 else 'lower'} "
+                f"than a year earlier in {month}.")
+
+    if series == "FEDFUNDS":
+        return f"The effective federal funds rate averaged {value:.2f}% in {month}."
+    if series == "DGS10":
+        return f"The 10-year Treasury yield was {value:.2f}% on {day}."
+    if series == "T10Y2Y":
+        if value == 0:
+            return f"The 10-year and 2-year yields were equal on {day}."
+        side = "above" if value > 0 else "below"
+        tail = "" if value > 0 else " (an inverted curve)"
+        return (f"The 10-year yield was {abs(value):.2f} percentage points {side} "
+                f"the 2-year on {day}{tail}.")
+    if series == "CPIAUCSL":
+        return _yoy("Consumer prices (CPI)")
+    if series == "PCEPILFE":
+        return _yoy("Core PCE prices, which leave out food and energy,")
+    return f"The US unemployment rate was {value:.1f}% in {month}."
+
+
+async def _read_macro_readings() -> Dict[str, str]:
+    """`{group id: "dated sentence(s)"}` for the groups with at least one readable series.
+    Empty when none could be read. Never raises."""
     try:
-        sector = payload["sector"]
-        macro = payload["macro"]
-        raw = payload.get("indicators") or []
-        if not (isinstance(sector, str) and isinstance(macro, str)):
-            raise TypeError("story fields must be strings")
-        if not (sector and macro):
-            raise ValueError("empty story field")
-        if not isinstance(raw, list) or not raw:
-            raise ValueError("no macro indicators")
-        indicators = [MacroForecastItemResponse(**i) for i in raw]
-    except Exception as e:
-        logger.warning(
-            "Index ai_stories tier-2 row for %s is unusable (%s: %s) — rebuilding",
-            symbol, type(e).__name__, e,
-        )
-        return None
-    return (sector, macro, indicators)
+        from app.services import chat_market_tools as macro_tools
+
+        series_of = {spec[1]: spec[0] for spec in macro_tools._MACRO_SERIES}
+        block = await macro_tools._fetch_macro_block()
+    except Exception as e:  # noqa: BLE001 — the card degrades to "not available"
+        logger.warning("Index macro readings failed: %s: %s", type(e).__name__, e)
+        return {}
+    sentences: Dict[str, str] = {}
+    for row in (block.get("readings") if isinstance(block, dict) else None) or []:
+        try:
+            series, value = series_of[row["label"]], float(row["value"])
+            as_of = date.fromisoformat(str(row["as_of"])[:10])
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning("Index macro reading skipped (%s: %s)", type(e).__name__, e)
+            continue
+        if math.isfinite(value):
+            sentences[series] = _macro_sentence(series, value, as_of)
+    out: Dict[str, str] = {}
+    for group, _title, members in _MACRO_GROUPS:
+        text = " ".join(sentences[m] for m in members if m in sentences)
+        if text:
+            out[group] = text
+    return out
+
+
+def _macro_indicators(text: Any, readings: Dict[str, str]) -> List[MacroForecastItemResponse]:
+    """The card's indicators: OUR title, dated reading and sentence, the model's signal. Every
+    supplied group needs a valid signal, else [] (unusable). Any other text in it is ignored."""
+    body = text if isinstance(text, str) else ""
+    start, end = body.find("["), body.rfind("]")
+    if start < 0 or end <= start:
+        return []
+    try:
+        rows = json.loads(body[start:end + 1])
+    except ValueError:
+        return []
+    by_id: Dict[str, Dict[str, Any]] = {}
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict) and isinstance(row.get("id"), str):
+            by_id.setdefault(row["id"].strip(), row)
+    out: List[MacroForecastItemResponse] = []
+    for group, title, _members in _MACRO_GROUPS:
+        if group not in readings:
+            continue
+        row = by_id.get(group) or {}
+        signal = str(row.get("signal") or "").strip().lower()
+        if signal not in ("positive", "neutral", "cautious"):
+            return []
+        out.append(MacroForecastItemResponse(
+            title=title, signal=signal,
+            description=f"{readings[group]} {_MACRO_COMMENTS[group][signal]}",
+        ))
+    return out
+
+
+def _macro_lead(indicators: List[MacroForecastItemResponse]) -> str:
+    """The sentence above the cards, counted from the signals under it."""
+    if not indicators:
+        return _NO_MACRO_STORY
+    counts = Counter(i.signal for i in indicators)
+    positive, neutral, cautious = (counts.get(k, 0) for k in ("positive", "neutral", "cautious"))
+    if positive == cautious:
+        lean = "looks mixed" if positive else "looks neutral"
+    else:
+        lean = "leans positive" if positive > cautious else "leans cautious"
+    n = len(indicators)
+    return (
+        f"The macro picture {lean}: of {n} indicator{'' if n == 1 else 's'}, {positive} positive, "
+        f"{neutral} neutral and {cautious} cautious. Each figure is an official reading with its "
+        "own date."
+    )
 
 
 # ── Helpers ──────────────────────────────────────────────────────
@@ -801,8 +901,11 @@ class IndexService:
 
     # ── Macro forecast Supabase cache (7-day TTL) ────────────────
 
-    def _check_macro_cache(self, symbol: str):
-        """Check Supabase index_macro_forecast_cache (7-day TTL)."""
+    def _check_macro_cache(
+        self, symbol: str,
+    ) -> Optional[Tuple[str, List[MacroForecastItemResponse], bool]]:
+        """(lead, indicators, fresh) from index_macro_forecast_cache, or None. Not fresh = past its
+        TTL but within `_MACRO_STALE_MAX_DAYS`: show it, and rebuild."""
         try:
             row = (
                 self.supabase.table("index_macro_forecast_cache")
@@ -824,9 +927,13 @@ class IndexService:
                 cached_at_str.replace("Z", "+00:00")
             )
             age = datetime.now(timezone.utc) - cached_at
-            if age > timedelta(days=_MACRO_CACHE_TTL_DAYS):
-                logger.info(f"Macro cache STALE (age={age}) for {symbol}")
+            stored = entry.get("indicators_json")
+            full = isinstance(stored, list) and len(stored) >= len(_MACRO_GROUPS)
+            if age > timedelta(days=_MACRO_STALE_MAX_DAYS):
+                logger.info(f"Macro cache EXPIRED (age={age}) for {symbol}")
                 return None
+            fresh = age <= timedelta(
+                days=_MACRO_CACHE_TTL_DAYS if full else _MACRO_PARTIAL_TTL_DAYS)
 
             story = entry.get("story_template", "")
             indicators_raw = entry.get("indicators_json", [])
@@ -841,8 +948,9 @@ class IndexService:
                         description=item.get("description", ""),
                         signal=signal,
                     ))
-                logger.info(f"Macro cache HIT for {symbol} (age={age})")
-                return story, indicators
+                logger.info(
+                    f"Macro cache {'HIT' if fresh else 'STALE'} for {symbol} (age={age})")
+                return story, indicators, fresh
 
             return None
         except Exception as e:
@@ -1999,7 +2107,7 @@ class IndexService:
         now: Optional[datetime] = None,
     ) -> IndexSnapshotsDataResponse:
         """Build the three snapshot cards. The valuation sentence is code-owned
-        (`_valuation_story`); the model writes only the sector and macro stories.
+        (`_valuation_story`); the model grades only the macro readings.
 
         `pe_basis` is `_get_pe_basis()`: the sector count behind `pe` and the composite's
         own 10-year average. Absent or partial → the sentence names no count / makes no
@@ -2040,12 +2148,11 @@ class IndexService:
         sector_story, macro_story, macro_indicators = await self._generate_ai_stories(
             symbol=symbol,
             index_name=index_name,
-            sectors=sectors,
+            sectors=sectors[:11],       # the rows the card shows, so the counts agree
         )
 
         # Built per response, never cached with the prose: it reads the live `pe` and the
-        # basis, and a Tier-2 `ai_stories` row written before 2026-10-21 still carries the
-        # model's old per-index comparison, which this replaces on every read.
+        # basis.
         pe_history = pe_basis.get("history") or None
         valuation_story = _valuation_story(
             pe=pe, pe_sectors=pe_basis.get("sectors"), pe_history=pe_history,
@@ -2087,288 +2194,125 @@ class IndexService:
     async def _generate_ai_stories(
         self, *, symbol, index_name, sectors,
     ) -> Tuple[str, str, List[MacroForecastItemResponse]]:
-        """Sector and macro story templates for this index, WITHOUT ever blocking on Gemini.
-
-        No valuation story: since 2026-10-21 that sentence is code-owned
-        (`_valuation_story`), so the model can never set the market composite against a
-        per-index average or attach a verdict ("suggesting potential value") to it.
-
-        Lookup order — the crypto `_build_snapshots` shape, which has always done this:
-          1. Tier-1 in-process dict
-          2. Tier-2 `index_cache` (category `ai_stories`, 12h) — NEW; this text used to
-             live only in the process dict, so every restart and every hour made the next
-             viewer pay the full Gemini call *inline*
-          3. Deterministic templates, returned IMMEDIATELY, with Gemini fired behind them
-
-        Nothing is lost by not waiting. The templates are built before Gemini is called
-        and are what the user saw on every failure anyway; the AI version supersedes them
-        for the next viewer and for the following 12 hours. What IS gained: the measured
-        cold `^GSPC` detail build drops from 5.63s to roughly where crypto and commodity
-        already sit, and a Gemini stall can no longer hold the screen for up to
-        `GEMINI_REQUEST_TIMEOUT_SECONDS` (90s) waiting for prose we already have.
+        """Sector and macro stories, WITHOUT ever blocking on the model or the macro source: the
+        macro half answers from a cache, or "not available", while a background task writes the
+        real one for the next viewer. Nothing here is per index.
 
         Returns (sector_story, macro_story, macro_indicators).
         """
-        cache_key = f"ai_stories_{symbol}"
-        cached = _cache_get(cache_key)
-        if cached:
-            return cached
-
-        db = await asyncio.to_thread(self._tier2_get, symbol, "ai_stories")
-        restored = _ai_stories_from_tier2(db, symbol)
-        if restored is not None:
-            logger.info("Index ai_stories tier-2 HIT for %s", symbol)
-            _cache_set(cache_key, restored, _AI_CACHE_TTL_SECONDS)
-            return restored
-
-        # ── Check macro cache (7-day TTL in Supabase) ────────────
-        # `to_thread`, not a bare call: the supabase-py client is synchronous, and this
-        # now sits on the FAST path that every cold index view waits behind. Same fix
-        # `_get_pe` already carries for `_compute_index_pe_from_sectors`.
-        macro_cached = await asyncio.to_thread(self._check_macro_cache, symbol)
-        has_macro = macro_cached is not None
-
-        result = self._build_story_templates(sectors=sectors, macro_cached=macro_cached)
-
-        # SHORT TTL on the fallback, on purpose. The long `_AI_CACHE_TTL_SECONDS` belongs
-        # to real AI prose; pinning a template for an hour would mean a Gemini blip costs
-        # an hour of it, and it would also outlive the refresh below and hide its result.
-        _cache_set(cache_key, result, _AI_FALLBACK_TTL_SECONDS)
-
-        # One refresh per SYMBOL in flight. See `_ai_refresh_inflight`.
-        if symbol not in _ai_refresh_inflight:
-            _ai_refresh_inflight.add(symbol)
-            _spawn_background(
-                self._refresh_ai_stories(
-                    symbol=symbol,
-                    sectors=sectors,
-                    has_macro=has_macro,
-                    fallback=result,
-                ),
-                name=f"index-ai-stories:{symbol}",
-            )
-
-        return result
+        return self._build_story_templates(
+            sectors=sectors, macro_cached=await self._macro_outlook())
 
     @staticmethod
     def _build_story_templates(
         *, sectors, macro_cached,
     ) -> Tuple[str, str, List[MacroForecastItemResponse]]:
-        """The deterministic sector and macro prose. Pure, no I/O, always works — which is
-        what makes it safe to answer with while Gemini runs behind the response. The
-        valuation sentence is `_valuation_story`, built per response."""
-        advancing = sum(1 for s in sectors if s.change_percent >= 0)
-        sector_template = (
-            f"{{TOP_SECTOR}} led the way at {{TOP_SECTOR_CHANGE}}, "
-            f"while {{BOTTOM_SECTOR}} lagged at {{BOTTOM_SECTOR_CHANGE}}. "
+        """The stories as code assembles them. Pure, no I/O. The breadth verdict is derived per
+        response from the sectors beside it: stored, last night's "solid" stood beside this
+        morning's "1 of 11"."""
+        macro_story, indicators = macro_cached or (_NO_MACRO_STORY, [])
+        if not sectors:
+            return (_NO_SECTORS_STORY, macro_story, indicators)
+
+        advancing = sum(1 for s in sectors if round(s.change_percent, 2) > 0)
+        breadth = "solid" if advancing > 0.65 * len(sectors) else "narrow"
+        sector_story = (
+            "{TOP_SECTOR} led the way at {TOP_SECTOR_CHANGE}, "
+            "while {BOTTOM_SECTOR} lagged at {BOTTOM_SECTOR_CHANGE}. "
             f"{{ADVANCING_COUNT}} of {len(sectors)} sectors finished in the green "
-            f"and {{DECLINING_COUNT}} declined"
-            f"{' — breadth is solid.' if advancing > 7 else ' — breadth is narrow.'}"
+            f"and {{DECLINING_COUNT}} declined — breadth is {breadth}."
         )
+        return (sector_story, macro_story, indicators)
 
-        # Default macro (used only if Gemini + Supabase both miss)
-        default_macro_indicators = [
-            MacroForecastItemResponse(
-                title="GDP Growth",
-                description="Economy expanding at a moderate pace with consumer spending and business investment remaining solid.",
-                signal="positive",
-            ),
-            MacroForecastItemResponse(
-                title="Inflation & Fed Policy",
-                description="Core inflation moderating but above the 2% target. Fed maintaining data-dependent stance with rate adjustments expected.",
-                signal="neutral",
-            ),
-            MacroForecastItemResponse(
-                title="Labor Market",
-                description="Unemployment near historic lows with steady job creation. Wage growth moderating but still above inflation.",
-                signal="positive",
-            ),
-            MacroForecastItemResponse(
-                title="Trade & Geopolitics",
-                description="Global trade tensions and geopolitical uncertainty could pressure margins for globally exposed companies.",
-                signal="cautious",
-            ),
-        ]
+    @staticmethod
+    def _spawn_story_refresh(key: str, make_coro) -> None:
+        """One refresh per story in flight, whichever index or range asked."""
+        if key in _ai_refresh_inflight:
+            return
+        _ai_refresh_inflight.add(key)
+        _spawn_background(make_coro(), name=f"index-{key}")
 
-        macro_template = (
-            "Macro outlook is constructive — {TOP_INDICATOR} is {TOP_SIGNAL}. "
-            "We're watching {INDICATOR_COUNT} indicators. "
-            "Growth is solid, but the Fed's next move and trade policy are the swing factors."
-        )
+    # ── Macro outlook ──
 
-        # Use cached macro if available
-        if macro_cached is not None:
-            macro_template, default_macro_indicators = macro_cached
+    async def _macro_outlook(self) -> Tuple[str, List[MacroForecastItemResponse]]:
+        """(lead sentence, indicators). ("not available", []) until a real one exists: an
+        undated claim about the economy is never shown in its place. An expired row stands in
+        while it is rebuilt."""
+        cached = _cache_get(_MACRO_OUTLOOK_KEY)
+        if cached:
+            return cached
+        stored = await asyncio.to_thread(self._check_macro_cache, _MACRO_ROW_KEY)
+        shown: Tuple[str, List[MacroForecastItemResponse]] = (_NO_MACRO_STORY, [])
+        if stored is not None:
+            lead, indicators, fresh = stored
+            shown = (lead, indicators)
+            if fresh:
+                _cache_set(_MACRO_OUTLOOK_KEY, shown, _AI_CACHE_TTL_SECONDS)
+                return shown
+        # SHORT TTL: the refresh below replaces it, and after an outage the next view retries.
+        _cache_set(_MACRO_OUTLOOK_KEY, shown, _AI_FALLBACK_TTL_SECONDS)
+        self._spawn_story_refresh(
+            _MACRO_OUTLOOK_KEY, lambda: self._refresh_macro_outlook(shown))
+        return shown
 
-        return (sector_template, macro_template, default_macro_indicators)
-
-    async def _refresh_ai_stories(
-        self, *, symbol, sectors, has_macro, fallback,
+    async def _refresh_macro_outlook(
+        self, shown: Tuple[str, List[MacroForecastItemResponse]],
     ) -> None:
-        """Background: ask Gemini for the sector (and, uncached, macro) stories and write
-        BOTH tiers.
-
-        Nobody awaits this. It must therefore never raise into the void — `_spawn_background`
-        gives it a strong reference and a done-callback, and the `except` below keeps a
-        Gemini failure at WARNING with the symbol attached. On any failure the short-TTL
-        template entry written by the caller simply expires and the next viewer retries.
-
-        The model gets no P/E and writes no valuation story (2026-10-21): it used to be
-        handed the composite beside a per-index 10-year average and told to compare them.
-        """
-        cache_key = f"ai_stories_{symbol}"
-        sector_template, macro_template, default_macro_indicators = fallback
-        advancing = sum(1 for s in sectors if s.change_percent >= 0)
-        result = fallback
-        # ── Try Gemini for stories ────────────────────────────────
+        """Background: dated official readings → one signal each → both tiers. No readings = no
+        model call. Failures end at WARNING and leave `shown` (an expired row, or "not
+        available") up; the next viewer after the hold retries."""
+        standing = "the stored card stands" if shown[1] else "shown as not available"
         try:
-            gemini = get_gemini_client()
+            readings = await _read_macro_readings()
+            if not readings:
+                logger.warning(
+                    "Index macro outlook: no official reading could be read — %s, next try in "
+                    "%d s", standing, _AI_FALLBACK_TTL_SECONDS,
+                )
+                return
+            lines = "\n".join(f"- {group}: {text}" for group, text in readings.items())
+            prompt = f"""You are writing the economic outlook card for an investing app. Today is {_snapshot_generated_date()}.
+These are the latest official US readings, and the ONLY economic facts you have:
+{lines}
 
-            sector_text = ", ".join(
-                f"{s.sector} ({'+' if s.change_percent >= 0 else ''}{s.change_percent:.1f}%)"
-                for s in sectors[:6]
-            )
+For EACH id above return one object:
+- "id": exactly as given
+- "signal": "positive", "neutral" or "cautious" for US stocks overall, judged from that reading alone
 
-            # Build prompt — skip macro section if already cached
-            if has_macro:
-                prompt = f"""You are a financial analyst writing brief market commentary for the overall U.S. equity market.
-IMPORTANT: Do NOT mention any specific index names like "S&P 500", "Dow Jones", or "Nasdaq". Use "the market" instead.
-
-Current data:
-- Top sectors today: {sector_text}
-- Advancing sectors: {advancing} of {len(sectors)}
-
-Write exactly 1 item, the SECTOR STORY (2-3 sentences about sector performance.
-CRITICAL: You MUST use these exact placeholder tokens — do NOT replace them with actual sector names or numbers:
-  {{TOP_SECTOR}} = best performing sector name
-  {{TOP_SECTOR_CHANGE}} = its % change (e.g. "+1.6%")
-  {{BOTTOM_SECTOR}} = worst performing sector name
-  {{BOTTOM_SECTOR_CHANGE}} = its % change (e.g. "-1.5%")
-  {{ADVANCING_COUNT}} = number of sectors in the green
-  {{DECLINING_COUNT}} = number of sectors in the red
-CORRECT example: "{{TOP_SECTOR}} led at {{TOP_SECTOR_CHANGE}}, while {{BOTTOM_SECTOR}} lagged."
-WRONG example: "Technology led at +0.8%." — NEVER hardcode names or values!)
-
-Write in a conversational, confident tone. Be specific and data-driven."""
-            else:
-                prompt = f"""You are a financial analyst writing brief market commentary for the overall U.S. equity market.
-IMPORTANT: Do NOT mention any specific index names like "S&P 500", "Dow Jones", or "Nasdaq". Use "the market" instead.
-
-Current data:
-- Top sectors today: {sector_text}
-- Advancing sectors: {advancing} of {len(sectors)}
-
-Generate exactly 2 items separated by "---":
-
-1. SECTOR STORY (2-3 sentences about sector performance.
-CRITICAL: You MUST use these exact placeholder tokens — do NOT replace them with actual sector names or numbers:
-  {{TOP_SECTOR}} = best performing sector name
-  {{TOP_SECTOR_CHANGE}} = its % change (e.g. "+1.6%")
-  {{BOTTOM_SECTOR}} = worst performing sector name
-  {{BOTTOM_SECTOR_CHANGE}} = its % change (e.g. "-1.5%")
-  {{ADVANCING_COUNT}} = number of sectors in the green
-  {{DECLINING_COUNT}} = number of sectors in the red
-CORRECT example: "{{TOP_SECTOR}} led at {{TOP_SECTOR_CHANGE}}, while {{BOTTOM_SECTOR}} lagged."
-WRONG example: "Technology led at +0.8%." — NEVER hardcode names or values!)
-
----
-
-2. MACRO ITEMS (provide 4 current economic indicators as a JSON array. Each indicator should have a 1-2 sentence analysis based on the latest economic data):
-[{{"title": "indicator name", "description": "1-2 sentence analysis", "signal": "positive|neutral|cautious"}}]
-
-Write in a conversational, confident tone. Be specific and data-driven."""
-
-            ai_response = await gemini.generate_text(
+Output ONLY a JSON array:
+[{{"id": "...", "signal": "positive|neutral|cautious"}}]"""
+            ai_response = await get_gemini_client().generate_text(
                 prompt=prompt,
                 # Wrapped: IDENTITY_RULE + ADVICE_BOUNDARY (see persona_config).
                 system_instruction=neutral_system_instruction(
-                    "You are a senior market strategist providing concise, insightful commentary. "
-                    "Keep stories to 2-3 sentences. Use the placeholder tokens exactly as given."
+                    "You grade official economic readings for US stock investors. "
+                    "You use only the facts given."
                 ),
-                # Read per call (Railway variable, default "gemini-2.5-flash" = the string
-                # that was hard-coded here until 2026-11-16).
                 model_name=settings.INDEX_AI_MODEL,
-                # No thinking. The output is two 2-3 sentence templates whose every
-                # number is a placeholder token the caller substitutes — there is
-                # nothing here to reason about. Measured on this exact prompt:
-                # 3.91s/4.26s and ~700 thought tokens (billed at the OUTPUT rate) with
-                # the default dynamic budget, versus 1.21s/1.47s and zero at 0.
                 thinking_budget=0,
             )
-
-            text = ai_response.get("text", "")
-            parts = text.split("---")
-
-            min_parts = 1 if has_macro else 2
-            if len(parts) >= min_parts:
-                ai_sector = parts[0].strip()
-
-                # Clean up section headers — markers only, never the digits of a figure.
-                ai_sector = _strip_story_headers(ai_sector)
-
-                if ai_sector and len(ai_sector) > 20:
-                    has_placeholders = (
-                        "{TOP_SECTOR}" in ai_sector
-                        and "{ADVANCING_COUNT}" in ai_sector
-                    )
-                    if has_placeholders:
-                        sector_template = ai_sector
-                    else:
-                        logger.warning("Gemini sector story missing placeholders, using default")
-
-                # Parse macro from Gemini only if NOT cached
-                if not has_macro and len(parts) >= 2:
-                    ai_macro_raw = _strip_story_headers(parts[1])
-
-                    import json
-                    try:
-                        json_start = ai_macro_raw.find("[")
-                        json_end = ai_macro_raw.rfind("]") + 1
-                        if json_start >= 0 and json_end > json_start:
-                            macro_json = json.loads(ai_macro_raw[json_start:json_end])
-                            if isinstance(macro_json, list) and len(macro_json) >= 3:
-                                parsed_indicators = []
-                                for item in macro_json[:4]:
-                                    signal = item.get("signal", "neutral").lower()
-                                    if signal not in ("positive", "neutral", "cautious"):
-                                        signal = "neutral"
-                                    parsed_indicators.append(MacroForecastItemResponse(
-                                        title=item.get("title", ""),
-                                        description=item.get("description", ""),
-                                        signal=signal,
-                                    ))
-                                if parsed_indicators:
-                                    default_macro_indicators = parsed_indicators
-                                    # Cache macro in Supabase for 7 days — OFF THE LOOP.
-                                    # The sibling `_tier2_put` twenty lines below was
-                                    # already threaded; this one was left synchronous, on
-                                    # the same request path.
-                                    await asyncio.to_thread(
-                                        self._upsert_macro_cache,
-                                        symbol, macro_template, parsed_indicators,
-                                    )
-                    except (json.JSONDecodeError, KeyError, TypeError) as e:
-                        logger.warning(f"Failed to parse Gemini macro indicators: {e}")
-
-                result = (sector_template, macro_template, default_macro_indicators)
-                _cache_set(cache_key, result, _AI_CACHE_TTL_SECONDS)
-                # Persist so a redeploy, a new Railway instance or the next hour does
-                # not re-pay for this. 12h via `_TIER2_TTL_HOURS`, up from 1h in-process.
-                await asyncio.to_thread(
-                    self._tier2_put, symbol, "ai_stories", _ai_stories_to_tier2(result)
+            finish = ai_response.get("finish_reason")
+            indicators = (
+                _macro_indicators(ai_response.get("text"), readings)
+                if _is_clean_finish(finish) else []
+            )
+            if not indicators:
+                logger.warning(
+                    "Index macro outlook answer unusable (finish_reason=%s) — %s, next try in "
+                    "%d s", finish, standing, _AI_BAD_ANSWER_HOLD_SECONDS,
                 )
-                logger.info(
-                    "Index AI stories refreshed for %s (macro=%s) — persisted",
-                    symbol, "cached" if has_macro else "fresh",
-                )
-
+                _cache_set(_MACRO_OUTLOOK_KEY, shown, _AI_BAD_ANSWER_HOLD_SECONDS)
+                return
+            result = (_macro_lead(indicators), indicators)
+            _cache_set(_MACRO_OUTLOOK_KEY, result, _AI_CACHE_TTL_SECONDS)
+            await asyncio.to_thread(self._upsert_macro_cache, _MACRO_ROW_KEY, *result)
         except Exception as e:
             logger.warning(
-                "Index AI story refresh failed for %s (%s: %s) — templates stand",
-                symbol, type(e).__name__, e,
+                "Index macro outlook refresh failed (%s: %s) — %s",
+                type(e).__name__, e, standing,
             )
         finally:
-            _ai_refresh_inflight.discard(symbol)
+            _ai_refresh_inflight.discard(_MACRO_OUTLOOK_KEY)
 
     # ── News builder ─────────────────────────────────────────────
 

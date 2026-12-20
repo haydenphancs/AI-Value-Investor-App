@@ -9352,6 +9352,12 @@ its pure helpers and the shared day-job runner) and `app/services/marketing/dige
     says whether that night's alert went out, so the word reports every outcome but a good day and
     may repeat an alert. A run write in the instant between the nightly check's claim and its read
     of the run counts as after the check: a possible duplicate, never a miss.
+- **Results per show and follower tests (2026-12-19).** Under the scorecard the digest ranks each series by the mean share
+  of TikTok viewers still watching at 3 seconds (videos read at 24 h or older, with their count), beside median TikTok and
+  Facebook views. The measure step also keeps TikTok's traffic sources and Instagram's Reels skip rate. While
+  `MARKETING_POST_TEST` names a test (`app/services/marketing/post_tests.py`; off by default), `create_posts` labels the run's video posts with
+  the arm the accepted script was, and the digest compares the arms once both hold enough measured videos. Labels are a
+  note: they never change what is written, approved or published.
 
 ---
 
@@ -11108,6 +11114,21 @@ picture, video, cards, narration, hook, end card, image footer and YouTube title
 - **Deploy.** The web outside 10:00 / 16:00 ET until that day's `media_ready` (a news-v30 day not yet through
   create_posts is skipped `template_changed`); the switch on in the morning ET after the preview
   (`--caption-style story`); rollback = the switch off.
+
+### 12.34 The weekend review: approved on the laptop, posted by the server (owner decision 2026-12-19, migration 222)
+
+The owner reviews next week's stories in one sitting on a page served by his own laptop (`scripts/marketing_studio.py`,
+loopback only) and sets the day and time of each platform. "Approve and schedule" uploads the files to the public media
+bucket and inserts one row in `marketing_studio_items`; from then on the laptop can be off. The web process releases each
+platform's post when its time comes (`app/services/marketing/studio_service.py`, a step of the publisher loop, §12.10),
+by writing the same run, asset and post rows the daily engine writes, so sending, reconciliation, measurement and the
+digest are unchanged. A day with an approved story starts no daily run on either lane; a day without one works as before.
+
+The plan is a table of its own rather than future-dated posts because the publisher closes any post outside its run day.
+The studio lanes hold no script row: the words are the owner's, checked by the shared wording rules, a narrow check for a
+stock price or price move and the Congress block-list, at approval and again at release. Everything is behind `MARKETING_STUDIO_ENABLED` (off), which the claim, the release step and the digest read.
+
+---
 
 ## Appendix A: Where things live
 

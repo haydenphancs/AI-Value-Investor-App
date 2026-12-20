@@ -623,6 +623,13 @@ CURATION: dict[str, TableDoc] = {
              "idempotency_key; X takes no key, so an unknown X outcome is reconciled and escalated, "
              "never resent. cost_micros + metadata.charges journal every billed call (micro-dollars; "
              "X: $0.015 per post, $0.20 with a URL)."),
+    "public.marketing_studio_items": T("marketing",
+        key=("run_date", "lane", "slug", "topic", "status", "released", "version", "dry_run"),
+        note="Migration 222. Stories approved on the laptop review page, waiting for their day. Every write is a "
+             "compare-and-swap on version; a platform is marked released before its marketing_posts row exists."),
+    "public.marketing_studio_state": T("marketing",
+        key=("id", "seen_at", "details"),
+        note="Migration 222. One heartbeat row the web refreshes while MARKETING_STUDIO_ENABLED is on."),
     "public.podcast_episodes": T("marketing",
         key=("guid", "title", "mp3_path", "duration_seconds", "published_at"),
         note="Apple/Spotify have no upload API: they poll GET /podcast/feed.xml, which is rendered "

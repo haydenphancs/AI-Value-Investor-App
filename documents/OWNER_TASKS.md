@@ -125,6 +125,20 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
   5. PUSHED 2026-12-19 (backend only): Ackman's return joins his old fund's record (7.91% over 21 years; 2026 is left out), and "Heavy accumulation" / "Significant reduction" need net trades of 10% of the portfolio. The next nightly sweep rebuilds every investor once more (about 45 Gemini calls).
   6. ✅ Older 13F quarters rebuilt 2026-12-19 19:20 MT: 101 corrected, 0 errors, no pushes or banners. Copy of the old cards: `~/caydex-backups/whale_trades_before_rederive_2026-12-19.json`. The last two cards (Public Investment Fund and Chuck Akre, 2026-Q1) were fixed the same evening.
   7. The iOS half needs the next app build. Older builds keep working.
+- [ ] **Weekend review: approve next week's posts on the laptop (pushed 2026-12-19; OFF until step 3).** Your "Build it, replace daily". In this order:
+  1. ✅ Migration 222 applied 2026-12-19. Never re-run 210 or 215 after it.
+  2. ✅ Web service: deploys with the push. No worker deploy.
+  3. Set `MARKETING_STUDIO_ENABLED=true` on the web service, in the morning ET. X takes these stories only while `MARKETING_X_IMAGES=true` too; the page says so when it is off.
+  4. Open the page: `cd backend && PYTHONPATH=. ./venv/bin/python scripts/marketing_studio.py`. It opens in your browser; Control-C stops it. Your laptop can be off once a story says "Scheduled".
+  - A day with a story makes no automatic posts. A day without one works as today, with Telegram.
+  - A post more than 6 hours late is not sent. If a story cannot be posted, Telegram tells you the same day.
+  - To stop: take the stories off in the page's Week view first, then set the switch to false. With the switch off, stories still scheduled do not post and the daily posts return.
+
+- [ ] **Follower growth, step 1: results per show (pushed 2026-12-19).** The Monday digest gains "Shows, 4 weeks" (which show keeps TikTok viewers past 3 seconds), TikTok's For You share and Instagram's skip rate.
+  1. ✅ Web only: deploys with the push; no worker, no migration.
+  2. Later, when the new short videos are live: `MARKETING_POST_TEST=opening_1` on the web service labels each video and the digest compares new against today's. Leave it unset until then. Off = empty.
+  3. Check in the apps: Instagram → Account Status (can the account be recommended?) and YouTube Studio → Shorts "Shown in feed".
+
 - [ ] **Forced update: old app versions must install the newest one (2026-12-19; PUSHED and deployed as 3651a1fa).** Your "Add it to 1.05". Setting `MIN_SUPPORTED_APP_VERSION` on Railway (web), empty = off. No migration.
   1. ✅ Backend deployed 2026-12-19 with the setting empty (off).
   2. **Do not submit 1.05 (18): it has no update screen.** Archive 1.05 (19) from `main`, upload it, and pick build 19 on the 1.05 page. The setting sees only "1.05", never the build, so 1.05 (18) users could never be told apart.

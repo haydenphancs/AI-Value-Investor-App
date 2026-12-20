@@ -101,6 +101,7 @@ from app.schemas.marketing import (
     POST_METADATA_ART,
     POST_METADATA_FIRST_COMMENT,
     POST_METADATA_IMAGE_FALLBACK,
+    POST_METADATA_TEST,
     POST_METADATA_VIDEO_FEATURES,
     POST_METADATA_WRITTEN_BY,
     POST_PLATFORMS,
@@ -116,7 +117,9 @@ from app.schemas.marketing import (
     RESTORE_OUTCOMES,
     RUN_LANE_MAIN,
     RUN_LANE_SPOTLIGHT,
+    LEDGER_LANES,
     RUN_LANES,
+    STUDIO_LANES,
     RUN_META_REPLACED_BY,
     RUN_META_REPLACEMENT_EXPIRED,
     RUN_META_REPLACEMENT_REPORTED,
@@ -171,6 +174,7 @@ from app.services.marketing import company_news_rules as news_rules
 from app.services.marketing import post_art
 # The animated Money Map (2026-12-06): the app scene's code-owned strings and the teaching-line ids (pure, no I/O).
 from app.services.marketing import money_map_anim
+from app.services.marketing import post_tests
 from app.services.marketing.logo_check import LogoInfo, logo_path
 from app.utils.market_hours import ET
 from app.utils.postgrest_paging import PAGE_SIZE as POSTGREST_MAX_ROWS
@@ -510,7 +514,7 @@ def run_lane(run: Any) -> str:
     raw = run.get("lane")
     if raw is None:
         return RUN_LANE_MAIN
-    if not isinstance(raw, str) or raw not in RUN_LANES:
+    if not isinstance(raw, str) or raw not in LEDGER_LANES:
         raise ValueError(f"unknown lane {str(raw)[:40]!r}")
     return raw
 
@@ -539,6 +543,8 @@ def lane_label(day: str, lane: Optional[str], replacement: Any = 0) -> str:
     Replacement 0 (the default: every caller before 215) adds nothing; a value that is not a replacement number
     (`run_replacement` could not read it) is written ` · replacement ?`, never guessed. Pure, never raises."""
     text = f"{day} · {RUN_LANE_SPOTLIGHT}" if lane == RUN_LANE_SPOTLIGHT else day
+    if lane in STUDIO_LANES:      # migration 222: a story approved at the weekend ("… · weekend" / "… · weekend 2")
+        text = f"{day} · weekend" + ("" if lane == STUDIO_LANES[0] else " 2")
     if type(replacement) is int and replacement == 0:
         return text
     if type(replacement) is int and 1 <= replacement <= RUN_REPLACEMENT_MAX:
@@ -578,8 +584,8 @@ def _post_key_shape(post: Any) -> Optional[Tuple[str, int]]:
     replacement = 0
     if len(parts) == 3:
         lane, platform, fmt = RUN_LANE_MAIN, parts[1], parts[2]
-    elif len(parts) == 4 and parts[1] == RUN_LANE_SPOTLIGHT:
-        lane, platform, fmt = RUN_LANE_SPOTLIGHT, parts[2], parts[3]
+    elif len(parts) == 4 and parts[1] in (RUN_LANE_SPOTLIGHT, *STUDIO_LANES):
+        lane, platform, fmt = parts[1], parts[2], parts[3]
     elif len(parts) == 4 and _replacement_from_segment(parts[1]) is not None:
         lane, platform, fmt = RUN_LANE_MAIN, parts[2], parts[3]
         replacement = _replacement_from_segment(parts[1]) or 0
@@ -613,9 +619,9 @@ def _lane_rank(row: Any) -> int:
     """A row's position in RUN_LANES order (a row with no lane is main); a lane that does not read back sorts after
     every known lane. For a stable within-day order only — never a guess at the lane."""
     try:
-        return RUN_LANES.index(run_lane(row))
+        return LEDGER_LANES.index(run_lane(row))
     except ValueError:
-        return len(RUN_LANES)
+        return len(LEDGER_LANES)
 
 
 def post_run_label(post: Any) -> str:
@@ -1808,9 +1814,11 @@ def idempotency_key_for(run_date: date, platform: str, fmt: str, *, lane: str = 
     adds an `r<n>` segment after the lane: `<run_date>:r1:<platform>:<format>`,
     `<run_date>:spotlight:r2:<platform>:<format>` (still `key[:10]` = the run date); replacement 0 is byte for byte
     the key it always was. ValueError for an unknown lane, replacement, platform or format."""
-    if lane not in RUN_LANES:
+    if lane not in LEDGER_LANES:
         raise ValueError(f"unknown lane {str(lane)[:40]!r}")
     replacement = _check_replacement(replacement)
+    if lane in STUDIO_LANES and replacement != 0:
+        raise ValueError("a weekend-review run has no replacement")
     if platform not in POST_PLATFORMS:
         raise ValueError(f"unknown platform {platform!r}")
     if fmt not in POST_FORMATS:
@@ -1840,7 +1848,12 @@ def is_fresh(post: Dict[str, Any], today: date) -> bool:
     """May this post still go out? Only on its run day or the next (ET) — the owner's expiry rule
     (2026-09-30), the same window a worker may claim (`claim_window_ok`)."""
     run_day = post_run_date(post)
-    return run_day is not None and claim_window_ok(run_day, today)
+    if run_day is None or not claim_window_ok(run_day, today):
+        return False
+    # A weekend story (2026-12-19) also carries the last moment its chosen time still makes sense.
+    meta = post.get("metadata")
+    send_by = _parse_ts(meta.get("send_by")) if isinstance(meta, dict) else None
+    return send_by is None or datetime.now(timezone.utc) <= send_by
 
 
 def month_start_utc(now: Optional[datetime] = None) -> datetime:
@@ -2451,6 +2464,14 @@ class MarketingRunService:
             # Past the main run hour of that date: a spotlight run that already exists may be re-claimed (below), but no
             # new one is inserted (`spotlight_start_closed`); with none to take, the day is not scheduled.
             resume_only = True
+        planned = False
+        if not resume_only and settings.MARKETING_STUDIO_ENABLED:
+            # 2026-12-19 ("Build it, replace daily"): a day the owner planned on the weekend page starts no daily run,
+            # so nothing is written, rendered or asked about. A run that already exists (a replacement the owner
+            # asked for included) may still go on. A failed read
+            # raises (the worker asks again next hour): never two sets of posts on a guess.
+            from app.services.marketing import studio_service
+            planned = await studio_service.day_is_planned(run_date)
         stamp = now.isoformat()
         claim_meta: Dict[str, Any] = {"claim_nonce": claim_nonce} if claim_nonce else {}
         declared = sorted({c for c in capabilities if c in WORKER_CAPABILITIES})
@@ -2458,7 +2479,7 @@ class MarketingRunService:
             claim_meta[RUN_WORKER_CAPABILITIES_KEY] = declared
         await self._sweep_abandoned(now=now)
 
-        if not resume_only:
+        if not resume_only and not planned:
             fresh = {
                 "run_date": run_date.isoformat(),
                 "status": "in_progress",
@@ -2490,10 +2511,10 @@ class MarketingRunService:
 
         existing = await self.get_run_by_date(run_date, lane)
         if existing is None:
-            if start_closed:
+            if start_closed or planned:
                 logger.info("marketing run NOT claimed run_date=%s lane=%s reason=%s (no new spotlight run starts at or "
-                            "after %s:00 ET of its day — the lane is the morning post; nothing to resume)", run_date,
-                            lane, NOT_SCHEDULED, settings.MARKETING_RUN_HOUR_ET)
+                            "after %s:00 ET of its day, and no daily run starts on a day planned on the weekend page; "
+                            "nothing to resume)", run_date, lane, NOT_SCHEDULED, settings.MARKETING_RUN_HOUR_ET)
                 return None, NOT_SCHEDULED
             if resume_only:
                 return None, NO_RUN
@@ -4479,6 +4500,7 @@ class MarketingRunService:
         video_note = video_features_note(output, template=klass in NEWS_CLASSES, run_id=run_id,
                                          video_asset=assets.get(video_id) if video_id is not None else None)
         written_by = written_by_note(output)
+        test_note = post_tests.arm_note(output, settings.MARKETING_POST_TEST)     # which arm of the running test
         # Per-post art (workstream C): the art note on EVERY post of the run, only when the output carries an art
         # record (switch off: no key, byte-identical rows) — what the record says and what was drawn.
         art_stamp = (json.dumps(art_note(output, picture=drew_picture, cover=drew_cover, run_id=run_id))
@@ -4512,6 +4534,8 @@ class MarketingRunService:
                 metadata[POST_METADATA_IMAGE_FALLBACK] = fallback[0]
             if video_note is not None and fmt == "video":
                 metadata[POST_METADATA_VIDEO_FEATURES] = list(video_note)
+            if test_note is not None and fmt == "video":
+                metadata[POST_METADATA_TEST] = dict(test_note)
             if written_by is not None:
                 metadata[POST_METADATA_WRITTEN_BY] = dict(written_by)
             if art_stamp is not None:
@@ -5449,7 +5473,7 @@ class MarketingRunService:
         res = await _exec(
             self.sb.table(RUNS).select("*")
             .gte("run_date", start.isoformat()).lte("run_date", end.isoformat())
-            .order("run_date").limit(((end - start).days + 1) * RUNS_PER_DAY_MAX),
+            .order("run_date").limit(((end - start).days + 1) * (RUNS_PER_DAY_MAX + len(STUDIO_LANES))),
             op="list_runs_between", start=start, end=end,
         )
         rows = [r for r in (getattr(res, "data", None) or []) if isinstance(r, dict)]

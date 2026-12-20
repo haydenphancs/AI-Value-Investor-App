@@ -184,13 +184,14 @@ MEASURE_SCAN_LIMIT = 300
 #: and the spotlight lane) records at most one post per (platform, format) (`marketing_posts` UNIQUE (run_id,
 #: platform, format) over POST_FORMATS_BY_PLATFORM's 13 pairs plus Batch 3's 3 of EXTRA_POST_FORMATS_BY_PLATFORM —
 #: 16), published on its run day or the next, so 30 days (plus a week of slack for a late reconcile) hold at most
-#: 37 × 16 × 2 = 1,184 published posts: 5 × 300 = 1,500 is that bound (4 → 5 pages with the spotlight lane; a test
+#: 37 × 16 × 2 = 1,184 published posts, plus the weekend stories' 37 × 8 × 2 = 592 (migration 222): 7 × 300 (a test
 #: derives it from the two maps and RUN_LANES, with room for one more pair, so widening them past it fails the
 #: build). Migration 215 (the owner's "🔄 Next company", `marketing_runs` UNIQUE (run_date, lane, replacement)) lets a
 #: (day, lane) hold up to three RUNS, still only one of which publishes: the request function refuses a run with a
 #: post in any status that can reach a platform (REPLACEMENT_BLOCKING_POST_STATUSES) and rejects every one still
 #: pending, and the restore puts the original back only while its replacement made no post at all (amendment A13).
-MEASURE_SCAN_PAGES = 5
+#: 2026-12-19: 5 → 7 for the two weekend-review lanes (one post per platform each: 37 × 8 × 2 more).
+MEASURE_SCAN_PAGES = 7
 #: No new platform read starts after this many seconds in one tick.
 READ_BUDGET_SECONDS = 120.0
 #: After this many ledger failures in one run, no read starts and no write is attempted until a later
@@ -299,6 +300,8 @@ VIDEO_MEASURE_FIELDS: Dict[str, Dict[str, Tuple[float, float]]] = {
                "full_video_watched_rate": (0, 1)},
     "youtube": {"average_view_duration_seconds": (0, 3600), "average_view_percentage": (0, 1000),
                 "watch_time_minutes": (0, 1e9)},
+    # 2026-12-19: "Percentage of plays skipped in the first seconds" (21.5 = 21.5%), Reels only.
+    "instagram": {"reels_skip_rate": (0, 100)},
 }
 #: The AVERAGE watch time per view (TikTok's `average_time_watched`, YouTube's
 #: `average_view_duration_seconds`) is kept only up to WATCH_SECONDS_LOOPS × MARKETING_MAX_VIDEO_SECONDS
@@ -326,6 +329,19 @@ RETENTION_KEY = "retention"
 RETENTION_SECONDS: Tuple[int, ...] = (1, 3, 5, 10, 15, 30)
 #: A curve longer than this (an hour of seconds) is not one of our videos: omitted unread.
 RETENTION_MAX_POINTS = 3600
+#: Where TikTok's views came from (2026-12-19): a list of {"impression_source": "For You", "percentage": 0.977}
+#: (FRACTIONS, like the retention points), kept as {"for_you": 0.977, …} for these sources only.
+SOURCES_PLATFORMS = frozenset({"tiktok"})
+SOURCES_RAW_KEY = "impression_sources"
+SOURCES_KEY = "sources"
+SOURCE_NAMES: Dict[str, str] = {
+    "For You": "for_you", "Search": "search", "Follow": "follow", "Personal Profile": "profile", "Sound": "sound",
+    "Direct Message": "message", "Others": "other",
+}
+#: A longer list is not the documented shape: omitted unread.
+SOURCES_MAX_ITEMS = 50
+#: How far past 1 the fractions may add up (rounding) before the list is on another scale.
+SOURCES_SUM_SLACK = 0.05
 #: Decimals a measure is stored with.
 MEASURE_DIGITS = 4
 #: Every stored video key → its validator's bounds (None = a count), across platforms: the re-validation
@@ -343,7 +359,8 @@ _KEY_SET_MAX = 60
 _KEY_UNION_MAX = 200
 #: Every post_metrics field this module reads: always kept in the union and listed first in its line.
 _KNOWN_METRIC_KEYS = frozenset(
-    {alias for aliases in UPLOAD_POST_FIELDS.values() for alias in aliases} | set(VIDEO_KEY_BOUNDS) | {RETENTION_KEY})
+    {alias for aliases in UPLOAD_POST_FIELDS.values() for alias in aliases} | set(VIDEO_KEY_BOUNDS)
+    | {RETENTION_KEY, SOURCES_RAW_KEY})
 
 _BLUESKY, _X, _UPLOAD_POST = "bluesky", "x", "upload_post"
 
@@ -614,6 +631,27 @@ def retention_points(raw: Any) -> Dict[str, float]:
     return {str(s): points[s] for s in RETENTION_SECONDS if s in points}
 
 
+def traffic_sources(raw: Any) -> Dict[str, float]:
+    """TikTok's traffic sources as {"for_you": 0.977, …} (SOURCE_NAMES). An unknown source is skipped; the whole list
+    is omitted ({}) when it is malformed — not a list, too long, a point that is not {name, fraction 0-1}, a source
+    given twice, or fractions adding up past 1 — the rule of `retention_points`. Pure."""
+    if not isinstance(raw, list) or not raw or len(raw) > SOURCES_MAX_ITEMS:
+        return {}
+    out: Dict[str, float] = {}
+    total, seen = 0.0, set()
+    for item in raw:
+        if not isinstance(item, Mapping):
+            return {}
+        name, fraction = item.get("impression_source"), normalize_measure(item.get("percentage"), 0, 1)
+        if not isinstance(name, str) or fraction is None or name in seen:
+            return {}
+        seen.add(name)
+        total += fraction
+        if name in SOURCE_NAMES:
+            out[SOURCE_NAMES[name]] = fraction
+    return out if total <= 1 + SOURCES_SUM_SLACK else {}
+
+
 def max_watch_seconds() -> float:
     """The longest AVERAGE watch time kept (AVERAGE_WATCH_KEYS): WATCH_SECONDS_LOOPS ×
     MARKETING_MAX_VIDEO_SECONDS, read at call time (150 s with the default 75). Settings declares no bound
@@ -685,6 +723,10 @@ def extract_video_metrics(post_metrics: Any, platform: Any) -> Dict[str, Any]:
         curve = retention_points(post_metrics.get(RETENTION_KEY))
         if curve:
             out[RETENTION_KEY] = curve
+    if platform in SOURCES_PLATFORMS:
+        sources = traffic_sources(post_metrics.get(SOURCES_RAW_KEY))
+        if sources:
+            out[SOURCES_KEY] = sources
     return out
 
 
@@ -709,6 +751,12 @@ def _clean_video(raw: Any) -> Dict[str, Any]:
                 kept[str(second)] = fraction
         if kept:
             out[RETENTION_KEY] = kept
+    stored = raw.get(SOURCES_KEY)
+    if isinstance(stored, Mapping):
+        shares = {name: normalize_measure(stored.get(name), 0, 1) for name in SOURCE_NAMES.values()}
+        shares = {name: share for name, share in shares.items() if share is not None}
+        if shares:
+            out[SOURCES_KEY] = shares
     return out
 
 

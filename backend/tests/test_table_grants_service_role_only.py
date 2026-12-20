@@ -190,6 +190,9 @@ _SERVICE_ROLE_ONLY: dict[str, tuple[str, ...]] = {
     # 221: what each dollar-amount holding bought when it was typed — a user's holdings sizes. A
     # client grant would expose every account's amounts. Only the backend touches it.
     "221": ("portfolio_amount_basis",),
+    # 222: marketing stories approved but not public yet, and the web's heartbeat. A client grant would let anyone
+    # holding the public anon key read next week's posts, or write one that posts to the company's accounts.
+    "222": ("marketing_studio_items", "marketing_studio_state"),
 }
 
 # Tables that DO grant anon or authenticated on purpose. Each needs the reason; an entry

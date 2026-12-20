@@ -1280,7 +1280,8 @@ def classify_exception(exc: BaseException) -> Tuple[ErrorCode, int]:
         # API — the template build catches each one and falls down its chain — and are named here for
         # the classifier walk: "the script is not ready" is the honest answer if one ever did.
         return ErrorCode.MARKETING_SCRIPT_NOT_READY, _DEFAULT_STATUS[ErrorCode.MARKETING_SCRIPT_NOT_READY]
-    if "marketingrunerror" in cls:
+    if "marketingrunerror" in cls or (cls == "studioconflict" and "marketing" in cls_module):
+        # StudioConflict (migration 222) is the laptop page's own answer; it never crosses the API.
         return ErrorCode.MARKETING_LEDGER_ERROR, _DEFAULT_STATUS[ErrorCode.MARKETING_LEDGER_ERROR]
     if "marketingpublishrefused" in cls:
         # outlet_base.MarketingPublishRefused: a post the publisher's own guard refused before any

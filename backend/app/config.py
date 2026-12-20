@@ -1842,6 +1842,17 @@ class Settings(BaseSettings):
     # Rollback: switch off first, then roll the web back below this release only after that day's media_ready on both
     # lanes — an older web refuses a stored soft end_card.voice (that day's video would lose its end card).
     MARKETING_END_LINE_AB: bool = False
+    # 2026-12-19 (follower growth, owner "Start both"): the running comparison (post_tests.TESTS, e.g. "opening_1").
+    # While it names one, create_posts labels each VIDEO post with the arm its script really was and the weekly
+    # digest compares the arms' 3-second holds. "" = no test, rows byte for byte as before; an unknown id labels
+    # nothing (ERROR). A note only: it never changes what is made or posted. Web only.
+    MARKETING_POST_TEST: str = ""
+    # 2026-12-19 (owner: "Build it, replace daily"): stories approved on the laptop page at the weekend
+    # (scripts/marketing_studio.py → marketing_studio_items, migration 222) post by themselves at the times set there, with
+    # no Telegram approval, and a day that has one starts no main or spotlight run. Off: neither table is read and every
+    # path is as before. Needs migration 222 applied FIRST, and MARKETING_ENABLED for anything to go out. Web only.
+    # Rollback: switch off (nothing more is released; what is scheduled waits), then roll the web back.
+    MARKETING_STUDIO_ENABLED: bool = False
     # The spotlight lane's run hour, MIRRORED here like MARKETING_RUN_HOUR_ET: the ET hour (0-23) from which the
     # worker's hourly tick may claim a spotlight run. It MUST equal the worker service's own
     # MARKETING_SPOTLIGHT_HOUR_ET (marketing/main.py; the defaults are pinned equal) — change both together.

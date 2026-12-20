@@ -7112,6 +7112,18 @@ async def test_no_frozen_feature_stamps_nothing_and_the_rows_keep_their_old_shap
     assert all(schemas.POST_METADATA_VIDEO_FEATURES not in p["metadata"] for p in posts)
 
 
+@pytest.mark.parametrize("test_id, note", [("", None), ("nope", None), ("opening_1", {"id": "opening_1", "arm": "today"})])
+@pytest.mark.asyncio
+async def test_only_the_video_posts_carry_the_running_tests_label(svc, monkeypatch, test_id, note):
+    monkeypatch.setattr(mrs.settings, "MARKETING_POST_TEST", test_id)
+    rid, specs = await _features_run(svc, _MISSING)
+    posts = await svc.create_posts(rid, specs, claim=_holder(svc, rid))
+    assert len(posts) == len(_EVERY_OUTLET)
+    for p in posts:
+        assert p["metadata"].get(schemas.POST_METADATA_TEST) == (note if p["format"] == "video" else None)
+        assert (schemas.POST_METADATA_TEST in p["metadata"]) == (p["format"] == "video" and note is not None)
+
+
 @pytest.mark.parametrize("stored", [["hook_card", "hook_card"], "push_in", ["data_card"], [7], {"push_in": True},
                                     ["hook_card", "carousel"]])
 @pytest.mark.asyncio
@@ -8451,7 +8463,7 @@ async def test_list_runs_between_reads_both_lanes_main_first_within_a_day(svc, m
         ("2026-09-16", "main"), ("2026-09-16", "spotlight"), ("2026-09-17", "main"), ("2026-09-17", "spotlight")]
     # the window's days × RUNS_PER_DAY_MAX (migration 215: a day's own run of each lane plus the owner's replacements;
     # was days × lanes — review L7(c), the looser bound accepted)
-    assert reads == [2 * schemas.RUNS_PER_DAY_MAX]
+    assert reads == [2 * (schemas.RUNS_PER_DAY_MAX + len(schemas.STUDIO_LANES))]     # migration 222: the weekend stories
     assert [mrs.run_lane(r) for r in await svc.list_runs_between("2026-09-17", "2026-09-17")] == ["main", "spotlight"]
 
 

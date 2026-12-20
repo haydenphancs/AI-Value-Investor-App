@@ -925,7 +925,8 @@ def test_extract_video_metrics_keeps_each_platforms_own_fields_and_omits_the_res
     tiktok = ms.extract_video_metrics(TIKTOK_DOC_METRICS, "tiktok")
     assert tiktok == {"new_followers": 128, "profile_views": 903, "average_time_watched": 7.4,
                       "total_time_watched": 297613.0, "full_video_watched_rate": 0.184,
-                      "retention": {"1": 0.975, "3": 0.925, "5": 0.875, "10": 0.75, "15": 0.625, "30": 0.25}}
+                      "retention": {"1": 0.975, "3": 0.925, "5": 0.875, "10": 0.75, "15": 0.625, "30": 0.25},
+                      "sources": {"for_you": 0.977}}
     # nothing beyond the documented fields, and nothing of another platform's
     youtube_like = {**TIKTOK_DOC_METRICS, "average_view_percentage": 64.2, "watch_time_minutes": 12}
     assert "average_view_percentage" not in ms.extract_video_metrics(youtube_like, "tiktok")
@@ -965,7 +966,8 @@ def test_video_measures_round_trip_through_the_snapshot_and_its_re_validation():
     tampered["video"]["retention"] = {"1": 0.9, "2": 0.8, "3": 1.5, "30": "0.2", "x": 0.1}
     clean = ms.apply_measurement({}, platform="tiktok", today=THU.date(), status="ok",
                                  snapshot=tampered)["last"]["video"]
-    assert clean == {"profile_views": 903, "total_time_watched": 297613.0, "retention": {"1": 0.9}}
+    assert clean == {"profile_views": 903, "total_time_watched": 297613.0, "retention": {"1": 0.9},
+                     "sources": {"for_you": 0.977}}
     # nothing readable: no `video` key at all
     assert "video" not in ms.build_snapshot({"views": 3}, now=THU, published_at=None, video={"x": 1})
     assert "video" not in ms.build_snapshot({"views": 3}, now=THU, published_at=None, video="junk")
@@ -3405,9 +3407,10 @@ def test_the_paged_reads_hold_every_post_the_schema_allows():
     POST_FORMATS_BY_PLATFORM plus, since Batch 3, the extra videos of EXTRA_POST_FORMATS_BY_PLATFORM: 13 + 3 = 16
     pairs); a post goes out on its run day or the next (a week of slack covers a late reconcile). So a window of D
     days holds at most (D + 7) × pairs × lanes published posts — inside pages × page size for both reads, with room
-    kept for one more pair (17): 37 × 17 × 2 = 1,258 and 42 × 17 × 2 = 1,428, each ≤ 5 × 300. Widen the maps or the
+    kept for one more pair (17) and the weekend's 2 × 8: 37 × 50 = 1,850 and 42 × 50 = 2,100, each ≤ 7 × 300. Widen the maps or the
     lanes past it and this fails: raise the page count with it."""
-    from app.schemas.marketing import EXTRA_POST_FORMATS_BY_PLATFORM, POST_FORMATS_BY_PLATFORM, RUN_LANES
+    from app.schemas.marketing import (EXTRA_POST_FORMATS_BY_PLATFORM, POST_FORMATS_BY_PLATFORM, RUN_LANES,
+                                       STUDIO_LANES)
 
     pairs = len({(platform, fmt) for formats_by in (POST_FORMATS_BY_PLATFORM, EXTRA_POST_FORMATS_BY_PLATFORM)
                  for platform, formats in formats_by.items() for fmt in formats})
@@ -3415,11 +3418,13 @@ def test_the_paged_reads_hold_every_post_the_schema_allows():
     assert len(RUN_LANES) >= 2               # the spotlight lane is counted (migration 210)
     for days, page, pages in ((ms.MEASURE_MAX_AGE.days, ms.MEASURE_SCAN_LIMIT, ms.MEASURE_SCAN_PAGES),
                               (ds.FOLLOWER_LOOKBACK.days, ds.MEASURED_POST_LIMIT, ds.MEASURED_POST_PAGES)):
-        assert (days + 7) * max(pairs, 17) * len(RUN_LANES) <= page * pages, (days, pairs, page, pages)
+        # Migration 222: a weekend story publishes one post per platform, two stories a day at most.
+        studio = len(STUDIO_LANES) * len(POST_FORMATS_BY_PLATFORM)
+        assert (days + 7) * (max(pairs, 17) * len(RUN_LANES) + studio) <= page * pages, (days, pairs, page, pages)
         assert 0 < page < 1_000                  # under PostgREST's max-rows: a page it cut would pass for the last
     assert ds.MEASURED_POST_MAX == ds.MEASURED_POST_LIMIT * ds.MEASURED_POST_PAGES
-    # the pins: 5 pages of 300 for both reads (4 → 5 with the spotlight lane)
-    assert (ms.MEASURE_SCAN_LIMIT, ms.MEASURE_SCAN_PAGES) == (ds.MEASURED_POST_LIMIT, ds.MEASURED_POST_PAGES) == (300, 5)
+    # the pins: 7 pages of 300 for both reads (4 → 5 with the spotlight lane, 5 → 7 with the weekend stories)
+    assert (ms.MEASURE_SCAN_LIMIT, ms.MEASURE_SCAN_PAGES) == (ds.MEASURED_POST_LIMIT, ds.MEASURED_POST_PAGES) == (300, 7)
 
 
 @pytest.mark.asyncio
@@ -5607,9 +5612,9 @@ def test_an_unreadable_or_capped_read_says_so_never_an_empty_scorecard():
         s["scorecard"]["read"] = junk
         assert ("  (the published-posts read stopped after ? posts — the newest may be missing)"
                 in ds.compose_digest(s).splitlines()), junk
-    # paged (MD-7): 5 pages of 300 (4 → 5 with the spotlight lane, migration 210: two runs a day), never one capped
+    # paged (MD-7): 7 pages of 300 (two daily runs, plus the weekend stories of migration 222), never one capped
     # read of 300 that lost the newest week
-    assert (ds.MEASURED_POST_LIMIT, ds.MEASURED_POST_PAGES, ds.MEASURED_POST_MAX) == (300, 5, 1_500)
+    assert (ds.MEASURED_POST_LIMIT, ds.MEASURED_POST_PAGES, ds.MEASURED_POST_MAX) == (300, 7, 2_100)
     assert ds.FOLLOWER_LOOKBACK == timedelta(days=35)
 
 
@@ -11105,3 +11110,126 @@ async def test_replacement_a_failed_count_bounds_today_by_the_most_a_day_holds(d
     assert any("count 503" in r.getMessage() and r.levelno == logging.WARNING for r in caplog.records)
     report = await ds.gather_digest(digest_ledger, NOW)
     assert report["runway"] is not None                                    # the runway itself still reads
+
+
+# ── follower growth (2026-12-19): traffic sources, skip rate, shows, the running test ─────────────────
+
+
+def _src(*pairs: Any) -> List[Dict[str, Any]]:
+    return [{"impression_source": name, "percentage": share} for name, share in pairs]
+
+
+@pytest.mark.parametrize("raw, expected", [
+    (_src(("For You", 0.9), ("Search", 0.08), ("Follow", 0.02)), {"for_you": 0.9, "search": 0.08, "follow": 0.02}),
+    (_src(("For You", 0), ("Brand New Feed", 0.4)), {"for_you": 0.0}),       # a reported 0 stays, an unknown is skipped
+    ([], {}), (None, {}), ("For You", {}), ({"For You": 1}, {}), ([1], {}), (_src((None, 0.5)), {}),
+    (_src(("For You", 97.7)), {}), (_src(("For You", 0.9), ("Search", "0.1")), {}),       # one bad point: all omitted
+    (_src(("For You", 0.5), ("For You", 0.5)), {}), (_src(("For You", 0.9), ("Search", 0.9)), {}),
+    (_src(("For You", math.nan)), {}), (_src(*[(f"s{i}", 0) for i in range(51)]), {}),
+])
+def test_traffic_sources_keep_known_fractions_or_nothing(raw, expected):
+    assert ms.traffic_sources(raw) == expected
+
+
+def test_the_reels_skip_rate_is_a_bounded_percentage_of_instagram_only():
+    assert ms.extract_video_metrics({"reels_skip_rate": 21.5}, "instagram") == {"reels_skip_rate": 21.5}
+    assert ms.extract_video_metrics({"reels_skip_rate": 0}, "instagram") == {"reels_skip_rate": 0.0}
+    for bad in (-1, 100.1, "21.5", None, True, math.nan):
+        assert ms.extract_video_metrics({"reels_skip_rate": bad}, "instagram") == {}
+    assert ms.extract_video_metrics({"reels_skip_rate": 21.5, "impression_sources": _src(("Search", 1))},
+                                    "facebook") == {}
+
+
+def _shown(platform: str, series: Any, hold: Any = None, *, views: int = 100, age: float = 48.0, follows: Any = None,
+           test: Any = None, **kw: Any) -> Dict[str, Any]:
+    video: Dict[str, Any] = {}
+    if hold is not None:
+        video["retention"] = {"3": hold}
+    if follows is not None:
+        video["new_followers"] = follows
+    meta = {"series": series, "content_class": "C", **kw.pop("meta", {})}
+    if test is not None:
+        meta["test"] = test
+    return _post(platform, kw.pop("status", "published"), meta=meta, format=kw.pop("format", "video"),
+                 published_at=kw.pop("at", "2026-09-29T20:30:00+00:00"),
+                 metrics={"status": "ok", "last": _snap(age, views=views, video=video)}, **kw)
+
+
+def test_shows_rank_by_the_three_second_hold_and_never_invent_one():
+    rows = ds.shows([
+        _shown("tiktok", "money_map", 0.2, views=90, follows=1), _shown("tiktok", "money_map", 0.4, views=110),
+        _shown("facebook", "money_map", views=200), _shown("tiktok", "congress_count", 0.45, follows=0),
+        _shown("tiktok", "ceo_buys", views=70), _shown("facebook", None, views=50, meta={"content_class": "A"}),
+        # none of these counts: young, old, not a video, a rehearsal, a failed post, an unknown series
+        _shown("tiktok", "money_map", 0.9, age=5.0), _shown("tiktok", "money_map", 0.9, at="2026-08-01T00:00:00+00:00"),
+        _shown("tiktok", "money_map", 0.9, format="image"), _shown("tiktok", "money_map", 0.9, live=False),
+        _shown("tiktok", "money_map", 0.9, status="failed"), _shown("tiktok", "made_up", 0.9),
+        _shown("youtube", "money_map", views=9),
+    ], week_end=WEEK_END)
+    assert [(r["name"], r["hold_n"]) for r in rows] == [("Congress Count", 1), ("Money Map", 2), ("CEO Buys", 0),
+                                                        ("Lesson", 0)]
+    assert rows[1]["hold"] == pytest.approx(30) and rows[1]["views"] == {"tiktok": 100, "facebook": 200}
+    assert rows[1]["follows"] == 1 and rows[2]["hold"] is None
+    assert ds.shows([], week_end=WEEK_END) == []
+
+
+def _arm(arm: str, holds: List[float], **kw: Any) -> List[Dict[str, Any]]:
+    return [_shown(kw.get("platform", "tiktok"), "money_map", h, test={"id": "opening_1", "arm": arm}) for h in holds]
+
+
+@pytest.mark.parametrize("today, short, state", [
+    ([0.25] * 12, [0.36] * 12, "better"), ([0.25] * 12, [0.35] * 12, "better"), ([0.25] * 12, [0.34] * 12, "same"),
+    ([0.36] * 12, [0.25] * 12, "worse"), ([0.25] * 12, [0.9] * 11, "early"), ([0.25] * 40, [], "early"),
+])
+def test_a_test_gets_no_verdict_before_both_arms_are_full(today, short, state):
+    (got,) = ds.compare_tests(_arm("today", today) + _arm("claim_first", short))
+    assert got["state"] == state and [a["n"] for a in got["arms"]] == [len(today), len(short)]
+
+
+def test_the_comparison_ignores_other_platforms_junk_labels_and_unmeasured_videos():
+    rows = (_arm("today", [0.2]) + _arm("today", [0.9], platform="facebook")
+            + [_shown("tiktok", "money_map", 0.9, test=t) for t in ("today", {"id": "x", "arm": "today"}, {"id": "opening_1"},
+                                                                     {"id": "opening_1", "arm": ["today"]})]
+            + [_shown("tiktok", "money_map", None, test={"id": "opening_1", "arm": "claim_first"})])
+    (got,) = ds.compare_tests(rows)
+    assert got["waiting"] == 1 and got["arms"][0] == {"arm": "today", "words": "today's video", "n": 1, "mean": 20.0}
+    assert ds.compare_tests([_shown("tiktok", "money_map", 0.3)]) == []
+
+
+def test_the_digest_shows_the_shows_and_the_test_and_hides_both_when_there_is_nothing():
+    text = _digest([], measured=_arm("today", [0.25]) + _arm("claim_first", [0.5, 0.4]))
+    assert "• Money Map: 38.3% still watching at 3 s (3 videos) · median views TIKTOK 100" in text
+    assert ("🧪 Test, still watching at 3 s: today's video 25% (1 of 12) vs surprise-first video 45% (2 of 12) — too early "
+            "to say") in text
+    for quiet in (_digest([]), _digest([], measured=None),
+                  _digest([], measured=_arm("today", [0.25]), metrics_enabled=False)):
+        assert "Shows, 4 weeks" not in quiet and "🧪" not in quiet
+
+
+def test_the_scorecard_names_the_for_you_share_and_the_skip_rate_only_when_given():
+    rows = [_shown("tiktok", "money_map", 0.3), _shown("instagram", "money_map")]
+    assert "For You" not in _digest([], measured=rows) and "skipped early" not in _digest([], measured=rows)
+    rows[0]["metrics"]["last"]["video"]["sources"] = {"for_you": 0.91}
+    rows[1]["metrics"]["last"]["video"] = {"reels_skip_rate": 62.5}
+    text = _digest([], measured=rows)
+    assert "from For You 91%" in text and "skipped early 62.5%" in text
+
+
+@pytest.mark.parametrize("output, test_id, note", [
+    ({}, "opening_1", {"id": "opening_1", "arm": "today"}), ({"video_style": None}, " opening_1 ", {"id": "opening_1", "arm": "today"}),
+    ({"video_style": "claim_first"}, "opening_1", {"id": "opening_1", "arm": "claim_first"}),
+    (None, "opening_1", {"id": "opening_1", "arm": "today"}),
+    ({"video_style": "carousel"}, "opening_1", None), ({"video_style": ["today"]}, "opening_1", None),
+    ({}, "", None), ({}, "  ", None), ({}, None, None), ({}, "nope", None),
+])
+def test_the_arm_is_what_the_script_was_and_an_unknown_one_is_no_label(output, test_id, note):
+    from app.services.marketing import post_tests
+
+    assert post_tests.arm_note(output, test_id) == note
+
+
+def test_a_source_list_past_the_documented_size_is_omitted_whole():
+    items = [{"impression_source": "For You", "percentage": 0.5}]
+    items += [{"impression_source": f"new {n}", "percentage": 0.0} for n in range(ms.SOURCES_MAX_ITEMS - 1)]
+    assert ms.traffic_sources(items) == {"for_you": 0.5}
+    assert ms.traffic_sources(items + [{"impression_source": "one more", "percentage": 0.0}]) == {}

@@ -102,6 +102,7 @@ from app.services.marketing import (
     publish_feed,
     publisher_wake,
     review_service,
+    studio_service,
 )
 from app.services.marketing.outlet_base import (
     ABSENT,
@@ -1175,7 +1176,10 @@ async def publisher_tick() -> None:
         if counters and any(counters.values()):
             logger.info("marketing publisher %s: %s", name, counters)
     if settings.MARKETING_ENABLED:
-        for name, fn in (("reconcile", reconcile_cycle), ("publish", publish_cycle)):
+        sending = [("reconcile", reconcile_cycle), ("publish", publish_cycle)]
+        if settings.MARKETING_STUDIO_ENABLED:       # stories approved at the weekend whose time has come (migration 222)
+            sending.insert(0, ("studio", studio_service.release_cycle))
+        for name, fn in sending:
             counters = await _step(name, fn)
             if counters and any(counters.values()):
                 logger.info("marketing publisher %s: %s", name, counters)

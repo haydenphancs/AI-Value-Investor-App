@@ -44,6 +44,12 @@ NEWS_CLASSES = ("C", "F")
 RUN_LANE_MAIN = "main"
 RUN_LANE_SPOTLIGHT = "spotlight"
 RUN_LANES = (RUN_LANE_MAIN, RUN_LANE_SPOTLIGHT)
+#: The weekend-review lanes (migration 222, owner decision 2026-12-19): up to two stories a day the owner approved on the
+#: laptop page. The WEB writes these runs when a story's time comes (`studio_service`); no worker can claim one, and
+#: they have no script row — so RUN_LANES, which sizes the claims and the script reads, stays the two worker lanes.
+STUDIO_LANES = ("studio_a", "studio_b")
+#: Every lane a `marketing_runs` row or a post key may name (== migration 222's CHECK).
+LEDGER_LANES = RUN_LANES + STUDIO_LANES
 
 # ── Replacement runs (migration 215, owner decision 2026-11-27: "Full replacement … Max 2 replacements a day. Money
 # Map posts only."). The review bot's "🔄 Next company" asks for a NEW run of the same (day, lane) — replacement 1 or
@@ -432,6 +438,9 @@ POST_METADATA_FIRST_COMMENT = "first_comment"
 #: A note: it gates nothing, and it says what the run ASKED the worker for — the video asset's own metadata
 #: says what it drew (a card that could not fit falls back to today's).
 POST_METADATA_VIDEO_FEATURES = "video_features"
+#: 2026-12-19 (follower growth): which arm of the running test a VIDEO post belongs to — {"id", "arm"}, from
+#: `post_tests.arm_note` — only while MARKETING_POST_TEST names one (off: byte-identical rows). It gates nothing.
+POST_METADATA_TEST = "test"
 #: 2026-10-30 (Claude as a second provider, `app/services/llm_provider.py`): which models wrote and judged the
 #: accepted script — `{"writer": "claude:claude-sonnet-5-5", "judge": "gemini (Claude fallback: …)"}` — copied
 #: by `create_posts` from the accepted output's `served_by` / `judge.served_by`, ONLY when a role was routed to

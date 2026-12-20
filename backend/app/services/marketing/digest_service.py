@@ -136,8 +136,10 @@ from app.integrations.telegram import MAX_MESSAGE_CHARS, TelegramException, Tele
 from app.services.llm_provider import CLAUDE_MICROS_PER_MILLION_TOKENS, claude_rates  # noqa: F401 — re-exported
 from app.schemas.marketing import (
     IMAGE_FALLBACK_REASONS,
+    LEDGER_LANES,
     POST_FORMATS,
     POST_METADATA_IMAGE_FALLBACK,
+    POST_METADATA_TEST,
     REPLACEMENT_SKIP_REASON,
     RUN_LANE_MAIN,
     RUN_LANE_SPOTLIGHT,
@@ -146,14 +148,17 @@ from app.schemas.marketing import (
     RUN_META_REPLACEMENT_REQUEST,
     RUN_STAGES,
     RUNS_PER_DAY_MAX,
+    STUDIO_LANES,
     parse_content_classes,
 )
 from app.services.marketing import (
     metrics_service,
     outlets,
+    post_tests,
     review_service,
     selection,
     smart_link,
+    studio_service,
     telegram_pacing,
 )
 from app.services.marketing.outlet_base import scrub
@@ -250,14 +255,15 @@ MEASURED_POST_LIMIT = 300
 #: At most this many pages: 42 days of runs (the 35-day read plus a week of slack for a late reconcile) × 16
 #: (platform, format) pairs (the 13 of POST_FORMATS_BY_PLATFORM plus Batch 3's 3 of EXTRA_POST_FORMATS_BY_PLATFORM)
 #: × 2 lanes (at most one PUBLISHING run per (day, lane) since migration 210 — the spotlight lane — one post per
-#: pair, published on its run day or the next) = 1,344 published posts at the most, against 1,500 (4 → 5 pages with
-#: the spotlight lane) — a test derives the bound from the two maps and RUN_LANES. Migration 215 (the owner's
+#: pair, published on its run day or the next) = 1,344 published posts at the most, plus the weekend stories' 42 × 8 × 2 = 672
+#: (migration 222), against 2,100 — a test derives the bound from the two maps and RUN_LANES. Migration 215 (the owner's
 #: "🔄 Next company") lets a (day, lane) hold up to three RUNS but still only one that publishes: the request function
 #: refuses a run with any post that can reach a platform (REPLACEMENT_BLOCKING_POST_STATUSES) and rejects every one
 #: still pending, and the restore puts the original back only while its replacement made no post at all — so the
 #: published-post ceiling is unchanged (amendment A13). Past it the scorecard says the newest may be missing (never
 #: silent).
-MEASURED_POST_PAGES = 5
+#: 2026-12-19: 5 → 7 for the two weekend-review lanes (one post per platform each: 37 × 8 × 2 more).
+MEASURED_POST_PAGES = 7
 #: The most published posts the 35-day read takes in.
 MEASURED_POST_MAX = MEASURED_POST_LIMIT * MEASURED_POST_PAGES
 ESCALATED_LIMIT = 20
@@ -1857,6 +1863,19 @@ def _video_measure(video: Dict[str, Any], key: Optional[str]) -> Optional[float]
     return metrics_service.normalize_measure(video.get(key), *bounds) if bounds else None
 
 
+#: One more median on a platform's video row, shown only when some post gave it (2026-12-19): the share of TikTok views
+#: that came from the For You feed, and the share of Reels plays skipped in the first seconds.
+_EARLY_WORDS: Dict[str, str] = {"tiktok": "from For You", "instagram": "skipped early"}
+
+
+def _early_signal(platform: str, video: Dict[str, Any]) -> Optional[float]:
+    if platform == "tiktok":
+        sources = video.get(metrics_service.SOURCES_KEY)
+        share = metrics_service.normalize_measure(sources.get("for_you"), 0, 1) if isinstance(sources, dict) else None
+        return share * 100.0 if share is not None else None
+    return _video_measure(video, "reels_skip_rate") if platform == "instagram" else None
+
+
 def _reach_label(platform: str, used: set) -> Optional[str]:
     """What a row's reach is called: None for a platform that reports no view count (Bluesky); the one
     count its posts used ("views" / "impressions"), "views/impressions" when they mixed, else the
@@ -1897,7 +1916,7 @@ def scorecard(posts: List[Dict[str, Any]], *, week_end: date,
             continue
         fmt = _post_format(post)
         row = acc.setdefault((platform, fmt), {"posts": 0, "reach": [], "used": set(), "sums": {}, "sum_n": Counter(),
-                                               "watch": [], "share": [], "reads": Counter()})
+                                               "watch": [], "share": [], "reads": Counter(), "early": []})
         row["posts"] += 1
         doc = _metrics(post)
         status = doc.get("status")
@@ -1927,6 +1946,9 @@ def scorecard(posts: List[Dict[str, Any]], *, week_end: date,
         share = _video_measure(video, share_key)
         if share is not None:
             row["share"].append(share * factor)
+        early = _early_signal(platform, video)
+        if early is not None:
+            row["early"].append(early)
     rows: List[Dict[str, Any]] = []
     for (platform, fmt), row in acc.items():
         f = followers.get(platform) if isinstance(followers, dict) else None
@@ -1943,6 +1965,7 @@ def scorecard(posts: List[Dict[str, Any]], *, week_end: date,
             "sums": dict(row["sums"]), "sum_n": dict(row["sum_n"]),
             "watch_s": statistics.median(row["watch"]) if row["watch"] else None,
             "share_pct": statistics.median(row["share"]) if row["share"] else None,
+            "early_pct": statistics.median(row["early"]) if row["early"] else None,
             "reads": dict(row["reads"]),
         })
     rows.sort(key=lambda r: (r["gain"] is None, -(r["gain"] or 0), r["reach_median"] is None,
@@ -1950,11 +1973,88 @@ def scorecard(posts: List[Dict[str, Any]], *, week_end: date,
     return {"first": first, "last": week_end, "rows": rows}
 
 
+#: The platforms whose video views stand beside a show's TikTok 3-second hold (`shows`).
+_SHOW_VIEW_PLATFORMS: Tuple[str, ...] = ("tiktok", "facebook")
+
+
+def _hold_pct(video: Dict[str, Any]) -> Optional[float]:
+    """The % of TikTok viewers still there at 3 seconds, or None."""
+    curve = video.get(metrics_service.RETENTION_KEY)
+    share = metrics_service.normalize_measure(curve.get("3"), 0, 1) if isinstance(curve, dict) else None
+    return share * 100.0 if share is not None else None
+
+
+def _show_name(post: Dict[str, Any]) -> Optional[str]:
+    """The show a post belongs to; a lesson's row may name no series (content class A). None = unknown."""
+    meta = _meta(post)
+    return _series_name(meta.get("series")) or ("Lesson" if meta.get("content_class") == "A" else None)
+
+
+def shows(posts: List[Dict[str, Any]], *, week_end: date) -> List[Dict[str, Any]]:
+    """Results per SHOW over the scorecard's 4 weeks (2026-12-19): the live published videos on _SHOW_VIEW_PLATFORMS
+    whose latest snapshot was taken at SCORE_MIN_AGE_H or older — TikTok's mean 3-second hold and how many videos gave
+    one, its follows, and each platform's median views. Best hold first, a show without one last. Pure."""
+    start, end = week_bounds(week_end - timedelta(days=SCORECARD_DAYS - 1), week_end)
+    acc: Dict[str, Dict[str, Any]] = {}
+    for post in posts:
+        if not isinstance(post, dict) or post.get("status") != "published" or review_service.is_rehearsal(post):
+            continue
+        platform, published, name = _platform(post), _parse_ts(post.get("published_at")), _show_name(post)
+        if (platform not in _SHOW_VIEW_PLATFORMS or _post_format(post) != "video" or name is None
+                or published is None or not start <= published < end):
+            continue
+        last = _metrics(post).get("last")
+        if not isinstance(last, dict) or not _read_at_24h(last):
+            continue
+        row = acc.setdefault(name, {"holds": [], "views": {}, "follows": None})
+        views = _count(last.get("views"))
+        if views is not None:
+            row["views"].setdefault(platform, []).append(views)
+        video = last.get("video") if isinstance(last.get("video"), dict) else {}
+        if platform == "tiktok":
+            hold, follows = _hold_pct(video), _count(video.get("new_followers"))
+            if hold is not None:
+                row["holds"].append(hold)
+            if follows is not None:
+                row["follows"] = (row["follows"] or 0) + follows
+    rows = [{"name": name, "hold": statistics.fmean(r["holds"]) if r["holds"] else None, "hold_n": len(r["holds"]),
+             "views": {p: statistics.median(v) for p, v in r["views"].items()}, "follows": r["follows"]}
+            for name, r in acc.items() if r["holds"] or r["views"]]
+    rows.sort(key=lambda r: (r["hold"] is None, -(r["hold"] or 0), r["name"]))
+    return rows
+
+
+def compare_tests(posts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The verdict of every test the 35-day read holds labelled posts of (`post_tests.verdict`), over the test's own
+    platform: a video counts once its latest snapshot, taken at SCORE_MIN_AGE_H or older, gives a 3-second hold;
+    `waiting` = labelled videos that do not yet. Pure."""
+    holds: Dict[str, Dict[str, List[float]]] = {}
+    waiting: Counter = Counter()
+    for post in posts:
+        if not isinstance(post, dict) or post.get("status") != "published" or review_service.is_rehearsal(post):
+            continue
+        note = post_tests.read_note(_meta(post).get(POST_METADATA_TEST))
+        if note is None or _post_format(post) != "video" or _platform(post) != post_tests.TESTS[note[0]].platform:
+            continue
+        arms = holds.setdefault(note[0], {})
+        last = _metrics(post).get("last")
+        last = last if isinstance(last, dict) else {}
+        video = last.get("video") if isinstance(last.get("video"), dict) else {}
+        hold = _hold_pct(video) if _read_at_24h(last) else None
+        if hold is None:
+            waiting[note[0]] += 1
+        else:
+            arms.setdefault(note[1], []).append(hold)
+    return [{**post_tests.verdict(post_tests.TESTS[tid], holds[tid]), "waiting": waiting[tid]}
+            for tid in post_tests.TESTS if tid in holds]
+
+
 def _post_lane_or_main(post: Dict[str, Any]) -> str:
     """The lane a post's digest row names: the spotlight lane only when its key reads back as a spotlight key
     (`run_service.post_lane`), else the main lane — every other key is named by its date alone, exactly as
     `run_service.post_run_label` names it (and as every row was named before the spotlight lane)."""
-    return RUN_LANE_SPOTLIGHT if post_lane(post) == RUN_LANE_SPOTLIGHT else RUN_LANE_MAIN
+    lane = post_lane(post)
+    return lane if lane == RUN_LANE_SPOTLIGHT or lane in STUDIO_LANES else RUN_LANE_MAIN
 
 
 def _run_text(day: Optional[date], post: Dict[str, Any]) -> str:
@@ -1991,7 +2091,7 @@ def _image_fallbacks(posts: List[Dict[str, Any]]) -> List[Tuple[Any, ...]]:
     out: List[Tuple[Any, ...]] = []
     for day, lane, replacement in sorted(
             by_run, key=lambda k: (k[0] is None, k[0] or date.min,
-                                   RUN_LANES.index(k[1]) if k[1] in RUN_LANES else len(RUN_LANES), k[2])):
+                                   LEDGER_LANES.index(k[1]) if k[1] in LEDGER_LANES else len(LEDGER_LANES), k[2])):
         counts = by_run[(day, lane, replacement)]
         reasons = [(IMAGE_FALLBACK_REASONS[c], counts[c]) for c in IMAGE_FALLBACK_REASONS if counts.get(c)]
         if counts.get(None):
@@ -2085,12 +2185,17 @@ def _run_rows(runs: List[Dict[str, Any]], week_start: date, week_end: date
     rows: List[Tuple[date, str]] = []
     # (MB, day, stage, that run's alert line, its lane, its replacement number — None when it does not read back)
     peak: Optional[Tuple[Any, ...]] = None
+    # Days a weekend-review story took (migration 222): no daily run was started, so none is missing. A rehearsal takes none.
+    planned = {day for (day, lane), slot in by_slot.items()
+               if lane in STUDIO_LANES and any(r.get("dry_run") is False for r in slot)}
     d = week_start
     while d <= week_end:
-        for lane in RUN_LANES + (_UNREADABLE_LANE,):
+        for lane in LEDGER_LANES + (_UNREADABLE_LANE,):
             slot = by_slot.get((d, lane))
             prefix = _LANE_ROW_PREFIX[lane]
             if not slot:
+                if d in planned:
+                    continue
                 if lane == RUN_LANE_MAIN and selection.is_posting_day(d):
                     rows.append((d, "no run (a posting day)"))
                 elif lane == RUN_LANE_SPOTLIGHT and selection.is_spotlight_day(d):
@@ -2122,6 +2227,7 @@ def _replacement_row_prefix(replacement: Optional[int]) -> str:
 _UNREADABLE_LANE = "?"
 #: How a digest run row names its lane: nothing for the main lane (the rows of before, byte for byte).
 _LANE_ROW_PREFIX: Dict[str, str] = {RUN_LANE_MAIN: "", RUN_LANE_SPOTLIGHT: f"{RUN_LANE_SPOTLIGHT}: ",
+                                    STUDIO_LANES[0]: "weekend: ", STUDIO_LANES[1]: "weekend 2: ",
                                     _UNREADABLE_LANE: "lane ?: "}
 #: A skip reason the digest says in words rather than its code ("skipped — nothing qualified"). Migration 215: a day
 #: run closed after the owner's "🔄 Next company" (`metadata.closed.reason` = replaced) reads "skipped — replaced"; a
@@ -2639,12 +2745,14 @@ def summarize_week(
         # bound — a read stuck on a full page of one instant stops at 300, and boundary rows read twice are
         # kept once (`list_published_posts`), so "the first 1,200" could be false either way.
         score["read"] = len(measured_rows)
+    show_rows = shows(measured_rows, week_end=week_end) if measured_rows is not None else []
+    tests = compare_tests(measured_rows) if measured_rows is not None else []
     return {
         "now": now, "week_start": week_start, "week_end": week_end, "posts_capped": bool(posts_capped),
         "rehearsal": len(rows) - len(live), "live": len(live), "status_totals": _status_counts(live),
         "by_platform": by_platform, "by_format": _format_counts(live), "expired": dict(expired),
         "rejections": {"by_reason": dict(reasons), "rows": rejected_rows}, "failed_rows": failed_rows,
-        "image_fallback": _image_fallbacks(live), "scorecard": score, "top_post": _top_post(live),
+        "image_fallback": _image_fallbacks(live), "scorecard": score, "shows": show_rows, "tests": tests, "top_post": _top_post(live),
         "metrics_enabled": bool(metrics_enabled), "followers": followers,
         "taps": _taps(link_hits) if link_hits is not None else None, "store": store,
         "spend": spend_out, "latency": _latency(live), "runway": runway, "escalated": escalated_rows,
@@ -2823,6 +2931,8 @@ def _score_line(row: Dict[str, Any], now: datetime) -> str:
         watch, share = row.get("watch_s"), row.get("share_pct")
         parts.append(f"avg watch {_num(watch) + ' s' if watch is not None else 'n/a'}")
         parts.append(f"{_SHARE_KEYS[platform][2]} {_num(share) + '%' if share is not None else 'n/a'}")
+    if fmt == "video" and platform in _EARLY_WORDS and row.get("early_pct") is not None:
+        parts.append(f"{_EARLY_WORDS[platform]} {_num(row['early_pct'])}%")
     reads = row.get("reads") or {}
     shown = [f"{_n(reads[s])} {s}" for s in _READ_ORDER if reads.get(s)]
     if shown:
@@ -2857,6 +2967,41 @@ def _scorecard_lines(r: Dict[str, Any], score_cap: Optional[int]) -> List[str]:
     top = r.get("top_post")
     if top:
         lines.append(f"Top post this week: {top['url']} ({_join_counts(top['counts'])})")
+    return lines
+
+
+_TEST_WORDS: Dict[str, str] = {
+    "better": "the new one is better — run it once more to be sure",
+    "worse": "the new one is worse — stop it",
+    "same": "no clear difference",
+}
+
+
+def _show_lines(r: Dict[str, Any], cap: int) -> List[str]:
+    """The results per show, then each running test's verdict (kept at every cap: it is one line). Nothing while
+    metrics are off or no video was measured — an unreadable read already says so in the scorecard."""
+    if not r.get("metrics_enabled"):
+        return []
+    lines: List[str] = []
+    rows = []
+    for row in r.get("shows") or []:
+        parts = [f"{_num(row['hold'])}% still watching at 3 s ({_plural(row['hold_n'], 'video', 'videos')})"
+                 if row["hold"] is not None else "3 s n/a"]
+        seen = ", ".join(f"{_label(p)} {_num(row['views'][p])}" for p in _SHOW_VIEW_PLATFORMS if p in row["views"])
+        if seen:
+            parts.append(f"median views {seen}")
+        if row["follows"]:
+            parts.append(f"TikTok follows {_n(row['follows'])}")
+        rows.append(f"• {row['name']}: " + " · ".join(parts))
+    if rows:
+        lines.append("Shows, 4 weeks (videos), best opening on TikTok first:")
+        lines += _capped(rows, cap, indent="")
+    for test in r.get("tests") or []:
+        arms = " vs ".join(f"{a['words']} " + (f"{_num(a['mean'])}%" if a["mean"] is not None else "n/a")
+                           + f" ({_n(a['n'])} of {_n(test['per_arm'])})" for a in test["arms"])
+        state = _TEST_WORDS.get(test["state"], "too early to say")
+        waiting = f"; {_n(test['waiting'])} not measured yet" if test.get("waiting") else ""
+        lines.append(f"🧪 Test, still watching at 3 s: {arms} — {state}{waiting}")
     return lines
 
 
@@ -2937,6 +3082,7 @@ def _render_digest(r: Dict[str, Any], cap: int, score_cap: Optional[int] = None)
 
     # the 4-week scorecard (follows first) + this week's top post, then followers
     lines += _scorecard_lines(r, score_cap)
+    lines += _show_lines(r, cap)
     followers = r.get("followers")
     if followers is None:
         lines.append(f"Followers: {unreadable}")
@@ -3485,13 +3631,17 @@ async def _health_work(chat_id: int, at: datetime, counters: Dict[str, int]) -> 
     svc = get_marketing_run_service()
     run = await svc.get_run_for_date(today)
     spot = await svc.get_run_for_date(today, lane=RUN_LANE_SPOTLIGHT)
+    planned = await studio_service.day_is_planned(today)   # a weekend story's day starts no daily run: none is missing
     counters["checked"] += 1
     knobs = dict(now=at, max_attempts=settings.MARKETING_MAX_RUN_ATTEMPTS,
                  stale_seconds=settings.MARKETING_RUN_STALE_SECONDS, replace_on=_replace_on_for((run, spot)))
     verdicts = (
-        health_verdict(run, run_date=today, posting_day=selection.is_posting_day(today),
+        health_verdict(run, run_date=today,
+                       posting_day=selection.is_posting_day(today) and (run is not None or not planned),
                        notice=await _replacement_notice_for(svc, run, at), **knobs),
-        health_verdict(spot, run_date=today, posting_day=_spotlight_day(today, spot), lane=RUN_LANE_SPOTLIGHT,
+        health_verdict(spot, run_date=today,
+                       posting_day=_spotlight_day(today, spot) and (spot is not None or not planned),
+                       lane=RUN_LANE_SPOTLIGHT,
                        lane_open=selection.is_spotlight_day(today),
                        notice=await _replacement_notice_for(svc, spot, at), **knobs),
     )
@@ -3530,6 +3680,7 @@ async def _final_work(chat_id: int, at: datetime, counters: Dict[str, int]) -> T
                     "every outcome but a good day is reported", run_date)
     run = await svc.get_run_for_date(run_date)
     spot = await svc.get_run_for_date(run_date, lane=RUN_LANE_SPOTLIGHT)
+    planned = await studio_service.day_is_planned(run_date)
     counters["checked"] += 1
     knobs = dict(run_date=run_date, now=at, max_attempts=settings.MARKETING_MAX_RUN_ATTEMPTS,
                  stale_seconds=settings.MARKETING_RUN_STALE_SECONDS, checked_at=checked_at, nightly=how,
@@ -3538,9 +3689,11 @@ async def _final_work(chat_id: int, at: datetime, counters: Dict[str, int]) -> T
     # nightly check judged both lanes (it is due on either lane's day), so what it SAID serves both (`knobs`); whether
     # its success proves the MAIN lane's day is `_main_lane_nightly`'s call.
     main_posting_day = judged_posting_day(run_date, nightly=_main_lane_nightly(run_date, spot, how), run=run)
+    main_posting_day = main_posting_day and (run is not None or not planned)
     verdicts = (
         final_verdict(run, posting_day=main_posting_day, notice=await _replacement_notice_for(svc, run, at), **knobs),
-        final_verdict(spot, posting_day=_spotlight_day(run_date, spot), lane=RUN_LANE_SPOTLIGHT,
+        final_verdict(spot, posting_day=_spotlight_day(run_date, spot) and (spot is not None or not planned),
+                      lane=RUN_LANE_SPOTLIGHT,
                       lane_open=selection.is_spotlight_day(run_date),
                       notice=await _replacement_notice_for(svc, spot, at), **knobs),
     )

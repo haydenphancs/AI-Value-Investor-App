@@ -42,7 +42,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple, Union
 import httpx
 
 from app.log_redaction import redact_secrets
-from app.schemas.marketing import IMAGE_ROLE_POST, POST_IMAGE_MAX_BYTES, normalize_image_post
+from app.schemas.marketing import IMAGE_ROLE_POST, POST_IMAGE_MAX_BYTES, STUDIO_LANES, normalize_image_post
 
 logger = logging.getLogger(__name__)
 
@@ -359,7 +359,7 @@ async def load_post_image(post: Dict[str, Any]) -> Union[PostImage, MediaProblem
     words come from the run's ACCEPTED script (`image_post`, what the server checked the drawn text
     against). A read that fails is a retryable `MediaProblem`; anything else wrong is definite.
     Never raises (except CancelledError)."""
-    from app.services.marketing.run_service import get_marketing_run_service
+    from app.services.marketing.run_service import get_marketing_run_service, post_lane
 
     raw_ids = post.get("asset_ids")
     ids = [str(a) for a in raw_ids if a] if isinstance(raw_ids, list) else []
@@ -402,6 +402,13 @@ async def load_post_image(post: Dict[str, Any]) -> Union[PostImage, MediaProblem
     url = svc.public_url(str(path))
     if not url.lower().startswith("https://"):
         return MediaProblem("the picture's public URL is not https", definite=True)
+    if post_lane(post) in STUDIO_LANES:
+        # A weekend-review run has no script (migration 222): the picture's words were approved with it, on its row.
+        words = normalize_image_post(md.get("studio_alt"))
+        if words is None:
+            return MediaProblem(f"run {run_id}'s picture carries no readable alt text", definite=True)
+        return PostImage(asset_id=ids[0], url=url, sha256=sha, size=size, title=words["title"],
+                         paragraphs=tuple(words["paragraphs"]))
     output = script.get("output") if isinstance(script, dict) and script.get("status") == "accepted" else None
     # review of 2026-11-26: the alt text of the picture the worker REGISTERED — a template whose older-worker picture
     # differs (a Money Map loss year, a 13F list past five rows) carries that picture's alt text too, and the declared

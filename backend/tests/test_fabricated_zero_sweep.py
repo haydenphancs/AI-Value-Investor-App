@@ -52,6 +52,27 @@ class _PS:
         return [r for r in self.rows if r["symbol"] in symbols]
 
 
+class _NoSplits:
+    """The corporate-actions seam (`corporate_actions_source`): no split since the settlement.
+    Unset, `_without_split_since_settlement` read two real price series per shown name."""
+
+    def __init__(self):
+        self.asked: List[str] = []
+
+    async def get_split_rows(self, symbol, from_date=None, to_date=None):
+        self.asked.append(symbol)
+        return []
+
+
+def _shorts_service(monkeypatch) -> "hd.HomeDashboardService":
+    from app.services import short_interest_basis as sib
+
+    monkeypatch.setattr(sib, "_since_memo", {})       # no answer remembered from another test
+    service = hd.HomeDashboardService()
+    service.corporate_actions = _NoSplits()
+    return service
+
+
 def _short_universe_of(monkeypatch, symbols: List[str], quotes: List[Dict[str, Any]]):
     monkeypatch.setattr(hd, "_load_short_universe", lambda: list(symbols))
 
@@ -76,7 +97,7 @@ async def test_a_heavily_shorted_name_without_a_real_price_is_not_published_at_z
         {"symbol": "WOLF", "name": "Wolfspeed", "price": bad_price,
          "marketCap": 4e8, "changesPercentage": -2.1},
     ])
-    out = await hd.HomeDashboardService()._build_shorts()
+    out = await _shorts_service(monkeypatch)._build_shorts()
     assert out is None or all(e.price > 0 for e in out.entries), out
 
 
@@ -87,9 +108,11 @@ async def test_a_healthy_shorted_name_is_still_published(monkeypatch):
         {"symbol": "WOLF", "name": "Wolfspeed", "price": 7.25,
          "marketCap": 4e8, "changesPercentage": -2.1},
     ])
-    out = await hd.HomeDashboardService()._build_shorts()
+    service = _shorts_service(monkeypatch)
+    out = await service._build_shorts()
     assert out is not None and [e.symbol for e in out.entries] == ["WOLF"]
     assert out.entries[0].price == 7.25
+    assert service.corporate_actions.asked == ["WOLF"], "the split check ran on the stub"
 
 
 # ── Market Pulse tiles ───────────────────────────────────────────────────────

@@ -394,6 +394,14 @@ def _no_live_supabase(monkeypatch):
     monkeypatch.setattr(mod, "get_active_group", _no_group)
     monkeypatch.setattr(mod, "fetch_ticker_metadata", _no_meta)
 
+    # The Trillion Club section reads its OWN `get_supabase` (trillion_club_service) when
+    # `TRILLION_CLUB_ENABLED` is on — as a developer's `.env` may have it: 12 live calls per
+    # run, swallowed by `get_group_guarded`. The section's own failure answer, for every run.
+    async def _no_club(self):
+        return mod.TrillionClubGroupResponse()
+
+    monkeypatch.setattr(mod.HomeDashboardService, "_get_trillion_club_guarded", _no_club)
+
 
 @pytest.fixture(autouse=True)
 def _no_live_coingecko(monkeypatch):

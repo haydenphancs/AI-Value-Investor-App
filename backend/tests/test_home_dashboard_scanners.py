@@ -490,6 +490,13 @@ def _fresh_service(monkeypatch, *, short_pct=33.0, short_delay=0.0):
     SignalsService._cache[_SIGNALS_CACHE_KEY] = (time.time(), SignalsGroupResponse())
     s = HomeDashboardService()
     s.fmp = _FakeFMP()  # type: ignore[assignment]
+
+    # SCANNER tests: the Trillion Club section would read its own Supabase binding whenever
+    # `TRILLION_CLUB_ENABLED` is on (a developer's `.env`, or a test before this one).
+    async def _no_club(self):
+        return svc.TrillionClubGroupResponse()
+
+    monkeypatch.setattr(HomeDashboardService, "_get_trillion_club_guarded", _no_club)
     # Movers no longer come from the FMP client — Market Performance is 402 and the
     # scanner reads `market_movers_service` instead. Route it back at the SAME fake object
     # so every test's data is untouched, and read `s.fmp` lazily so the tests below that
@@ -849,6 +856,17 @@ async def test_shorts_applies_250m_floor_and_settlement_freshness(monkeypatch):
     s.fmp = _FMP()  # type: ignore[assignment]
     s.price = PriceFromFMPFake(s.fmp)
 
+    class _NoSplits:  # no split since either settlement (`_without_split_since_settlement`)
+        asked = []
+
+        async def get_split_rows(self, symbol, from_date=None, to_date=None):
+            self.asked.append(symbol)
+            return []
+
+    from app.services import short_interest_basis as sib
+    monkeypatch.setattr(sib, "_since_memo", {})
+    s.corporate_actions = _NoSplits()
+
     async def fake_si(ticker):
         await asyncio.sleep(0)
         data = {
@@ -874,6 +892,7 @@ async def test_shorts_applies_250m_floor_and_settlement_freshness(monkeypatch):
     # Card-level "as of" = the LATEST settlement among shown rows: BIGSHORT=`fresh`
     # (newer) vs OKAY=`fresh_older` → max() picks `fresh`.
     assert group.as_of_date == fresh
+    assert sorted(s.corporate_actions.asked) == ["BIGSHORT", "OKAY"], "only shown rows are checked"
 
 
 def test_load_short_universe_dedups_and_normalizes(tmp_path, monkeypatch):

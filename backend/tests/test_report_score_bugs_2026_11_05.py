@@ -733,10 +733,28 @@ def test_a_loss_or_a_real_zero_is_a_reading(ttm, expected):
     assert _metrics(focal_km_ttm={"returnOnEquityTTM": ttm})["roe"] == pytest.approx(expected)
 
 
+class _NoSplitActions:
+    """The corporate-actions seam (`corporate_actions_source`): no split, no odd adjustment. A
+    collector built with `__new__` has none, so a row priced at 0 sent BOTH split lookups
+    (`insider_split_days`, `insider_split_rows`) to two real price series."""
+
+    def __init__(self):
+        self.asked = []
+
+    async def get_split_rows(self, symbol, from_date=None, to_date=None):
+        self.asked.append(symbol)
+        return []
+
+    async def unclassified_adjustment_dates_or_none(self, symbol, from_date=None, to_date=None):
+        self.asked.append(symbol)
+        return []
+
+
 def _pass_two(monkeypatch, km):
     from tests.test_ticker_report_collector_math import _PeerFmp, _stub_pass_two
     coll, C2 = _stub_pass_two(monkeypatch)
     coll.fmp = _PeerFmp(**km)
+    coll.corporate_actions = _NoSplitActions()
     out = C2.CollectedTickerData(ticker="AVGO", persona_key="warren_buffett", profile={})
     return coll, out
 
@@ -1073,6 +1091,7 @@ def test_a_split_helper_that_raises_reads_as_could_not_check(monkeypatch):
     out.insider_trades = [_row(price=0)]
     asyncio.run(coll._fetch_dependent(out))
     assert out.insider_split_days is None
+    assert coll.corporate_actions.asked == ["AVGO"], "the other split lookup read the stub"
 
 
 # ── wiring ───────────────────────────────────────────────────────────────────

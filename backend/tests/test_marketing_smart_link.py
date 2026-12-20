@@ -2433,8 +2433,19 @@ _ABS_URL_ATTR_RE = re.compile(
     r"""((?:https?:)?//[^"'\s>]*)""",
     re.IGNORECASE,
 )
-#: The one absolute href the page may carry. Everything else is same-origin.
+#: The absolute hrefs the page may carry: its own address, then our own profiles in the footer (owner
+#: 2026-12-20), each one checked to be ours. Everything else is same-origin.
 _CANONICAL = "https://caydexinvest.com/"
+_SOCIAL = [
+    "https://www.instagram.com/caydexinvest/",
+    "https://www.tiktok.com/@caydexinvest",
+    "https://www.youtube.com/@CaydexInvest",
+    "https://x.com/CaydexInvest",
+    "https://www.facebook.com/caydexInvest",
+    "https://www.threads.com/@caydexinvest",
+    "https://www.linkedin.com/company/caydex",
+    "https://bsky.app/profile/caydex.bsky.social",
+]
 _WEBSITE_HREF = "/go/website"
 _CSS_URL_RE = re.compile(r"""url\(\s*["']?\s*(?:https?:)?//|@import""", re.IGNORECASE)
 
@@ -2513,7 +2524,7 @@ def test_the_prelaunch_page_content(client):
     assert "apple-itunes-app" not in page
     assert "{{" not in page and "}}" not in page
     assert "<script" not in page.lower()
-    assert _ABS_URL_ATTR_RE.findall(page) == [_CANONICAL], _ABS_URL_ATTR_RE.findall(page)
+    assert _ABS_URL_ATTR_RE.findall(page) == [_CANONICAL, *_SOCIAL], _ABS_URL_ATTR_RE.findall(page)
     assert not _CSS_URL_RE.search(page)
     assert not re.search(r"<(?:iframe|object|embed|form|video|audio|link\s+rel=\"?stylesheet)",
                          page, re.I)
@@ -2586,9 +2597,9 @@ def test_the_post_launch_page_carries_the_store_button_and_smart_banner(client, 
     assert '<meta name="apple-itunes-app" content="app-id=6759525689">' in page
     assert page.count("apple-itunes-app") == 1
     assert "Coming soon" not in page
-    # The ONLY absolute URL on the page is its own canonical address: the button goes through
+    # No absolute URL but the page's own address and our profiles: the button goes through
     # our smart link, so a tap is counted and the App Store visit carries `ct=website`.
-    assert _ABS_URL_ATTR_RE.findall(page) == [_CANONICAL]
+    assert _ABS_URL_ATTR_RE.findall(page) == [_CANONICAL, *_SOCIAL]
     assert "<script" not in page.lower()
 
 
@@ -2607,7 +2618,7 @@ def test_the_preorder_page_says_pre_order(client, launched, preorder):
     assert "Get Caydex" not in page and "Coming soon" not in page
     assert page.count('<meta name="apple-itunes-app" content="app-id=6759525689">') == 1
     assert page.count("apple-itunes-app") == 1
-    assert _ABS_URL_ATTR_RE.findall(page) == [_CANONICAL]
+    assert _ABS_URL_ATTR_RE.findall(page) == [_CANONICAL, *_SOCIAL]
     assert "<script" not in page.lower()
 
 

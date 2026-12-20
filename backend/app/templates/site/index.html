@@ -186,7 +186,8 @@
 
     footer { border-top: 1px solid var(--edge); padding: 30px 0 44px; color: var(--text-3); font-size: .92rem; }
     footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 14px 40px; }
-    footer nav { display: flex; gap: 24px; }
+    footer nav { display: flex; flex-wrap: wrap; gap: 12px 24px; }
+    footer .social { flex-basis: 100%; }
     footer a { color: var(--text-2); text-decoration: none; }
     footer a:hover { color: var(--text); text-decoration: underline; }
 
@@ -391,6 +392,18 @@
         <a href="/privacy">Privacy</a>
         <a href="/terms">Terms</a>
         <a href="/support">Support</a>
+      </nav>
+      <nav class="social" aria-label="Caydex on social media" itemscope itemtype="https://schema.org/Organization">
+        <meta itemprop="name" content="Caydex" />
+        <meta itemprop="url" content="https://caydexinvest.com/" />
+        <a href="https://www.instagram.com/caydexinvest/" itemprop="sameAs" rel="me noopener">Instagram</a>
+        <a href="https://www.tiktok.com/@caydexinvest" itemprop="sameAs" rel="me noopener">TikTok</a>
+        <a href="https://www.youtube.com/@CaydexInvest" itemprop="sameAs" rel="me noopener">YouTube</a>
+        <a href="https://x.com/CaydexInvest" itemprop="sameAs" rel="me noopener">X</a>
+        <a href="https://www.facebook.com/caydexInvest" itemprop="sameAs" rel="me noopener">Facebook</a>
+        <a href="https://www.threads.com/@caydexinvest" itemprop="sameAs" rel="me noopener">Threads</a>
+        <a href="https://www.linkedin.com/company/caydex" itemprop="sameAs" rel="me noopener">LinkedIn</a>
+        <a href="https://bsky.app/profile/caydex.bsky.social" itemprop="sameAs" rel="me noopener">Bluesky</a>
       </nav>
     </div>
   </footer>

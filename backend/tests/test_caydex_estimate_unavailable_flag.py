@@ -417,6 +417,11 @@ def test_chat_an_outage_alone_is_a_card_that_did_not_load(monkeypatch, degraded)
 def _chat_env(monkeypatch):
     cft._inflight.clear()
     cft._source_tasks.clear()
+
+    class _Listed:  # AAPL is listed: an empty build is an outage (`_is_unknown_symbol`)
+        async def get_quote_strict(self, sym):
+            return {"symbol": sym, "price": 182.4}
+    monkeypatch.setattr(cft, "price_source", lambda *a, **k: _Listed())
     monkeypatch.setattr(cft, "_BLOCK_WAIT_SECONDS", 2.0)
     monkeypatch.setattr(settings, "DCF_ENABLED", True)
     monkeypatch.setattr(settings, "GEMINI_TOOL_RESULT_MAX_CHARS", 8000)

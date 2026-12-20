@@ -231,10 +231,24 @@ def _install(monkeypatch, overrides=None, calls=None):
         monkeypatch.setattr(cft, f"_load_{name}", make())
 
 
+class _Listed:
+    """The price source behind `_is_unknown_symbol`: AAPL IS listed, so a build with nothing
+    loaded is an outage, not a made-up ticker. Without it the check reached the real price
+    service (blocked here), and those tests passed only through its "could not check" arm."""
+
+    def __init__(self):
+        self.asked = []
+
+    async def get_quote_strict(self, sym):
+        self.asked.append(sym)
+        return {"symbol": sym, "price": 182.4}
+
+
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
     cft._inflight.clear()
     cft._source_tasks.clear()
+    monkeypatch.setattr(cft, "price_source", lambda *a, **k: _Listed())
     monkeypatch.setattr(cft, "_today_et", lambda: TODAY)
     monkeypatch.setattr(cft, "_BLOCK_WAIT_SECONDS", 2.0)
     import app.services._analyst_common as ac
@@ -785,11 +799,28 @@ async def test_key_facts_failing_leaves_the_currency_unconfirmed(monkeypatch):
 @pytest.mark.asyncio
 async def test_every_source_raising_is_an_upstream_error(monkeypatch, section):
     _install(monkeypatch, {name: RuntimeError("down") for name in _SOURCES})
+    listed = _Listed()
+    monkeypatch.setattr(cft, "price_source", lambda *a, **k: listed)
     out = await _run(section)
+    assert listed.asked == ["AAPL"], "a listed ticker's outage is confirmed by the price source"
     if section == "dividends":
         assert out["splits"].startswith("could not be checked")
     assert out["upstream"] is True and "could not be loaded" in out["error"]
     assert "never say there are none" in out["note"]
+
+
+@pytest.mark.parametrize("answer", [{}, None])
+@pytest.mark.asyncio
+async def test_every_source_failing_for_an_unlisted_ticker_says_so(monkeypatch, answer):
+    """The twin of the test above: the price source ANSWERED that there is no such listing."""
+    _install(monkeypatch, {name: RuntimeError("down") for name in _SOURCES})
+
+    class _Unlisted:
+        async def get_quote_strict(self, sym):
+            return answer
+    monkeypatch.setattr(cft, "price_source", lambda *a, **k: _Unlisted())
+    out = await _run("summary", ticker="ZZZQQ")
+    assert out["error"] == "no listed company found under this ticker" and "upstream" not in out
 
 
 @pytest.mark.asyncio

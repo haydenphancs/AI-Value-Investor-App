@@ -247,6 +247,7 @@ def test_profile_display_fields(raw, expected):
 
 @pytest.mark.asyncio
 async def test_the_overview_payload_carries_todays_name_and_logo(monkeypatch):
+    from _overview_writes import writes_settled
     from test_stock_overview_profile_merge import _RAW, _harness
 
     seen = {}
@@ -254,6 +255,7 @@ async def test_the_overview_payload_carries_todays_name_and_logo(monkeypatch):
     monkeypatch.setattr(svc, "_upsert_company_profile_db",
                         lambda t, payload: seen.update(payload=payload))
     await svc.get_overview("AAPL", "3M", "1day", False)
+    await writes_settled()
     assert seen["payload"]["companyName"] == "Apple Inc."
     assert seen["payload"]["image"] == "https://images.example/AAPL.png"
     for key in ("symbol", "fullTimeEmployees", "ipoDate"):
@@ -265,6 +267,7 @@ async def test_the_overview_payload_carries_todays_name_and_logo(monkeypatch):
     monkeypatch.setattr(svc, "_upsert_company_profile_db",
                         lambda t, payload: seen.update(payload=payload))
     await svc.get_overview("AAPL", "3M", "1day", False)
+    await writes_settled()
     assert "companyName" not in seen["payload"] and "image" not in seen["payload"], \
         "a profile without them writes nothing: the merge keeps the row's own"
 

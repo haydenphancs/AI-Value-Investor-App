@@ -39,6 +39,7 @@ from app.integrations.fmp import FMPRateLimitException, FMPUnavailableException
 from app.schemas.revenue_breakdown import RevenueBreakdownResponse
 from app.schemas.stock_overview import SnapshotItemResponse, SnapshotMetricResponse
 from app.utils.market_hours import ET
+from _overview_writes import settle_after_each_build
 
 B = 1e9
 _FUND_PROFILE = {"symbol": "VB", "companyName": "Vanguard Small-Cap ETF", "isEtf": True,
@@ -509,6 +510,7 @@ def _overview_svc(monkeypatch, fmp: _OverviewFMP):
     monkeypatch.setattr(svc, "_check_fundamentals_db", lambda ticker: None)
     monkeypatch.setattr(svc, "_upsert_fundamentals_db",
                         lambda ticker, data: upserts.append(dict(data)))
+    settle_after_each_build(monkeypatch, svc)
     return svc, upserts
 
 

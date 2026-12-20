@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from _overview_writes import settle_after_each_build
 from app.services import stock_overview_service as S
 from app.services.stock_overview_service import (
     PE_BASIS_LIVE,
@@ -422,6 +423,7 @@ def _svc(monkeypatch, fmp, db_row=None):
     monkeypatch.setattr(svc, "_upsert_fundamentals_db", lambda ticker, data: upserts.append(dict(data)))
     # Every bundle passes the close-cycle check: the essentials gate is what is under test.
     monkeypatch.setattr(S, "_bundle_is_current", lambda bundle, cached_at, now=None: True)
+    settle_after_each_build(monkeypatch, svc)
     return svc, upserts
 
 

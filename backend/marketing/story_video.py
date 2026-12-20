@@ -617,14 +617,16 @@ class Rivals:
 def check_spec(spec: Mapping[str, Any]) -> None:
     if spec.get("version") != SPEC_VERSION:
         raise StoryRefused(f"spec_version: {spec.get('version')!r}")
-    if spec.get("template") not in ("money_one", "money_pair", "money_rivals"):
+    from .story_scenes import SCENES
+    if spec.get("template") not in ("money_one", "money_pair", "money_rivals", *SCENES):
         raise StoryRefused(f"template: {spec.get('template')!r}")
 
 
 def scene(spec: Mapping[str, Any], logos: Sequence[Path], words: Sequence[Words], end: float) -> Any:
     check_spec(spec)
     tl = Timeline(spec, words, end)
-    return {"money_one": OneCompany, "money_pair": Pair, "money_rivals": Rivals}[spec["template"]](spec, logos, tl)
+    from .story_scenes import SCENES
+    return {"money_one": OneCompany, "money_pair": Pair, "money_rivals": Rivals, **SCENES}[spec["template"]](spec, logos, tl)
 
 
 def preflight(spec: Mapping[str, Any], logos: Sequence[Path]) -> None:
@@ -658,11 +660,13 @@ def still(spec: Mapping[str, Any], logos: Sequence[Path], out: Path) -> None:
     from PIL import Image, ImageDraw
     words, end = _clock(spec)
     sc = scene(spec, logos, words, end)
-    sc.tl.words = []                               # no spoken caption on a picture
-    sc.s = {**spec, "foot": []}
-    at = sc.tl.at("all" if spec["template"] == "money_one" else "follow") - .04
-    img = sc.frame(at)
-    if spec["template"] != "money_one":            # the question the figures raise, where the video says "Follow"
+    if hasattr(sc, "still"):
+        img = sc.still()
+    else:
+        sc.tl.words = []                           # no spoken caption on a picture
+        sc.s = {**spec, "foot": []}
+        img = sc.frame(sc.tl.at("all" if spec["template"] == "money_one" else "follow") - .04)
+    if spec["template"] in ("money_pair", "money_rivals"):            # the question the figures raise, where the video says "Follow"
         pill(ImageDraw.Draw(img), 1212, spec["hook"]["question"], 1.0, (64, 214, 130), 385, 112)
     img = img.crop(STILL_BOX).resize(STILL_SIZE, Image.LANCZOS)
     d = ImageDraw.Draw(img)
@@ -727,7 +731,7 @@ def render(spec: Mapping[str, Any], logos: Sequence[Path], out: Path, workdir: P
     """The finished MP4. Raises `StoryRefused` when the story cannot be drawn, before any voice is made."""
     import numpy as np
     preflight(spec, logos)
-    words, pcm, sr, spoken = narrate([ln["text"] for ln in spec["lines"]], workdir)
+    words, pcm, sr, spoken = narrate([ln["text"] for ln in spec["lines"]], workdir, speed=spec.get("speed", 1.05))
     end = spoken + .75
     if end > MAX_SECONDS:
         raise StoryRefused(f"too_long: {end:.1f}s")
@@ -771,7 +775,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     for i, spec in enumerate(json.loads(a.plan.read_text()), 1):
         if a.only and i != a.only:
             continue
-        name = f"{i:02d}-{'-'.join(x.lower() for x in spec['symbols'])}"
+        name = spec.get("slug") or f"{i:02d}-{'-'.join(x.lower() for x in spec['symbols'])}"
         try:
             still(spec, [a.logos / f"{x}.png" for x in spec["symbols"]], a.out / f"{name}-post.jpg")
             if a.stills:

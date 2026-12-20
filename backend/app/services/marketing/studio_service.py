@@ -96,7 +96,7 @@ async def _beat(sb: Any, now: datetime) -> None:
     from app.services.marketing import outlets
     can = {p for p in outlets.enabled_platforms() if _can_take(p)}
     details = {"platforms": sorted(can), "dry_run": bool(settings.MARKETING_DRY_RUN),
-               "store_state": smart_link.store_state()}
+               "store_state": smart_link.store_state(), "topics": sorted(studio_rules.TOPICS)}
     try:
         await _exec(sb.table(STATE).upsert({"id": 1, "seen_at": now.isoformat(), "details": details}), op="studio.beat")
         _last_beat = now
@@ -362,12 +362,13 @@ async def finished_unposted(sb: Any, items: List[Dict[str, Any]]) -> set:
 
 
 async def production_state(sb: Any, now: Optional[datetime] = None) -> Dict[str, Any]:
-    """What the web last said about itself: {"on", "platforms", "dry_run", "store_state", "seen_at"}."""
+    """What the web last said about itself: {"on", "platforms", "topics", "dry_run", "store_state", "seen_at"}."""
     row = _one(await _exec(sb.table(STATE).select("*").eq("id", 1).limit(1), op="studio.state")) or {}
     seen = studio_rules.parse_at(row.get("seen_at"))
     d = row.get("details") if isinstance(row.get("details"), dict) else {}
     return {"on": seen is not None and (now or _now()) - seen < STATE_STALE, "seen_at": row.get("seen_at"),
             "platforms": list(d.get("platforms") or []), "dry_run": bool(d.get("dry_run", True)),
+            "topics": list(d.get("topics") or studio_rules.FIRST_TOPICS),
             "store_state": d.get("store_state") or post_copy.STORE_LIVE}
 
 

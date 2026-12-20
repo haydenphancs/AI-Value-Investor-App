@@ -7,182 +7,221 @@
 :root{color-scheme:light dark;--bg:#f3f4f7;--panel:#fff;--soft:#eceef3;--line:#d8dce5;--ink:#151a26;--sub:#59617a;--accent:#1d5fd6;--on:#fff;--good:#146c3a;--bad:#b3261e;--warn:#fff3d6;--warnink:#5d4200}
 @media (prefers-color-scheme:dark){:root{--bg:#0e121b;--panel:#171d2a;--soft:#212939;--line:#303a4f;--ink:#eef1f8;--sub:#a3adc4;--accent:#7fb0ff;--on:#0b1220;--good:#63d58f;--bad:#ff9a92;--warn:#3a2f12;--warnink:#ffdf94}}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,system-ui,sans-serif}
-button,input,textarea{font:inherit;color:inherit}
-button{border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:8px 14px;cursor:pointer}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,system-ui,sans-serif}
+button,input,textarea,select{font:inherit;color:inherit}
+button,select{border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:8px 14px;cursor:pointer}
 button:hover{background:var(--soft)}button:disabled{opacity:.5;cursor:default}
-button.main{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:600}
+button.main{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:600}button.main:hover{filter:brightness(1.08)}
+button.plain{border:0;background:none;padding:8px 4px;color:var(--accent)}
 :focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 header{display:flex;align-items:center;gap:20px;padding:14px 24px;border-bottom:1px solid var(--line);background:var(--panel)}
-h1{font-size:19px;margin:0}h2{font-size:24px;line-height:1.25;margin:0;text-wrap:balance}h3{font-size:15px;margin:0 0 8px}
+h1{font-size:19px;margin:0}h2{font-size:24px;line-height:1.25;margin:0;text-wrap:balance}h3{font-size:16px;line-height:1.35;margin:0;text-wrap:balance}
 nav{display:flex;gap:6px}nav button[aria-current=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
-#live{margin-left:auto;color:var(--sub);text-align:right}
 #banner{padding:10px 24px;background:var(--warn);color:var(--warnink)}
 [hidden]{display:none!important}
-#review{display:grid;grid-template-columns:230px minmax(300px,400px) minmax(380px,1fr);flex:1 1 0;min-height:0}body:has(#review:not([hidden])){height:100vh}#review>*{min-height:0}
-#list{overflow:auto;border-right:1px solid var(--line);padding:10px}
-#list button{display:block;width:100%;text-align:left;border:0;background:none;padding:10px;margin-bottom:2px}
-#list button[aria-current=true]{background:var(--soft)}
 .tag{font-size:13px;color:var(--sub)}.good{color:var(--good)}.bad{color:var(--bad)}
-#stage{padding:18px;overflow:auto;background:var(--soft)}
-#stage video,#stage img{display:block;width:100%;border-radius:12px;background:#000}
-#stage video{max-height:calc(100vh - 170px);object-fit:contain}
-.tabs{display:flex;gap:6px;margin-bottom:12px}.tabs button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
-#detail{overflow:auto;padding:22px 26px 120px}
-#detail>section{margin:0 0 24px}
-.answer{font-size:17px;max-width:65ch;margin:10px 0}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-.plat{border-top:1px solid var(--line);padding:14px 0}
+.page{max-width:1240px;margin:0 auto;padding:26px 24px 80px}
+.lead{font-size:17px;margin:6px 0 22px;max-width:70ch}
+.day{display:grid;grid-template-columns:170px minmax(0,1fr);gap:24px;padding:22px 0;border-top:1px solid var(--line)}
+.day .when{font-size:17px;font-weight:600}
+.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:8px}
+.card p{margin:0}.card button{margin-top:auto;align-self:stretch}
+.one{display:flex;gap:16px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px}
+.one+.one,.one+.ask,.ask+.one{margin-top:12px}.one .mid{flex:1;min-width:0}.one img,.one video{width:64px;height:86px;object-fit:cover;border-radius:8px;background:#000;flex:none}
+.one .tag{margin-top:3px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:16px;margin-top:14px}
+.tile{text-align:left;padding:10px;border-radius:12px}.tile img,.tile video{display:block;width:100%;aspect-ratio:4/5;object-fit:cover;border-radius:8px;background:#000;margin-bottom:8px}
+#story{display:grid;grid-template-columns:minmax(300px,420px) minmax(0,680px);justify-content:center;gap:36px;padding:20px 24px 110px}
+#stage{position:sticky;top:20px;align-self:start}
+#stage video,#stage img{display:block;width:100%;border-radius:12px;background:#000;max-height:calc(100vh - 240px);object-fit:contain}
+.tabs{display:flex;gap:6px;margin-bottom:12px}.tabs button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+#detail>section{margin:0 0 26px}.answer{font-size:17px;max-width:65ch;margin:10px 0}
+.plat{border-top:1px solid var(--line);padding:10px 0}
 .plat label.name{font-weight:600;min-width:130px;display:flex;gap:8px;align-items:center}
 .plat input[type=checkbox]{width:18px;height:18px}
 input[type=time],input[type=date]{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 8px}
 textarea,input[type=text]{width:100%;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px;margin-top:8px;resize:vertical}
-details{margin-top:6px}summary{cursor:pointer;color:var(--sub)}
+details{margin-top:6px}summary{cursor:pointer;color:var(--accent)}
 pre{white-space:pre-wrap;font:inherit;background:var(--soft);padding:12px;border-radius:8px;margin:8px 0 0;overflow-wrap:anywhere}
-#bar{position:fixed;right:0;bottom:0;left:min(630px,50vw);display:flex;gap:10px;align-items:center;padding:14px 26px;background:var(--panel);border-top:1px solid var(--line)}
-#say{flex:1;font-size:14px}
-.page{width:100%;max-width:980px;margin:0 auto;padding:24px}
-.day{display:grid;grid-template-columns:150px 1fr;gap:16px;padding:14px 0;border-top:1px solid var(--line)}
-.story{display:flex;gap:14px;align-items:flex-start;justify-content:space-between;margin-bottom:10px}
-.idea{padding:16px 0;border-top:1px solid var(--line);display:grid;grid-template-columns:1fr auto;gap:18px}
-.idea p{margin:4px 0;max-width:68ch}
-@media(max-width:1050px){#review{display:block}body:has(#review:not([hidden])){height:auto}#list{display:flex;overflow:auto}#list button{min-width:190px}#bar{left:0;flex-wrap:wrap}#stage video{max-height:70vh}}
+#bar{position:fixed;inset:auto 0 0 0;display:flex;gap:10px;align-items:center;padding:14px 24px;background:var(--panel);border-top:1px solid var(--line);flex-wrap:wrap}
+#say{flex:1;min-width:180px}
+@media(max-width:900px){.day,.cards,#story{grid-template-columns:minmax(0,1fr)}.day{gap:8px}#stage{position:static}.one{flex-wrap:wrap}#story{padding-bottom:170px}}
 </style>
 <header>
   <h1>Weekend review</h1>
-  <nav><button data-view="review" aria-current="true">Stories</button><button data-view="week">Week</button><button data-view="ideas">Ideas</button></nav>
-  <div id="live"></div>
+  <nav><button data-view="week">This week</button><button data-view="all">All stories</button></nav>
 </header>
 <div id="banner" role="status" hidden></div>
-<main id="review">
-  <div id="list" aria-label="Stories"></div>
-  <div id="stage"></div>
-  <div id="detail"></div>
-</main>
 <main id="week" class="page" hidden></main>
-<main id="ideas" class="page" hidden></main>
+<main id="all" class="page" hidden></main>
+<main id="story" hidden><div id="stage"></div><div id="detail"></div></main>
 <script>
 "use strict";
 const $=q=>document.querySelector(q);
 const el=(tag,props={},...kids)=>{const n=Object.assign(document.createElement(tag),props);for(const k of kids)if(k!=null)n.append(k);return n};
-let st=null,cur=null,day=null,plan={},media="video",view="review",seq=0;
+let st=null,cur=null,day=null,plan={},media="video",view="week",from="week",seq=0,open=new Set(),changing=null;
 const api=async(path,body)=>{const r=await fetch(path,body?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}:{});
   let j;try{j=await r.json()}catch{j={}}if(!r.ok)throw new Error(j.error||"Something went wrong. Look at the terminal.");return j};
 const inZone=(iso,tz)=>new Date(iso).toLocaleTimeString("en-US",{timeZone:tz,hour:"numeric",minute:"2-digit"});
-const dayName=d=>new Date(d+"T12:00:00").toLocaleDateString("en-US",{weekday:"long",month:"short",day:"numeric"});
+const fmt=(d,o)=>new Date(d+"T12:00:00").toLocaleDateString("en-US",o);
+const dayName=d=>fmt(d,{weekday:"long",month:"short",day:"numeric"}),weekday=d=>fmt(d,{weekday:"long"});
 const plus=(d,n)=>{const x=new Date(d+"T12:00:00Z");x.setUTCDate(x.getUTCDate()+n);return x.toISOString().slice(0,10)};
 const nameOf=p=>st.platforms.find(x=>x.id===p)?.name||p;
 const setFor=slug=>st.week.find(w=>w.slug===slug&&!w.again);
-let flash="";
+const onDay=d=>st.week.filter(w=>w.run_date===d&&(w.status!=="cancelled"||w.released.length));
+const ideaOf=id=>st.ideas.find(i=>i.id===id);
+const madeFrom=id=>id&&st.items.find(i=>i.idea===id);
 const canStop=w=>w.status==="scheduled"&&w.posts.some(p=>!w.released.includes(p.platform));
-const weekAgo=()=>plus(st.today,-7);
+const canMove=w=>w.status==="scheduled"&&!w.released.length&&!!w.dry_run===!!st.rehearsal;
 const canPost=p=>!st.production.on||st.production.platforms.includes(p);
 const say=(t,cls="")=>{const s=$("#say");if(s){s.textContent=t;s.className=cls}};
+const link=s=>/^https:\/\//.test(s?.url||"")?el("a",{href:s.url,target:"_blank",rel:"noreferrer noopener",textContent:s.label}):s?.label||"";
+const sources=(list,top=9)=>{const p=el("p",{className:"tag"},"Source: "),all=list||[];all.slice(0,top).forEach((s,n)=>{if(n)p.append(" · ");p.append(link(s))});if(all.length>top)p.append(` · ${all.length-top} more`);return p};
 
 function liveWords(){const p=st.production;
   if(st.rehearsal)return"Rehearsal: stories are recorded, never sent.";
-  if(p.setup)return"You can review and edit. Scheduling is off until the database step (migration 222) is done.";
+  if(p.setup)return"Scheduling is off until the database step (migration 222) is done.";
   if(p.unreachable)return"The database did not answer, so the week may be out of date. Reload to try again.";
-  if(!p.on)return"The server has not switched weekend posting on. Anything you schedule waits and does not post until it is on. X also needs its own picture switch (MARKETING_X_IMAGES).";
+  if(!p.on)return"The server is not answering for weekend posting. What you schedule waits until it does.";
   if(p.dry_run)return"The server is in test mode: it records posts but does not send them.";
   const off=st.platforms.filter(x=>!p.platforms.includes(x.id)).map(x=>x.name);
   return off.length?"Switched off on the server, so stories cannot go there yet: "+off.join(", ")+".":""}
+function banner(t){$("#banner").hidden=!t;$("#banner").textContent=t}
 
-async function load(keep){st=await api("/api/state");const w=liveWords();$("#banner").hidden=!w;$("#banner").textContent=w;
-  if(!day)day=firstFree();
-  if(!keep||!st.items.some(i=>i.slug===cur))cur=(st.items.find(i=>!setFor(i.slug)&&i.state==="review")||st.items[0])?.slug||null;
-  draw()}
-function firstFree(){for(let n=1;n<15;n++){const d=plus(st.today,n);if(!st.week.some(w=>w.run_date===d))return d}return plus(st.today,1)}
-function draw(){const live=st.week.filter(w=>w.run_date>=st.today&&w.status!=="cancelled");
-  $("#live").textContent=`${live.length} scheduled · ${st.items.filter(i=>i.state==="review"&&!setFor(i.slug)).length} to review`;
-  for(const b of document.querySelectorAll("nav button"))b.setAttribute("aria-current",b.dataset.view===view);
-  for(const v of["review","week","ideas"])$("#"+v).hidden=v!==view;
-  if(view==="review"){drawList();drawStage();drawDetail()}else if(view==="week")drawWeek();else drawIdeas()}
+async function load(){st=await api("/api/state");if(!st.plan)throw new Error("This page was updated. In the terminal, press Control-C, then run the same command again.");banner(liveWords());draw()}
+/* the first day with no story and no topic of its own in the plan */
+function freeDay(){for(let n=1;n<22;n++){const d=plus(st.today,n);if(!onDay(d).length&&!st.plan.some(p=>p.day===d))return d}return plus(st.today,1)}
+function draw(){for(const b of document.querySelectorAll("nav button"))b.setAttribute("aria-current",b.dataset.view===view);
+  for(const v of["week","all","story"])$("#"+v).hidden=v!==view;
+  if(view==="week")drawWeek();else if(view==="all")drawAll();else{drawStage();drawDetail()}}
+function show(v){view=v;draw();scrollTo(0,0)}
+function openStory(slug,d){from=view==="story"?from:view;cur=slug;const i=st.items.find(x=>x.slug===slug),own=d||st.plan.find(p=>p.pick&&p.pick===i?.idea)?.day;
+  day=setFor(slug)?.run_date||(own>=st.today?own:freeDay());saving=Promise.resolve(true);media="video";plan={};open=new Set();show("story")}
+const thumb=i=>i?.image?el("img",{src:`/media/${i.slug}/image.jpg?${i.rev}`,alt:""}):i?.video?el("video",{src:`/media/${i.slug}/video.mp4?${i.rev}`,muted:true,preload:"metadata"}):null;
 
-function status(i){const w=setFor(i.slug);
-  if(w)return[w.status==="done"?"Sent to post":dayName(w.run_date),"good"];
-  return{changes:["Needs changes","bad"],skipped:["Skipped",""]}[i.state]||["To review",""]}
-function drawList(){const l=$("#list");l.replaceChildren();
-  if(!st.items.length)l.append(el("p",{className:"tag",textContent:"No stories yet. Ask Claude to make this week's stories."}));
-  for(const i of st.items){const[t,c]=status(i);const b=el("button",{onclick:()=>go(i.slug)},el("div",{textContent:i.question}),el("span",{className:"tag "+c,textContent:t}));
-    b.setAttribute("aria-current",i.slug===cur);l.append(b)}}
-async function go(slug){await flush();cur=slug;media="video";plan={};draw()}
+/* ── the week: one topic a day, pick 1 of 3 ── */
+const started=d=>d.pick&&ideaOf(d.pick);
+function drawWeek(){const m=$("#week"),today=st.today,top=scrollY;m.replaceChildren();
+  const ahead=st.plan.filter(d=>d.day>=today),days=ahead.length?ahead:Array.from({length:7},(_,n)=>({day:plus(today,n+1),label:"",ideas:[],pick:null,note:""}));
+  const ready=days.filter(d=>onDay(d.day).length).length,todo=days.filter(d=>d.ideas.length&&(!d.pick||madeFrom(d.pick)?.state==="skipped")).length,watch=days.filter(d=>{const s=madeFrom(d.pick);return s&&!setFor(s.slug)&&s.state==="review"}).length;
+  const making=days.filter(d=>d.pick&&!madeFrom(d.pick)).length;
+  const next=watch?`Next: watch and approve ${watch} finished ${watch>1?"stories":"story"}.`:todo?`Next: pick one idea for ${todo} more ${todo>1?"days":"day"}.`:making?`You're done picking. Go back to the chat and tell Claude to make ${making>1?"these "+making+" stories":"this story"}.`:"";
+  m.append(el("h2",{textContent:`${dayName(days[0].day)} to ${dayName(days.at(-1).day)}`}),el("p",{className:"lead",textContent:`${ready} of ${days.length} days have a story set to post. ${next}`}));
+  for(const d of days)m.append(dayRow(d));
+  const shown=new Set(days.map(d=>d.day)),other=st.week.filter(w=>!shown.has(w.run_date)&&w.run_date>=today&&(w.status!=="cancelled"||w.released.length));
+  for(const x of[...new Set(other.map(w=>w.run_date))].sort())m.append(dayRow({day:x,label:"",ideas:[],pick:null,note:""}));
+  const used=new Set(st.plan.flatMap(d=>d.ideas)),later=st.ideas.filter(i=>i.pick==="yes"&&!used.has(i.id));
+  if(later.length)m.append(el("div",{className:"day"},el("div",{},el("div",{className:"when",textContent:"A later week"}),el("div",{className:"tag",textContent:"Ideas you already chose"})),el("div",{},...later.map(i=>el("p",{style:"margin:0 0 8px",textContent:i.question})))));
+  scrollTo(0,top)}
+function dayRow(d){const box=el("div"),set=onDay(d.day),one=madeFrom(d.pick),skipped=one?.state==="skipped"&&!setFor(one.slug),made=skipped?null:one;
+  for(const w of set)box.append(setRow(w));
+  if(made&&!set.some(w=>w.slug===made.slug)){const w=setFor(made.slug);
+    box.append(el("div",{className:"one"},thumb(made),el("div",{className:"mid"},el("h3",{textContent:made.question}),el("div",{className:"tag",textContent:w?`Set for ${dayName(w.run_date)}.`:made.state==="changes"?"Claude has your note and will change it.":"Ready. Watch it, then approve it."})),el("button",{className:w||made.state==="changes"?"":"main",textContent:w?"Open":"Watch",onclick:()=>openStory(made.slug,d.day)})))}
+  else if(!made&&!skipped&&started(d)&&changing!==d.day){const i=ideaOf(d.pick);
+    box.append(el("div",{className:"one"},el("div",{className:"mid"},el("div",{className:"tag good",textContent:"You picked"}),el("h3",{textContent:i.question}),el("div",{className:"tag",textContent:"Claude makes the video and picture next."})),el("button",{textContent:"See the other ideas",onclick:()=>{changing=d.day;drawWeek()}})))}
+  else if(!made&&d.ideas.length){if(skipped)box.append(el("p",{className:"tag",style:"margin:0 0 8px",textContent:`You skipped “${one.question}”. Pick another idea.`}));box.append(ask(d,set.length))}
+  if(!box.childNodes.length)box.append(el("p",{className:"tag",style:"margin:4px 0",textContent:"Nothing planned. The automatic post runs, and asks you on Telegram."}));
+  return el("section",{className:"day"},el("div",{},el("div",{className:"when",textContent:weekday(d.day)}),el("div",{className:"tag",textContent:fmt(d.day,{month:"long",day:"numeric"})}),d.label?el("div",{style:"margin-top:8px",textContent:d.label}):null),box)}
+function setRow(w){const i=st.items.find(x=>x.slug===w.slug),first=w.posts.slice().sort((a,b)=>a.at<b.at?-1:1),go=first.filter(p=>!w.released.includes(p.platform));
+  const when=w.status==="done"?"Handed over to post.":go.length?`Posts by itself on ${go.length} ${go.length>1?"platforms":"platform"}, from ${inZone(go[0].at,"America/Denver")} Denver time.`:"Handed over to post.";
+  const acts=el("div",{className:"row"});
+  if(i)acts.append(el("button",{textContent:"Open",onclick:()=>openStory(w.slug)}));
+  if(canMove(w)){const s=el("select",{onchange:()=>{if(s.value)moveTo(w,s.value,s)}},el("option",{value:"",textContent:"Move to…"}));s.setAttribute("aria-label",`Move “${w.title}” to another day`);
+    for(let n=1;n<=14;n++){const x=plus(st.today,n);if(x===w.run_date)continue;const c=onDay(x).length;s.append(el("option",{value:x,disabled:c>1,textContent:dayName(x)+(c?` (has ${c})`:"")}))}acts.append(s)}
+  if(canStop(w))acts.append(el("button",{textContent:"Take off",onclick:()=>cancel(w)}));
+  return el("div",{className:"one"},thumb(i),el("div",{className:"mid"},el("h3",{textContent:w.title+(w.dry_run?" (rehearsal)":"")+(w.status==="cancelled"?" (stopped)":"")}),el("div",{className:"tag good",textContent:when}),w.last_error?el("div",{className:"bad",textContent:w.last_error}):null),acts)}
+function ask(d,already){const wrap=el("div",{className:"ask"}),cards=el("div",{className:"cards"});
+  wrap.append(el("div",{className:"row"},el("strong",{textContent:already?`This day's topic is ${d.label}. Pick one, and move the story above to another day.`:"Pick one"}),changing===d.day?el("button",{className:"plain",textContent:"Keep my pick",onclick:()=>{changing=null;drawWeek()}}):null));
+  for(const id of d.ideas){const i=ideaOf(id);if(!i)continue;
+    const b=el("button",{className:"main",textContent:d.pick===id?"Picked":"Pick this",disabled:d.pick===id,onclick:()=>setPlan(d,{pick:id})});b.setAttribute("aria-label",`Pick “${i.question}”`);
+    cards.append(el("article",{className:"card"},el("h3",{textContent:i.question}),el("p",{textContent:i.answer}),i.see?el("p",{className:"tag",textContent:"You'd see: "+i.see}):null,sources(i.sources||[i.source],1),b))}
+  const note=el("input",{type:"text",value:d.note,placeholder:"Like none of them? Say what you want instead."});note.setAttribute("aria-label",`Note for ${weekday(d.day)}`);note.onchange=()=>setPlan(d,{note:note.value},true);
+  wrap.append(cards,note);return wrap}
+async function setPlan(d,change,quiet){try{const n=await api("/api/plan",{day:d.day,...change}),p=st.plan.find(x=>x.day===d.day);for(const k in change)p[k]=n[k];if("pick"in change)changing=null;if(!quiet)drawWeek()}catch(e){alert(e.message)}}
+async function moveTo(w,d,s){s.disabled=true;try{await api("/api/move",{id:w.id,version:w.version,day:d})}catch(e){alert(e.message)}await load()}
+async function cancel(w){const left=w.posts.filter(p=>!w.released.includes(p.platform)).map(p=>nameOf(p.platform));
+  if(!confirm(`Take “${w.title}” off the schedule? It will not post on: ${left.join(", ")}.`))return;
+  try{await api("/api/cancel",{id:w.id,version:w.version})}catch(e){alert(e.message)}await load()}
 
+/* ── every story ── */
+function drawAll(){const m=$("#all");m.replaceChildren(el("h2",{textContent:"All stories"}),el("p",{className:"lead",textContent:"Open one to watch it, fix its words and choose its day."}));
+  const groups=[["Ready for you",i=>!setFor(i.slug)&&i.state==="review"],["Waiting for changes",i=>!setFor(i.slug)&&i.state==="changes"],["Set to post or sent",i=>setFor(i.slug)],["Skipped",i=>!setFor(i.slug)&&i.state==="skipped"]];
+  if(!st.items.length)m.append(el("p",{textContent:"No stories yet."}));
+  for(const[name,f]of groups){const list=st.items.filter(f);if(!list.length)continue;
+    m.append(el("h3",{style:"margin-top:26px",textContent:`${name} (${list.length})`}),el("div",{className:"tiles"},...list.map(i=>{const w=setFor(i.slug);return el("button",{className:"tile",onclick:()=>openStory(i.slug)},thumb(i),el("div",{textContent:i.question}),w?el("div",{className:"tag good",textContent:dayName(w.run_date)}):null)})))}}
+
+/* ── one story ── */
 function drawStage(){const s=$("#stage"),i=st.items.find(x=>x.slug===cur);s.replaceChildren();if(!i)return;
   if(media==="video"&&!i.video)media="image";
   const tab=(k,t)=>{const b=el("button",{textContent:t,disabled:!i[k],onclick:()=>{media=k;drawStage()}});b.setAttribute("aria-pressed",media===k);return b};
-  s.append(el("div",{className:"tabs"},tab("video","Video"),tab("image","Picture")));
+  s.append(el("div",{className:"tabs"},el("button",{textContent:"← Back",onclick:back}),tab("video","Video"),tab("image","Picture")));
   const src=`/media/${i.slug}/`,rev="?"+i.rev;
   if(media==="video")s.append(el("video",{src:src+"video.mp4"+rev,controls:true,playsInline:true,preload:"metadata"}));
   else if(i.image)s.append(el("img",{src:src+"image.jpg"+rev,alt:i.alt?.title||i.question}));
-  else s.append(el("p",{textContent:"No video or picture in this story's folder yet."}))}
+  else s.append(el("p",{textContent:"No video or picture yet."}))}
+/* leaving after a refused change would drop it unseen */
+async function leave(v){if(view!=="story"||await flush()||confirm("Your last change was not saved. Leave anyway?")){saving=Promise.resolve(true);show(v)}}
+const back=()=>leave(from);
 
 async function drawDetail(){const d=$("#detail"),i=st.items.find(x=>x.slug===cur),my=++seq;if(!i){d.replaceChildren();return}
   const w=setFor(i.slug);let got;
   try{got=await api("/api/day",{slug:i.slug,day,store_state:st.production.store_state})}catch(e){d.replaceChildren(el("p",{className:"bad",textContent:e.message}));return}
   if(my!==seq)return;
   for(const p of st.platforms)plan[p.id]??={...got.times[p.id],on:got.times[p.id].on&&canPost(p.id)};
+  if(w)for(const p of st.platforms){const x=w.posts.find(x=>x.platform===p.id);plan[p.id].on=!!x;if(x)plan[p.id].time=x.time}
   d.replaceChildren();
-  const src=el("p",{className:"tag"},"Source: ");
-  for(const[n,s]of(i.sources||[]).entries()){if(n)src.append(" · ");src.append(/^https:\/\//.test(s.url||"")?el("a",{href:s.url,target:"_blank",rel:"noreferrer noopener",textContent:s.label}):s.label)}
-  d.append(el("section",{},el("div",{className:"tag",textContent:st.topics[i.topic]||i.topic}),el("h2",{textContent:i.question}),el("p",{className:"answer",textContent:i.answer}),src));
-  const note=el("textarea",{rows:2,value:i.note||"",placeholder:"What should change? Claude reads this.",id:"note"});
+  d.append(el("section",{},el("div",{className:"tag",textContent:st.topics[i.topic]||i.topic}),el("h2",{textContent:i.question}),el("p",{className:"answer",textContent:i.answer}),sources(i.sources)));
+  const note=el("textarea",{rows:3,value:i.note||"",placeholder:"The speed, the words, the picture, the ending…",id:"note"});
   note.onchange=()=>save({note:note.value});
-  d.append(el("section",{},el("label",{htmlFor:"note"},el("h3",{textContent:"Your note"})),note));
-  const plats=el("section",{},el("h3",{textContent:"Where it goes"}));
+  const send=el("button",{id:"send",onclick:()=>sendNote(note,send,sent)}),sent=el("span",{id:"sent",role:"status"});
+  noteLook(send,sent,i.state==="changes");note.oninput=()=>noteLook(send,sent,false);
+  d.append(el("section",{},el("label",{htmlFor:"note"},el("h3",{textContent:"What should Claude change?"})),note,
+    w?"":el("div",{className:"row",style:"margin-top:10px"},send,sent)));
+  const plats=el("section",{},el("h3",{textContent:"Where and when it posts"}),el("p",{className:"tag",style:"margin:4px 0 10px",textContent:"The usual times are filled in. Open “Words” to read or change what each post says."}));
   for(const p of st.platforms){const c=got.captions[p.id],has=p.format==="video"?i.video:i.image,me=plan[p.id];
     const on=el("input",{type:"checkbox",checked:me.on&&has,disabled:!has||!!w||!canPost(p.id),onchange:()=>{me.on=on.checked}});
     const at=el("input",{type:"time",value:me.time,disabled:!!w,onchange:()=>{me.time=at.value;et.textContent=easternOf(at.value)}});at.setAttribute("aria-label",p.name+" time in Denver");
     const et=el("span",{className:"tag",textContent:easternOf(me.time)});
     const count=el("span",{className:"tag"}),full=el("pre"),bad=el("div",{className:"bad"});
     const show=c=>{count.textContent=`${c.length} of ${c.limit} characters`;full.textContent=(c.title?c.title+"\n\n":"")+c.caption;bad.textContent=c.problems.join(". ")};show(c);
-    const box=el("div",{className:"plat"},el("div",{className:"row"},el("label",{className:"name"},on,p.name),at,et,el("span",{className:"tag",textContent:has?p.format==="video"?"video":"picture":"no "+(p.format==="video"?"video":"picture")+" yet"})));
+    const words=el("details",{open:open.has(p.id),ontoggle:()=>words.open?open.add(p.id):open.delete(p.id)},el("summary",{textContent:"Words"}));
     for(const f of p.fields){const one=f==="youtube_title";const t=el(one?"input":"textarea",{value:i.captions?.[f]||"",disabled:!!w});if(one)t.type="text";else t.rows=Math.min(9,2+(t.value.match(/\n/g)||[]).length+Math.ceil(t.value.length/90));
       t.setAttribute("aria-label",`${p.name} ${one?"title":"caption"}`);
-      t.onchange=async()=>{if(await save({captions:{[f]:t.value}})){const g=await api("/api/day",{slug:i.slug,day,store_state:st.production.store_state});show(g.captions[p.id])}};box.append(t)}
-    box.append(bad,el("details",{},el("summary",{},"The finished post · ",count),full));plats.append(box)}
+      t.onchange=async()=>{if(await save({captions:{[f]:t.value}})){const g=await api("/api/day",{slug:i.slug,day,store_state:st.production.store_state});show(g.captions[p.id])}};words.append(t)}
+    words.append(el("div",{className:"tag",style:"margin-top:10px"},"The finished post · ",count),full);
+    plats.append(el("div",{className:"plat"},el("div",{className:"row"},el("label",{className:"name"},on,p.name),at,et,el("span",{className:"tag",textContent:has?p.format==="video"?"video":"picture":"no "+(p.format==="video"?"video":"picture")+" yet"})),bad,words))}
   if(i.image){const t=el("textarea",{id:"alt",rows:4,disabled:!!w,value:[i.alt?.title,...(i.alt?.paragraphs||[])].filter(Boolean).join("\n")});
-    t.onchange=()=>save({alt:t.value});
-    d.append(el("section",{},el("label",{htmlFor:"alt"},el("h3",{textContent:"Picture description"})),el("p",{className:"tag",textContent:"Posted with the picture for people who can't see it. If you change a number in a caption, change it here too. First line: the question. Then 2 to 4 lines."}),t))}
+    t.onchange=()=>save({alt:t.value});t.setAttribute("aria-label","Picture description");
+    const box=el("details",{open:open.has("alt"),ontoggle:()=>box.open?open.add("alt"):open.delete("alt")},el("summary",{textContent:"Picture description"}),el("p",{className:"tag",textContent:"Posted with the picture for people who can't see it. If you change a number in the words, change it here too. First line: the question. Then 2 to 4 lines."}),t);
+    plats.append(el("div",{className:"plat"},box))}
   d.append(plats,bar(i,w))}
 function easternOf(t){if(!/^\d\d:\d\d$/.test(t))return"";const[h,m]=t.split(":").map(Number),e=(h+2)%24;return`Denver · ${(e%12)||12}:${String(m).padStart(2,"0")} ${e<12?"AM":"PM"} New York`}
 
-function bar(i,w){const b=el("div",{id:"bar"}),msg=el("div",{id:"say",role:"status",textContent:flash,className:"good"});flash="";
-  if(w){msg.textContent=w.status==="done"?"This story was handed over to post.":`Scheduled for ${dayName(w.run_date)}.`+(w.last_error?" Problem: "+w.last_error:"");
-    b.append(msg);if(canStop(w))b.append(el("button",{textContent:"Take it off the schedule",onclick:()=>cancel(w)}));return b}
+function bar(i,w){const b=el("div",{id:"bar"}),msg=el("div",{id:"say",role:"status"});
+  if(w){msg.className="good";msg.textContent=w.status==="done"?"This story was handed over to post.":`Set to post on ${dayName(w.run_date)}. To change its words, take it off first.`+(w.last_error?" Problem: "+w.last_error:"");
+    b.append(msg);if(canStop(w))b.append(el("button",{textContent:"Take off",onclick:()=>cancel(w)}));return b}
   const date=el("input",{type:"date",value:day,min:st.today,max:plus(st.today,21),onchange:()=>{if(date.value){day=date.value;plan={};drawDetail()}}});date.setAttribute("aria-label","Day to post");
-  const ok=el("button",{className:"main",textContent:"Approve and schedule",onclick:()=>approve(i,ok)});
-  b.append(msg,el("button",{textContent:"Skip",onclick:()=>mark("skipped")}),el("button",{textContent:"Needs changes",onclick:()=>mark("changes")}),date,ok);return b}
+  const ok=el("button",{className:"main",textContent:`Approve for ${fmt(day,{weekday:"short",month:"short",day:"numeric"})}`,onclick:()=>approve(i,ok)});
+  b.append(msg,el("button",{textContent:"Skip it",onclick:()=>mark("skipped")}),date,ok);return b}
 
 let saving=Promise.resolve(true);
 function save(change){const slug=cur;saving=saving.then(async()=>{try{const k=st.items.findIndex(x=>x.slug===slug),n=await api("/api/item",{slug,rev:st.items[k].rev,...change});if(k>=0)st.items[k]=n;return true}catch(e){say("Not saved: "+e.message,"bad");return false}});return saving}
 async function flush(){document.activeElement?.blur?.();return saving}
-async function mark(state){await flush();if(state==="changes"&&!$("#note").value.trim()){say("Write what should change first.","bad");$("#note").focus();return}
-  if(await save({state})){next()}}
-function next(){const left=st.items.find(i=>!setFor(i.slug)&&i.state==="review"&&i.slug!==cur);if(left)cur=left.slug;plan={};media="video";draw()}
-async function approve(i,btn){if(!await flush())return;btn.disabled=true;say("Uploading…");
+function noteLook(b,s,done){b.disabled=done;b.textContent=done?"Sent ✓":"Send note";s.className=done?"good":"tag";s.textContent=done?"Claude can see this note now. When your notes are done, write “fix my notes” in the chat.":"Press it when your note is ready."}
+async function sendNote(note,b,s){if(!note.value.trim()){s.className="bad";s.textContent="Write what should change first.";note.focus();return}
+  b.disabled=true;b.textContent="Sending…";await flush();
+  if(await save({note:note.value,state:"changes"}))noteLook(b,s,true);
+  else{b.disabled=false;b.textContent="Send note";s.className="bad";s.textContent="Not sent. "+($("#say")?.textContent||"Reload the page and try again.")}}
+async function mark(state){await flush();
+  if(await save({state}))show(from)}
+async function approve(i,btn){if(!await flush()){say("Your last change was not saved. Fix it, or reload the page, then approve.","bad");return}btn.disabled=true;say("Uploading…");
   try{const posts=st.platforms.filter(p=>plan[p.id].on&&(p.format==="video"?i.video:i.image)).map(p=>({platform:p.id,time:plan[p.id].time}));
-    const r=await api("/api/approve",{slug:i.slug,day,posts,rev:st.items.find(x=>x.slug===i.slug).rev});await load(true);day=firstFree();flash=`“${i.question}” is set for ${dayName(r.run_date)}.`;next()}
+    await api("/api/approve",{slug:i.slug,day,posts,rev:st.items.find(x=>x.slug===i.slug).rev});view=from;await load();scrollTo(0,0)}
   catch(e){btn.disabled=false;say(e.message,"bad")}}
-async function cancel(w){const left=w.posts.filter(p=>!w.released.includes(p.platform)).map(p=>nameOf(p.platform));
-  if(!confirm(`Take “${w.title}” off the schedule? It will not post on: ${left.join(", ")}.`))return;
-  try{await api("/api/cancel",{id:w.id,version:w.version})}catch(e){alert(e.message)}await load(true)}
 
-function drawWeek(){const m=$("#week");m.replaceChildren(el("h2",{textContent:"The week ahead"}),el("p",{className:"tag",textContent:"A day with a story here makes no automatic posts. A day without one works as it does today, with Telegram."}));
-  const past=st.week.filter(w=>w.run_date<st.today&&w.run_date>=weekAgo());
-  const line=d=>{const box=el("div");for(const w of st.week.filter(x=>x.run_date===d)){const t=w.posts.slice().sort((a,b)=>a.at<b.at?-1:1).map(p=>`${nameOf(p.platform)} ${inZone(p.at,"America/Denver")}${w.released.includes(p.platform)?" (handed over)":""}`).join(" · ");
-      box.append(el("div",{className:"story"},el("div",{},el("div",{textContent:w.title+(w.dry_run?" (rehearsal)":"")+(w.status==="cancelled"?" (stopped)":"")}),el("div",{className:"tag",textContent:t}),w.last_error?el("div",{className:"bad",textContent:w.last_error}):null),canStop(w)?el("button",{textContent:"Take off",onclick:()=>cancel(w)}):null))}
-    if(!box.childNodes.length)box.append(el("span",{className:"tag",textContent:"No story"}));return el("div",{className:"day"},el("div",{textContent:dayName(d)}),box)};
-  for(let n=0;n<14;n++)m.append(line(plus(st.today,n)));
-  if(past.length){m.append(el("h3",{textContent:"Last 7 days",style:"margin-top:32px"}));for(const d of[...new Set(past.map(w=>w.run_date))].reverse())m.append(line(d))}}
-
-function drawIdeas(){const m=$("#ideas");m.replaceChildren(el("h2",{textContent:"Story ideas"}),el("p",{className:"tag",textContent:"Pick the ones you would stop scrolling for. Claude makes the picked ones into stories."}));
-  if(!st.ideas.length)m.append(el("p",{textContent:"No ideas yet."}));
-  for(const i of st.ideas){const b=(v,t)=>{const x=el("button",{textContent:t,onclick:async()=>{try{const n=await api("/api/idea",{id:i.id,pick:i.pick===v?null:v});i.pick=n.pick;drawIdeas()}catch(e){alert(e.message)}}});if(i.pick===v)x.className="main";x.setAttribute("aria-pressed",i.pick===v);return x};
-    const src=i.source||{};
-    m.append(el("div",{className:"idea"},el("div",{},el("div",{className:"tag",textContent:st.topics[i.topic]||i.topic}),el("h3",{textContent:i.question}),el("p",{textContent:i.answer}),el("p",{className:"tag"},"Source: ",/^https:\/\//.test(src.url||"")?el("a",{href:src.url,target:"_blank",rel:"noreferrer noopener",textContent:src.label}):src.label||"none")),el("div",{className:"row"},b("yes","Make it"),b("no","Not this"))))}}
-
-for(const b of document.querySelectorAll("nav button"))b.onclick=async()=>{await flush();view=b.dataset.view;draw()};
-load().catch(e=>{$("#banner").hidden=false;$("#banner").textContent=e.message});
+for(const b of document.querySelectorAll("nav button"))b.onclick=()=>leave(b.dataset.view);
+load().catch(e=>banner(e.message));
 </script>
 </html>

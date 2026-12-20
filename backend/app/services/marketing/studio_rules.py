@@ -35,8 +35,12 @@ TOPICS: Dict[str, Topic] = {
     "lesson": Topic("Learn lesson", "A", "foundation"),
     "insiders": Topic("Insiders", "C", "news:insider_buys"),
     "funds": Topic("Big funds", "C", "news:thirteen_f"),
+    "congress": Topic("Congress", "C", "news:congress_count"),
     "news": Topic("Company news", "F", "news:earnings"),
 }
+
+#: What a web that does not list its topics (before 2026-12-20) can post.
+FIRST_TOPICS: Tuple[str, ...] = ("company", "rivals", "lesson", "insiders", "funds", "news")
 
 #: The ONE format each platform gets from a story (a story has a video, a picture, or both).
 FORMAT_OF: Dict[str, str] = {

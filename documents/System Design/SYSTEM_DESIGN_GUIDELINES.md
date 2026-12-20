@@ -11264,9 +11264,12 @@ platform's post when its time comes (`app/services/marketing/studio_service.py`,
 by writing the same run, asset and post rows the daily engine writes, so sending, reconciliation, measurement and the
 digest are unchanged. A day with an approved story starts no daily run on either lane; a day without one works as before.
 
-The plan is a table of its own rather than future-dated posts because the publisher closes any post outside its run day.
+The week is planned first (2026-12-20): a local plan file gives each day one topic and three checked ideas, the owner picks one,
+and only picked ideas become videos. Nothing of that choice reaches the server until a finished story is approved.
+
+The schedule is a table of its own rather than future-dated posts because the publisher closes any post outside its run day.
 The studio lanes hold no script row: the words are the owner's, checked by the shared wording rules, a narrow check for a
-stock price or price move and the Congress block-list, at approval and again at release. Everything is behind `MARKETING_STUDIO_ENABLED` (off), which the claim, the release step and the digest read.
+stock price or price move and the Congress block-list, at approval and again at release. Everything is behind `MARKETING_STUDIO_ENABLED`, which the claim, the release step and the digest read.
 
 ---
 

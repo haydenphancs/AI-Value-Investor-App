@@ -789,3 +789,184 @@ async def test_a_finished_rehearsal_still_stops_a_second_rehearsal(svc, root, do
     with pytest.raises(S.StudioConflict, match="already set"):
         await page.approve(svc.sb, root, "2026-nvda-money", date(2026, 12, 28), CHOSEN, rehearsal=True, rev=rev_of(root),
                            now=datetime(2026, 12, 26, 18, 0, tzinfo=timezone.utc))
+
+
+# ── the week plan (2026-12-20: "for each topic/post, you need to show me 3 ideas, then, i will pick 1") ──
+
+NOW = datetime(2026, 12, 20, 18, 0, tzinfo=timezone.utc)
+PLAN = {"days": [{"day": "2026-12-23", "label": "Learn", "ideas": ["c", "d"]},
+                 {"day": "2026-12-22", "label": "Insiders", "ideas": ["a", "b"], "pick": None, "note": ""}]}
+
+
+def test_one_idea_is_picked_for_a_day(door, root):
+    (root / "plan.json").write_text(json.dumps(PLAN))
+    (root / "ideas.json").write_text(json.dumps([{"id": x} for x in "abcd"]))
+    inside(door)
+    assert [d["day"] for d in door.get("/api/state").json()["plan"]] == ["2026-12-22", "2026-12-23"]
+    assert door.post("/api/plan", json={"day": "2026-12-22", "pick": "a"}).json()["pick"] == "a"
+    assert door.post("/api/plan", json={"day": "2026-12-22", "pick": "b"}).json()["pick"] == "b"
+    assert door.post("/api/plan", json={"day": "2026-12-22", "note": "more bosses"}).json()["pick"] == "b"
+    for bad in ({"day": "2026-12-22", "pick": "c"}, {"day": "2026-12-25", "pick": "a"}, {"day": "2026-12-22"},
+                {"day": "2026-12-22", "ideas": []}, {"day": "2026-12-22", "note": 5}, {"pick": "a"}):
+        assert door.post("/api/plan", json=bad).status_code == 400, bad
+    got = page.read_plan(root)
+    assert [(d["pick"], d["note"], d["ideas"]) for d in got] == [("b", "more bosses", ["a", "b"]), (None, "", ["c", "d"])]
+    assert door.post("/api/plan", json={"day": "2026-12-22", "pick": None}).json()["pick"] is None
+
+
+@pytest.mark.parametrize("text,n", [("", 0), ("[]", 0), ("{", 0), ('{"days": null}', 0), ('{"days": [{"day": "soon"}, 5]}', 0),
+                                    ('{"days": [{"day": "2026-12-22", "label": "x", "ideas": []}, {"day": 3}]}', 1)])
+def test_an_unreadable_plan_never_stops_the_page(door, root, text, n):
+    (root / "plan.json").write_text(text)
+    assert len(inside(door).get("/api/state").json()["plan"]) == n
+
+
+@pytest.mark.asyncio
+async def test_a_story_moves_to_another_day_at_the_same_clock_times(svc, root, door):
+    first = await page.approve(svc.sb, root, "2026-nvda-money", DAY, CHOSEN, now=NOW, rev=rev_of(root))
+    got = await page.move(svc.sb, root, first["id"], date(2026, 12, 28), version=1, now=NOW)
+    assert got["run_date"] == "2026-12-28" and R.item_problems(got) == []
+    assert {p["platform"]: p["at"][:16] for p in got["posts"]} == {"tiktok": "2026-12-29T00:00", "x": "2026-12-28T15:00"}
+    assert all("12/28" in p["caption"] or "Dec 28" in p["caption"] or "December 28" in p["caption"] for p in got["posts"])
+    assert [r["status"] for r in rows(svc, S.ITEMS)] == ["cancelled", "scheduled"]
+
+
+@pytest.mark.parametrize("case,word", [("full", "already has 2"), ("words", "changed since you approved"),
+                                       ("alt", "changed since you approved"), ("video", "changed since you approved"),
+                                       ("old page", "Reload"), ("went", "already gone out"), ("same", "already on that day"),
+                                       ("past", "choose a day"), ("topic", "newest version"), ("off", "switched off"),
+                                       ("unknown", "Reload"), ("source", "no source"), ("upload", "storage is down")])
+@pytest.mark.asyncio
+async def test_a_move_that_cannot_work_leaves_the_story_where_it_is(svc, root, door, monkeypatch, case, word):
+    to, version, d = date(2026, 12, 28), 1, root / "2026-nvda-money"
+    first = await page.approve(svc.sb, root, "2026-nvda-money", DAY, CHOSEN, now=NOW, rev=rev_of(root))
+    ident = first["id"]
+    if case == "full":
+        for n, lane in (("2", "studio_a"), ("3", "studio_b")):
+            await S.schedule(svc.sb, story(day=to, lane=lane, item_id=f"{n * 8}-1111-4111-8111-111111111111", slug=f"other-{n}"))
+    if case in ("words", "alt"):
+        item = json.loads((d / "item.json").read_text())
+        item["alt" if case == "alt" else "captions"] = ({"title": "new", "paragraphs": ["a", "b"]} if case == "alt"
+                                                        else {**CAPTIONS, "x": BODY + " More."})
+        (d / "item.json").write_text(json.dumps(item))
+    if case == "video":
+        (d / "video.mp4").write_bytes(b"w" * 100)
+    if case == "went":
+        rows(svc, S.ITEMS)[0]["released"] = ["x"]
+    version, ident = (9 if case == "old page" else 1), ("nope" if case == "unknown" else ident)
+    to = {"same": DAY, "past": date(2026, 12, 19)}.get(case, to)
+    if case == "source":                                                    # nothing a reader sees, but the server refuses it
+        (d / "item.json").write_text(json.dumps({**json.loads((d / "item.json").read_text()), "sources": []}))
+    if case == "upload":
+        def broken(*_):
+            raise ValueError("storage is down")
+        monkeypatch.setattr(page, "upload", broken)
+    if case in ("topic", "off"):
+        async def state(*_):
+            return {"on": True, "topics": ["news"] if case == "topic" else ["company"], "platforms": ["x"], "store_state": "live"}
+        monkeypatch.setattr(S, "production_state", state)
+    with pytest.raises((ValueError, S.StudioConflict), match=word):
+        await page.move(svc.sb, root, ident, to, version=version, now=NOW)
+    kept = next(r for r in rows(svc, S.ITEMS) if r["id"] == first["id"])
+    assert kept["status"] == "scheduled" and kept["run_date"] == DAY.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_a_move_that_fails_halfway_says_the_story_is_off(svc, root, door, monkeypatch):
+    first = await page.approve(svc.sb, root, "2026-nvda-money", DAY, CHOSEN, now=NOW, rev=rev_of(root))
+
+    async def broken(*_):
+        raise S.MarketingRunError("no answer")
+    monkeypatch.setattr(S, "schedule", broken)
+    with pytest.raises(ValueError, match="may not be on 2026-12-28. Look at the week"):
+        await page.move(svc.sb, root, first["id"], date(2026, 12, 28), version=1, now=NOW)
+    assert [r["status"] for r in rows(svc, S.ITEMS)] == ["cancelled"]
+
+
+@pytest.mark.asyncio
+async def test_a_topic_the_server_does_not_know_yet_is_said_on_the_laptop(svc, root, door):
+    assert (await S.production_state(svc.sb, NOW))["topics"] == list(R.FIRST_TOPICS)
+    await S.release_cycle(NOW)
+    assert (await S.production_state(svc.sb, NOW))["topics"] == sorted(R.TOPICS) and "congress" in R.TOPICS
+    rows(svc, S.STATE)[0]["details"].pop("topics")                # a web from before 2026-12-20
+    item = json.loads((root / "2026-nvda-money/item.json").read_text())
+    (root / "2026-nvda-money/item.json").write_text(json.dumps({**item, "topic": "congress"}))
+    svc.fake.tables[S.STATE].rows[0]["details"]["platforms"] = ["tiktok", "x"]
+    with pytest.raises(ValueError, match="Congress.*newest version"):
+        await page.approve(svc.sb, root, "2026-nvda-money", DAY, CHOSEN, now=NOW, rev=rev_of(root))
+    assert door.uploads == []
+
+
+def test_the_page_calls_only_doors_that_exist(door):
+    """A button whose address was renamed or removed on one side only."""
+    import re as _re
+    html = page.PAGE.read_text()
+    used = set(_re.findall(r'api\("(/api/[a-z]+)"', html))
+    have = {r.path for r in door.app.routes if r.path.startswith("/api/")}
+    assert used == have
+
+
+@pytest.mark.parametrize("live", [True, False])
+@pytest.mark.asyncio
+async def test_a_move_never_turns_a_real_story_into_a_rehearsal_or_back(svc, root, door, live):
+    first = await page.approve(svc.sb, root, "2026-nvda-money", DAY, CHOSEN, now=NOW, rev=rev_of(root), rehearsal=not live)
+    with pytest.raises(S.StudioConflict, match="rehearsal"):
+        await page.move(svc.sb, root, first["id"], date(2026, 12, 28), version=1, now=NOW, rehearsal=live)
+    assert [(r["status"], r["dry_run"]) for r in rows(svc, S.ITEMS)] == [("scheduled", not live)]
+    moved = await page.move(svc.sb, root, first["id"], date(2026, 12, 28), version=1, now=NOW, rehearsal=not live)
+    assert moved["dry_run"] is (not live)
+
+
+@pytest.mark.asyncio
+async def test_two_clicks_at_once_never_schedule_a_story_twice(svc, root, door, monkeypatch):
+    import asyncio
+    import time
+
+    import httpx
+    real = datetime.now(timezone.utc).date()
+    monkeypatch.setattr(page, "upload", lambda *_: time.sleep(0.2))
+    web = httpx.ASGITransport(app=door.app)
+    async with httpx.AsyncClient(transport=web, base_url="http://127.0.0.1:8765", cookies={"studio": "right-key"},
+                                 headers={"origin": "http://127.0.0.1:8765", "content-type": "application/json"}) as c:
+        def go(n):
+            return c.post("/api/approve", json={"slug": "2026-nvda-money", "day": (real + timedelta(days=n)).isoformat(),
+                                                "posts": CHOSEN, "rev": rev_of(root)})
+        got = await asyncio.gather(go(3), go(4))
+        assert sorted(r.status_code for r in got) == [200, 409]
+        row = rows(svc, S.ITEMS)[0]
+        both = await asyncio.gather(c.post("/api/move", json={"id": row["id"], "version": 1,
+                                                              "day": (real + timedelta(days=6)).isoformat()}), go(7))
+    assert [r.status_code for r in both] == [200, 409]
+    assert [r["status"] for r in rows(svc, S.ITEMS)].count("scheduled") == 1
+
+
+def test_a_pick_keeps_what_the_page_cannot_read(door, root):
+    raw = {"week": "kept", "days": [{"day": "2026-12-22", "label": "Insiders", "ideas": ["a"], "extra": 1}, {"day": "2026-12-23"}]}
+    (root / "plan.json").write_text(json.dumps(raw))
+    assert inside(door).post("/api/plan", json={"day": "2026-12-22", "pick": "a"}).status_code == 200
+    raw["days"][0]["pick"] = "a"
+    assert json.loads((root / "plan.json").read_text()) == raw
+
+
+def test_a_made_idea_brings_its_own_words_and_never_overwrites_edited_ones(tmp_path):
+    made, out = tmp_path / "made", tmp_path / "root"
+    made.mkdir(), out.mkdir()
+    (made / "2026-clf-father-son.mp4").write_bytes(b"v"), (made / "2026-clf-father-son-post.jpg").write_bytes(b"i")
+    words = {"idea": "insiders-x", "topic": "insiders", "question": "Q?", "state": "review"}
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps([{"slug": "2026-clf-father-son", "symbols": ["CLF"], "item": words}]))
+    page.add(out, plan, made)
+    f = out / "2026-clf-father-son" / "item.json"
+    assert json.loads(f.read_text()) == words
+    f.write_text(json.dumps({**words, "note": "mine"}))
+    page.add(out, plan, made)
+    assert json.loads(f.read_text())["note"] == "mine"
+
+
+def test_the_note_box_has_its_own_send_button_beside_it():
+    html = page.PAGE.read_text() if hasattr(page, "PAGE") else (Path(page.__file__).parent / "marketing_studio.html").read_text()
+    box, bar = html.split("What should Claude change?")[1].split("Where and when it posts")[0], html.split("function bar(")[1].split("\n}")[0]
+    assert "send,sent" in box and 'mark("changes")' not in bar
+    send = html.split("async function sendNote(")[1].split("\nasync function ")[0]
+    assert 'state:"changes"' in send and "noteLook(b,s,true)" in send and "show(" not in send   # it stays here and says so
+    assert "Sent ✓" in html and "Not sent." in send

@@ -136,14 +136,14 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
   5. PUSHED 2026-12-19 (backend only): Ackman's return joins his old fund's record (7.91% over 21 years; 2026 is left out), and "Heavy accumulation" / "Significant reduction" need net trades of 10% of the portfolio. The next nightly sweep rebuilds every investor once more (about 45 Gemini calls).
   6. ✅ Older 13F quarters rebuilt 2026-12-19 19:20 MT: 101 corrected, 0 errors, no pushes or banners. Copy of the old cards: `~/caydex-backups/whale_trades_before_rederive_2026-12-19.json`. The last two cards (Public Investment Fund and Chuck Akre, 2026-Q1) were fixed the same evening.
   7. The iOS half needs the next app build. Older builds keep working.
-- [ ] **Weekend review: approve next week's posts on the laptop (pushed 2026-12-19; OFF until step 3).** Your "Build it, replace daily". In this order:
+- [ ] **Weekend review: approve next week's posts on the laptop (pushed 2026-12-19; ON since 2026-12-20).** Your "Build it, replace daily". In this order:
   1. ✅ Migration 222 applied 2026-12-19. Never re-run 210 or 215 after it.
   2. ✅ Web service: deploys with the push. No worker deploy.
-  3. Set `MARKETING_STUDIO_ENABLED=true` on the web service, in the morning ET. X takes these stories only while `MARKETING_X_IMAGES=true` too; the page says so when it is off.
-  4. Open the page: `cd backend && PYTHONPATH=. ./venv/bin/python scripts/marketing_studio.py`. It opens in your browser; Control-C stops it. Your laptop can be off once a story says "Scheduled".
+  3. ✅ `MARKETING_STUDIO_ENABLED=true` and `MARKETING_X_IMAGES=true` set 2026-12-20.
+  4. Open the page: `cd backend && PYTHONPATH=. ./venv/bin/python scripts/marketing_studio.py`. It opens in your browser; Control-C stops it. Pick 1 of 3 ideas for each day, tell Claude to make them, then watch and approve. Your laptop can be off once a day says "Posts by itself".
   - A day with a story makes no automatic posts. A day without one works as today, with Telegram.
   - A post more than 6 hours late is not sent. If a story cannot be posted, Telegram tells you the same day.
-  - To stop: take the stories off in the page's Week view first, then set the switch to false. With the switch off, stories still scheduled do not post and the daily posts return.
+  - To stop: take the stories off on the page first, then set the switch to false. With the switch off, stories still scheduled do not post and the daily posts return.
 
 - [ ] **Follower growth, step 1: results per show (pushed 2026-12-19).** The Monday digest gains "Shows, 4 weeks" (which show keeps TikTok viewers past 3 seconds), TikTok's For You share and Instagram's skip rate.
   1. ✅ Web only: deploys with the push; no worker, no migration.

@@ -7,6 +7,7 @@ import json
 import math
 import random
 import re
+from pathlib import Path
 
 import pytest
 
@@ -359,3 +360,86 @@ def test_nothing_in_the_daily_run_uses_it_yet():
     root = Path(M.__file__).parent
     assert [p.name for p in root.glob("*.py") if p.name != "money_stories.py" and "money_stories" in p.read_text()] == []
     assert "story_video" not in (Path(V.__file__).parent / "main.py").read_text()
+
+
+# ── the week's picked stories, each with its own drawing (marketing/story_scenes.py, 2026-12-20) ────────────────
+
+from marketing import story_scenes as SC  # noqa: E402
+
+PICKED = {s["template"]: s for s in json.loads(
+    (Path(__file__).parent / "data" / "marketing_story_scenes_2026_12_21.json").read_text())}
+
+
+@pytest.fixture()
+def square(tmp_path):
+    from PIL import Image
+    p = tmp_path / "logo.png"
+    Image.new("RGBA", (200, 200), (200, 30, 40, 255)).save(p)
+    return p
+
+
+def test_every_picked_scene_has_a_checked_spec():
+    assert set(PICKED) == set(SC.SCENES)
+
+
+@pytest.mark.parametrize("name", sorted(PICKED))
+def test_a_picked_story_draws_every_moment_and_its_picture_inside_the_platform_buttons(name, square, tmp_path):
+    import numpy as np
+    from PIL import Image
+    spec = PICKED[name]
+    logos = [square] * len(spec["symbols"])
+    V.preflight(spec, logos)
+    words, end = V._clock(spec)
+    sc = V.scene(spec, logos, words, end)
+    for w in words:                                  # one frame in the middle of every line
+        a = np.asarray(sc.frame((w[0][1] + w[-1][2]) / 2)).astype(int)
+        ink = np.abs(a - np.array(V.INK)).sum(axis=2) > 24
+        assert not ink[900:, 900:].any(), "drawn under the platform's buttons"
+        assert not ink[1625:].any() and not ink[:, :40].any()
+        if w is not words[0]:                        # only the opening's falling bills start above the frame
+            assert not ink[:260].any()
+    assert (np.asarray(sc.frame(end - .01)) != np.asarray(sc.frame(0))).mean() < .02      # it ends where it starts
+    out = tmp_path / "p.jpg"
+    V.still(spec, logos, out)
+    with Image.open(out) as im:
+        assert im.size == V.STILL_SIZE and im.format == "JPEG"
+
+
+@pytest.mark.parametrize("name", sorted(PICKED))
+def test_a_picked_story_is_a_question_first_and_never_says_what_our_posts_never_say(name):
+    from app.services.marketing import studio_rules as R
+    spec = PICKED[name]
+    lines = [ln["text"] for ln in spec["lines"]]
+    assert lines[0].endswith("?") and lines[-1].startswith("Follow for the next")
+    assert spec["foot"][-1] == "Not investment advice · AI voice"
+    assert [R.wording_problems(x) for x in lines[:-1]] == [[]] * (len(lines) - 1)
+
+
+def test_a_reworded_line_or_a_missing_one_is_refused_not_drawn_out_of_step(square):
+    spec = PICKED["father_and_son"]
+    for change in (lambda ls: ls.pop(2), lambda ls: ls[4].update(text="But earlier both sold more than that.")):
+        bad = json.loads(json.dumps(spec))
+        change(bad["lines"])
+        with pytest.raises(V.StoryRefused):
+            V.preflight(bad, [square])
+
+
+def test_the_pictures_are_to_scale():
+    assert sum(r[0] for r in SC.TrustList.ROWS) == 100
+
+    class Count:
+        n = 0.0
+
+        def rectangle(self, b, fill):
+            self.n += (b[2] - b[0]) / 19
+    for n in (10, 21.4308, 300):
+        c = Count()
+        SC.squares(c, 0, 0, n, SC.RED, 1, 20)
+        assert c.n == pytest.approx(n, abs=.06)
+
+
+def test_the_owners_cut_lines_stay_out_of_every_picked_story():
+    """2026-12-20: "remove 'the filing doesn't say why'" and "no need to mention late 45 days, this video and the rest"."""
+    said = json.dumps(list(PICKED.values())) + Path(SC.__file__).read_text()
+    assert not re.search(r"say why|no reason|forty-five days|45 days", said)
+    assert not re.search(r'"[^"\n]*\b(sold|bought)\b[^"\n]*"', Path(SC.__file__).read_text().split("class FiveMembers")[1].split("class FirstPurchase")[0])

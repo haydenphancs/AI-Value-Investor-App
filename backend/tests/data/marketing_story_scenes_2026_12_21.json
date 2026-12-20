@@ -1,0 +1,337 @@
+[
+ {
+  "version": "money-story/v1",
+  "slug": "2026-clf-father-son",
+  "template": "father_and_son",
+  "symbols": [
+   "CLF"
+  ],
+  "foot": [
+   "Cleveland-Cliffs 8-K and Form 4 filings, SEC · rounded",
+   "Not investment advice · AI voice"
+  ],
+  "follow": "Follow for the next insider",
+  "lines": [
+   {
+    "role": "hook",
+    "text": "A father and son run one steel company. What did both do on the same day?"
+   },
+   {
+    "role": "named",
+    "text": "December second: the son is named the next CEO of Cleveland-Cliffs."
+   },
+   {
+    "role": "both",
+    "text": "December tenth: the same purchase. A hundred thousand shares each."
+   },
+   {
+    "role": "cost",
+    "text": "About one point one million dollars apiece."
+   },
+   {
+    "role": "sold",
+    "text": "But earlier this year, both sold more. The father, three million shares, held in a trust. The son, two hundred fourteen thousand."
+   },
+   {
+    "role": "follow",
+    "text": "Follow for the next insider story."
+   }
+  ]
+ },
+ {
+  "version": "money-story/v1",
+  "slug": "2026-gates-no-microsoft",
+  "template": "trust_list",
+  "symbols": [
+   "MSFT",
+   "BRK-B",
+   "CNI",
+   "CAT",
+   "WM",
+   "DE"
+  ],
+  "foot": [
+   "Gates Foundation Trust 13F filings, SEC · US-listed shares only",
+   "Dollar drops mix share sales and price changes · rounded",
+   "Not investment advice · AI voice"
+  ],
+  "follow": "Follow for the next big fund",
+  "lines": [
+   {
+    "role": "hook",
+    "text": "Microsoft money started the Gates Foundation. How much Microsoft does its trust list now?"
+   },
+   {
+    "role": "start",
+    "text": "In June twenty twenty-five, thirteen billion dollars."
+   },
+   {
+    "role": "drops",
+    "text": "By September, under five. By December, under four."
+   },
+   {
+    "role": "zero",
+    "text": "And since March? Zero."
+   },
+   {
+    "role": "now",
+    "text": "So what is on the list? Of every hundred dollars, twenty-one is Berkshire Hathaway, and twenty-one is a railroad."
+   },
+   {
+    "role": "rest",
+    "text": "Seventeen is Caterpillar. Then garbage trucks, and Deere tractors."
+   },
+   {
+    "role": "follow",
+    "text": "Follow for the next big fund."
+   }
+  ]
+ },
+ {
+  "version": "money-story/v1",
+  "slug": "2026-congress-microsoft",
+  "template": "five_members",
+  "symbols": [
+   "MSFT",
+   "NVDA",
+   "GOOGL",
+   "MU",
+   "MRVL",
+   "KLAC"
+  ],
+  "foot": [
+   "Congress disclosure forms filed Nov 20 to Dec 15, 2026",
+   "Each member counted once · can be a spouse's or child's",
+   "Not investment advice · AI voice"
+  ],
+  "follow": "Follow for the next count",
+  "lines": [
+   {
+    "role": "hook",
+    "text": "Five members of Congress reported purchases of the same stock. Which company is it?"
+   },
+   {
+    "role": "reveal",
+    "text": "Microsoft. No other company had more than three."
+   },
+   {
+    "role": "sales",
+    "text": "But look at the other side. At least three members reported sales of it."
+   },
+   {
+    "role": "both",
+    "text": "At least two did both."
+   },
+   {
+    "role": "others",
+    "text": "Other companies had three members each. Among them: Nvidia, Alphabet, Micron, Marvell and K L A."
+   },
+   {
+    "role": "follow",
+    "text": "Follow for the next count."
+   }
+  ],
+  "rows": [
+   {
+    "name": "Nvidia",
+    "day": "reported purchases",
+    "usd": "3 members",
+    "exact": ""
+   },
+   {
+    "name": "Alphabet",
+    "day": "reported purchases",
+    "usd": "3 members",
+    "exact": ""
+   },
+   {
+    "name": "Micron",
+    "day": "reported purchases",
+    "usd": "3 members",
+    "exact": ""
+   },
+   {
+    "name": "Marvell",
+    "day": "reported purchases",
+    "usd": "3 members",
+    "exact": ""
+   },
+   {
+    "name": "KLA",
+    "day": "reported purchases",
+    "usd": "3 members",
+    "exact": ""
+   }
+  ],
+  "speed": 0.97
+ },
+ {
+  "version": "money-story/v1",
+  "slug": "2026-bbw-first-purchase",
+  "template": "first_purchase",
+  "symbols": [
+   "BBW",
+   "LIF",
+   "BULL",
+   "SF",
+   "GLXY"
+  ],
+  "foot": [
+   "Form 4 filings, SEC · purchases only · rounded",
+   "Webull, Galaxy: through companies their CEOs control",
+   "Not investment advice · AI voice"
+  ],
+  "follow": "Follow for the next insider",
+  "lines": [
+   {
+    "role": "hook",
+    "text": "He sold his company's stock for years. Then he became CEO. What did he do next?"
+   },
+   {
+    "role": "in",
+    "text": "Build-A-Bear's CEO made his first purchase on file: two hundred forty-three thousand dollars."
+   },
+   {
+    "role": "others",
+    "text": "Other CEOs purchased their own stock this month too."
+   },
+   {
+    "role": "c1",
+    "text": "Life three-sixty: five hundred sixteen thousand."
+   },
+   {
+    "role": "c2",
+    "text": "Webull: seven hundred seventy-eight thousand."
+   },
+   {
+    "role": "c3",
+    "text": "Stifel: one million."
+   },
+   {
+    "role": "c4",
+    "text": "Galaxy Digital: six million, over two days."
+   },
+   {
+    "role": "follow",
+    "text": "Follow for the next insider story."
+   }
+  ],
+  "rows": [
+   {
+    "name": "Build-A-Bear",
+    "day": "CEO · Dec 8",
+    "usd": "$243K",
+    "exact": "$243,368"
+   },
+   {
+    "name": "Life360",
+    "day": "CEO · Dec 16",
+    "usd": "$516K",
+    "exact": ""
+   },
+   {
+    "name": "Webull",
+    "day": "CEO · Dec 9",
+    "usd": "$778K",
+    "exact": ""
+   },
+   {
+    "name": "Stifel",
+    "day": "CEO · Dec 11",
+    "usd": "$1.0M",
+    "exact": ""
+   },
+   {
+    "name": "Galaxy Digital",
+    "day": "CEO · Dec 7 and 8",
+    "usd": "$6.0M",
+    "exact": ""
+   }
+  ]
+ },
+ {
+  "version": "money-story/v1",
+  "slug": "2025-dal-sells-miles",
+  "template": "sells_miles",
+  "symbols": [
+   "DAL",
+   "AXP"
+  ],
+  "foot": [
+   "Delta Air Lines annual report (10-K), 2025 · rounded",
+   "Not investment advice · AI voice"
+  ],
+  "follow": "Follow for the next one",
+  "lines": [
+   {
+    "role": "hook",
+    "text": "American Express paid Delta eight point two billion dollars in one year. What did the money buy?"
+   },
+   {
+    "role": "miles",
+    "text": "Miles, and the use of Delta's name."
+   },
+   {
+    "role": "swipe",
+    "text": "You swipe a Delta card. American Express pays Delta for miles, and gives them to you."
+   },
+   {
+    "role": "tickets",
+    "text": "Plane tickets still bring in more: forty-five billion. The card, eight point two."
+   },
+   {
+    "role": "left",
+    "text": "And after the costs of running the airline, Delta had five point eight billion left."
+   },
+   {
+    "role": "honest",
+    "text": "The card money is sales, not profit. But it's a bigger number than Delta's whole operating profit."
+   },
+   {
+    "role": "follow",
+    "text": "Follow for the next company surprise."
+   }
+  ]
+ },
+ {
+  "version": "money-story/v1",
+  "slug": "2025-f-two-hits",
+  "template": "two_hits",
+  "symbols": [
+   "F"
+  ],
+  "foot": [
+   "Ford annual report (10-K), 2025 · rounded",
+   "The $2.0B is before taxes, after other one-off costs,",
+   "incl. $1.2B for another cancelled electric SUV",
+   "Not investment advice · AI voice"
+  ],
+  "follow": "Follow for the next surprise",
+  "lines": [
+   {
+    "role": "hook",
+    "text": "Ford took in one hundred eighty-seven billion dollars in one year. So how did it lose eight billion?"
+   },
+   {
+    "role": "stop",
+    "text": "That December, it cancelled three planned electric vehicles, and stopped making its current electric F-150 pickup."
+   },
+   {
+    "role": "hit",
+    "text": "That was a ten point seven billion dollar hit. Leaving a battery partnership added three point two."
+   },
+   {
+    "role": "cash",
+    "text": "But most of it isn't cash going out. It's factories and equipment, marked down on the books."
+   },
+   {
+    "role": "left",
+    "text": "Without those two hits, Ford had about two billion dollars left, before taxes."
+   },
+   {
+    "role": "follow",
+    "text": "Follow for the next company surprise."
+   }
+  ]
+ }
+]

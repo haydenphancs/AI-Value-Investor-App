@@ -1,4 +1,5 @@
-"""The weekend review page: look at each story big, fix its captions, set its day, and it posts by itself.
+"""The weekend review page: plan the week (one topic a day, pick 1 of 3 ideas), then watch each story big, fix its
+captions, approve it, and it posts by itself.
 
     cd backend && PYTHONPATH=. ./venv/bin/python scripts/marketing_studio.py             # opens the page on this laptop
     cd backend && PYTHONPATH=. ./venv/bin/python scripts/marketing_studio.py --add <plan.json> <folder of mp4s + -post.jpg>
@@ -6,6 +7,9 @@
 Stories are folders in documents/research/weekend-review/<name>/ (git-ignored): item.json, video.mp4, image.jpg. Approving
 one uploads its files and saves it to `marketing_studio_items`; production posts it at the times chosen
 (`app/services/marketing/studio_service.py`). Nothing is sent to a social network from here.
+
+plan.json is the week: {"days": [{"day": "2026-12-22", "label": "Insiders", "ideas": [ids of ideas.json], "pick": id or
+null, "note": ""}]}. A story made from an idea carries that idea's id in its item.json ("idea").
 
 The page answers this laptop only (127.0.0.1) and only the browser that opened it (a one-time key in the link).
 """
@@ -215,6 +219,17 @@ def build(item: Mapping[str, Any], day: date, chosen: Any, *, store_state: str, 
     return posts
 
 
+def server_takes(state: Mapping[str, Any], topic: str, posts: List[Dict[str, Any]]) -> None:
+    """ValueError when production (while we hear from it) would refuse this story."""
+    if not state["on"]:
+        return
+    if topic not in state["topics"]:
+        raise ValueError(f"the server cannot post “{R.TOPICS[topic].label}” stories yet: it needs the newest version")
+    off = [NAMES[p["platform"]] for p in posts if p["platform"] not in state["platforms"]]
+    if off:
+        raise ValueError(f"switched off on the server: {', '.join(off)}. Untick it, or switch it on first")
+
+
 async def closed_to(sb: Any, rows: List[Dict[str, Any]], rehearsal: bool) -> List[Dict[str, Any]]:
     """The rows that stop their story from being scheduled again: not a rehearsal (unless this is one), and not a story of
     which nothing was ever sent."""
@@ -222,10 +237,9 @@ async def closed_to(sb: Any, rows: List[Dict[str, Any]], rehearsal: bool) -> Lis
     return [r for r in rows if r["id"] not in unposted and (rehearsal or not r.get("dry_run"))]
 
 
-async def approve(sb: Any, root: Path, slug: str, day: date, chosen: Any, *, rev: Any, rehearsal: bool = False,
-                  now: Optional[datetime] = None) -> Dict[str, Any]:
-    """Check, upload, then save. The row is written last, so production never sees a story whose files are missing."""
-    now = now or datetime.now(timezone.utc)
+async def prepare(sb: Any, root: Path, slug: str, day: date, chosen: Any, *, rev: Any, rehearsal: bool, now: datetime,
+                  moving: Optional[str] = None) -> Dict[str, Any]:
+    """Every check and the upload: the row, ready to be saved. `moving` is the row this one will replace."""
     item = read_item(root, slug)
     changed = S.StudioConflict(CHANGED)
     if item["rev"] != rev:
@@ -236,6 +250,7 @@ async def approve(sb: Any, root: Path, slug: str, day: date, chosen: Any, *, rev
     posts = build(item, day, chosen, store_state=state["store_state"], now=now)
     rows = [r for r in await S.list_items(sb, day - timedelta(days=60), day + timedelta(days=60)) if r["status"] != "cancelled"
             or r.get("released")]
+    rows = [r for r in rows if r["id"] != moving]
     again = next((r for r in await closed_to(sb, rows, rehearsal) if r["slug"] == slug), None)
     if again is not None:
         raise S.StudioConflict(f"this story is already set for {again['run_date']}")
@@ -243,9 +258,7 @@ async def approve(sb: Any, root: Path, slug: str, day: date, chosen: Any, *, rev
     lane = next((x for x in S.STUDIO_LANES if x not in taken), None)
     if lane is None:
         raise S.StudioConflict(f"{day} already has {len(S.STUDIO_LANES)} stories")
-    off = [NAMES[p["platform"]] for p in posts if state["on"] and p["platform"] not in state["platforms"]]
-    if off:
-        raise ValueError(f"switched off on the server: {', '.join(off)}. Untick it, or switch it on first")
+    server_takes(state, item["topic"], posts)
     item_id = str(uuid.uuid4())
     media, data = await asyncio.to_thread(media_of, folder(root, slug), item, {p["format"] for p in posts}, item_id)
     if revision(folder(root, slug)) != rev:
@@ -257,9 +270,66 @@ async def approve(sb: Any, root: Path, slug: str, day: date, chosen: Any, *, rev
     if problems:
         raise ValueError("; ".join(problems))
     await asyncio.to_thread(upload, sb, media, data)
+    return row
+
+
+async def approve(sb: Any, root: Path, slug: str, day: date, chosen: Any, *, rev: Any, rehearsal: bool = False,
+                  now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Check, upload, then save. The row is written last, so production never sees a story whose files are missing."""
+    row = await prepare(sb, root, slug, day, chosen, rev=rev, rehearsal=rehearsal, now=now or datetime.now(timezone.utc))
     saved = await S.schedule(sb, row)
-    save_item(root, slug, {"state": "review"})
+    try:
+        save_item(root, slug, {"state": "review"})
+    except (OSError, ValueError) as e:      # the story IS scheduled: never answer that it is not
+        logger.warning("story %s is scheduled but its state was not saved: %s: %s", slug, type(e).__name__, e)
     return saved
+
+
+def changed_since(root: Path, row: Mapping[str, Any]) -> bool:
+    """Do the words or files on the laptop differ from what the owner approved?"""
+    d = folder(root, row["slug"])
+    item, day = read_item(root, row["slug"]), date.fromisoformat(str(row["run_date"])[:10])
+    for kind, name in (("video", "video.mp4"), ("image", "image.jpg")):
+        rec = (row.get("media") or {}).get(kind)
+        if rec and (not (d / name).is_file() or hashlib.sha256((d / name).read_bytes()).hexdigest() != rec["sha256"]
+                    or (kind == "image" and item.get("alt") != rec.get("alt"))):
+            return True
+    for p in row["posts"]:
+        # the store line may differ by the store's state alone: compare under each
+        if not any((got["title"], got["caption"]) == (p.get("title"), p.get("caption")) for got in (
+                R.compose(p["platform"], item.get("captions") or {}, topic=item["topic"], day=day, store_state=s)
+                for s in ("live", "preorder", "prelaunch"))):
+            return True
+    return False
+
+
+async def move(sb: Any, root: Path, item_id: str, day: date, *, version: int, rehearsal: bool = False,
+               now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Put a scheduled story on another day, at the same clock times. Every check and the upload come BEFORE the old day is
+    given up: between the two database writes only the second one can still fail, and then the error says so."""
+    now = now or datetime.now(timezone.utc)
+    row = next((r for r in await S.list_items(sb, day - timedelta(days=60), day + timedelta(days=60)) if r["id"] == item_id),
+               None)
+    if row is None or row["status"] != "scheduled" or row.get("released"):
+        raise S.StudioConflict("part of it has already gone out, or it was taken off. Reload the page")
+    if bool(row.get("dry_run")) != rehearsal:       # else a live story silently becomes a rehearsal, or the reverse
+        raise S.StudioConflict("a rehearsal story can only be moved from a rehearsal page, and a real one from the normal page")
+    if row["version"] != version:
+        raise S.StudioConflict("it changed since this page was loaded. Reload the page")
+    if str(row["run_date"])[:10] == day.isoformat():
+        raise ValueError("it is already on that day")
+    item = read_item(root, row["slug"])
+    if changed_since(root, row):
+        raise S.StudioConflict("this story changed since you approved it. Take it off, look at it again, then approve it")
+    chosen = [{"platform": p["platform"], "time": R.parse_at(p["at"]).astimezone(HOME).strftime("%H:%M")} for p in row["posts"]]
+    new = await prepare(sb, root, row["slug"], day, chosen, rev=item["rev"], rehearsal=rehearsal, now=now, moving=item_id)
+    await S.cancel(sb, item_id, version=version)
+    try:
+        return await S.schedule(sb, new)
+    except Exception as e:
+        logger.exception("move of %s to %s failed after it was taken off", row["slug"], day)
+        raise ValueError(f"It is off {row['run_date']}, and may not be on {day}. Look at the week. If it is not there, open "
+                         "it and approve it again") from e
 
 
 # ── the page ────────────────────────────────────────────────────────────────────────────────────
@@ -271,6 +341,7 @@ def missing_tables(e: BaseException) -> bool:
 
 def make_app(sb: Any, root: Path, *, token: str, port: int = PORT, rehearsal: bool = False) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    one_at_a_time = asyncio.Lock()      # two approvals of one story would both pass "not scheduled yet" and post twice
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
 
     @app.middleware("http")
@@ -334,6 +405,7 @@ def make_app(sb: Any, root: Path, *, token: str, port: int = PORT, rehearsal: bo
         today = datetime.now(HOME).date()
         out: Dict[str, Any] = {"today": today.isoformat(), "rehearsal": rehearsal, "items": all_items(root), "week": [],
                                "topics": {k: t.label for k, t in R.TOPICS.items()}, "ideas": read_ideas(root),
+                               "plan": read_plan(root),
                                "platforms": [{"id": p, "name": NAMES[p], "format": R.FORMAT_OF[p],
                                               "fields": R.body_fields(p)} for p in R.PLATFORMS]}
         try:
@@ -345,11 +417,12 @@ def make_app(sb: Any, root: Path, *, token: str, port: int = PORT, rehearsal: bo
             out["week"] = [{"again": r["id"] not in closed,
                             **{k: r.get(k) for k in ("id", "slug", "run_date", "lane", "title", "status", "released",
                                                      "last_error", "dry_run", "version")},
-                            "posts": [{"platform": p["platform"], "at": p["at"]} for p in r["posts"]]}
+                            "posts": [{"platform": p["platform"], "at": p["at"],
+                                       "time": R.parse_at(p["at"]).astimezone(HOME).strftime("%H:%M")} for p in r["posts"]]}
                            for r in rows]
         except S.MarketingRunError as e:
             logger.error("%s", e)
-            out["production"] = {"on": False, "setup": missing_tables(e), "unreachable": not missing_tables(e),
+            out["production"] = {"topics": [], "on": False, "setup": missing_tables(e), "unreachable": not missing_tables(e),
                                  "platforms": [], "dry_run": True, "store_state": "live"}
         return out
 
@@ -377,8 +450,9 @@ def make_app(sb: Any, root: Path, *, token: str, port: int = PORT, rehearsal: bo
     @app.post("/api/approve")
     async def do_approve(body: Dict[str, Any]) -> Any:
         async def work() -> Any:
-            saved = await approve(sb, root, body.get("slug"), date.fromisoformat(str(body.get("day"))), body.get("posts"),
-                                  rev=body.get("rev"), rehearsal=rehearsal)
+            async with one_at_a_time:
+                saved = await approve(sb, root, body.get("slug"), date.fromisoformat(str(body.get("day"))),
+                                      body.get("posts"), rev=body.get("rev"), rehearsal=rehearsal)
             return {"id": saved["id"], "run_date": saved["run_date"]}
         return await answer(work())
 
@@ -387,20 +461,26 @@ def make_app(sb: Any, root: Path, *, token: str, port: int = PORT, rehearsal: bo
         async def work() -> Any:
             if type(body.get("version")) is not int:
                 raise ValueError("reload the page")
-            row = await S.cancel(sb, str(uuid.UUID(str(body.get("id")))), version=body["version"])
+            async with one_at_a_time:
+                row = await S.cancel(sb, str(uuid.UUID(str(body.get("id")))), version=body["version"])
             return {"released": row.get("released") or []}
         return await answer(work())
 
-    @app.post("/api/idea")
-    async def idea(body: Dict[str, Any]) -> Any:
+    @app.post("/api/move")
+    async def do_move(body: Dict[str, Any]) -> Any:
         async def work() -> Any:
-            ideas = read_ideas(root)
-            one = next((i for i in ideas if i["id"] == body.get("id")), None)
-            if one is None or body.get("pick") not in ("yes", "no", None):
-                raise ValueError("no such idea")
-            one["pick"] = body.get("pick")
-            write_json(root / "ideas.json", ideas)
-            return one
+            if type(body.get("version")) is not int:
+                raise ValueError("reload the page")
+            async with one_at_a_time:
+                saved = await move(sb, root, str(uuid.UUID(str(body.get("id")))), date.fromisoformat(str(body.get("day"))),
+                                   version=body["version"], rehearsal=rehearsal)
+            return {"id": saved["id"], "run_date": saved["run_date"]}
+        return await answer(work())
+
+    @app.post("/api/plan")
+    async def plan(body: Dict[str, Any]) -> Any:
+        async def work() -> Any:
+            return change_plan(root, body)
         return await answer(work())
 
     return app
@@ -415,6 +495,47 @@ def read_ideas(root: Path) -> List[Dict[str, Any]]:
         logger.warning("ideas.json cannot be read: %s", e)
         return []
     return [i for i in got if isinstance(i, dict) and i.get("id")] if isinstance(got, list) else []
+
+
+def read_plan(root: Path) -> List[Dict[str, Any]]:
+    """The week's days, in order. An unreadable day is left out with a warning, never guessed."""
+    try:
+        got = json.loads((root / "plan.json").read_text())
+    except FileNotFoundError:
+        return []
+    except ValueError as e:
+        logger.warning("plan.json cannot be read: %s", e)
+        return []
+    out = []
+    for d in (got.get("days") if isinstance(got, dict) else None) or []:
+        try:
+            out.append({"day": date.fromisoformat(d["day"]).isoformat(), "label": str(d["label"]),
+                        "ideas": [str(x) for x in d["ideas"]], "pick": d.get("pick"), "note": str(d.get("note") or "")})
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning("a day of plan.json cannot be read: %s: %s", type(e).__name__, e)
+    return sorted(out, key=lambda d: d["day"])
+
+
+def change_plan(root: Path, body: Mapping[str, Any]) -> Dict[str, Any]:
+    """Pick one of a day's ideas (null = undo), or leave a note on the day."""
+    days = read_plan(root)
+    one = next((d for d in days if d["day"] == body.get("day")), None)
+    if one is None or not set(body) - {"day"} or set(body) - {"day", "pick", "note"}:
+        raise ValueError("no such day in the plan")
+    if "pick" in body:
+        if body["pick"] is not None and body["pick"] not in one["ideas"]:
+            raise ValueError("no such idea on that day")
+        one["pick"] = body["pick"]
+    if "note" in body:
+        if not isinstance(body["note"], str) or len(body["note"]) > 4000:
+            raise ValueError("the note is too long")
+        one["note"] = body["note"]
+    raw = json.loads((root / "plan.json").read_text())      # only the changed words: a day this page cannot read stays
+    for d in raw["days"]:
+        if isinstance(d, dict) and d.get("day") == one["day"]:
+            d.update({k: one[k] for k in ("pick", "note") if k in body})
+    write_json(root / "plan.json", raw)
+    return one
 
 
 # ── putting drawn stories on the page ───────────────────────────────────────────────────────────
@@ -474,9 +595,9 @@ def add(root: Path, plan: Path, made: Path) -> int:
     """Put every story of a drawn plan on the page. A story already there is left alone (its words may be edited)."""
     n = 0
     for i, spec in enumerate(json.loads(plan.read_text()), 1):
-        name = f"{i:02d}-{'-'.join(x.lower() for x in spec['symbols'])}"
+        name = spec.get("slug") or f"{i:02d}-{'-'.join(x.lower() for x in spec['symbols'])}"
         video, image = made / f"{name}.mp4", made / f"{name}-post.jpg"
-        slug = f"{spec['fiscal_year']}-{'-'.join(x.lower() for x in spec['symbols'])}-money"
+        slug = spec.get("slug") or f"{spec['fiscal_year']}-{'-'.join(x.lower() for x in spec['symbols'])}-money"
         d = root / slug
         if not video.is_file() or (d / "item.json").exists():
             print(f"left out {name}: {'already on the page' if d.exists() else 'no video'}")
@@ -485,7 +606,7 @@ def add(root: Path, plan: Path, made: Path) -> int:
         (d / "video.mp4").write_bytes(video.read_bytes())
         if image.is_file():
             (d / "image.jpg").write_bytes(image.read_bytes())
-        write_json(d / "item.json", words_for(spec))
+        write_json(d / "item.json", spec.get("item") or words_for(spec))      # a picked idea brings its own words
         n += 1
     print(f"{n} stories added to {root}")
     return 0

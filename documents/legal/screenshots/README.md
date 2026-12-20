@@ -1,17 +1,20 @@
 # App Store screenshots — Caydex
 
-## ▶ Upload these: `6.9-v3-headlines/` (2026-12-18)
+## ▶ Upload these: `6.9-v3-headlines/` (2026-12-18; website style since 2026-12-20)
 
-Six pictures: the `6.9-v2/` captures below with one headline each, same order, 1320 × 2868. Built, never edited
+Six pictures: the captures below with one headline each, same order, 1320 × 2868, in the website's
+style (its fonts, colours and phone; owner 2026-12-20: "i want to use images we use in the website").
+Picture 1 uses the website's Home (`website/home-signals.png`), the others the `6.9-v2/` captures. Built, never edited
 by hand: `cd backend && ./venv/bin/python scripts/build_store_screenshots.py`. The headlines live in
 that script; `tests/test_store_screenshot_headlines.py` checks their words and the files. After a
 new capture, run it again, and run `scripts/build_site_images.py` too: the website shows all six of
 these screens.
 
-## The website's Home: `website/home-signals.png` (2026-12-19) — never upload it
+## The website's Home: `website/home-signals.png` (2026-12-19) — never upload it bare
 
 Home scrolled to Daily Scanners, with the four signals OPEN on invented companies. Taken by the same
-script (`CAYDEX_SHOT_ONLY=home-signals`), shown only by `scripts/build_site_images.py`. Check: no real ticker.
+script (`CAYDEX_SHOT_ONLY=home-signals`); used by `scripts/build_site_images.py` and, since 2026-12-20,
+as picture 1 of the store set (`SOURCE_OVERRIDES` in `build_store_screenshots.py`). Check: no real ticker.
 
 ## The plain captures: `6.9-v2/` (version 1.01) — the source, in this order
 
@@ -21,7 +24,7 @@ you set, and with no app preview the first three are also the ones search result
 
 | # | File | Screen | What it shows |
 |---|---|---|---|
-| 1 | `6.9-v2/01-home.png` | Home | Sample market strip and Daily Scanners on fictional companies, no watchlist strip (owner, 2026-12-18); App-Exclusive Signals locked |
+| 1 | `6.9-v2/01-home.png` | Home | Sample market strip and Daily Scanners on fictional companies, no watchlist strip (owner, 2026-12-18); App-Exclusive Signals locked. Not in the store set since 2026-12-20 |
 | 2 | `6.9-v2/02-updates.png` | Updates | Sample Insights card and News Tone chart (30D); every Updates read canned |
 | 3 | `6.9-v2/03-research.png` | Research | The persona picker — investing styles, no real investor named |
 | 4 | `6.9-v2/04-tracking.png` | Tracking › Whales | Five INVENTED funds and their 13F trades; the live roster names real investors, so never shoot it |

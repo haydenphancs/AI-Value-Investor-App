@@ -18,6 +18,7 @@ from app.services import thirteen_f_splits as tfs
 from app.services._whale_congress import build_congress_book
 from app.services.whale_service import WhaleService
 import scripts.hydrate_whales as hw
+from types import SimpleNamespace
 
 DATE = "2026-09-30"
 
@@ -1056,6 +1057,99 @@ def test_one_stock_fmp_never_prices_does_not_block_an_older_quarter(
         assert ("DEAD" in {t["ticker"] for t in db.t["whale_trades"]}) is bool(answers_on)
 
 
+@pytest.mark.parametrize("dead_now, dead_before, others, key", [
+    ((31_000, 6), (25_000, 8), 18, "rewritten"),      # Akre's CCCS: 1 of 20 positions, ~2%
+    ((134_500, 7.435), (100_000, 10), 18, "left"),    # ~10% of the book
+    ((66_000, 6.5), (50_000, 11), 18, "left"),        # 4.5% of the book now, 5.8% before
+    ((31_000, 6), (25_000, 8), 2, "left")])           # a three-position book
+def test_one_small_unpriced_stock_does_not_block_a_small_book(
+        monkeypatch, dead_now, dead_before, others, key):
+    """Akre 2026-Q1 kept a sale of shares he had bought: FMP has no prices for one stock."""
+    flat = [_r(f"P{i:02d}", 5_000, 100) for i in range(others - 1)]
+    books = {(2026, 3): [_r("A", 1, 1)],
+             (2025, 4): flat + [_r("DEAD", *dead_now), _r("A", 6_000, 100)],
+             (2025, 3): flat + [_r("DEAD", *dead_before), _r("A", 5_000, 100)]}
+
+    async def rows(self, t, *a, **k):
+        return None if t == "DEAD" else []
+    monkeypatch.setattr(_Actions, "get_split_rows", rows)
+    done, db = _rederive(books, use_actions=True)
+    assert done[key] == 1 and sum(done.values()) == 1
+    if key == "rewritten":
+        assert "A" in {t["ticker"] for t in db.t["whale_trades"]}
+    else:
+        assert db.writes == []
+
+
+def test_an_outage_is_not_a_stock_without_prices(monkeypatch):
+    """A fund with one split suspect: its one failed lookup is also what an outage looks like."""
+    flat = [_r(f"P{i:02d}", 5_000, 100) for i in range(17)]
+    books = {(2026, 3): [_r("A", 1, 1)],
+             (2025, 4): flat + [_r("DEAD", 31_000, 6), _r("A", 6_000, 100)],
+             (2025, 3): flat + [_r("DEAD", 25_000, 8), _r("A", 5_000, 100)]}
+    prices = SimpleNamespace(request_failures=7)
+    monkeypatch.setattr(hw, "get_fmp_client", lambda: prices)
+    down = []
+
+    async def rows(self, t, *a, **k):
+        if t != "DEAD":
+            return []
+        prices.request_failures += bool(down)
+        return None
+    monkeypatch.setattr(_Actions, "get_split_rows", rows)
+    assert _rederive(books, use_actions=True, dry_run=True)[0]["rewritten"] == 1
+    down.append(1)
+    done, db = _rederive(books, use_actions=True)
+    assert done["left"] == 1 and db.writes == []
+
+
+def test_two_unpriced_stocks_still_block_a_small_book(monkeypatch):
+    flat = [_r(f"P{i:02d}", 5_000, 100) for i in range(17)]
+    books = {(2026, 3): [_r("A", 1, 1)],
+             (2025, 4): flat + [_r("X", 130, 10), _r("Y", 130, 10), _r("A", 6_000, 100)],
+             (2025, 3): flat + [_r("X", 100, 13), _r("Y", 100, 13), _r("A", 5_000, 100)]}
+
+    async def rows(self, t, *a, **k):
+        return None if t in ("X", "Y") else []
+    monkeypatch.setattr(_Actions, "get_split_rows", rows)
+    done, db = _rederive(books, use_actions=True)
+    assert done["left"] == 1 and db.writes == []
+
+
+def test_a_quarter_in_which_nothing_changed_loses_its_invented_trades():
+    """PIF 2026-Q1: the same four positions, share for share, under a card of four sales, beside
+    $17,571 of a stock FMP gives no symbol (and a junk row)."""
+    same = {**BOOKS, (2025, 4): [_r("A", 5_000, 90), None],      # only the price moved
+            (2025, 3): [_r("A", 5_000, 100), {**_r("", 100, 10), "symbol": None}]}
+    done, db = _rederive(same)
+    assert done == {"rewritten": 0, "cleared": 1, "left": 0, "errors": 0}
+    assert db.t["whale_trade_groups"] == [] and db.t["whale_trades"] == []
+    assert not {n for n, _ in db.writes} & {"whale_alerts", "whales", "whale_filing_snapshots"}
+    done, db = _rederive(same, dry_run=True)
+    assert done["cleared"] == 1 and db.writes == []
+
+
+@pytest.mark.parametrize("now, before", [
+    # A 10:1 split nobody could name: its change is withheld, so "no trade" is "not known".
+    ([_r("A", 5_000, 100), _r("S", 10_000, 1)], [_r("A", 5_000, 100), _r("S", 1_000, 10)]),
+    # A position FMP gives no symbol, ~2% of the book: whatever it did cannot be stated.
+    ([_r("A", 5_000, 90), {**_r("", 900, 10), "symbol": None}], [_r("A", 5_000, 100)]),
+    ([_r("A", 5_000, 90)], [_r("A", 5_000, 100), {**_r("--", 900, 10), "symbol": "--"}]),
+    # A really sold; FMP lost its share count, or its value.
+    ([_r("B", 5_000, 90), {**_r("A", 1, 100), "shares": None}],
+     [_r("B", 5_000, 100), _r("A", 9_000, 100)]),
+    ([_r("B", 5_000, 90), {**_r("A", 5_000, 1), "value": None}],
+     [_r("B", 5_000, 100), {**_r("A", 9_000, 1), "value": None}]),
+    # One filing served for both quarters.
+    ([_r("A", 5_000, 100)], [_r("A", 5_000, 100)])])
+def test_a_quarter_that_could_not_be_checked_whole_keeps_its_card(monkeypatch, now, before):
+    async def unclassified(self, t, *a, **k):
+        return t == "S"
+    monkeypatch.setattr(_Actions, "has_unclassified_adjustment", unclassified)
+    done, db = _rederive({**BOOKS, (2025, 4): now, (2025, 3): before}, use_actions=True)
+    assert done["left"] == 1 and sum(done.values()) == 1 and db.writes == []
+
+
 @pytest.mark.parametrize("curr, prev, summary", [
     # 0.9% of the book net sold, in four sells against one buy.
     ([("BIG", 10_000, 100), ("B", 200, 100)] + [(f"S{i}", 70, 100) for i in range(4)],
@@ -1074,7 +1168,7 @@ def test_the_summary_weighs_the_net_dollars_against_the_larger_book(curr, prev, 
     assert g["summary"] == summary
 
 
-def test_a_group_is_cleared_only_when_fmp_lists_no_adjacent_quarter():
+def test_a_group_is_cleared_when_fmp_lists_no_adjacent_quarter():
     done, db = _rederive(BOOKS, listed=[(2026, 3), (2025, 4), (2025, 2)])
     assert done["cleared"] == 1
     assert db.t["whale_trade_groups"] == [] and db.t["whale_trades"] == []

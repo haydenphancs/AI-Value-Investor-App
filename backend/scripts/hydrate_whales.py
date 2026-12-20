@@ -49,6 +49,7 @@ from app.utils.supabase_errors import (  # noqa: E402
 from app.integrations.fmp import (  # noqa: E402
     FMPClient,
     FMPPartialPageException,
+    get_fmp_client,
 )
 from app.integrations.gemini import GeminiClient  # noqa: E402
 from app.services.whale_service import (  # noqa: E402
@@ -237,6 +238,36 @@ def sweep_outage(stats: Mapping[str, int]) -> Optional[str]:
         f"{failed} of {roster} whales failed (errors={stats.get('errors', 0)}, "
         f"upstream_failed={stats.get('upstream_failed', 0)})"
     )
+
+
+#: `rederive_older_13f`: the part of a book ONE unanswered split lookup may cover, and the
+#: part that may carry no symbol in a quarter read as "nothing changed".
+MAX_UNCHECKED_WEIGHT = 0.05
+MAX_UNNAMED_WEIGHT = 0.01
+
+
+def _book_weight(raw: Any, tickers: Iterable[str]) -> float:
+    """The share (0-1) of a 13F share book held in ``tickers``; a book with no value is 1.0."""
+    wanted = set(tickers)
+    values = {str(r.get("symbol")): _finite_float(r.get("value")) for r in thirteen_f_share_rows(raw)}
+    total = sum(values.values())
+    return sum(v for t, v in values.items() if t in wanted) / total if total > 0 else 1.0
+
+
+def _no_trade_is_proven(current_raw: Any, prev_raw: Any) -> bool:
+    """Whether "the diff found no trade" means NOTHING changed. The diff skips a position without
+    a share count, a value or a symbol in silence, so a half-read book looks like a quiet
+    quarter; and the same book to the dollar is one filing served twice: prices move."""
+    books = []
+    for raw in (current_raw, prev_raw):
+        rows = thirteen_f_share_rows(raw)
+        value = sum(_finite_float(r["value"]) for r in rows)
+        if not rows or any(r["shares"] <= 0 or r["value"] <= 0 for r in rows):
+            return False
+        if log_unnamed_13f_value(raw) > MAX_UNNAMED_WEIGHT * value:
+            return False
+        books.append({r["symbol"]: (r["shares"], r["value"]) for r in rows})
+    return books[0] != books[1]
 
 
 class WhaleHydrator:
@@ -883,8 +914,9 @@ class WhaleHydrator:
 
         Writes the group's row and its trades, nothing else: no snapshot, holdings, text,
         return or alert. A quarter is left exactly as it is unless BOTH its filings were read
-        and no split lookup failed; a group is deleted only when FMP's own list says the
-        quarter has no adjacent one to compare with. Surviving trades keep their
+        and nearly every split lookup answered (the rest is withheld); a group is deleted only
+        when FMP's own list says the quarter has no adjacent one to compare with, or when both
+        books were read whole and no position changed. Surviving trades keep their
         ``created_at`` (the push cursor). Cost: one dates call per fund, two extracts per
         quarter (one shared with its neighbour), and the split lookups."""
         query = self.sb.table("whales").select("id, name, cik, data_source").eq(
@@ -1045,7 +1077,9 @@ class WhaleHydrator:
             # Asked twice: an answer is kept, so the second round repeats only the failures. A
             # few that fail both times are stocks FMP has no prices for, and would block the
             # quarter for good; many are an outage.
+            prices = get_fmp_client()                # the split lookups' own client
             for _round in range(2):
+                errors_before = prices.request_failures
                 ratios, unclassified, failed = await resolve_13f_split_adjustments(
                     thirteen_f_share_rows(current_raw), thirteen_f_share_rows(prev_raw),
                     _quarter_end_date(*selection.previous), _quarter_end_date(*yq),
@@ -1054,7 +1088,13 @@ class WhaleHydrator:
                 )
                 if not failed:
                     break
-            if len(failed) * 50 > len(current_raw):
+            # One stock of a small book is over the 2%. It is withheld alone when FMP answered
+            # (no prices, not an outage) and it is a small part of the book: CCCS, 2% of Akre's,
+            # had kept a card of invented sales.
+            if len(failed) * 50 > len(current_raw) and (
+                    len(failed) > 1 or prices.request_failures > errors_before or any(
+                    _book_weight(book, failed) > MAX_UNCHECKED_WEIGHT
+                    for book in (current_raw, prev_raw))):
                 done["left"] += 1
                 logger.warning("  %s: %d split lookup(s) failed — left as it is, run again",
                                label, len(failed))
@@ -1063,13 +1103,23 @@ class WhaleHydrator:
                 logger.warning("  %s: no split answer for %s — their changes are withheld",
                                label, ", ".join(sorted(failed)))
             total = sum(h["value"] for h in self._build_13f_holdings(current_raw))
+            withheld: List[str] = []
             trade_group = self._diff_quarters(
                 current_raw, prev_raw, group_date, total, ratios, unclassified,
-                lookup_failed=failed)
+                withheld=withheld, lookup_failed=failed)
             take_flows(trade_group)
-            if not trade_group:
+            if not trade_group and (withheld or not _no_trade_is_proven(current_raw, prev_raw)):
                 done["left"] += 1
-                logger.warning("  %s: the diff found no trade at all — left as it is", label)
+                logger.warning("  %s: no trade can be stated, and not every position could be "
+                               "checked — left as it is", label)
+                continue
+            if not trade_group:
+                # Both books read and nothing traded: the stored group is an older diff's error,
+                # and the nightly sweep clears its own quarter the same way.
+                logger.info("  %s: no position changed — %s", label,
+                            "would clear" if self.dry_run else "clearing its group")
+                if self.dry_run or await _write(label, self._drop_older_group, str(group["id"])):
+                    done["cleared"] += 1
                 continue
             profiles = await self._known_profiles([t["ticker"] for t in trade_group["trades"]])
             apply_company_names(

@@ -7256,7 +7256,9 @@ nightly sweep looks up every suspect (cap 1,500). A quarter whose every change w
 "no changes". Share rows without a symbol or a share count are a bad extract
 (`readable_13f_book`), never an empty book: both writers stop and keep what is stored. A filing
 of only puts and calls is a real one, and closes every share position. Older quarters are
-re-derived only by hand (`hydrate_whales --rederive-13f`), and only when everything was read.
+re-derived only by hand (`hydrate_whales --rederive-13f`), and only when both books were read. One
+unanswered split lookup of at most 5% of the book is withheld alone; a quarter in which no position
+changed loses its card.
 Pershing Square's holdings moved to CIK 0002026053 for 2026-Q2. `full_book_13f_dates` drops the
 quarters in which that filer reported Howard Hughes alone, for both writers and the by-hand run.
 

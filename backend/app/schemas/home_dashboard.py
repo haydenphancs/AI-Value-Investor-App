@@ -16,8 +16,8 @@ strings the views consume (price text, signed percent, green/red), mirroring
 how the mock repository built those strings.
 """
 
-from pydantic import BaseModel, Field
-from typing import List, Literal, Optional
+from pydantic import BaseModel, Field, PrivateAttr
+from typing import List, Literal, Optional, Tuple
 
 from app.schemas.trillion_club import TrillionClubGroupResponse
 
@@ -223,6 +223,9 @@ class TrendingThemeResponse(BaseModel):
     # Avg daily % over the RESOLVABLE tickers (those FMP returned a quote for).
     # Null when zero resolvable → iOS hides the % badge (still shows "N stocks").
     change_percent: Optional[float] = None
+    # The trading day `change_percent` describes (ISO) → the badge says "today", or "Fri" on a
+    # weekend and before the open. Null with a null change.
+    change_date: Optional[str] = None
     # ── Monthly rotation + daily insights (migration 174). All optional and null until the
     # first published rotation / insights run, so an older app and an un-migrated
     # database both keep working. ──
@@ -240,6 +243,13 @@ class ThemesGroupResponse(BaseModel):
     """The Emerging Frontiers list. Empty list → iOS hides the whole section."""
 
     themes: List[TrendingThemeResponse] = []
+
+    # NOT serialised; read by `HomeDashboardService`'s cache. Why this build is kept only
+    # briefly (None = good), the exact lists it was built on, and when its prices were read (a
+    # degraded build's CACHE stamp is moved back to shorten its life, so that is not its age).
+    _degraded: Optional[str] = PrivateAttr(default=None)
+    _baskets: Tuple[Tuple[str, Tuple[str, ...]], ...] = PrivateAttr(default=())
+    _built_at: Optional[float] = PrivateAttr(default=None)
 
 
 class HomeDashboardResponse(BaseModel):

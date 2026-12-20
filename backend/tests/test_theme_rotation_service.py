@@ -37,6 +37,7 @@ import pytest
 from app.integrations.fmp_entitlements import is_blocked_symbol
 from app.services.theme_rotation import llm_gate, read_model
 from app.services.theme_rotation import service as svc_mod
+from app.services.theme_rotation import sources as sources_mod
 from app.services.theme_rotation.definitions import DEFINITIONS_VERSION, THEME_DEFINITIONS
 from app.services.theme_rotation.llm_gate import (
     FIT_SCHEMA,
@@ -553,6 +554,8 @@ def _clean_process_state(monkeypatch):
     FitGate._inflight.clear()
     read_model.invalidate()
     monkeypatch.setattr(read_model, "_inflight", None)
+    # The source loaders wait before their one retry pass; a test must not.
+    monkeypatch.setattr(sources_mod, "MAX_RETRY_PAUSE_SECONDS", 0.0)
     yield
     FitGate._memory.clear()
     FitGate._inflight.clear()
@@ -2591,7 +2594,572 @@ async def test_an_insights_refresh_failure_never_fails_the_published_run(monkeyp
             raise RuntimeError("FMP down")
 
     monkeypatch.setattr(tis, "get_theme_insights_service", lambda: _Broken())
+    from app.services.theme_rotation import scheduler
+    monkeypatch.setattr(scheduler, "_insights_retry", {})      # the failure queues a retry
     monkeypatch.setattr(svc_mod.settings, "THEME_INSIGHTS_ENABLED", True)
     db, fmp, gemini = build_world()
     result = await service_for(db, fmp, gemini).run(RUN_MONTH, "live", as_of=AS_OF)
     assert result.status == "published" and db.run_row(result.run_id)["status"] == "published"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer, queued", [
+    ({"themes_ok": 1, "themes_failed": [], "themes_incomplete": [SLUG]}, [SLUG]),
+    (RuntimeError("FMP down"), [SLUG]),
+    ({"themes_ok": 1, "themes_failed": [], "themes_incomplete": []}, None),
+])
+async def test_an_incomplete_insights_refresh_is_queued_for_a_retry(
+        monkeypatch, refresh_spy, answer, queued):
+    import app.services.theme_insights_service as tis
+    from app.services.theme_rotation import scheduler
+
+    class _Insights:
+        async def run_daily(self, now=None, *, force=False, slugs=None):
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    monkeypatch.setattr(tis, "get_theme_insights_service", lambda: _Insights())
+    monkeypatch.setattr(svc_mod.settings, "THEME_INSIGHTS_ENABLED", True)
+    monkeypatch.setattr(scheduler, "_insights_retry", {})
+    db, fmp, gemini = build_world()
+    result = await service_for(db, fmp, gemini).run(RUN_MONTH, "live", as_of=AS_OF)
+    assert result.status == "published"
+    assert list(scheduler._insights_retry.values()) == ([] if queued is None else [(0, queued)])
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════
+# 2026-12-20 deep check: failed evidence, AI outage, check depth, share classes, secrets
+# ══════════════════════════════════════════════════════════════════════════════════════
+
+def _segments(theme_share: float) -> List[dict]:
+    return [{"date": "2025-12-31", "data": {"Security": theme_share * 100,
+                                            "Other": (1 - theme_share) * 100}}]
+
+
+def deep_world(n_members: int, n_outsiders: int, *, member_share: Optional[float] = 0.9,
+               outsider_share: float = 0.8, tables: Optional[dict] = None,
+               gemini: Optional[FakeGemini] = None):
+    """Members MEM01.. (no text to check), outsiders OUT01.. (checked), best first: every
+    stock differs only by size, so a provisional rank is the number in its ticker."""
+    members = [f"MEM{i:02d}" for i in range(1, n_members + 1)]
+    outs = [f"OUT{i:02d}" for i in range(1, n_outsiders + 1)]
+    profiles: Dict[str, Any] = {}
+    for i, t in enumerate(members + outs):
+        profiles[t] = {"symbol": t, "companyName": f"{t} Inc", "marketCap": 90e9 - i * 1e9,
+                       "price": 100.0, "exchange": "NASDAQ", "isActivelyTrading": True,
+                       "industry": "Software - Infrastructure",
+                       "description": LONG_DESC if t in outs else "Short blurb."}
+    universe = [{"symbol": t, "companyName": p["companyName"], "marketCap": p["marketCap"],
+                 "price": p["price"], "industry": p["industry"], "exchangeShortName": "NASDAQ"}
+                for t, p in profiles.items()]
+    universe += [{"symbol": f"FIL{i:04d}", "companyName": f"Filler {i}", "marketCap": 1e9,
+                  "price": 10.0, "industry": "Banks - Regional", "exchangeShortName": "NYSE"}
+                 for i in range(2000)]
+    fmp = FakeFMP(universe=universe, profiles=profiles, etf={
+        e: [{"asset": t, "weightPercentage": 2.0} for t in members + outs] for e in DEFN.seed_etfs})
+    for t in members:
+        if member_share is not None:
+            fmp.segments[t] = _segments(member_share)
+    for t in outs:
+        fmp.segments[t] = _segments(outsider_share)
+    db = FakeSupabase({"trending_themes": [theme_row(SLUG, members)], **(tables or {})})
+    return db, fmp, gemini or FakeGemini(), members, outs
+
+
+def _struck_last_month(members: Sequence[str], struck: str) -> dict:
+    return {"theme_rotation_runs": [run_row(id="run-prev", run_month="2026-09-01",
+                                            status="published")],
+            "theme_rotation_decisions": [
+                {"id": i, "run_id": "run-prev", "run_month": "2026-09-01", "slug": SLUG,
+                 "ticker": t, "action": "kept", "strike": t == struck, "was_member": True}
+                for i, t in enumerate(members)]}
+
+
+M16 = [f"MEM{i:02d}" for i in range(1, 17)]
+
+
+def _member_world(struck: str):
+    """16 members in order, one strong entrant (OUT01, rank 1) waiting for a seat, nine more
+    outsiders behind them. MEM10 sits at rank 11, well inside the keep zone (20)."""
+    world = deep_world(16, 10, tables=_struck_last_month(M16, struck))
+    world[1].segments["OUT01"] = _segments(1.0)
+    return world
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("what", ["segments", "profile", "fit"])
+@pytest.mark.parametrize("struck", [True, False])
+async def test_a_failed_read_or_check_never_demotes_a_member(what, struck, refresh_spy):
+    """One 429 (or one failed check) used to drop MEM10 from rank 10 to 26, and publish its
+    removal as "other on-theme companies ranked ahead of it"."""
+    db, fmp, gemini, members, _ = _member_world("MEM10" if struck else "")
+    if what == "segments":
+        fmp.segments["MEM10"] = sources_mod.FMPRateLimitException("429")
+    elif what == "profile":
+        # No segments either: the description is all MEM10 has, and it cannot be read.
+        fmp.segments["MEM10"] = []
+        fmp.profiles["MEM10"] = sources_mod.FMPRateLimitException("429")
+    else:
+        fmp.segments["MEM10"] = []
+        fmp.profiles["MEM10"]["description"] = LONG_DESC
+        gemini.answers["MEM10 Inc"] = RuntimeError("503")
+    result = await service_for(db, fmp, gemini).run(RUN_MONTH, "live", as_of=AS_OF)
+
+    d = _decisions(db, result.run_id)["MEM10"]
+    assert d["rank"] == 26, "the scenario must really drop the member past the keep zone"
+    assert (d["action"], d["reason_code"], d["strike"]) == ("kept", "evidence_unreadable", struck)
+    assert d["reason_text"] is None and d["score_parts"]["evidence_failed"] is True
+    assert db.rows("trending_themes")[0]["tickers"] == members
+
+
+@pytest.mark.asyncio
+async def test_a_segment_read_that_recovers_on_retry_changes_nothing(refresh_spy):
+    db, fmp, gemini, _, _ = _member_world("MEM10")
+    real, seen = fmp.get_revenue_product_segmentation, collections.Counter()
+
+    async def flaky(sym: str, **kw):
+        seen[sym] += 1
+        if sym == "MEM10" and seen[sym] == 1:
+            raise sources_mod.FMPRateLimitException("429")
+        return await real(sym, **kw)
+
+    fmp.get_revenue_product_segmentation = flaky
+    result = await service_for(db, fmp, gemini).run(RUN_MONTH, "live", as_of=AS_OF)
+    d = _decisions(db, result.run_id)["MEM10"]
+    assert (d["rank"], d["reason_code"], d["strike"]) == (11, "still_on_theme", False)
+
+
+@pytest.mark.asyncio
+async def test_a_thin_description_is_not_a_failed_check(refresh_spy):
+    """No text to judge is "unknown", as before: the member is still judged on its rank."""
+    db, fmp, gemini, _, _ = _member_world("MEM10")
+    fmp.segments["MEM10"] = []
+    result = await service_for(db, fmp, gemini).run(RUN_MONTH, "live", as_of=AS_OF)
+    d = _decisions(db, result.run_id)["MEM10"]
+    assert (d["action"], d["reason_code"]) == ("removed", "outranked")
+
+
+# ── AI outage ─────────────────────────────────────────────────────────────────────────
+
+def _delist(fmp: FakeFMP, *tickers: str) -> None:
+    for t in tickers:
+        fmp.profiles[t]["isActivelyTrading"] = False
+
+
+@pytest.mark.asyncio
+async def test_an_ai_outage_fails_the_run_instead_of_closing_the_month(refresh_spy):
+    db, fmp, gemini, members, _ = deep_world(12, 20, gemini=FakeGemini(default=RuntimeError("503")))
+    _delist(fmp, "MEM12")
+    svc = service_for(db, fmp, gemini)
+    with pytest.raises(ThemeSourceError, match="fit check: 13/13"):
+        await svc.run(RUN_MONTH, "live", as_of=AS_OF)
+    (run,) = db.rows("theme_rotation_runs")
+    assert run["status"] == "failed" and run["error"].startswith("ThemeSourceError: fit check")
+    assert db.rpc_calls == [] and db.rows("theme_rotation_decisions") == []
+    assert db.rows("trending_themes")[0]["tickers"] == members
+    assert await svc.month_done(RUN_MONTH, "live") is False
+    # 13 = the normal slice. An open seat must not send a dead model 27 more questions.
+    assert len(gemini.calls) == 13
+
+    # The existing retry schedule reopens it once the model answers again.
+    gemini.default = CORE
+    result = await svc.run(RUN_MONTH, "live", as_of=AS_OF)
+    assert result.status == "published" and result.plans[SLUG].added == ["OUT01"]
+    assert db.rows("theme_rotation_runs")[0]["attempts"] == 2
+
+
+@pytest.mark.asyncio
+async def test_one_failed_check_only_blocks_that_newcomer(refresh_spy):
+    db, fmp, gemini, _, _ = deep_world(12, 20)
+    _delist(fmp, "MEM12")
+    gemini.answers["OUT01 Inc"] = RuntimeError("503")
+    result = await service_for(db, fmp, gemini).run(RUN_MONTH, "live", as_of=AS_OF)
+    assert result.status == "published" and result.plans[SLUG].added == ["OUT02"]
+    assert _decisions(db, result.run_id)["OUT01"]["reason_code"] == "fit_unverified"
+    assert (result.llm_attempts, result.llm_calls, result.llm_failures) == (13, 12, 1)
+
+
+@pytest.mark.parametrize("raised, attempted, aborts", [
+    (0, 0, False), (1, 1, False), (2, 2, False),      # too few to call it an outage
+    (3, 3, True), (9, 9, True),                       # a warm cache asks only a few
+    (3, 5, True), (3, 6, False), (9, 18, False),      # "most": more than half
+    (10, 49, True), (10, 50, False),                  # many: more than a fifth
+    (99, 500, False), (101, 500, True),
+])
+def test_raised_errors_are_an_outage_when_most_questions_got_no_answer(raised, attempted, aborts):
+    # 500 cached verdicts beside them never hide an outage.
+    _outage(aborts, raised=raised, attempted=attempted, judged=attempted + 500)
+
+
+@pytest.mark.parametrize("off_schema, judged, aborts", [
+    (9, 9, False), (10, 10, True), (10, 49, True), (10, 50, False), (13, 320, False),
+])
+def test_off_schema_answers_are_measured_against_every_verdict(off_schema, judged, aborts):
+    # Asked alone every time (the good answers are cached): that share is always 100%.
+    _outage(aborts, off_schema=off_schema, attempted=off_schema, judged=judged)
+
+
+def _outage(aborts: bool, *, raised: int = 0, off_schema: int = 0, attempted: int, judged: int):
+    fg = FitGate(definitions_version="t", persist=False)
+    fg.raised, fg.off_schema, fg.attempted, fg.judged = raised, off_schema, attempted, judged
+    if aborts:
+        with pytest.raises(ThemeSourceError, match="fit check"):
+            svc_mod._check_fit_failures(fg)
+    else:
+        svc_mod._check_fit_failures(fg)
+
+
+@pytest.mark.asyncio
+async def test_attempted_counts_only_questions_the_model_was_asked():
+    g, db = FakeGemini({"Bad": RuntimeError("x"), "Odd": Raw(None)}), FakeSupabase()
+    fg = gate(g, db, persist=True)
+    await fg.verdict(DEFN, "THIN", "Thin", "too short")          # nothing to judge
+    await fg.verdict(DEFN, "AAA", "Good", LONG_DESC)
+    await fg.verdict(DEFN, "AAA", "Good", LONG_DESC)             # memory
+    FitGate._memory.clear()
+    await fg.verdict(DEFN, "AAA", "Good", LONG_DESC)             # tier two
+    await fg.verdict(DEFN, "BBB", "Bad", LONG_DESC)
+    await fg.verdict(DEFN, "CCC", "Odd", LONG_DESC)
+    assert (fg.attempted, fg.calls, fg.failures) == (3, 2, 2) and len(g.calls) == 3
+    assert (fg.raised, fg.off_schema, fg.judged) == (1, 1, 5)     # 3 asked + 2 from the cache
+
+
+# ── How far down the order the check goes ─────────────────────────────────────────────
+
+def _reject(gemini: FakeGemini, tickers: Sequence[str], answer: dict = NOT_RELATED) -> None:
+    gemini.answers.update({f"{t} Inc": answer for t in tickers})
+
+
+@pytest.mark.asyncio
+async def test_a_full_list_makes_no_extra_checks_even_when_every_outsider_is_rejected(refresh_spy):
+    db, fmp, gemini, _, _ = deep_world(12, 30, gemini=FakeGemini(default=NOT_RELATED))
+    result = await service_for(db, fmp, gemini).run(RUN_MONTH, "live", as_of=AS_OF)
+    assert len(gemini.calls) == 9 + svc_mod.FIT_CONTENTION_EXTRA
+    assert result.fit_unchecked == {SLUG: 17}
+
+
+@pytest.mark.asyncio
+async def test_an_open_seat_with_a_taker_makes_no_extra_checks(refresh_spy):
+    db, fmp, gemini, _, outs = deep_world(12, 30)
+    _delist(fmp, "MEM12")
+    _reject(gemini, outs[:12])
+    result = await service_for(db, fmp, gemini).run(RUN_MONTH, "live", as_of=AS_OF)
+    assert result.plans[SLUG].added == ["OUT13"] and len(gemini.calls) == 13
+
+
+@pytest.mark.asyncio
+async def test_an_open_seat_without_a_taker_checks_the_next_batch(refresh_spy, caplog):
+    db, fmp, gemini, _, outs = deep_world(12, 30)
+    _delist(fmp, "MEM12")
+    _reject(gemini, outs[:13])
+    with caplog.at_level(logging.ERROR, logger=SVC_LOGGER):
+        result = await service_for(db, fmp, gemini).run(RUN_MONTH, "live", as_of=AS_OF)
+    plan = result.plans[SLUG]
+    assert plan.added == ["OUT14"] and len(plan.after) == 12 and not plan.shortfall
+    assert len(gemini.calls) == 13 + svc_mod.FIT_NEXT_BATCH       # one batch, not the pool
+    assert not any("SHORT" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_a_verdict_the_plan_would_refuse_does_not_count_as_a_taker(refresh_spy):
+    """"adjacent" without a fund behind it is WEAK_EVIDENCE to the plan, so counting it as
+    addable would stop the search one batch early and publish short."""
+    db, fmp, gemini, members, outs = deep_world(12, 30)
+    _delist(fmp, "MEM12")
+    _reject(gemini, outs[:13], {**CORE, "fit": "adjacent"})
+    for rows in fmp.etf.values():
+        rows[:] = [r for r in rows if r["asset"] not in outs[:13]]
+    # Still first in line: more theme revenue makes up for the missing funds.
+    for t in outs[:13]:
+        fmp.segments[t] = _segments(1.0)
+    for t in outs[13:]:
+        fmp.segments[t] = _segments(0.1)
+        fmp.profiles[t]["industry"] = "Banks - Regional"
+    result = await service_for(db, fmp, gemini).run(RUN_MONTH, "live", as_of=AS_OF)
+    assert _decisions(db, result.run_id)["OUT01"]["reason_code"] == "weak_evidence"
+    assert result.plans[SLUG].added == ["OUT14"]
+
+
+@pytest.mark.asyncio
+async def test_the_check_stops_at_its_cap_and_the_log_says_how_many_are_left(
+        refresh_spy, caplog, monkeypatch):
+    monkeypatch.setattr(svc_mod, "MAX_FIT_OUTSIDERS", 18)
+    db, fmp, gemini, _, _ = deep_world(12, 30, gemini=FakeGemini(default=NOT_RELATED))
+    _delist(fmp, "MEM12")
+    with caplog.at_level(logging.ERROR, logger=SVC_LOGGER):
+        result = await service_for(db, fmp, gemini).run(RUN_MONTH, "live", as_of=AS_OF)
+    assert len(gemini.calls) == 18 and result.plans[SLUG].shortfall
+    (short,) = [r.getMessage() for r in caplog.records if "SHORT" in r.getMessage()]
+    assert "(11 < 12)" in short and "12 above the floors were never fit-checked" in short
+
+
+# ── One seat per issuer, through the real profile fields ──────────────────────────────
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first, second, one_seat", [
+    ({"cik": "0000046619", "companyName": "HEICO Corp"},
+     {"cik": 46619, "companyName": "HEICO Corporation"}, True),
+    ({"companyName": "HEICO Corporation"},
+     {"companyName": "Heico Corporation Class A Common Stock"}, True),
+    ({"cik": "0000046619", "companyName": "Same Name"},
+     {"cik": "0000046620", "companyName": "Same Name"}, False),
+    ({"cik": "0000000000", "companyName": "N/A"}, {"cik": "", "companyName": "N/A"}, False),
+])
+async def test_two_classes_of_one_company_take_one_seat(first, second, one_seat, refresh_spy):
+    db, fmp, gemini, _, _ = deep_world(12, 10)
+    _delist(fmp, "MEM11", "MEM12")
+    fmp.profiles["OUT01"].update(first)
+    fmp.profiles["OUT02"].update(second)
+    result = await service_for(db, fmp, gemini).run(RUN_MONTH, "live", as_of=AS_OF)
+    assert result.plans[SLUG].added == (["OUT01", "OUT03"] if one_seat else ["OUT01", "OUT02"])
+
+
+@pytest.mark.asyncio
+async def test_a_second_share_class_does_not_count_as_a_taker(refresh_spy):
+    """Two seats open and two verified outsiders — but they are one company."""
+    db, fmp, gemini, _, outs = deep_world(12, 30)
+    _delist(fmp, "MEM11", "MEM12")
+    _reject(gemini, outs[2:13])
+    for t in outs[:2]:
+        fmp.profiles[t]["cik"] = "0000046619"
+    result = await service_for(db, fmp, gemini).run(RUN_MONTH, "live", as_of=AS_OF)
+    assert result.plans[SLUG].added == ["OUT01", "OUT14"]
+
+
+# ── The one-strike rule: when the service can reach it ────────────────────────────────
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("n, rank, reason", [(12, 25, "outranked"), (13, 26, "first_strike"),
+                                             (16, 32, "first_strike")])
+async def test_the_decisive_rank_is_reachable_only_for_a_twelve_stock_list(
+        n, rank, reason, refresh_spy):
+    """Documents `rotation`'s rule 4 as it IS (the outsiders ranked are the ones checked).
+    Changing it is the owner's call: it makes some removals a month faster."""
+    db, fmp, gemini, members, _ = deep_world(n, 40, member_share=0.5, outsider_share=0.9)
+    last = members[-1]
+    fmp.segments[last] = _segments(0.0)
+    fmp.profiles[last]["industry"] = "Banks - Regional"
+    result = await service_for(db, fmp, gemini).run(RUN_MONTH, "live", as_of=AS_OF)
+    d = _decisions(db, result.run_id)[last]
+    assert (d["rank"], d["reason_code"]) == (rank, reason)
+
+
+# ── Secrets in stored errors ──────────────────────────────────────────────────────────
+
+_KEY_ERROR = RuntimeError("Client error '403 Forbidden' for url "
+                          "'https://fmp.invalid/stable/x?limit=1&apikey=SECRETKEY123'")
+
+
+@pytest.mark.asyncio
+async def test_the_run_row_never_stores_the_api_key(refresh_spy, caplog):
+    db, fmp, gemini = build_world()
+
+    def boom(call, fake):                       # an error no source loader has reworded
+        if call.table == "theme_rotation_decisions" and call.op == "insert":
+            raise _KEY_ERROR
+
+    db.hooks.append(boom)
+    with caplog.at_level(logging.ERROR, logger=SVC_LOGGER):
+        with pytest.raises(RuntimeError):
+            await service_for(db, fmp, gemini).run(RUN_MONTH, "live", as_of=AS_OF)
+    error = db.rows("theme_rotation_runs")[0]["error"]
+    assert "SECRETKEY123" not in error and error.startswith("RuntimeError: Client error '403")
+    assert not any("SECRETKEY123" in r.getMessage() for r in caplog.records)
+
+
+def test_the_preview_script_prints_a_redacted_error_and_fails(monkeypatch, capsys):
+    """Imported, never run for real: the service is a stub that raises."""
+    import importlib
+    import sys
+
+    import dotenv
+
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **k: False)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    preview = importlib.import_module("scripts.preview_theme_rotation")
+
+    class Stub:
+        async def run(self, *a, **k):
+            logging.getLogger("rotation-test").error("%s", _KEY_ERROR)
+            raise _KEY_ERROR
+
+    monkeypatch.setattr(preview, "ThemeRotationService", Stub)
+    monkeypatch.setattr(sys, "argv", ["preview_theme_rotation", "--month", "2026-10"])
+    root, httpx_log = logging.getLogger(), logging.getLogger("httpx")
+    handler = logging.StreamHandler(sys.stderr)                   # capsys's stderr
+    monkeypatch.setattr(root, "handlers", [handler])
+    monkeypatch.setattr(httpx_log, "level", logging.INFO)
+    assert preview.cli() == 1
+    out = capsys.readouterr()
+    assert "SECRETKEY123" not in out.err + out.out
+    assert "Preview FAILED — RuntimeError" in out.err and out.err.count("apikey=***") == 2
+    assert httpx_log.level == logging.WARNING
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════
+# 2026-12-20 review of the fixes: price reads, seed ETFs, share classes, checks
+# ══════════════════════════════════════════════════════════════════════════════════════
+
+def _fail_first(fmp: FakeFMP, method: str, symbol: str, times: int) -> collections.Counter:
+    """`symbol` answers 429 the first `times` times it is asked through `method`."""
+    real, seen = getattr(fmp, method), collections.Counter()
+
+    async def flaky(sym: str, *a, **kw):
+        seen[sym] += 1
+        if sym == symbol and seen[sym] <= times:
+            raise sources_mod.FMPRateLimitException("429")
+        return await real(sym, *a, **kw)
+
+    setattr(fmp, method, flaky)
+    return seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("times, rank_ok", [(0, True), (1, True), (2, False)])
+async def test_a_failed_price_read_never_demotes_a_member(times, rank_ok, refresh_spy):
+    """MEM10's place rests on its returns and volume: without them it drops from the top to
+    26th, and one 429 used to publish its removal."""
+    db, fmp, gemini, members, _ = _member_world("MEM10")
+    fmp.segments["MEM10"] = _segments(0.7)
+    fmp.prices["MEM10"] = make_bars(drift=0.004, volume=5e7)
+    seen = _fail_first(fmp, "get_historical_prices", "MEM10", times)
+    result = await service_for(db, fmp, gemini).run(RUN_MONTH, "live", as_of=AS_OF)
+    d = _decisions(db, result.run_id)["MEM10"]
+    assert seen["MEM10"] == (1 if times == 0 else 2) and d["action"] == "kept"
+    if rank_ok:
+        assert d["rank"] <= 20
+        assert (d["reason_code"], d["strike"]) == ("still_on_theme", False)
+    else:
+        assert d["rank"] == 26, "the scenario must really drop the member past the keep zone"
+        assert (d["reason_code"], d["strike"]) == ("evidence_unreadable", True)
+        assert db.rows("trending_themes")[0]["tickers"] == members
+
+
+def _one_fund_world():
+    """MEM10 is in HACK only; MEM11 is in no fund and off the business. Both were struck."""
+    db, fmp, gemini, members, outs = _member_world("MEM10")
+    for r in db.rows("theme_rotation_decisions"):
+        r["strike"] = r["ticker"] in ("MEM10", "MEM11")
+    for etf, rows in fmp.etf.items():
+        gone = {"MEM11"} if etf == "HACK" else {"MEM10", "MEM11"}
+        rows[:] = [r for r in rows if r["asset"] not in gone]
+    for r in fmp.etf["HACK"]:
+        if r["asset"] == "MEM10":
+            r["weightPercentage"] = 6.0
+    fmp.segments["MEM11"] = _segments(0.0)
+    fmp.profiles["MEM11"]["industry"] = "Banks - Regional"
+    return db, fmp, gemini
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("times, reason, strike", [
+    (0, "still_on_theme", False), (1, "still_on_theme", False), (2, "evidence_unreadable", True)])
+async def test_a_missing_seed_etf_holds_only_the_members_it_could_decide(
+        times, reason, strike, refresh_spy, caplog):
+    db, fmp, gemini = _one_fund_world()
+    seen = _fail_first(fmp, "get_etf_holdings_strict", "HACK", times)
+    with caplog.at_level(logging.WARNING, logger=SVC_LOGGER):
+        result = await service_for(db, fmp, gemini).run(RUN_MONTH, "live", as_of=AS_OF)
+    by = _decisions(db, result.run_id)
+    assert seen["HACK"] == (1 if times == 0 else 2)
+    assert (by["MEM10"]["action"], by["MEM10"]["reason_code"], by["MEM10"]["strike"]) == (
+        "kept", reason, strike)
+    if times == 2:
+        assert by["MEM10"]["rank"] > 20 and by["MEM10"]["score_parts"]["etf_missing"] == 1
+        assert any("HACK" in r.getMessage() and "not judged" in r.getMessage()
+                   for r in caplog.records)
+    # No holding of HACK's could bring MEM11 back: the theme still rotates.
+    assert (by["MEM11"]["action"], by["MEM11"]["reason_code"]) == ("removed", "outranked")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("times", [0, 2])
+async def test_a_missing_seed_etf_does_not_break_the_fund_shield(times, refresh_spy):
+    """Two of three funds hold MEM10, so an AI "not related" cannot strike it. One of them
+    failing used to publish "its business no longer centres on this theme"."""
+    db, fmp, gemini, members, _ = _member_world("MEM10")
+    fmp.etf["BUG"] = [r for r in fmp.etf["BUG"] if r["asset"] != "MEM10"]
+    fmp.profiles["MEM10"]["description"] = LONG_DESC
+    gemini.answers["MEM10 Inc"] = NOT_RELATED
+    _fail_first(fmp, "get_etf_holdings_strict", "HACK", times)
+    result = await service_for(db, fmp, gemini).run(RUN_MONTH, "live", as_of=AS_OF)
+    d = _decisions(db, result.run_id)["MEM10"]
+    assert d["action"] == "kept" and d["score_parts"]["fit"] == "not_related"
+    assert (d["reason_code"], d["strike"]) == (
+        ("still_on_theme", False) if times == 0 else ("evidence_unreadable", True))
+
+
+@pytest.mark.asyncio
+async def test_a_member_whose_check_always_fails_is_judged_the_second_month(refresh_spy):
+    """Through the real rows: the first month records the failed check, the second reads it."""
+    db, fmp, gemini, members, _ = _member_world("MEM10")
+    fmp.segments["MEM10"] = []
+    fmp.profiles["MEM10"]["description"] = LONG_DESC
+    gemini.answers["MEM10 Inc"] = Raw(None)                       # never on-schema
+    svc = service_for(db, fmp, gemini)
+    first = await svc.run(RUN_MONTH, "live", as_of=AS_OF)
+    d = _decisions(db, first.run_id)["MEM10"]
+    assert (d["action"], d["reason_code"]) == ("kept", "evidence_unreadable")
+    second = await svc.run(date(2026, 11, 1), "live", as_of=AS_OF)
+    d = _decisions(db, second.run_id)["MEM10"]
+    assert (d["action"], d["reason_code"]) == ("removed", "outranked")
+    assert second.plans[SLUG].added == ["OUT01"]
+
+
+@pytest.mark.parametrize("parts, expected", [
+    ({"fit_failed": True}, True), ({"fit_failed": False}, False), ({"fit_failed": "yes"}, False),
+    ({"evidence_failed": True}, False), ({}, False), (None, False), ("junk", False), ([1], False),
+])
+def test_history_reads_last_months_failed_check(parts, expected):
+    row = {"slug": SLUG, "ticker": "AAA", "action": "kept", "strike": False, "was_member": True}
+    order = {"new": 0, "old": 1}
+    h = build_history([{**row, "run_id": "new", "score_parts": parts}], order)
+    assert h[SLUG]["AAA"].fit_failed_last_month is expected
+    # Two months ago does not count.
+    h = build_history([{**row, "run_id": "old", "score_parts": parts},
+                       {**row, "run_id": "new", "score_parts": {}}], order)
+    assert h[SLUG]["AAA"].fit_failed_last_month is False
+
+
+@pytest.mark.asyncio
+async def test_an_ai_outage_is_seen_behind_a_warm_cache(refresh_spy):
+    db, fmp, gemini, members, outs = deep_world(12, 20)
+    svc = service_for(db, fmp, gemini)
+    assert (await svc.run(RUN_MONTH, "dry_run", as_of=AS_OF)).status == "computed"
+    for t in outs[:3]:
+        fmp.profiles[t]["description"] = LONG_DESC + " Updated."
+    gemini.default = RuntimeError("503")
+    with pytest.raises(ThemeSourceError, match="3/3 relevance checks raised"):
+        await svc.run(RUN_MONTH, "live", as_of=AS_OF)
+    assert await svc.month_done(RUN_MONTH, "live") is False
+
+
+@pytest.mark.asyncio
+async def test_descriptions_that_never_answer_do_not_block_a_warm_month(monkeypatch, refresh_spy):
+    monkeypatch.setattr(svc_mod, "MIN_FIT_FAILURES_TO_ABORT", 2)
+    db, fmp, gemini, members, outs = deep_world(12, 20)
+    for t in outs[:2]:
+        gemini.answers[f"{t} Inc"] = Raw(None)
+    svc = service_for(db, fmp, gemini)
+    assert (await svc.run(RUN_MONTH, "dry_run", as_of=AS_OF)).status == "computed"
+    asked = len(gemini.calls)
+    result = await svc.run(RUN_MONTH, "live", as_of=AS_OF)
+    assert len(gemini.calls) - asked == 2 and result.llm_failures == 2     # only those two
+    assert result.status == "published"
+
+
+@pytest.mark.asyncio
+async def test_the_share_class_the_funds_hold_takes_the_seat(refresh_spy):
+    """OUT02 trades more but no fund holds it, so it cannot reach the entry zone."""
+    db, fmp, gemini, _, _ = _member_world("MEM16")
+    for t in ("OUT01", "OUT02"):
+        fmp.profiles[t]["cik"] = "0000046619"
+    fmp.segments["OUT02"] = _segments(0.9)
+    fmp.prices["OUT02"] = make_bars(volume=9e7)
+    fmp.segments["MEM16"] = _segments(0.1)
+    for rows in fmp.etf.values():
+        rows[:] = [r for r in rows if r["asset"] != "OUT02"]
+    result = await service_for(db, fmp, gemini).run(RUN_MONTH, "live", as_of=AS_OF)
+    assert result.plans[SLUG].added == ["OUT01"] and result.plans[SLUG].removed == ["MEM16"]
+    assert _decisions(db, result.run_id)["OUT02"]["reason_code"] == "same_issuer"

@@ -13,7 +13,12 @@ Score (0-100) — relevance decides membership, the market only breaks ties:
                     (was 15: it let megacaps outrank small pure plays on size alone)
 
 UNKNOWN is never zero for a member: a member with no usable exposure data scores a neutral
-0.5, so a data gap cannot rotate a stock out. A NEWCOMER with unknown exposure scores 0 —
+0.5. That neutral covers only a member with NO evidence: when a read FAILED and weaker
+evidence is left, the score does drop, so the member is flagged (`Candidate.evidence_failed`)
+and `rotation` does not judge it that month. A seed ETF that could not be read instead gives
+the score a RANGE (`total_low`..`total_high`), and a member is judged only when every value in
+it gives the same answer. So a failed read cannot rotate a stock out.
+A NEWCOMER with unknown exposure scores 0 —
 it has to prove relevance to get in.
 """
 from __future__ import annotations
@@ -206,8 +211,8 @@ def score_candidate(c: Candidate, defn: ThemeDefinition, ctx: PoolContext) -> Sc
 
     if ctx.etfs_loaded > 0:
         held = min(1.0, max(0, c.etf_holders) / ctx.etfs_loaded)
-        weight = min(1.0, max(0.0, _finite(c.etf_max_weight) or 0.0) / ETF_WEIGHT_FULL_CREDIT)
-        etf_pts = W_ETF * (0.7 * held + 0.3 * weight)
+        weight = _weight_credit(c)
+        etf_pts = _etf_points(held, weight)
     else:
         etf_pts = W_ETF * 0.5 if c.is_member else 0.0
 
@@ -222,11 +227,26 @@ def score_candidate(c: Candidate, defn: ThemeDefinition, ctx: PoolContext) -> Sc
     size_pts = (W_SIZE / 2) * cap_pct + (W_SIZE / 2) * adtv_pct
 
     total = exposure_pts + etf_pts + market_pts + size_pts
+    low = high = None
+    if c.etf_missing > 0:
+        funds, holders = ctx.etfs_loaded + c.etf_missing, max(0, c.etf_holders)
+        weight = _weight_credit(c)
+        rest = total - etf_pts
+        low = round(rest + _etf_points(min(1.0, holders / funds), weight), 2)
+        high = round(rest + _etf_points(min(1.0, (holders + c.etf_missing) / funds), 1.0), 2)
     return ScoreBreakdown(
         total=round(total, 2), exposure_pts=round(exposure_pts, 2), etf_pts=round(etf_pts, 2),
         market_pts=round(market_pts, 2), size_pts=round(size_pts, 2),
-        exposure=round(exposure, 4), exposure_source=source,
+        exposure=round(exposure, 4), exposure_source=source, total_low=low, total_high=high,
     )
+
+
+def _etf_points(held: float, weight: float) -> float:
+    return W_ETF * (0.7 * held + 0.3 * weight)
+
+
+def _weight_credit(c: Candidate) -> float:
+    return min(1.0, max(0.0, _finite(c.etf_max_weight) or 0.0) / ETF_WEIGHT_FULL_CREDIT)
 
 
 def _z(value: Optional[float], mid: Optional[float], sd: Optional[float]) -> Optional[float]:

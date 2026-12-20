@@ -575,7 +575,7 @@ enum PaywallContext: String, Sendable, CaseIterable {
         case .trillionClub:
             return "You already see each company's largest holdings, its latest changes and its disclosed stakes. A plan adds the full holdings list and earlier quarters."
         case .themeCompanies:
-            return "You already see every theme, how it is performing and its largest companies. A plan shows the full list and why it's moving."
+            return "You already see every theme, how it is performing and its largest companies. A plan shows the full list and why it moved."
         case .caydexFairValue:
             return "The valuation meter, multiples and peer comparisons stay free on the Analysis tab. Pro and Max add the DCF model's range and estimate there."
         case .portfolioDigest:

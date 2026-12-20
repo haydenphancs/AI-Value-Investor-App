@@ -90,8 +90,9 @@ def _cand(t: str, member: bool, **kw) -> Candidate:
 
 
 def _sb(total: float, exposure: float = 0.8, source: str = "segments",
-        etf_pts: float = 10.0) -> ScoreBreakdown:
-    return ScoreBreakdown(total=total, exposure_pts=round(W_EXPOSURE * exposure, 2),
+        etf_pts: float = 10.0, low: Optional[float] = None,
+        high: Optional[float] = None) -> ScoreBreakdown:
+    return ScoreBreakdown(total_low=low, total_high=high, total=total, exposure_pts=round(W_EXPOSURE * exposure, 2),
                           etf_pts=etf_pts, market_pts=7.5, size_pts=5.0,
                           exposure=exposure, exposure_source=source)
 
@@ -1538,3 +1539,255 @@ def test_swap_lines_explain_a_change_by_rank_only():
     for t in plan.added + plan.removed:
         text = user_reason(by[t].action, by[t].reason, by[t].score_parts) or ""
         assert "tied" not in text, text
+
+
+# ── 2026-12-20 deep check: failed reads, one seat per issuer ──────────────────────────
+
+UNREAD = {"evidence_failed": True}
+
+
+def _x_at_rank_16(x_kw: dict, x_hist: Optional[MemberHistory] = None, **plan_kw):
+    """12 members, an entrant O at rank 4, and X last at rank 16 (past the keep zone, 15)."""
+    order = _names(3) + ["O"] + _names(11)[3:] + ["OB1", "OB2", "OB3"] + ["X"]
+    return _plan(order, cand={"X": x_kw}, history={"X": x_hist} if x_hist else {}, **plan_kw)
+
+
+def test_a_member_with_unread_evidence_is_not_removed_on_its_second_strike():
+    plan, by = _x_at_rank_16({}, STRUCK)
+    assert by["X"].action is Action.REMOVED          # the same month with its data readable
+    plan, by = _x_at_rank_16(UNREAD, STRUCK)
+    assert by["X"].action is Action.KEPT and by["X"].reason is Reason.EVIDENCE_UNREADABLE
+    assert by["X"].strike is True                    # last month's strike is carried forward
+    assert "X" in plan.after and plan.added == []
+    assert by["X"].score_parts["evidence_failed"] is True
+    assert "evidence_failed" not in by["A1"].score_parts
+
+
+@pytest.mark.parametrize("hist", [None, MemberHistory(tenure_months=5)])
+def test_a_member_with_unread_evidence_takes_no_new_strike(hist):
+    _, by = _x_at_rank_16({}, hist)
+    assert by["X"].reason is Reason.FIRST_STRIKE and by["X"].strike is True
+    _, by = _x_at_rank_16(UNREAD, hist)
+    assert by["X"].reason is Reason.EVIDENCE_UNREADABLE and by["X"].strike is False
+
+
+def test_unread_evidence_does_not_clear_a_strike_when_the_rank_looks_fine():
+    """A failed segment read can also RAISE a score (a known zero reads as unknown), so a
+    good rank that month proves nothing: the strike stays for next month to settle."""
+    plan, by = _twelve_with_entrant(x_kw=UNREAD, x_hist=STRUCK)
+    assert by["X"].rank == 13 and by["X"].action is Action.KEPT
+    assert by["X"].reason is Reason.EVIDENCE_UNREADABLE and by["X"].strike is True
+
+
+def test_unread_evidence_holds_against_the_decisive_rank_and_an_off_theme_verdict():
+    names = _names(11)
+    past = names[:3] + ["O"] + names[3:] + _outs(12, "OB") + ["X"]           # rank 25 > 2N
+    plan, by = _plan(past, cand={"X": {**OFF, **UNREAD}}, history={"X": STRUCK})
+    assert by["X"].action is Action.KEPT and by["X"].reason is Reason.EVIDENCE_UNREADABLE
+
+
+@pytest.mark.parametrize("floor, blocked, reason", [
+    (Reason.BELOW_FLOORS, (), Reason.BELOW_FLOORS), (Reason.DELISTED, (), Reason.DELISTED),
+    (None, ("X",), Reason.BLOCKED)])
+def test_unread_evidence_never_stops_a_forced_removal(floor, blocked, reason):
+    _, by = _x_at_rank_16(UNREAD, floors={"X": floor}, blocked=blocked)
+    assert by["X"].action is Action.REMOVED and by["X"].reason is reason
+
+
+def test_unread_anchor_and_pin_keep_their_reason_and_their_old_strike():
+    order = _names(11) + _outs(4) + ["X"]
+    _, by = _plan(order, cand={"X": UNREAD, "A1": UNREAD}, pinned=["X"],
+                  history={"X": STRUCK, "A1": STRUCK})
+    assert by["X"].reason is Reason.PINNED and by["X"].strike is True
+    assert by["A1"].reason is Reason.ANCHOR and by["A1"].strike is True
+
+
+HEICO = {"issuer_cik": "46619", "issuer_name": "heico corporation"}
+
+
+def test_two_classes_of_one_outsider_take_one_seat_the_better_scored_wins():
+    order = ["OHEI", "OHEIA", "OTHER"] + _names(10)                    # two seats open (12 - 10)
+    cand = {"OHEI": {**HEICO, "adtv_6m": 5e7}, "OHEIA": {**HEICO, "adtv_6m": 9e7}}
+    plan, by = _plan(order, cand=cand)
+    assert plan.added == ["OHEI", "OTHER"]                             # score before volume
+    assert by["OHEIA"].action is Action.REJECTED and by["OHEIA"].reason is Reason.SAME_ISSUER
+    even = {"OHEI": {"total": 99.5}, "OHEIA": {"total": 99.5}}
+    plan, _ = _plan(order, cand=cand, score=even)                      # tie → the most traded
+    assert plan.added == ["OHEIA", "OTHER"]
+    cand["OHEIA"] = {**HEICO, "adtv_6m": 5e7}                          # a tie again → ticker
+    plan, _ = _plan(order, cand=cand, score=even)
+    assert plan.added == ["OHEI", "OTHER"]
+
+
+def test_the_class_is_chosen_on_the_score_it_will_be_ranked_with():
+    """The flip-flop penalty counts: without it the class picked could rank below its sibling."""
+    order = ["OHEI", "OHEIA"] + _names(11)
+    cand = {"OHEI": HEICO, "OHEIA": HEICO}
+    plan, by = _plan(order, cand=cand, history={"OHEI": MemberHistory(flips_6m=3)})
+    assert plan.added == ["OHEIA"] and by["OHEI"].reason is Reason.SAME_ISSUER
+
+
+def test_the_seat_is_not_lost_to_a_more_traded_class_that_ranks_too_low():
+    """The funds hold HB, not HA. Picking HA for its volume benched the company and the swap."""
+    order = ["OHB"] + _names(11) + ["OHA", "OB1", "OB2", "OB3", "X"]
+    cand = {"OHB": {**HEICO, "adtv_6m": 2e8}, "OHA": {**HEICO, "adtv_6m": 3e8}}
+    plan, by = _plan(order, cand=cand, history={"X": STRUCK})
+    assert plan.added == ["OHB"] and plan.removed == ["X"]
+
+
+def test_an_ineligible_class_does_not_block_its_sibling():
+    order = ["OHEI", "OHEIA"] + _names(11)
+    cand = {"OHEI": {**HEICO, "adtv_6m": 9e7, "fit": None}, "OHEIA": {**HEICO, "adtv_6m": 1e7}}
+    plan, by = _plan(order, cand=cand)
+    assert plan.added == ["OHEIA"] and by["OHEI"].reason is Reason.FIT_UNVERIFIED
+
+
+def test_a_seated_member_blocks_its_other_class_unless_it_is_forced_out():
+    order = ["OHEIA", "OZ"] + _names(12)
+    cand = {"M12": HEICO, "OHEIA": HEICO}
+    # M11 leaves: M12 still holds HEICO's seat, so the open seat goes to the next company.
+    plan, by = _plan(order, cand=cand, floors={"M11": Reason.DELISTED})
+    assert plan.added == ["OZ"] and by["OHEIA"].reason is Reason.SAME_ISSUER
+    # M12 itself is forced out: its other class may take the seat.
+    plan, by = _plan(order, cand=cand, floors={"M12": Reason.DELISTED})
+    assert plan.added == ["OHEIA"]
+
+
+def test_existing_members_of_one_issuer_are_never_removed_for_it():
+    plan, by = _plan(_names(12), cand={"M05": HEICO, "M06": HEICO})
+    assert plan.after == plan.before and plan.removed == []
+    assert {by["M05"].reason, by["M06"].reason} == {Reason.STILL_ON_THEME}
+
+
+@pytest.mark.parametrize("a, b, same", [
+    ({"issuer_cik": "1", "issuer_name": "x"}, {"issuer_cik": "2", "issuer_name": "x"}, False),
+    ({"issuer_cik": "1", "issuer_name": "x"}, {"issuer_cik": "1", "issuer_name": "y"}, True),
+    ({"issuer_cik": "1", "issuer_name": "x"}, {"issuer_name": "x"}, True),      # one CIK missing
+    ({"issuer_cik": "1"}, {"issuer_name": "x"}, False),
+    ({}, {}, False),                                                            # two unknowns
+])
+def test_issuers_match_on_cik_then_name_and_never_on_unknown(a, b, same):
+    plan, _ = _plan(["O1", "O2"] + _names(10), cand={"O1": a, "O2": b})
+    assert plan.added == (["O1"] if same else ["O1", "O2"])
+
+
+# ── 2026-12-20 review of the fixes: missing seed ETFs, a check that always fails ──────
+
+def _funds_missing(order: Sequence[str], x_kw: Optional[dict] = None, *, missing: int = 1,
+                   low: Optional[float] = None, high: Optional[float] = None,
+                   x_hist: Optional[MemberHistory] = None, score: Optional[dict] = None):
+    """`missing` seed ETFs unread for the whole theme; X may land anywhere in low..high."""
+    cand = {t: {"etf_missing": missing} for t in order}
+    cand["X"].update(x_kw or {})
+    return _plan(order, cand=cand, history={"X": x_hist} if x_hist else {},
+                 score={**(score or {}), "X": {"low": low, "high": high}})
+
+
+X_LAST = _names(3) + ["O"] + _names(11)[3:] + ["OB1", "OB2", "OB3"] + ["X"]    # X: 85, rank 16
+
+
+@pytest.mark.parametrize("hist", [None, STRUCK])
+def test_a_missing_fund_that_could_save_a_member_leaves_it_unjudged(hist):
+    _, by = _funds_missing(X_LAST, low=80.0, high=86.5, x_hist=hist)       # 86.5 beats OB3 (86)
+    assert by["X"].action is Action.KEPT and by["X"].reason is Reason.EVIDENCE_UNREADABLE
+    assert by["X"].strike is (hist is STRUCK)
+    assert by["X"].score_parts["etf_missing"] == 1
+
+
+def test_a_missing_fund_that_cannot_save_a_member_changes_nothing():
+    """One dead fund must not freeze the whole theme."""
+    plan, by = _funds_missing(X_LAST, low=80.0, high=85.9, x_hist=STRUCK)
+    assert by["X"].action is Action.REMOVED and by["X"].reason is Reason.OUTRANKED
+    assert plan.added == ["O"]
+    _, by = _funds_missing(X_LAST, low=80.0, high=85.9)
+    assert by["X"].reason is Reason.FIRST_STRIKE and by["X"].strike is True
+
+
+def test_the_other_stocks_may_also_fall_when_the_missing_fund_answers():
+    """X cannot rise, but OB3 could drop below it: X would be 15th, inside the keep zone."""
+    _, by = _funds_missing(X_LAST, low=85.0, high=85.0, x_hist=STRUCK,
+                           score={"OB3": {"low": 84.0, "high": 90.0}})
+    assert by["X"].reason is Reason.EVIDENCE_UNREADABLE
+
+
+@pytest.mark.parametrize("low, hist, reason, strike", [
+    (85.5, STRUCK, Reason.EVIDENCE_UNREADABLE, True),    # could be 16th: the strike is not cleared
+    (85.5, None, Reason.EVIDENCE_UNREADABLE, False),
+    (86.0, STRUCK, Reason.EVIDENCE_UNREADABLE, True),    # a tie can go either way
+    (86.5, STRUCK, Reason.STILL_ON_THEME, False),        # 14th at worst: cleared
+])
+def test_a_missing_fund_clears_a_strike_only_when_it_cannot_matter(low, hist, reason, strike):
+    order = X_LAST[:-4] + ["X", "OB1", "OB2", "OB3"]     # X 88 at rank 13; OB1-3 at 87, 86, 85
+    _, by = _funds_missing(order, low=low, high=95.0, x_hist=hist,
+                           score={"OB3": {"total": 86.0}})
+    assert (by["X"].reason, by["X"].strike) == (reason, strike)
+
+
+@pytest.mark.parametrize("high, action", [(77.0, Action.KEPT), (76.5, Action.REMOVED)])
+def test_the_decisive_rule_uses_the_best_rank_a_missing_fund_allows(high, action):
+    """X scores 76 at rank 25; the stock above it has 77. Past the keep zone either way, so it
+    takes a strike — but one strike alone removes it only when it is past 2N for certain."""
+    names = _names(11)
+    past = names[:3] + ["O"] + names[3:] + _outs(12, "OB") + ["X"]
+    _, by = _funds_missing(past, low=70.0, high=high)
+    assert by["X"].action is action and by["X"].strike is True
+
+
+@pytest.mark.parametrize("holders, missing, hist, reason, strike", [
+    (1, 1, STRUCK, Reason.EVIDENCE_UNREADABLE, True),    # the missing fund may be the second
+    (1, 1, None, Reason.EVIDENCE_UNREADABLE, False),
+    (0, 2, STRUCK, Reason.EVIDENCE_UNREADABLE, True),
+    (2, 1, STRUCK, Reason.STILL_ON_THEME, False),        # already shielded
+    (0, 1, STRUCK, Reason.OFF_THEME, True),              # one more fund would not be enough
+    (1, 0, STRUCK, Reason.OFF_THEME, True),              # nothing missing
+])
+def test_missing_funds_count_toward_the_fund_consensus_shield(holders, missing, hist, reason,
+                                                              strike):
+    order = _names(3) + ["O"] + _names(11)[3:] + ["X"]
+    _, by = _funds_missing(order, {"fit": "not_related", "etf_holders": holders},
+                           missing=missing, low=88.0, high=88.0, x_hist=hist)
+    assert (by["X"].reason, by["X"].strike) == (reason, strike)
+    assert (by["X"].action is Action.REMOVED) is (reason is Reason.OFF_THEME)
+
+
+CHECK_FAILED = {"fit": None, "fit_failed": True}
+FAILED_BEFORE = MemberHistory(struck_last_month=True, fit_failed_last_month=True)
+
+
+def test_a_failed_check_excuses_a_member_once_not_forever():
+    _, by = _x_at_rank_16(CHECK_FAILED, STRUCK)
+    assert by["X"].reason is Reason.EVIDENCE_UNREADABLE
+    assert by["X"].score_parts["fit_failed"] is True and by["X"].score_parts["evidence_failed"]
+    plan, by = _x_at_rank_16(CHECK_FAILED, FAILED_BEFORE)
+    assert by["X"].action is Action.REMOVED and by["X"].reason is Reason.OUTRANKED
+    assert by["X"].score_parts["fit_failed"] is True     # a third month is judged too
+    _, by = _x_at_rank_16(CHECK_FAILED, MemberHistory(fit_failed_last_month=True))
+    assert by["X"].reason is Reason.FIRST_STRIKE and by["X"].strike is True
+
+
+def test_a_failed_data_read_is_excused_however_often_the_check_failed():
+    _, by = _x_at_rank_16({**CHECK_FAILED, **UNREAD}, FAILED_BEFORE)
+    assert by["X"].action is Action.KEPT and by["X"].reason is Reason.EVIDENCE_UNREADABLE
+
+
+def test_a_data_read_failure_is_not_recorded_as_a_failed_check():
+    _, by = _x_at_rank_16(UNREAD, STRUCK)
+    assert "fit_failed" not in by["X"].score_parts
+
+
+@pytest.mark.parametrize("loaded, missing", [(2, 1), (3, 1), (2, 2), (0, 3)])
+def test_the_score_range_holds_whatever_the_missing_funds_turn_out_to_hold(loaded, missing):
+    defn = THEME_DEFINITIONS["the-new-oil"]
+    for holders in range(loaded + 1):
+        for weight in ((0.0, 2.0, 9.0) if holders else (0.0,)):
+            c = _cand("X", True, etf_holders=holders, etf_max_weight=weight, etf_missing=missing)
+            s = score_candidate(c, defn, build_pool_context([c], etfs_loaded=loaded))
+            assert s.total_low <= s.total <= s.total_high
+            for more in range(missing + 1):
+                for w in ((0.0, 3.0, 50.0) if more else (0.0,)):
+                    full = _cand("X", True, etf_holders=holders + more,
+                                 etf_max_weight=max(weight, w))
+                    got = score_candidate(
+                        full, defn, build_pool_context([full], etfs_loaded=loaded + missing))
+                    assert s.total_low - 0.011 <= got.total <= s.total_high + 0.011
+                    assert got.total_low is None and got.total_high is None

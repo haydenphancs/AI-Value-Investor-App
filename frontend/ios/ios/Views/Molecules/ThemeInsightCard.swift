@@ -2,30 +2,30 @@
 //  ThemeInsightCard.swift
 //  ios
 //
-//  Molecule: the theme detail's "Why it's moving" card — a dated, one-paragraph summary of
+//  Molecule: the theme detail's "Why it moved on Dec 18" card — a dated, one-paragraph summary of
 //  what is driving the theme, written once per US trading day after the close from its
-//  stocks' news (backend `theme_insights_service`). Always shows its DATE: a summary is
-//  about a specific session, and undated text beside live numbers reads as a claim about
-//  today.
+//  stocks' news (backend `theme_insights_service`). Its title always names the DAY: a summary
+//  is about a specific session, and undated text beside live numbers reads as a claim about
+//  today. The live side of the page is `ThemeTodayCard`, above it.
 //
 
 import SwiftUI
 
 struct ThemeInsightCard: View {
     let insight: ThemeInsight
+    /// The theme's change on the note's own day (`ThemeInsight.explained`); nil → no badge.
+    var move: ThemeDayMove? = nil
     var onTickerTap: ((String) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            HStack(alignment: .firstTextBaseline) {
-                Label("Why it's moving", systemImage: AppSymbols.ai)
+            HStack(spacing: AppSpacing.sm) {
+                Label(insight.title, systemImage: AppSymbols.ai)
                     .font(AppTypography.labelEmphasis)
                     .foregroundColor(AppColors.primaryBlue)
-                Spacer(minLength: AppSpacing.sm)
-                if let asOf = insight.asOf {
-                    Text(ThemeReviewDate.short(asOf))
-                        .font(AppTypography.caption)
-                        .foregroundColor(AppColors.textMuted)
+                if let move {
+                    Spacer(minLength: 0)
+                    DayChangeBadge(text: move.text, isPositive: move.isPositive)
                 }
             }
 

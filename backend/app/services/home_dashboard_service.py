@@ -35,6 +35,7 @@ rather than failing the whole strip.
 
 import asyncio
 import functools
+import hashlib
 import json
 import logging
 import math
@@ -42,7 +43,7 @@ import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Tuple
 
 from app.config import Settings, settings
 from app.database import get_supabase
@@ -91,6 +92,7 @@ from app.schemas.home_dashboard import (
 )
 from app.schemas.trillion_club import TrillionClubGroupResponse
 from app.schemas.themes_detail import (
+    THEME_NEWS_LIMIT,
     ThemeChangeResponse,
     ThemeConstituentResponse,
     ThemeDetailResponse,
@@ -323,7 +325,11 @@ _THEMES_MAX_ROWS = 50                        # sane ceiling on active theme card
 # Per-theme drill-down (GET /home/themes/{slug}) — its own 10-min cache, keyed by
 # slug. Separate from the dashboard themes cache (different shape + lazy on tap).
 _THEME_DETAIL_CACHE_TTL_SECONDS = 600
-_THEME_DETAIL_DEGRADED_TTL_SECONDS = 60      # built on a failed review read — retry soon
+_THEME_DETAIL_DEGRADED_TTL_SECONDS = 60      # built on a failed read — retry soon
+_THEMES_DEGRADED_TTL_SECONDS = 60            # the same for the cards
+# How long a detail build waits for its news once everything else is ready. The FMP news call
+# has a 30 s timeout and two retries, and the app gives up on the whole screen at 30 s.
+_THEME_NEWS_WAIT_SECONDS = 4.0
 _CARD_TREND_MAX_SESSIONS_OLD = 3             # older insights draw no trend on a card
 
 # ── Honest stale serving (the guards' timeout fallbacks) ──────────────
@@ -913,6 +919,27 @@ def _is_quality_company(profile: Any) -> bool:
     return True
 
 
+#: `ThemesGroupResponse._degraded`: why a card build is kept only briefly.
+_THEMES_NO_PRICES = "prices"
+_THEMES_NO_SIDE_READS = "review or insights"
+
+
+def _themes_stale_problem(entry: Tuple[float, ThemesGroupResponse]) -> Optional[str]:
+    """`_stale_serve_problem` for a cached card group, judged by when its prices were READ."""
+    return _stale_serve_problem(
+        entry[1]._built_at or entry[0],
+        in_session_ceiling=_THEMES_STALE_CEILING_IN_SESSION_SECONDS,
+        off_session_ceiling=_THEMES_STALE_CEILING_OFF_SESSION_SECONDS,
+    )
+
+
+def _degraded_themes_stamp(started: float) -> float:
+    """A cache stamp that leaves a degraded card build `_THEMES_DEGRADED_TTL_SECONDS` to live."""
+    return min(
+        started, time.time() - (_THEMES_CACHE_TTL_SECONDS - _THEMES_DEGRADED_TTL_SECONDS)
+    )
+
+
 def _canonical_symbol(symbol: Any) -> str:
     """Canonical join key for a ticker across FMP endpoints.
 
@@ -943,10 +970,58 @@ def _theme_change(tickers: List[str], change_map: Dict[str, float]) -> Optional[
             resolved.append(v)
     if not resolved:
         return None
+    if len(resolved) * 2 < len(tickers):
+        return None  # under half the list: one stock's move must not stand for the theme
     avg = _finite_float(sum(resolved) / len(resolved))
     if avg is None:
         return None
     return round(avg, 2) + 0.0
+
+
+def _theme_tickers(raw: Any) -> List[str]:
+    """A theme row's ``tickers`` as the card AND the detail read it: trimmed, upper case, in
+    stored order, one entry per stock. A NULL element used to become the ticker "NONE", and
+    "BRK.B" beside "BRK-B" counted one company twice."""
+    out: List[str] = []
+    seen: set = set()
+    for item in raw if isinstance(raw, (list, tuple)) else ():
+        ticker = str(item or "").strip().upper()
+        key = _canonical_symbol(ticker)
+        if key and key not in seen:
+            seen.add(key)
+            out.append(ticker)
+    return out
+
+
+def _quote_change(quote: Dict[str, Any]) -> Optional[float]:
+    """A quote row's day change in percent; None when absent or not finite."""
+    pct = _parse_pct(quote.get("changesPercentage"))
+    return pct if pct is not None else _parse_pct(quote.get("changePercentage"))
+
+
+def _changes_session(quotes: Iterable[Any]) -> Optional[str]:
+    """The ONE trading day (ISO) a batch's day changes are read for, or None when no row is
+    stamped.
+
+    A row whose price still sits on the previous close carries the PREVIOUS session's move
+    (`price_service._change_session`), so right after the open — or for a halted stock all
+    day — a batch mixes two sessions, and averaging them printed yesterday's jump as part of
+    today's number. The day most rows describe wins; a tie goes to the newer day."""
+    days: Dict[str, int] = {}
+    for q in quotes:
+        day = _iso_date(q.get("changeSession")) if isinstance(q, dict) else None
+        if day and _quote_change(q) is not None:
+            days[day] = days.get(day, 0) + 1
+    return max(days, key=lambda d: (days[d], d)) if days else None
+
+
+def _change_in_session(quote: Dict[str, Any], session: Optional[str]) -> Optional[float]:
+    """The row's change, unless it is stamped with a different day than ``session``. An
+    unstamped row (the profile fallback) is kept: nothing says it is from another day."""
+    day = _iso_date(quote.get("changeSession"))
+    if session is not None and day is not None and day != session:
+        return None
+    return _quote_change(quote)
 
 
 def _movers_from_universe(
@@ -1160,6 +1235,12 @@ class HomeDashboardService:
     # Per-theme drill-down cache, keyed by slug (lazy, on tap).
     _theme_detail_cache: Dict[str, Tuple[float, ThemeDetailResponse]] = {}
     _theme_detail_inflight: Dict[str, asyncio.Future] = {}
+    # Bumped when a monthly review publishes (`refresh_theme_caches`). A card or detail build
+    # that began before the bump read the OLD lists, so it may answer its own callers but
+    # must not write the cache.
+    _themes_generation: int = 0
+    # Until when the kept good cards are served without trying again (a price outage).
+    _themes_hold_until: float = 0.0
     # Refresh-ahead warm (`refresh_due_sections`). At most ONE background build per
     # section, held by a strong reference (a bare `create_task` can be garbage-collected
     # mid-flight) and dropped by its own done-callback. `_warm_cooldown_until` is the
@@ -1321,8 +1402,13 @@ class HomeDashboardService:
                 session_bound=True,
                 enabled=lambda: True,
                 stamp=lambda: _entry_stamp(self._themes_cache, _THEMES_CACHE_KEY),
-                # A failed themes build is not cached at all, so a cached entry is good.
-                degraded=lambda: False,
+                # A build that RAISED is not cached, but one made without prices (the price
+                # service answers an outage with an empty batch) or on a failed side read is
+                # kept for a minute and says so.
+                degraded=lambda: (
+                    _THEMES_CACHE_KEY in self._themes_cache
+                    and self._themes_cache[_THEMES_CACHE_KEY][1]._degraded is not None
+                ),
                 busy=lambda: _THEMES_CACHE_KEY in self._themes_inflight,
                 build=lambda: self.get_themes(force=True),
             )
@@ -2591,6 +2677,12 @@ class HomeDashboardService:
         if cached is not None and (time.time() - cached[0]) < _THEMES_CACHE_TTL_SECONDS:
             logger.debug("Themes served from in-memory cache")
             return cached[1]
+        if (
+            cached is not None
+            and time.time() < HomeDashboardService._themes_hold_until
+            and _themes_stale_problem(cached) is None
+        ):
+            return cached[1]   # no prices a moment ago: every request would rebuild for nothing
 
         inflight = self._themes_inflight.get(_THEMES_CACHE_KEY)
         if inflight is not None:
@@ -2600,6 +2692,7 @@ class HomeDashboardService:
         loop = asyncio.get_event_loop()
         fut: asyncio.Future = loop.create_future()
         self._themes_inflight[_THEMES_CACHE_KEY] = fut
+        generation = HomeDashboardService._themes_generation
         try:
             try:
                 # Stamped with the build's START (as `get_scanners` is): the card % comes
@@ -2613,7 +2706,7 @@ class HomeDashboardService:
                 # Supabase error, so an empty here means the read succeeded with zero
                 # active rows — safe to cache, and it stops re-reading Supabase every
                 # request. Only a BUILD EXCEPTION (below) skips caching so it retries.
-                self._themes_cache[_THEMES_CACHE_KEY] = (started, result)
+                result = self._settle_themes_build(result, started, generation)
             except Exception as exc:  # noqa: BLE001 — themes must never fail the dashboard
                 logger.warning("Themes build failed: %s: %s", type(exc).__name__, exc)
                 result = ThemesGroupResponse()  # empty; NOT cached → retries next request
@@ -2626,7 +2719,52 @@ class HomeDashboardService:
             fail_shared_future(fut, exc)
             raise
         finally:
-            self._themes_inflight.pop(_THEMES_CACHE_KEY, None)
+            # Only our OWN entry: a publish drops it, and a newer build may have taken the slot.
+            if self._themes_inflight.get(_THEMES_CACHE_KEY) is fut:
+                self._themes_inflight.pop(_THEMES_CACHE_KEY, None)
+
+    def _settle_themes_build(
+        self, result: ThemesGroupResponse, started: float, generation: int
+    ) -> ThemesGroupResponse:
+        """Cache a finished card build, or refuse to, and return what its callers get.
+
+        * A review published while it ran: the build holds the old lists, so the cards that
+          publish swapped in win.
+        * Built without prices: the cards it would replace have theirs, so they stay while they
+          are honest (`_stale_serve_problem`, the same lists), and for a minute nobody tries
+          again. Otherwise the blank cards are kept for a minute only — an outage of seconds used to blank every % for ten.
+        * A failed review or insights read: the new cards (fresh prices) for a minute.
+        """
+        result._built_at = started
+        current = self._themes_cache.get(_THEMES_CACHE_KEY)
+        if generation != HomeDashboardService._themes_generation:
+            logger.info("Themes build started before a review was published — not cached")
+            return current[1] if current is not None else result
+        if result._degraded is None:
+            HomeDashboardService._themes_hold_until = 0.0
+            self._themes_cache[_THEMES_CACHE_KEY] = (started, result)
+            return result
+        if (
+            result._degraded == _THEMES_NO_PRICES
+            and current is not None
+            and current[1]._degraded != _THEMES_NO_PRICES
+            and current[1]._baskets == result._baskets
+            and _themes_stale_problem(current) is None
+        ):
+            HomeDashboardService._themes_hold_until = (
+                time.time() + _THEMES_DEGRADED_TTL_SECONDS
+            )
+            logger.warning(
+                "Themes rebuilt without prices — keeping the good cards (%.0fs old)",
+                time.time() - (current[1]._built_at or current[0]),
+            )
+            return current[1]
+        logger.warning(
+            "Themes build degraded (%s) — held for %ds, not the full %ds",
+            result._degraded, _THEMES_DEGRADED_TTL_SECONDS, _THEMES_CACHE_TTL_SECONDS,
+        )
+        self._themes_cache[_THEMES_CACHE_KEY] = (_degraded_themes_stamp(started), result)
+        return result
 
     async def _get_themes_guarded(self) -> ThemesGroupResponse:
         """Await themes up to a hard timeout. ``asyncio.shield`` ensures a timeout
@@ -2642,15 +2780,11 @@ class HomeDashboardService:
         except Exception as exc:  # TimeoutError or anything unexpected
             cached = self._themes_cache.get(_THEMES_CACHE_KEY)
             if cached is not None:
-                problem = _stale_serve_problem(
-                    cached[0],
-                    in_session_ceiling=_THEMES_STALE_CEILING_IN_SESSION_SECONDS,
-                    off_session_ceiling=_THEMES_STALE_CEILING_OFF_SESSION_SECONDS,
-                )
+                problem = _themes_stale_problem(cached)
                 if problem is None:
                     logger.info(
                         "Themes build slow (%s); serving last cached (age=%.0fs)",
-                        type(exc).__name__, time.time() - cached[0],
+                        type(exc).__name__, time.time() - (cached[1]._built_at or cached[0]),
                     )
                     return cached[1]
                 logger.warning(
@@ -2704,19 +2838,8 @@ class HomeDashboardService:
         # fetch. Per-row dedup matters: a duplicate in the editorial tickers[] array
         # would otherwise inflate ticker_count AND double-weight the average % change,
         # and disagree with the detail path (_build_constituents dedupes its union).
-        row_tickers: List[List[str]] = []
-        union = set()
-        for row in rows:
-            raw = row.get("tickers") or []
-            seen: set = set()
-            tickers: List[str] = []
-            for t in raw:
-                s = str(t).strip().upper()
-                if s and s not in seen:
-                    seen.add(s)
-                    tickers.append(s)
-            row_tickers.append(tickers)
-            union.update(_canonical_symbol(t) for t in tickers)
+        row_tickers = [_theme_tickers(row.get("tickers")) for row in rows]
+        union = {_canonical_symbol(t) for tickers in row_tickers for t in tickers}
 
         # Review info (monthly rotation) and insights read concurrently with the quotes;
         # both degrade to "nothing to show", never to a failed dashboard.
@@ -2725,20 +2848,22 @@ class HomeDashboardService:
         insights_task = asyncio.create_task(_latest_theme_insights(slugs))
 
         change_map: Dict[str, float] = {}
+        session: Optional[str] = None
         if union:
             # Fetch by the canonical (dash) form — FMP's /quote resolves BRK-B.
             quotes = await price_source(self).get_quotes_list(sorted(union))
+            session = _changes_session(quotes)
             for q in quotes:
                 if not isinstance(q, dict):
                     continue
                 key = _canonical_symbol(q.get("symbol"))
-                if not key:
-                    continue
-                pct = _parse_pct(q.get("changesPercentage"))
-                if pct is None:
-                    pct = _parse_pct(q.get("changePercentage"))
-                if pct is not None:  # only finite values (NaN/inf already dropped)
+                pct = _change_in_session(q, session)
+                if key and pct is not None:  # only finite values (NaN/inf already dropped)
                     change_map[key] = pct
+        # The day the % is about, so the app can say "today" or "Fri". The stamps know it;
+        # without any, the clock does.
+        change_date = session or _numbers_session(
+            time.time() - _SESSION_GRACE_SECONDS).isoformat()
 
         review = await review_task
         insights = await insights_task
@@ -2752,6 +2877,8 @@ class HomeDashboardService:
                 )
                 continue
             accent_hex = (str(row.get("accent_hex") or "").strip()) or "22D3EE"
+            change = _settled_theme_change(slug, insights.get(slug), tickers,
+                                           _theme_change(tickers, change_map), change_date)
             themes.append(
                 TrendingThemeResponse(
                     slug=slug,
@@ -2759,14 +2886,27 @@ class HomeDashboardService:
                     image_url=(row.get("image_url") or None),
                     accent_hex=accent_hex,
                     ticker_count=len(tickers),
-                    change_percent=_theme_change(tickers, change_map),
+                    change_percent=change,
+                    change_date=change_date if change is not None else None,
                     updated_on=_iso_date(row.get("tickers_as_of")),
                     change_count=_review_change_count(review, slug, row.get("tickers_as_of")),
                     **_card_insight_fields(insights.get(slug), tickers,
                                            now=_theme_insights_now()),
                 )
             )
-        return ThemesGroupResponse(themes=themes)
+        group = ThemesGroupResponse(themes=themes)
+        group._baskets = tuple(
+            (slug, tuple(tickers)) for slug, tickers in zip(slugs, row_tickers))
+        if union and len(change_map) * 2 < len(union):
+            # Every theme at once short of half its prices is an outage, not thin baskets.
+            logger.warning(
+                "Themes built with %d of %d day changes — treated as a price outage",
+                len(change_map), len(union),
+            )
+            group._degraded = _THEMES_NO_PRICES
+        elif getattr(review, "degraded", False) or isinstance(insights, _FailedInsightsRead):
+            group._degraded = _THEMES_NO_SIDE_READS
+        return group
 
     # ── Emerging Frontiers theme DETAIL (per-slug drill-down) ─────────
 
@@ -2791,7 +2931,13 @@ class HomeDashboardService:
             return None
 
         cached = self._theme_detail_cache.get(key)
-        if cached is not None and (time.time() - cached[0]) < _THEME_DETAIL_CACHE_TTL_SECONDS:
+        # The rows carry the DAY's move, so a copy built before the 09:30 open is not served
+        # after it, however young it is.
+        if (
+            cached is not None
+            and (time.time() - cached[0]) < _THEME_DETAIL_CACHE_TTL_SECONDS
+            and _same_numbers_session(cached[1]._built_at or cached[0], time.time())
+        ):
             logger.debug("Theme detail %s served from in-memory cache", key)
             return cached[1]
 
@@ -2803,18 +2949,23 @@ class HomeDashboardService:
         loop = asyncio.get_event_loop()
         fut: asyncio.Future = loop.create_future()
         self._theme_detail_inflight[key] = fut
+        generation = HomeDashboardService._themes_generation
         try:
             flags: Dict[str, bool] = {}
+            started = time.time()
             result = await self._build_theme_detail(key, flags=flags)
             # Cache a FOUND theme (even with empty constituents on a transient quote
             # failure). None (slug not found) is NOT cached, so a just-created theme
-            # surfaces on the next request. Built on a FAILED review read, it is kept for
-            # a minute only (stamped as if nearly expired): read_model retries after 60 s,
-            # and the page must not hide "What changed" for ten.
-            if result is not None:
-                stamp = time.time()
+            # surfaces on the next request. Built on a FAILED read (prices, review, insights,
+            # news) it is kept for a minute only (stamped as if nearly expired). Stamped with
+            # the build's START, the age of its prices. A build that began before a monthly
+            # review was published read the old list and is never cached.
+            if result is not None and generation == HomeDashboardService._themes_generation:
+                result._built_at = started
+                stamp = started
                 if flags.get("degraded"):
-                    stamp -= max(0, _THEME_DETAIL_CACHE_TTL_SECONDS - _THEME_DETAIL_DEGRADED_TTL_SECONDS)
+                    stamp = min(started, time.time() - (
+                        _THEME_DETAIL_CACHE_TTL_SECONDS - _THEME_DETAIL_DEGRADED_TTL_SECONDS))
                 self._theme_detail_cache[key] = (stamp, result)
             if not fut.done():
                 fut.set_result(result)
@@ -2823,29 +2974,31 @@ class HomeDashboardService:
             fail_shared_future(fut, exc)
             raise
         finally:
-            self._theme_detail_inflight.pop(key, None)
+            if self._theme_detail_inflight.get(key) is fut:
+                self._theme_detail_inflight.pop(key, None)
 
     async def _build_theme_detail(
-        self, slug: str, *, flags: Optional[Dict[str, bool]] = None
+        self, slug: str, *, flags: Optional[Dict[str, Any]] = None
     ) -> Optional[ThemeDetailResponse]:
         """Read the theme row by slug, resolve its tickers to live constituents.
 
-        `flags["degraded"]` is set when a side read (the monthly review) failed, so the
-        caller can cache the result briefly."""
+        `flags["degraded"]` is set when a read behind it failed (prices, the monthly review,
+        the insights) or the news was too slow, so the caller can cache the result briefly."""
         row = await asyncio.to_thread(self._read_theme_row, slug)
         if row is None:
             return None
-        raw = row.get("tickers") or []
-        tickers = [str(t).strip().upper() for t in raw if str(t or "").strip()]
+        flags = flags if flags is not None else {}
+        tickers = _theme_tickers(row.get("tickers"))
         review_task = asyncio.create_task(_latest_theme_review())
         insights_task = asyncio.create_task(_latest_theme_insights([slug]))
         news_task = asyncio.create_task(_theme_news(slug, tickers))
-        constituents = await self._build_constituents(tickers)
+        constituents = await self._build_constituents(tickers, flags=flags)
+        day_change, day_change_date = flags.get("day_change") or (None, None)
 
         # Monthly review: each stock's role + "New", and what changed. All degrade to
         # nothing (never to an error) — the list itself is what the screen is for.
         latest = await review_task
-        if flags is not None and getattr(latest, "degraded", False):
+        if getattr(latest, "degraded", False):
             flags["degraded"] = True
         review = latest.themes.get(slug)
         changes: List[ThemeChangeResponse] = []
@@ -2870,7 +3023,13 @@ class HomeDashboardService:
                                            company_name=names.get(_canonical_symbol(ch.ticker), ""),
                                            action=ch.action, reason=ch.reason)
                        for ch in review.changes if _canonical_symbol(ch.ticker)]
-        insight_fields = _detail_insight_fields((await insights_task).get(slug), tickers)
+        insights = await insights_task
+        if isinstance(insights, _FailedInsightsRead):
+            flags["degraded"] = True
+        day_change = _settled_theme_change(slug, insights.get(slug), tickers,
+                                           day_change, day_change_date)
+        insight_fields = _detail_insight_fields(insights.get(slug), tickers)
+        news_pool = await _bounded_theme_news(slug, news_task, flags)
         detail = ThemeDetailResponse(
             slug=str(row.get("slug") or slug),
             title=str(row.get("title") or "").strip(),
@@ -2878,12 +3037,14 @@ class HomeDashboardService:
             image_url=(row.get("image_url") or None),
             accent_hex=(str(row.get("accent_hex") or "").strip()) or "22D3EE",
             constituents=constituents,
+            change_percent=day_change,
+            change_date=day_change_date,
             # Only when THIS theme is in the latest review — same rule as the card's
             # change count. Otherwise the app would print "Reviewed <date> · No changes"
             # for a review it could not read, or one this theme was left out of.
             updated_on=_iso_date(row.get("tickers_as_of")) if review is not None else None,
             changes=changes,
-            news=await news_task,
+            news=news_pool[:_THEME_NEWS_LIMIT],
             **insight_fields,
         )
         # Members whose quote did not resolve are in no list, so the Free prose gate cannot
@@ -2898,6 +3059,7 @@ class HomeDashboardService:
                 slug, len(unresolved), len(members), ", ".join(sorted(unresolved)[:8]),
             )
         detail._unresolved_members = frozenset(unresolved)
+        detail._news_pool = list(news_pool)
         return detail
 
     async def _company_names(self, tickers: List[str]) -> Dict[str, str]:
@@ -2912,23 +3074,44 @@ class HomeDashboardService:
                 for q in quotes if isinstance(q, dict) and _canonical_symbol(q.get("symbol"))}
 
     async def _build_constituents(
-        self, tickers: List[str]
+        self, tickers: List[str], *, flags: Optional[Dict[str, Any]] = None
     ) -> List[ThemeConstituentResponse]:
         """Resolve a theme's tickers to live company rows (price, daily %, market
         cap, name) via ONE deduped batch-quote fan-out, ordered largest-cap first.
-        Degrades to ``[]`` on an FMP failure (the hero still renders)."""
+        Degrades to ``[]`` on an FMP failure (the hero still renders), and then sets
+        ``flags["degraded"]`` — as it does when SOME members are missing because their feed
+        failed. A member with no price at all (a delisted stock) does not set it: that would
+        rebuild the page every minute for good."""
+        flags = flags if flags is not None else {}
         if not tickers:
             return []
         union = sorted({_canonical_symbol(t) for t in tickers if _canonical_symbol(t)})
         if not union:
             return []
         try:
-            quotes = await price_source(self).get_quotes_list(union)
+            quote_map, failed = await price_source(self).get_quotes_checked(union)
         except Exception as exc:  # noqa: BLE001 — degrade the list, never the screen
             logger.warning(
                 "Theme constituents quote fetch failed: %s: %s", type(exc).__name__, exc
             )
+            flags["degraded"] = True
             return []
+        quotes = list(quote_map.values())
+        if failed:
+            logger.warning(
+                "Theme constituents: the price feed failed for %d of %d member(s) (%s)",
+                len(failed), len(union), ", ".join(sorted(failed)[:8]),
+            )
+            flags["degraded"] = True
+        session = _changes_session(quotes)
+        # The theme's own day change, by the Home card's rule and from the rows' own quotes, so
+        # the badge beside "Companies" reads like the card and fits the list under it.
+        moves = {_canonical_symbol(q.get("symbol")): _change_in_session(q, session)
+                 for q in quotes if isinstance(q, dict)}
+        day_change = _theme_change(tickers, {k: v for k, v in moves.items() if v is not None})
+        if day_change is not None:
+            flags["day_change"] = (day_change, session or _numbers_session(
+                time.time() - _SESSION_GRACE_SECONDS).isoformat())
 
         rows: List[ThemeConstituentResponse] = []
         for q in quotes:
@@ -2938,9 +3121,7 @@ class HomeDashboardService:
             if not sym:
                 continue
             price = _finite_float(q.get("price"))
-            change = _parse_pct(q.get("changesPercentage"))
-            if change is None:
-                change = _parse_pct(q.get("changePercentage"))
+            change = _change_in_session(q, session)
             market_cap = _finite_float(q.get("marketCap"))
             rows.append(
                 ThemeConstituentResponse(
@@ -2954,6 +3135,8 @@ class HomeDashboardService:
         # Largest market cap first (user choice). A missing cap sinks to the bottom;
         # deterministic tie-break by ticker so the order is stable across builds.
         rows.sort(key=lambda c: (-(c.market_cap or 0.0), c.ticker))
+        if not rows or all(c.change_percent is None for c in rows):
+            flags["degraded"] = True  # nothing priced, or no previous closes: not an answer
         return rows
 
     def _read_theme_row(self, slug: str) -> Optional[Dict[str, Any]]:
@@ -3273,8 +3456,20 @@ class HomeDashboardService:
 # degrades to "nothing to show": the theme cards and detail must render exactly as they did
 # before the rotation existed whenever its tables are missing or unreadable.
 
-_THEME_NEWS_LIMIT = 8
-_THEME_NEWS_TICKERS = 12
+_THEME_NEWS_LIMIT = THEME_NEWS_LIMIT
+# Asked for in the same ONE call: law-firm alerts are dropped and a Free caller is shown only
+# news about the companies they can see, both AFTER the fetch. Asking for exactly eight let
+# a burst of alerts, or of news about hidden companies, empty the section.
+_THEME_NEWS_FETCH_LIMIT = 50
+
+
+class _FailedNewsRead(list):
+    """No news because the read FAILED (an empty list says there is none)."""
+
+
+class _FailedInsightsRead(dict):
+    """The insights read FAILED (a plain empty dict says there is no row yet). A page built on
+    it must not live as long as a good one."""
 
 
 async def _latest_theme_review():
@@ -3289,29 +3484,70 @@ async def _latest_theme_review():
 
 async def _latest_theme_insights(slugs: List[str]) -> Dict[str, Dict[str, Any]]:
     try:
-        from app.services.theme_insights_service import get_latest_insights
+        from app.services.theme_insights_service import get_latest_insights, is_read_degraded
 
-        return await get_latest_insights([s for s in slugs if s]) or {}
+        wanted = [s for s in slugs if s]
+        rows = await get_latest_insights(wanted) or {}
+        # That service remembers a failure for a minute and answers it like "no row yet". Asked
+        # HERE, before any other await: a later read of the same theme clears the note.
+        return _FailedInsightsRead(rows) if is_read_degraded(wanted) else rows
     except Exception as exc:  # noqa: BLE001
         logger.warning("Theme insights unavailable: %s: %s", type(exc).__name__, exc)
-        return {}
+        return _FailedInsightsRead()
+
+
+# Strong references: a news read that outlived its build still has to finish (it fills the
+# 6 h cache), and a bare task can be garbage-collected mid-flight.
+_late_news_tasks: set = set()
+
+
+async def _bounded_theme_news(
+    slug: str, task: "asyncio.Task[List[ThemeNewsItemResponse]]", flags: Dict[str, bool]
+) -> List[ThemeNewsItemResponse]:
+    """The news when it arrives in time, else none for now. News is an extra: a hung read used
+    to hold back the hero, the performance and the company list until the app gave up."""
+    try:
+        news = await asyncio.wait_for(asyncio.shield(task), _THEME_NEWS_WAIT_SECONDS)
+        if isinstance(news, _FailedNewsRead):
+            flags["degraded"] = True
+        return news
+    except asyncio.TimeoutError:
+        logger.warning(
+            "Theme news for %s not ready after %.0fs — the page ships without it",
+            slug, _THEME_NEWS_WAIT_SECONDS,
+        )
+        _late_news_tasks.add(task)
+        task.add_done_callback(_late_news_tasks.discard)
+        flags["degraded"] = True
+        return []
+
+
+def _theme_news_key(slug: str, tickers: List[str]) -> str:
+    """The news cache key. It names the LIST, not only the theme: after a monthly change the
+    old list's headlines were served for up to six hours under the new one."""
+    digest = hashlib.sha256(",".join(sorted(tickers)).encode()).hexdigest()[:8]
+    return f"THEME-{slug}-{digest}"
 
 
 async def _theme_news(slug: str, tickers: List[str]) -> List[ThemeNewsItemResponse]:
-    """Recent news across the theme's stocks (the index-news path: one multi-symbol FMP
-    call, cached 6 h under a theme key)."""
-    if not tickers:
+    """Recent news across ALL the theme's stocks (the index-news path: one multi-symbol FMP
+    call, cached 6 h per list of stocks). Returns every usable item; the page shows the first
+    `_THEME_NEWS_LIMIT`, a Free page the first that are about a company it shows."""
+    symbols = [_canonical_symbol(t) for t in tickers if _canonical_symbol(t)]
+    if not symbols:
         return []
     try:
         from app.services.news_cache_service import get_news_cache_service
 
         payload = await get_news_cache_service().get_index_news(
-            f"THEME-{slug}", limit=_THEME_NEWS_LIMIT,
-            news_tickers=",".join(tickers[:_THEME_NEWS_TICKERS]),
+            _theme_news_key(slug, symbols), limit=_THEME_NEWS_FETCH_LIMIT,
+            news_tickers=",".join(symbols),
         )
     except Exception as exc:  # noqa: BLE001 — news is an extra; the screen stands without it
         logger.warning("Theme news unavailable for %s: %s: %s", slug, type(exc).__name__, exc)
-        return []
+        return _FailedNewsRead()
+    if (payload or {}).get("fetch_failed"):
+        return _FailedNewsRead()
     from app.services.theme_insights_service import is_solicitation
 
     items: List[ThemeNewsItemResponse] = []
@@ -3328,7 +3564,20 @@ async def _theme_news(slug: str, tickers: List[str]) -> List[ThemeNewsItemRespon
             published_at=(str(a.get("published_at")) if a.get("published_at") else None),
             ticker=(str(related[0]).upper() if related else None),
         ))
-    return items[:_THEME_NEWS_LIMIT]
+    return items
+
+
+def _chart_dates(one_year: Dict[str, Any], points: int) -> List[str]:
+    """The dates of the chart's first, middle and last point, for the three labels under it.
+    Empty unless the stored row has one valid, rising date per point: a label must never name
+    a day its point is not on."""
+    dates = one_year.get("dates")
+    if not isinstance(dates, list) or points < 2 or len(dates) != points:
+        return []
+    picked = [_iso_date(dates[i]) for i in (0, (points - 1) // 2, points - 1)]
+    if any(d is None for d in picked) or not picked[0] <= picked[1] < picked[2]:
+        return []
+    return [d for d in picked if d]
 
 
 def _iso_date(value: Any) -> Optional[str]:
@@ -3436,6 +3685,37 @@ def _card_insight_fields(row: Optional[Dict[str, Any]],
     return {"return_1m": _period_fraction(periods.get("1M")), "spark_1m": spark or None}
 
 
+#: A gap this wide (percentage points) between the live average and the official one is not
+#: price-feed drift: one of the two sources is wrong, and the log has to say so.
+_SETTLED_CHANGE_WARN_GAP = 0.5
+
+
+def _settled_theme_change(slug: str, row: Optional[Dict[str, Any]], current: List[str],
+                          live: Optional[float], session: Optional[str]) -> Optional[float]:
+    """The theme's day change: the note's official number once that session has one, else ``live``.
+
+    The "Why it's moving" note is written from official closes; the live average uses the
+    screener's last price, which can sit cents away ("+1.49%" above "rose 1.51%"; owner,
+    2026-12-20: "Match the note"). A row exists only after its session closed, so a matching
+    day means the market is shut. Never used for another day or another list of stocks, nor to
+    fill in a blank: no live price is an outage, and is treated as one."""
+    if live is None or session is None or not row or not _insight_basket_matches(row, current):
+        return live
+    perf = _as_dict(row.get("performance"))
+    if _iso_date(perf.get("as_of") or row.get("as_of")) != session:
+        return live
+    day = _as_dict(_as_dict(perf.get("periods")).get("1D"))
+    official = _finite_float(day.get("theme_return_pct")) if day.get("status") == "ok" else None
+    if official is None:
+        return live
+    if abs(official - live) > _SETTLED_CHANGE_WARN_GAP:
+        logger.warning(
+            "Theme %s: official day change %.2f%% but live prices say %.2f%% for %s — a price "
+            "or a close is wrong", slug, official, live, session,
+        )
+    return round(official, 2) + 0.0
+
+
 def _detail_insight_fields(row: Optional[Dict[str, Any]],
                            current: Optional[List[str]] = None) -> Dict[str, Any]:
     """`performance` + `insight` for the detail screen from the latest insights row.
@@ -3462,6 +3742,7 @@ def _detail_insight_fields(row: Optional[Dict[str, Any]],
         out["performance"] = ThemePerformanceResponse(
             as_of=_iso_date(perf.get("as_of") or row.get("as_of")), periods=periods,
             theme_series=theme_series,
+            chart_dates=_chart_dates(one_year, len(theme_series)),
             benchmark_series=bench_series if len(bench_series) == len(theme_series) else [])
     summary = str(row.get("summary_text") or "").strip()
     if summary:
@@ -3483,6 +3764,12 @@ async def refresh_theme_caches() -> None:
     the lazily rebuilt detail pages. Other instances catch up within one TTL (10 min)."""
     from app.services.theme_rotation import read_model
 
+    # First, before any await: a build already running read the old lists. It still answers
+    # its own callers, but may not write the cache, and nobody new joins it.
+    HomeDashboardService._themes_generation += 1
+    HomeDashboardService._themes_inflight.clear()
+    HomeDashboardService._theme_detail_inflight.clear()
+    HomeDashboardService._theme_detail_cache.clear()
     read_model.invalidate()
     try:
         from app.services.theme_insights_service import invalidate_cache
@@ -3492,9 +3779,14 @@ async def refresh_theme_caches() -> None:
         logger.warning("Theme insights cache not invalidated: %s: %s", type(exc).__name__, exc)
     service = get_home_dashboard_service()
     try:
+        started = time.time()
         fresh = await service._build_themes()
         if fresh.themes:
-            HomeDashboardService._themes_cache[_THEMES_CACHE_KEY] = (time.time(), fresh)
+            # The new lists win even when their prices are missing — then only for a minute.
+            fresh._built_at = started
+            HomeDashboardService._themes_hold_until = 0.0
+            stamp = started if fresh._degraded is None else _degraded_themes_stamp(started)
+            HomeDashboardService._themes_cache[_THEMES_CACHE_KEY] = (stamp, fresh)
     except Exception as exc:  # noqa: BLE001 — the old cache stays; it expires in 10 min
         logger.warning("Theme cards not refreshed after rotation: %s: %s", type(exc).__name__, exc)
     HomeDashboardService._theme_detail_cache.clear()

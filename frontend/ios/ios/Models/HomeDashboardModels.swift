@@ -299,35 +299,80 @@ struct TrendingTheme: Identifiable {
     /// Pre-formatted signed change, e.g. "+3.4%". Empty when the backend had no
     /// resolvable quotes → the tile hides the badge.
     let changeText: String
+    /// The trading day that change describes (ISO, New York), named on the theme's page.
+    var changeDay: String? = nil
     /// Drives the badge colour (green up / red down).
     let isPositive: Bool
     /// Remote card image (Supabase Storage). `nil`/empty → an accent-gradient
     /// placeholder is drawn instead.
     let imageUrl: String?
     let accent: Color
-    /// The 1-month trend line (normalised, first point = 100); empty → no line drawn.
-    var trend: [Double] = []
-    /// Whether that month ended up (drives the line's colour + its non-colour cue).
-    var trendIsPositive: Bool = true
     /// Day the monthly review last checked this list; the section header shows the
     /// newest one once ("Updated Oct 1") — every theme is reviewed in the same run.
     var reviewedOn: Date? = nil
+
+    /// This card's number, for the badge on the theme's own page.
+    var dayMove: ThemeDayMove? {
+        changeText.isEmpty ? nil
+            : ThemeDayMove(text: changeText, day: changeDay, isPositive: isPositive)
+    }
 }
 
-/// The server's 1-month theme series → the points a trend line can draw.
+/// A theme's day change as both badges show it: the card prints `text` alone (every card is
+/// about the same day), the theme page adds the day.
+struct ThemeDayMove {
+    let text: String
+    /// ISO trading day, New York; nil → unknown, and no day is named.
+    let day: String?
+    let isPositive: Bool
+
+    /// What the theme page shows: exactly the tapped card's number when the page opens (the two
+    /// are cached apart, so they can be minutes out of step), and the page's own once it has
+    /// been reloaded or its rows are about another trading day.
+    static func shown(page: ThemeDayMove?, card: ThemeDayMove?, reloaded: Bool) -> ThemeDayMove? {
+        guard let page else { return card }
+        guard let card, !reloaded, card.day == page.day else { return page }
+        return card
+    }
+}
+
+/// A theme card's day change → what the badge prints, its colour, and the day it is about.
+enum ThemeDayChange {
+    /// `1.534 → "+1.53%"`; nil / non-finite → "" (no badge). A move that rounds to zero prints
+    /// "+0.00%": a raw "-0.00%" in red read as a loss.
+    static func text(_ percent: Double?) -> String {
+        guard let percent, percent.isFinite else { return "" }
+        let rounded: Double = (percent * 100).rounded() / 100
+        return String(format: "%+.2f%%", rounded == 0 ? 0 : rounded)
+    }
+
+    /// The sign of the PRINTED number, so the colour can never contradict it.
+    static func readsNonNegative(_ percent: Double?) -> Bool {
+        guard let percent, percent.isFinite else { return true }
+        return (percent * 100).rounded() >= 0
+    }
+
+    /// Whether that day is today in New York, whatever zone the phone is in.
+    static func isToday(_ iso: String?, now: Date) -> Bool {
+        guard let day = ThemeReviewDate.parse(iso) else { return false }
+        return ThemeReviewDate.iso(day) == newYorkDay.string(from: now)
+    }
+
+    private static let newYorkDay: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "America/New_York")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+}
+
+/// A server series → the points a line can draw.
 enum ThemeTrend {
     /// Finite points only; fewer than two cannot draw a line, so none are returned.
     static func points(_ raw: [Double]?) -> [Double] {
         let finite = (raw ?? []).filter { $0.isFinite }
         return finite.count >= 2 ? finite : []
-    }
-
-    /// The month's sign: the server's return when present, else the series' own ends.
-    static func isPositive(return1m: Double?, points raw: [Double]?) -> Bool {
-        if let r = return1m, r.isFinite { return r >= 0 }
-        let p = points(raw)
-        guard let first = p.first, let last = p.last else { return true }
-        return last >= first
     }
 }
 
@@ -340,6 +385,12 @@ enum ThemeReviewDate {
     }
 
     static func short(_ date: Date) -> String { printer.string(from: date) }
+
+    /// "Dec 2025".
+    static func monthYear(_ date: Date) -> String { monthPrinter.string(from: date) }
+
+    /// "2025-12-18" — what `parse` reads.
+    static func iso(_ date: Date) -> String { parser.string(from: date) }
 
     private static let parser: DateFormatter = {
         let f = DateFormatter()
@@ -354,6 +405,14 @@ enum ThemeReviewDate {
         f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = TimeZone(identifier: "UTC")
         f.dateFormat = "MMM d"
+        return f
+    }()
+
+    private static let monthPrinter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "MMM yyyy"
         return f
     }()
 }
@@ -690,15 +749,18 @@ struct TrendingThemeDTO: nonisolated Decodable {
     let tickerCount: Int
     /// Avg daily % over the resolvable tickers; nil → the tile hides the % badge.
     let changePercent: Double?
+    /// The trading day `changePercent` describes ("2026-12-18") → "today" / "Fri".
+    let changeDate: String?
     // Monthly rotation + daily insights (backend migration 174). ALL optional: an older
     // backend, an un-migrated database, or a theme not reviewed yet simply omits them.
     /// ISO date the monthly review last checked this list ("2026-10-01").
     let updatedOn: String?
     /// Stocks replaced in that review (0 = reviewed, nothing better found).
     let changeCount: Int?
-    /// Equal-weight 1-month return of the current stocks, as a FRACTION (0.042 = +4.2%).
+    /// Equal-weight 1-month return of the current stocks, as a FRACTION (0.042 = +4.2%), and
+    /// its series. Not drawn since 2026-12-20: a red month under a green day read as a
+    /// contradiction. The server still sends both for the 1.05 app.
     let return1m: Double?
-    /// Normalised 1-month index (first point = 100) for the tile's trend line.
     let spark1m: [Double]?
 
     enum CodingKeys: String, CodingKey {
@@ -707,6 +769,7 @@ struct TrendingThemeDTO: nonisolated Decodable {
         case accentHex = "accent_hex"
         case tickerCount = "ticker_count"
         case changePercent = "change_percent"
+        case changeDate = "change_date"
         case updatedOn = "updated_on"
         case changeCount = "change_count"
         case return1m = "return_1m"

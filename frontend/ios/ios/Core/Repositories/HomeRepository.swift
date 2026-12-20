@@ -558,12 +558,11 @@ final class HomeRepository: HomeRepositoryProtocol {
                 slug: t.slug,
                 title: t.title,
                 count: "\(t.tickerCount) \(t.tickerCount == 1 ? "stock" : "stocks")",
-                changeText: t.changePercent.map { String(format: "%+.1f%%", $0) } ?? "",
-                isPositive: (t.changePercent ?? 0) >= 0,
+                changeText: ThemeDayChange.text(t.changePercent),
+                changeDay: t.changeDate,
+                isPositive: ThemeDayChange.readsNonNegative(t.changePercent),
                 imageUrl: t.imageUrl,
                 accent: Color(themedHex: t.accentHex, role: .graphic, fallback: AppColors.primaryBlue),
-                trend: ThemeTrend.points(t.spark1m),
-                trendIsPositive: ThemeTrend.isPositive(return1m: t.return1m, points: t.spark1m),
                 reviewedOn: ThemeReviewDate.parse(t.updatedOn)
             )
         }

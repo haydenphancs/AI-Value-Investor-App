@@ -198,3 +198,24 @@ def test_the_whale_phase_uses_the_ticker_aware_key():
     src = inspect.getsource(sm._run_whale_phase)
     src = "\n".join(ln.split("#", 1)[0] for ln in src.splitlines())
     assert re.search(r"dedup_key=whale_dedup_key\(", src), "the whale pass bypasses whale_dedup_key"
+
+
+# ── The ledger's error column never holds a secret (2026-12-20) ───────────────────────
+
+
+@pytest.mark.parametrize("error, stored", [
+    ("HTTPStatusError: 403 for url 'https://x.invalid/a?limit=1&apikey=SECRETKEY123'",
+     "HTTPStatusError: 403 for url 'https://x.invalid/a?limit=1&apikey=***'"),
+    (None, None), ("", None), ("plain failure", "plain failure"), ("x" * 900, "x" * 500),
+])
+@pytest.mark.parametrize("finish", ["finish_scheduled", "finish"])
+def test_a_jobs_stored_error_is_redacted_and_capped(ledger, finish, error, stored):
+    getattr(nj, finish)("theme_rotation_monthly", success=False, error=error)
+    assert ledger.calls[-1][1]["p_error"] == stored
+
+
+def test_the_error_is_redacted_before_it_is_cut(ledger):
+    """Cut first, and 12 characters of a token survive: too few for the pattern to match."""
+    nj.finish_scheduled("j", success=False, error="x" * 480 + " bearer " + "S" * 40)
+    stored = ledger.calls[-1][1]["p_error"]
+    assert "SSS" not in stored and len(stored) <= 500

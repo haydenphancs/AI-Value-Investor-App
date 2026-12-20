@@ -83,7 +83,7 @@ struct ThemeChangesCard: View {
                 .background(Capsule().fill(tint(change.kind).opacity(0.08)))
                 .fixedSize()
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(change.name) · \(change.ticker)")
+                Text(change.title)
                     .font(AppTypography.bodySmallEmphasis)
                     .foregroundColor(AppColors.textPrimary)
                     .lineLimit(2)

@@ -217,6 +217,9 @@ class ErrorCode(str, Enum):
     # from TRILLION_CLUB_COMPANY_NOT_FOUND. Without it the generic mapping would have told
     # the user "The report failed to generate" on a screen that generates nothing.
     TRILLION_CLUB_UNAVAILABLE = "TRILLION_CLUB_UNAVAILABLE"
+    # An Emerging Frontiers theme page could not be READ (a Supabase blip). Retryable; distinct
+    # from THEME_NOT_FOUND. The generic mapping said "The report failed to generate".
+    THEME_UNAVAILABLE = "THEME_UNAVAILABLE"
     # A Home signal drill-down (who bought the ticker on a Congressional Buys / Whale
     # Accumulation / CEO Buys card) could not be built — a source failed or came back
     # incomplete. Retryable, and deliberately NOT an empty 200: an empty list reads as
@@ -651,6 +654,9 @@ _USER_MESSAGES: Dict[ErrorCode, str] = {
     ErrorCode.WHALE_PROFILE_UNAVAILABLE: (
         "We couldn't load this investor right now. Please try again shortly."
     ),
+    ErrorCode.THEME_UNAVAILABLE: (
+        "We couldn't load this theme right now. Please try again shortly."
+    ),
     ErrorCode.TRILLION_CLUB_UNAVAILABLE: (
         "We couldn't load this company's holdings right now. Please try again shortly."
     ),
@@ -770,6 +776,7 @@ _DEFAULT_ACTIONS: Dict[ErrorCode, str] = {
     ErrorCode.REPORT_ALREADY_COMPLETED: "refresh",
     ErrorCode.INSUFFICIENT_CREDITS: "upgrade",
     ErrorCode.WHALE_PROFILE_UNAVAILABLE: "retry",
+    ErrorCode.THEME_UNAVAILABLE: "retry",
     ErrorCode.TRILLION_CLUB_UNAVAILABLE: "retry",
     ErrorCode.SIGNAL_DETAIL_UNAVAILABLE: "retry",
     ErrorCode.SENTIMENT_TREND_UNAVAILABLE: "retry_later",
@@ -883,6 +890,7 @@ _DEFAULT_STATUS: Dict[ErrorCode, int] = {
     # isn't allowed this action on their plan (auth.md §2). 402 would also send iOS down the
     # top-up route, and no amount of credits unlocks a follow slot.
     ErrorCode.WHALE_PROFILE_UNAVAILABLE: 503,
+    ErrorCode.THEME_UNAVAILABLE: 503,
     ErrorCode.TRILLION_CLUB_UNAVAILABLE: 503,
     ErrorCode.SIGNAL_DETAIL_UNAVAILABLE: 503,
     ErrorCode.SENTIMENT_TREND_UNAVAILABLE: 503,

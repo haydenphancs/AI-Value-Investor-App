@@ -14,6 +14,9 @@ The theme's constituent tickers live in the `trending_themes` Supabase row
 from pydantic import BaseModel, PrivateAttr
 from typing import FrozenSet, List, Optional
 
+#: News items one theme page shows, for every plan.
+THEME_NEWS_LIMIT = 8
+
 
 class ThemeConstituentResponse(BaseModel):
     """One company in a theme's constituent list (raw numbers; iOS formats)."""
@@ -64,6 +67,9 @@ class ThemePerformanceResponse(BaseModel):
     periods: List[ThemePeriodReturnResponse] = []
     # Normalised 1-year series (first point = 100) for the chart; may be empty.
     theme_series: List[float] = []
+    # ISO dates of the series' first, middle and last point → the three month labels under
+    # the chart. Empty when unknown (the app then draws no labels).
+    chart_dates: List[str] = []
     benchmark_series: List[float] = []
 
 
@@ -99,6 +105,10 @@ class ThemeDetailResponse(BaseModel):
     image_url: Optional[str] = None  # hero image (public Supabase Storage URL); nullable → accent fallback
     accent_hex: str                  # fallback hero gradient / accent
     constituents: List[ThemeConstituentResponse] = []
+    # The theme's average day change over the WHOLE list and the trading day it is about: the
+    # Home card's number, for the badge on its "What's moving today" card.
+    change_percent: Optional[float] = None
+    change_date: Optional[str] = None
     # ── Monthly rotation + daily insights (migration 174); all optional, all additive ──
     updated_on: Optional[str] = None                     # last monthly review → "Updated Oct 1"
     changes: List[ThemeChangeResponse] = []              # that review's added/returned/removed
@@ -125,3 +135,9 @@ class ThemeDetailResponse(BaseModel):
     # (`theme_detail_redaction._prose_is_safe`, adversarial review 2026-10-07). Set by
     # `HomeDashboardService._build_theme_detail`; empty everywhere else.
     _unresolved_members: FrozenSet[str] = PrivateAttr(default_factory=frozenset)
+    # NOT serialised: every news item this build read. `news` is its first eight; the Free
+    # redaction picks the first eight about a company it shows from here.
+    _news_pool: List[ThemeNewsItemResponse] = PrivateAttr(default_factory=list)
+    # NOT serialised: when the build started (epoch s) — the age of its prices, kept apart
+    # from the cache stamp, which is moved back for a page that must expire early.
+    _built_at: Optional[float] = PrivateAttr(default=None)

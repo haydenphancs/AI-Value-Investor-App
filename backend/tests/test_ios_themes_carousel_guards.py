@@ -1,20 +1,12 @@
-"""The endless Emerging Frontiers carousel (owner request 2026-09-23: "scroll left or right like
-a loop, unstop" → endless MANUAL swipe, nothing moves on its own).
+"""The Emerging Frontiers carousel: a plain strip with a start and an end.
 
-How it works: `TrendingThemesSection` lays out K identical copies of the theme columns, parks
-the reader in the middle copy, and — only when scrolling is fully at rest in an outer copy —
-jumps unanimated to the same column of the middle copy. Every copy draws the same pixels, so
-the jump is invisible and a swipe never meets an end.
+Owner, 2026-12-20: "for horizontal scrolling, i don't want to scroll forever" — this replaces
+his 2026-09-23 endless loop, and the arithmetic and silent jumps behind it are gone.
 
-Three halves, pinned three ways:
-  A. `ThemeCarouselLoop` (the arithmetic) and `ImageDownsampler` are EXECUTED with
-     `xcrun swift -` — there is no XCTest target.
-  B. The section is pinned by comment-stripped, brace-bounded scans: the traps that froze Home
-     before (`.scrollPosition`, lazy stacks, GeometryReader, animated scrolls) stay out, and
-     the pieces that make the loop invisible (idle-only re-centre, unanimated jump, per-slot
-     ids, one real copy for assistive tech) stay in.
-  C. The shared hero loader: each image fetched and decoded ONCE — an AsyncImage per tile
-     would decode ~40 full-size 1290×1080 heroes (~220 MB) — and a failure never cached.
+Pinned by comment-stripped, brace-bounded scans: the traps that froze Home before
+(`.scrollPosition`, lazy stacks, GeometryReader) and the loop's machinery stay out, every theme
+is drawn once, and the hero loader fetches and decodes each image ONCE, display-sized, with a
+failure never cached. `ImageDownsampler` is EXECUTED with `xcrun swift -` (no XCTest target).
 Every scan was mutation-tested by hand (`.claude/rules/testing.md` §3).
 """
 import re
@@ -26,7 +18,6 @@ import pytest
 
 BACKEND = Path(__file__).resolve().parents[1]
 IOS = BACKEND.parent / "frontend/ios/ios"
-LOOP = IOS / "Core/Utilities/ThemeCarouselLoop.swift"
 DOWNSAMPLER = IOS / "Core/Utilities/ImageDownsampler.swift"
 LOADER = IOS / "Core/Services/DownsampledImageLoader.swift"
 SECTION = IOS / "Views/Organisms/TrendingThemesSection.swift"
@@ -66,7 +57,7 @@ def _block_after(src: str, anchor: str) -> str:
     pytest.fail(f"unbalanced braces after `{anchor}`")
 
 
-# ── A. The arithmetic, executed ───────────────────────────────────────────────────────
+# ── A. The downsampler, executed ───────────────────────────────────────────────────────
 
 HARNESS = r"""
 import Foundation
@@ -78,151 +69,6 @@ func check<T: Equatable>(_ name: String, _ got: T, _ expect: T) {
     if got == expect { print("ok|\(name)") }
     else { failures += 1; print("FAIL|\(name)|got=\(got)|expect=\(expect)") }
 }
-typealias L = ThemeCarouselLoop
-func shape(_ n: Int, vo: Bool = false) -> [Int] {
-    let l = L.layout(themeCount: n, voiceOverEnabled: vo)
-    return [l.loops ? 1 : 0, l.periodLength, l.unit, l.copies, l.middle, l.totalColumns]
-}
-
-// Layout: [loops, period, unit, copies, middle, totalColumns]
-check("layout_0", shape(0), [0, 0, 0, 1, 0, 0])
-check("layout_negative", shape(-3), [0, 0, 0, 1, 0, 0])
-check("layout_1", shape(1), [0, 1, 1, 1, 0, 1])
-check("layout_3_single_last_column", shape(3), [0, 3, 2, 1, 0, 2])
-check("layout_4_fits_one_screen", shape(4), [0, 4, 2, 1, 0, 2])
-check("layout_5_odd_played_twice", shape(5), [1, 10, 5, 5, 2, 25])
-check("layout_6", shape(6), [1, 6, 3, 7, 3, 21])
-check("layout_7", shape(7), [1, 14, 7, 5, 2, 35])
-check("layout_8_the_live_count", shape(8), [1, 8, 4, 5, 2, 20])
-check("layout_9", shape(9), [1, 18, 9, 3, 1, 27])
-check("layout_16", shape(16), [1, 16, 8, 3, 1, 24])
-check("layout_5_voiceover_is_static", shape(5, vo: true), [0, 5, 3, 1, 0, 3])
-check("layout_8_voiceover_is_static", shape(8, vo: true), [0, 8, 4, 1, 0, 4])
-check("layout_8_first_middle", L.layout(themeCount: 8, voiceOverEnabled: false).firstMiddleColumn, 8)
-
-// Runway: at least `bufferColumnsPerSide` columns on BOTH sides of the middle copy.
-var runway = 0
-for n in 5...60 {
-    let l = L.layout(themeCount: n, voiceOverEnabled: false)
-    check("runway_left_n\(n)", l.middle * l.unit >= L.bufferColumnsPerSide, true)
-    check("runway_right_n\(n)", (l.copies - l.middle - 1) * l.unit >= L.bufferColumnsPerSide, true)
-    check("copies_odd_n\(n)", l.copies % 2, 1)
-    runway += 1
-}
-check("runway_ran", runway, 56)
-
-// Columns: which themes each column shows.
-let l8 = L.layout(themeCount: 8, voiceOverEnabled: false)
-check("cols8_0", L.themeIndices(inColumn: 0, layout: l8), [0, 1])
-check("cols8_3", L.themeIndices(inColumn: 3, layout: l8), [6, 7])
-check("cols8_next_copy", L.themeIndices(inColumn: 4, layout: l8), [0, 1])
-check("cols8_last", L.themeIndices(inColumn: 19, layout: l8), [6, 7])
-check("cols8_negative_wraps", L.themeIndices(inColumn: -1, layout: l8), [6, 7])
-let l5 = L.layout(themeCount: 5, voiceOverEnabled: false)
-check("cols5_period", (0..<5).map { L.themeIndices(inColumn: $0, layout: l5) },
-      [[0, 1], [2, 3], [4, 0], [1, 2], [3, 4]])
-let l5vo = L.layout(themeCount: 5, voiceOverEnabled: true)
-check("cols5_static_last_single", (0..<3).map { L.themeIndices(inColumn: $0, layout: l5vo) },
-      [[0, 1], [2, 3], [4]])
-let l3 = L.layout(themeCount: 3, voiceOverEnabled: false)
-check("cols3_static", (0..<2).map { L.themeIndices(inColumn: $0, layout: l3) }, [[0, 1], [2]])
-check("cols_empty", L.themeIndices(inColumn: 0, layout: L.layout(themeCount: 0, voiceOverEnabled: false)), [])
-
-// Every theme appears equally often in a period, and the 4 tiles on screen are distinct.
-var fairness = 0
-for n in 5...16 {
-    let l = L.layout(themeCount: n, voiceOverEnabled: false)
-    var seen = [Int: Int]()
-    for g in 0..<l.unit { for i in L.themeIndices(inColumn: g, layout: l) { seen[i, default: 0] += 1 } }
-    check("fair_all_present_n\(n)", seen.count, n)
-    check("fair_even_n\(n)", Set(seen.values), [l.periodLength / n])
-    for g in 0..<(l.totalColumns - 1) {
-        let visible = L.themeIndices(inColumn: g, layout: l) + L.themeIndices(inColumn: g + 1, layout: l)
-        if Set(visible).count != 4 { check("distinct_on_screen_n\(n)_g\(g)", Set(visible).count, 4) }
-    }
-    fairness += 1
-}
-check("fairness_ran", fairness, 12)
-
-// Resting column: 20 columns of 174.5pt with 12pt gaps, 16pt leading margin → pitch 186.5.
-let width: CGFloat = 20 * 174.5 + 19 * 12
-func rest(_ offset: CGFloat, inset: CGFloat = 16, w: CGFloat = width, s: CGFloat = 12, n: Int = 20) -> Int? {
-    L.restingColumn(offsetX: offset, leadingInset: inset, contentWidth: w, spacing: s, totalColumns: n)
-}
-check("rest_col0_at_start", rest(-16), 0)
-check("rest_col8", rest(8 * 186.5 - 16), 8)
-check("rest_col8_within_tolerance", rest(8 * 186.5 - 16 + 0.9), 8)
-check("rest_mid_swipe_is_nil", rest(8 * 186.5 - 16 + 2), nil)
-check("rest_col18_last_resting", rest(18 * 186.5 - 16), 18)
-check("rest_rubber_band_left_nil", rest(-30), nil)
-check("rest_past_end_nil", rest(20 * 186.5 - 16), nil)
-check("rest_nan_offset", rest(.nan), nil)
-check("rest_inf_offset", rest(.infinity), nil)
-check("rest_zero_width", rest(0, w: 0), nil)
-check("rest_no_columns", rest(0, n: 0), nil)
-check("rest_nan_spacing", rest(0, s: .nan), nil)
-check("rest_negative_spacing", rest(0, s: -12), nil)
-
-// Re-centre: the same column of the middle copy, and never from inside it.
-check("recentre_from_middle_nil", L.recentreTarget(from: 8, layout: l8), nil)
-check("recentre_from_middle_end_nil", L.recentreTarget(from: 11, layout: l8), nil)
-check("recentre_left_copy", L.recentreTarget(from: 3, layout: l8), 11)
-check("recentre_first_column", L.recentreTarget(from: 0, layout: l8), 8)
-check("recentre_right_copy", L.recentreTarget(from: 12, layout: l8), 8)
-check("recentre_last_column", L.recentreTarget(from: 19, layout: l8), 11)
-check("recentre_out_of_range_low", L.recentreTarget(from: -1, layout: l8), nil)
-check("recentre_out_of_range_high", L.recentreTarget(from: 20, layout: l8), nil)
-check("recentre_not_looping", L.recentreTarget(from: 0, layout: l5vo), nil)
-var sameContent = 0
-for n in 5...12 {
-    let l = L.layout(themeCount: n, voiceOverEnabled: false)
-    for g in 0..<l.totalColumns {
-        if let t = L.recentreTarget(from: g, layout: l) {
-            // The jump is invisible ONLY because both columns draw the same themes.
-            if L.themeIndices(inColumn: t, layout: l) != L.themeIndices(inColumn: g, layout: l)
-                || t / l.unit != l.middle {
-                check("recentre_same_content_n\(n)_g\(g)", false, true)
-            }
-        }
-    }
-    sameContent += 1
-}
-check("same_content_ran", sameContent, 8)
-
-// Parking keeps the reader's column across a layout change.
-check("park_phase0", L.parkingColumn(phase: 0, layout: l8), 8)
-check("park_phase3", L.parkingColumn(phase: 3, layout: l8), 11)
-check("park_phase_wraps", L.parkingColumn(phase: 9, layout: l8), 9)
-check("park_phase_negative", L.parkingColumn(phase: -1, layout: l8), 11)
-check("park_empty", L.parkingColumn(phase: 2, layout: L.layout(themeCount: 0, voiceOverEnabled: false)), 0)
-
-// Assistive tech: exactly one period is exposed, starting at the resting column, so BOTH
-// visible columns are always reachable (the old middle-copy rule hid column 12 for n = 8
-// at phase 3) and every theme is exposed exactly as often as a period shows it.
-var exposure = 0
-for n in 5...16 {
-    let l = L.layout(themeCount: n, voiceOverEnabled: false)
-    for phase in 0..<l.unit {
-        let lead = L.parkingColumn(phase: phase, layout: l)
-        let exposed = (0..<l.totalColumns).filter { L.isExposed($0, restingPhase: phase, layout: l) }
-        if exposed.count != l.unit { check("expose_count_n\(n)_p\(phase)", exposed.count, l.unit) }
-        if !(L.isExposed(lead, restingPhase: phase, layout: l)
-             && L.isExposed(lead + 1, restingPhase: phase, layout: l)) {
-            check("expose_both_visible_n\(n)_p\(phase)", false, true)
-        }
-        var seen = [Int: Int]()
-        for g in exposed { for i in L.themeIndices(inColumn: g, layout: l) { seen[i, default: 0] += 1 } }
-        if seen.count != n || Set(seen.values) != [l.periodLength / n] {
-            check("expose_every_theme_n\(n)_p\(phase)", seen.count, n)
-        }
-    }
-    exposure += 1
-}
-check("exposure_ran", exposure, 12)
-check("expose_n8_p3_second_visible", L.isExposed(12, restingPhase: 3, layout: l8), true)
-check("expose_n8_p3_behind", L.isExposed(10, restingPhase: 3, layout: l8), false)
-check("expose_static_all", (0..<3).allSatisfy { L.isExposed($0, restingPhase: 0, layout: l5vo) }, true)
-
 // ImageDownsampler: display-sized, orientation kept, never upscaled, junk rejected.
 func encoded(_ w: Int, _ h: Int, _ type: UTType) -> Data {
     let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
@@ -257,7 +103,7 @@ print("DONE|\(failures)")
 def swift_output() -> str:
     if not shutil.which("xcrun"):
         pytest.skip("xcrun unavailable — Swift cannot be executed on this host")
-    source = LOOP.read_text() + "\n" + DOWNSAMPLER.read_text() + "\n" + HARNESS
+    source = DOWNSAMPLER.read_text() + "\n" + HARNESS
     try:
         proc = subprocess.run(["xcrun", "swift", "-"], input=source,
                               text=True, capture_output=True, timeout=240)
@@ -270,24 +116,20 @@ def swift_output() -> str:
     return proc.stdout
 
 
-def test_every_loop_and_downsample_case(swift_output: str):
+def test_every_downsample_case(swift_output: str):
     failures = [l for l in swift_output.splitlines() if l.startswith("FAIL|")]
     assert not failures, "\n  ".join(failures)
 
 
 def test_the_harness_actually_asserted_something(swift_output: str):
     oks = {l.split("|", 1)[1] for l in swift_output.splitlines() if l.startswith("ok|")}
-    assert len(oks) >= 200, f"only {len(oks)} checks ran"
-    for required in ("layout_8_the_live_count", "layout_5_voiceover_is_static", "runway_ran",
-                     "cols5_period", "fairness_ran", "rest_mid_swipe_is_nil", "recentre_left_copy",
-                     "same_content_ran", "park_phase_negative", "ds_width", "ds_never_upscales",
-                     "ds_garbage", "exposure_ran", "expose_n8_p3_second_visible"):
+    assert len(oks) >= 9, f"only {len(oks)} checks ran"
+    for required in ("ds_width", "ds_never_upscales", "ds_garbage", "ds_nan_size"):
         assert required in oks, required
 
 
-@pytest.mark.parametrize("path", [LOOP, DOWNSAMPLER], ids=["loop", "downsampler"])
-def test_helpers_are_standalone(path):
-    raw = path.read_text()
+def test_the_downsampler_is_standalone():
+    raw = DOWNSAMPLER.read_text()
     code = _strip_comments(raw)
     assert "import SwiftUI" not in code and "import UIKit" not in code
     assert re.search(r"\bnonisolated enum \w+", code), "helper must be a nonisolated enum"
@@ -300,93 +142,36 @@ def _section() -> str:
     return _block_after(_code(SECTION), "struct TrendingThemesSection: View")
 
 
-def test_the_reader_encloses_the_horizontal_scroll_view():
-    """A `ScrollViewReader` NESTED inside the ScrollView is a silent no-op: `scrollTo` compiles,
-    runs and does nothing, and the carousel would simply stop looping."""
+def test_the_strip_ends():
+    """Each theme once, in order, from a start to an end."""
     section = _section()
-    reader = _block_after(section, "ScrollViewReader { proxy in")
-    assert "ScrollView(.horizontal" in reader
-    assert section.find("ScrollViewReader {") < section.find("ScrollView(.horizontal")
+    assert "ForEach(Array(stride(from: 0, to: themes.count, by: 2)), id: \\.self)" in section
+    column = _block_after(_code(SECTION), "private func column(startingAt first: Int")
+    assert "ForEach(first..<min(first + 2, themes.count), id: \\.self)" in column
+    assert "ForEach(themes)" not in section, (
+        "TrendingTheme.id is a fresh UUID every Home refresh: every tile would be rebuilt")
+    for path in IOS.rglob("*.swift"):
+        assert "ThemeCarouselLoop" not in _strip_comments(path.read_text()), path
 
 
 def test_no_banned_scroll_or_layout_machinery():
     section = _section()
-    for banned in (".scrollPosition(", "ScrollPosition(", "LazyHStack", "LazyVStack", "LazyHGrid",
+    for banned in (".scrollPosition(", "ScrollPosition(", "ScrollViewReader", "scrollTo(",
+                   "onScrollPhaseChange", "onScrollGeometryChange",
+                   "LazyHStack", "LazyVStack", "LazyHGrid",
                    "LazyVGrid", "GeometryReader", "TimelineView", "repeatForever", "withAnimation",
                    "AsyncImage", "Timer"):
         assert banned not in section, (
             f"`{banned}` is in TrendingThemesSection. .scrollPosition writes state during layout "
             "(froze Home); lazy stacks re-walk on resize (froze Home); GeometryReader stops "
-            "updating when culled; an animated scroll would make the silent jump visible; an "
-            "AsyncImage per tile decodes one full-size hero per copy; and the loop must never "
-            "move on its own (owner decision: endless MANUAL swipe).")
-
-
-def test_the_recentre_runs_only_at_rest_and_only_via_the_pure_math():
-    phase = _block_after(_section(), ".onScrollPhaseChange")
-    assert "phase == .idle" in phase, "the jump could fire mid-gesture or mid-fling"
-    assert "layout.loops" in phase
-    assert "parkedLayout == layout" in phase, (
-        "the scroll view reports an .idle during its first layout (width 228, inset 0 — "
-        "measured); acting on it records a meaningless resting column")
-    for needed in ("ThemeCarouselLoop.restingColumn(", "ThemeCarouselLoop.recentreTarget(",
-                   "geometry.contentOffset.x", "geometry.contentInsets.leading",
-                   "geometry.contentSize.width", "jump(proxy, to: target)"):
-        assert needed in phase, needed
-
-
-def test_the_jump_is_unanimated_and_retried():
-    jump = _block_after(_code(SECTION), "private func jump(_ proxy: ScrollViewProxy")
-    for needed in ("transaction.animation = nil", "transaction.disablesAnimations = true",
-                   "withTransaction(transaction)", "proxy.scrollTo(ThemeColumnID(index: column), anchor: .leading)",
-                   "DispatchQueue.main.async"):
-        assert needed in jump, needed
-    assert jump.count("proxy.scrollTo(") == 2
-    assert "withAnimation" not in jump and "animation: ." not in jump
-
-
-def test_parking_happens_once_per_layout():
-    """Parking on EVERY geometry update would yank the reader back to the middle copy's first
-    column after each Home refresh or on returning from a theme — it must re-park only when the
-    layout or width actually changed, and on the column the reader last rested on."""
-    section = _section()
-    transform = _block_after(section, ".onScrollGeometryChange(for: CGFloat.self)")
-    assert "geometry.contentSize.width" in transform
-    action = _block_after(section, "} action: { _, width in")
-    assert "ThemeCarouselLoop.restingColumn(" not in action, "scan drifted into the phase handler"
-    assert "parkedLayout != layout" in action and "parkedWidth" in action
-    assert "ThemeCarouselLoop.parkingColumn(phase: restingPhase, layout: layout)" in action
-    # Not looping → the park is FORGOTTEN, so the loop re-parks when it comes back
-    # (VoiceOver off again, or the theme count recovering). Returning early left the strip
-    # at copy 0: a hard edge on the first backward swipe.
-    assert "guard layout.loops else { parkedLayout = nil; return }" in action
-
-
-def test_columns_have_unique_ids_and_tiles_are_keyed_by_slot():
-    section = _section()
-    assert "ForEach(0..<layout.totalColumns, id: \\.self)" in section
-    assert ".id(ThemeColumnID(index: g))" in section
-    column = _block_after(_code(SECTION), "private func column(_ g: Int")
-    assert "id: \\.offset" in column, "tiles must be keyed by slot, not by TrendingTheme.id"
-    assert "ThemeCarouselLoop.themeIndices(inColumn: g, layout: layout)" in column
-    assert "themes.indices.contains(index)" in column
-    assert "ForEach(columns" not in _code(SECTION) and "ForEach(themes)" not in _code(SECTION)
-
-
-def test_only_one_period_is_visible_to_assistive_tech():
-    section = _section()
-    assert (".accessibilityHidden(!ThemeCarouselLoop.isExposed(\n"
-            "                                    g, restingPhase: restingPhase, layout: layout))"
-            in section)
-    assert "@Environment(\\.accessibilityVoiceOverEnabled) private var voiceOverEnabled" in _code(SECTION)
-    assert ("ThemeCarouselLoop.layout(themeCount: themes.count,\n"
-            in section or "ThemeCarouselLoop.layout(themeCount: themes.count," in section)
-    assert "voiceOverEnabled: voiceOverEnabled" in section
+            "updating when culled; a programmatic scroll is how the strip looped; and an "
+            "AsyncImage per tile decodes a full-size hero.")
 
 
 def test_paging_and_bleed_are_kept():
     section = _section()
-    for needed in (".scrollTargetLayout()", ".scrollTargetBehavior(.viewAligned)",
+    for needed in ("ScrollView(.horizontal", ".scrollTargetLayout()",
+                   ".scrollTargetBehavior(.viewAligned)",
                    ".contentMargins(.horizontal, AppSpacing.lg, for: .scrollContent)",
                    ".containerRelativeFrame(.horizontal)"):
         assert needed in section, needed
@@ -394,9 +179,9 @@ def test_paging_and_bleed_are_kept():
 
 # ── C. Shared hero images ─────────────────────────────────────────────────────────────
 
-def test_every_copy_shares_one_decoded_hero():
+def test_every_hero_is_decoded_once_and_display_sized():
     code = _code(SECTION)
-    column = _block_after(code, "private func column(_ g: Int")
+    column = _block_after(code, "private func column(startingAt first: Int")
     assert "hero: .shared(heroImage(for: theme))" in column
     load = _block_after(code, "private func loadHeroes() async")
     assert "DownsampledImageLoader.shared.image(at: url, maxPixelSize: maxPixelSize)" in load
@@ -412,7 +197,7 @@ def test_every_copy_shares_one_decoded_hero():
 def test_heroes_are_published_in_batches_not_per_arrival():
     """Sentry CAYDEX-APPLE-IOS-T (1.04 (17), a 2-2.8 s non-fully-blocked hang at cold launch):
     `loadHeroes` wrote `heroes[key]` once per arrival, and every write re-renders the whole
-    ~40-tile strip — 8 heroes, 8 full passes. Arrivals are now batched: published on a short
+    strip — 8 heroes, 8 full passes. Arrivals are now batched: published on a short
     tick and once when the last load ends, so a slow or failed hero holds the others back by
     at most one tick."""
     code = _code(SECTION)
@@ -528,7 +313,7 @@ def test_the_sign_colour_follows_the_printed_number():
 def test_the_performance_chart_uses_the_graphic_accent():
     models, view = _code(DETAIL_MODELS), _code(DETAIL_VIEW)
     assert "chartAccent: Color(themedHex: accentHex, role: .graphic, fallback: AppColors.primaryGraphic)" in models
-    assert "ThemePerformanceCard(performance: performance, accent: detail.chartAccent)" in view
+    assert "ThemePerformanceCard(performance: performance, accent: detail.chartAccent," in view
 
 
 def test_change_and_new_badges_keep_text_contrast():

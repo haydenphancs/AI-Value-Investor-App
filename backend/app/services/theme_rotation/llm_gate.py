@@ -12,7 +12,9 @@ answers core / adjacent / not_related. The verdict:
   so the same description gets the same verdict and a stock cannot flip in and out at the
   model's whim;
 * is never cached on failure: an error or off-schema answer returns None, which the
-  rotation reads as "unverified" → the newcomer is not added this month, members stay.
+  rotation reads as "unverified" → the newcomer is not added this month, and a member is
+  not judged (no new strike, no natural removal) unless it failed last month too. When the
+  check itself is down the service aborts the run instead (`service._check_fit_failures`).
 
 The description is third-party text and is fenced as untrusted data. The rationale is kept
 for audit only and is never shown to users; nothing user-facing names the model.
@@ -168,15 +170,29 @@ class FitGate:
         self._gemini = gemini
         self.persist = persist
         self.tokens_used = 0
-        self.calls = 0
-        self.failures = 0
+        self.judged = 0         # every judgeable description, answers from the cache included
+        self.attempted = 0      # asked of the model: never a cache hit or a thin description
+        self.calls = 0          # answered (an off-schema answer included)
+        self.raised = 0         # no answer: transport, quota, 5xx — asking again can help
+        self.off_schema = 0     # answered, unusable: the same text tends to fail again
+
+    @property
+    def failures(self) -> int:
+        return self.raised + self.off_schema
+
+    @staticmethod
+    def judgeable(description: Optional[str]) -> bool:
+        """Enough text to ask about. For such a description `verdict()` returns None only
+        when the check FAILED — which is how the service tells a failure from a thin text."""
+        return len((description or "").strip()) >= MIN_DESCRIPTION_CHARS
 
     async def verdict(self, defn: ThemeDefinition, ticker: str, company: str,
                       description: str, *, industry: Optional[str] = None,
                       segments: Optional[Dict[str, float]] = None) -> Optional[FitVerdict]:
         """None when the description is too thin to judge or the check failed."""
-        if len((description or "").strip()) < MIN_DESCRIPTION_CHARS:
+        if not self.judgeable(description):
             return None
+        self.judged += 1
         seg_text = segment_summary(segments)
         evidence = f"{industry or ''}|{seg_text}"
         key = (ticker.upper(), defn.slug, PROMPT_VERSION, self.definitions_version,
@@ -211,6 +227,7 @@ class FitGate:
         stored = await self._read_stored(key) if self.persist else None
         if stored is not None:
             return stored
+        self.attempted += 1
         try:
             raw = await self._client().generate_json(
                 build_prompt(defn, company, description, industry, seg_text),
@@ -221,7 +238,7 @@ class FitGate:
                 usage_tag="theme_fit",
             )
         except Exception as e:
-            self.failures += 1
+            self.raised += 1
             logger.warning("theme rotation: fit check failed for %s/%s (%s: %s)",
                            key[1], key[0], type(e).__name__, e)
             return None
@@ -233,7 +250,7 @@ class FitGate:
         if verdict is not None:
             verdict = replace(verdict, tokens_used=tokens)
         if verdict is None:
-            self.failures += 1
+            self.off_schema += 1
             logger.warning("theme rotation: off-schema fit answer for %s/%s — treated as unverified",
                            key[1], key[0])
             return None

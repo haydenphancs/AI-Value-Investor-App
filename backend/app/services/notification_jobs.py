@@ -36,6 +36,7 @@ from typing import AsyncIterator, Optional
 
 from app.config import settings
 from app.database import get_supabase
+from app.log_redaction import redact_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +125,8 @@ def finish(
                 "p_success": success,
                 "p_notified": int(notified or 0),
                 "p_cursor": cursor.isoformat() if cursor else None,
-                "p_error": (error or None) and str(error)[:500],
+                # Redacted before the cut, as in `finish_scheduled`.
+                "p_error": redact_secrets(error)[:500] if error else None,
             },
         ).execute()
     except Exception as e:
@@ -328,7 +330,9 @@ def finish_scheduled(
                 "p_now": stamp,
                 "p_success": success,
                 "p_items": int(items or 0),
-                "p_error": (error or None) and str(error)[:500],
+                # Redacted BEFORE the cut: an httpx error names the full URL, apikey
+                # included, and half a key no longer matches the pattern.
+                "p_error": redact_secrets(error)[:500] if error else None,
                 "p_timezone": timezone_name,
             },
         ).execute()

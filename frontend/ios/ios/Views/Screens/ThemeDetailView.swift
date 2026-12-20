@@ -31,8 +31,27 @@ struct ThemeDetailView: View {
     @State private var playerToken = UUID().uuidString
     /// A tapped blurred row (or a withheld change) → the plan sheet.
     @State private var showPaywall = false
+    /// The hero's title has reached the back button: the button gets a bar of its own, so it
+    /// never sits on the title, the subtitle or the cards passing under it.
+    @State private var isPastTitle = false
+    /// The title and subtitle as laid out, padding included (they wrap at large text sizes).
+    @State private var heroTextHeight: CGFloat = 0
+    /// The status bar's height: the hero draws under it.
+    @State private var topInset: CGFloat = 59
 
-    init(slug: String) {
+    /// A pull-to-refresh is running. The system spinner sits under the Dynamic Island here,
+    /// because the scroll view starts at the top of the screen, so this screen draws its own.
+    @State private var isPulling = false
+
+    private static let heroHeight: CGFloat = 300
+    /// The back button's row: 8 above, 36, 8 below.
+    private static let topBarHeight: CGFloat = 52
+
+    /// The tapped card's own number, so the page opens with exactly the same one.
+    private let cardMove: ThemeDayMove?
+
+    init(slug: String, cardMove: ThemeDayMove? = nil) {
+        self.cardMove = cardMove
         _viewModel = StateObject(wrappedValue: ThemeDetailViewModel(slug: slug))
     }
 
@@ -40,8 +59,11 @@ struct ThemeDetailView: View {
         ZStack(alignment: .topLeading) {
             AppColors.background.ignoresSafeArea()
             content
+            topBar
             backButton
+            refreshSpinner
         }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topInset = $0 }
         .navigationBarHidden(true)
         // A cover hides the root's player, so this screen draws its own.
         .globalAudioOverlay(token: playerToken, showBottomMiniPlayer: true)
@@ -52,6 +74,12 @@ struct ThemeDetailView: View {
         .onChange(of: appState.entitlementGeneration) {
             guard appState.auth.status == .authenticated else { return }
             Task { await viewModel.load() }
+        }
+        // Back in the app hours later, the rows would still show the prices they were opened
+        // with. Home does the same.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            guard appState.auth.status == .authenticated else { return }
+            Task { await viewModel.loadIfStale() }
         }
         .inAppBrowser(link: $browserLink)
         .sheet(isPresented: $showMethodology) { ThemeMethodologySheet() }
@@ -88,14 +116,31 @@ struct ThemeDetailView: View {
                 VStack(alignment: .leading, spacing: AppSpacing.xl) {
                     hero(detail)
 
+                    if viewModel.showsEarlierNumbers {
+                        Text("Couldn't refresh. Showing earlier numbers.")
+                            .font(AppTypography.caption)
+                            .foregroundColor(AppColors.textSecondary)
+                            .padding(.horizontal, AppSpacing.lg)
+                    }
+
                     // Monthly review + daily insights. Each block renders only when the
                     // server sent it, so an older backend shows the screen as it was.
+                    if !detail.isEmpty, let move = shownMove(detail),
+                       ThemeMovers.isNews(day: move.day, note: detail.insight?.asOf) {
+                        ThemeTodayCard(move: move, movers: detail.movers,
+                                       companyCount: detail.companies.count + detail.lockedCompanyCount,
+                                       onTickerTap: openTicker)
+                            .padding(.horizontal, AppSpacing.lg)
+                    }
                     if let insight = detail.insight {
-                        ThemeInsightCard(insight: insight, onTickerTap: openTicker)
+                        ThemeInsightCard(insight: insight,
+                                         move: detail.isEmpty ? nil : insight.explained(shownMove(detail)),
+                                         onTickerTap: openTicker)
                             .padding(.horizontal, AppSpacing.lg)
                     }
                     if let performance = detail.performance {
-                        ThemePerformanceCard(performance: performance, accent: detail.chartAccent)
+                        ThemePerformanceCard(performance: performance, accent: detail.chartAccent,
+                                             showsDate: detail.insight?.asOf == nil)
                             .padding(.horizontal, AppSpacing.lg)
                     }
                     if detail.showsChangesCard {
@@ -138,44 +183,72 @@ struct ThemeDetailView: View {
                     Spacer().frame(height: 40)
                 }
             }
+            .refreshable {
+                isPulling = true
+                await viewModel.refresh()
+                isPulling = false
+            }
             .ignoresSafeArea(edges: .top)   // hero bleeds under the status bar
+            // The moment the title's top edge reaches the bar's bottom one.
+            .onScrollGeometryChange(for: Bool.self) { [topInset, heroTextHeight] geometry in
+                geometry.contentOffset.y >= Self.titleReachesBar(textHeight: heroTextHeight,
+                                                                 topInset: topInset)
+            } action: { _, past in
+                withAnimation(.easeOut(duration: 0.15)) { isPastTitle = past }
+            }
         } else {
             Color.clear
         }
     }
 
+    /// How far the page scrolls before the hero's title meets the bar. Never at rest: the bar
+    /// must not cover a title that very large text has already pushed up to it.
+    private static func titleReachesBar(textHeight: CGFloat, topInset: CGFloat) -> CGFloat {
+        let titleTop: CGFloat = heroHeight - textHeight + AppSpacing.lg
+        return max(1, titleTop - topInset - topBarHeight)
+    }
+
     // MARK: - Hero (image + scrim + overlaid title/subtitle)
 
     private func hero(_ detail: ThemeDetail) -> some View {
-        ZStack(alignment: .bottomLeading) {
-            heroImage(detail)
-
-            LinearGradient(
-                colors: [.clear, .black.opacity(0.15), .black.opacity(0.78)],
-                startPoint: .top, endPoint: .bottom
-            )
-
-            VStack(alignment: .leading, spacing: 6) {
-                // This ink's contrast comes from the 0.78 black scrim above, NOT from
-                // the accent stops behind it — over a white photo the scrim alone still
-                // gives 11.73:1. If that scrim is ever removed or weakened, these stop
-                // being safe and the fallback gradient's own alphas become load-bearing.
-                Text(detail.title)
-                    .font(AppTypography.titleLarge)
-                    .foregroundColor(AppColors.textOnAccent)
-                    .lineLimit(2)
-                if !detail.subtitle.isEmpty {
-                    Text(detail.subtitle)
-                        .font(AppTypography.bodySmall)
-                        .foregroundColor(AppColors.textOnAccent.opacity(0.9))
-                        .lineLimit(2)
-                }
+        // The photo is a `.background`, never a ZStack child: `.fill` reports the photo's
+        // oversized height, so the stack grew to it and the centre crop cut the subtitle off
+        // (the same trap as TrendingThemeTile's image band).
+        Color.clear
+            .frame(maxWidth: .infinity)
+            .frame(height: Self.heroHeight)
+            .background(heroImage(detail))
+            .overlay {
+                LinearGradient(
+                    colors: [.clear, .black.opacity(0.15), .black.opacity(0.78)],
+                    startPoint: .top, endPoint: .bottom
+                )
             }
-            .padding(AppSpacing.lg)
+            .clipped()
+            .overlay(alignment: .bottomLeading) { heroText(detail) }
+    }
+
+    private func heroText(_ detail: ThemeDetail) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            // This ink's contrast comes from the 0.78 black scrim above, NOT from
+            // the accent stops behind it — over a white photo the scrim alone still
+            // gives 11.73:1. If that scrim is ever removed or weakened, these stop
+            // being safe and the fallback gradient's own alphas become load-bearing.
+            Text(detail.title)
+                .font(AppTypography.titleLarge)
+                .foregroundColor(AppColors.textOnAccent)
+                .lineLimit(2)
+                // The bar carries the name from here on: never two at once.
+                .opacity(isPastTitle ? 0 : 1)
+            if !detail.subtitle.isEmpty {
+                Text(detail.subtitle)
+                    .font(AppTypography.bodySmall)
+                    .foregroundColor(AppColors.textOnAccent.opacity(0.9))
+                    .lineLimit(2)
+            }
         }
-        .frame(height: 300)
-        .frame(maxWidth: .infinity)
-        .clipped()
+        .padding(AppSpacing.lg)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heroTextHeight = $0 }
     }
 
     @ViewBuilder
@@ -205,6 +278,10 @@ struct ThemeDetailView: View {
     }
 
     // MARK: - Company list (card with hairline dividers)
+
+    private func shownMove(_ detail: ThemeDetail) -> ThemeDayMove? {
+        ThemeDayMove.shown(page: detail.dayMove, card: cardMove, reloaded: viewModel.reloaded)
+    }
 
     private func companyList(_ detail: ThemeDetail) -> some View {
         let companies = detail.companies
@@ -312,7 +389,27 @@ struct ThemeDetailView: View {
                                       price: 0, changePercent: 0, sparklineData: [])
     }
 
-    // MARK: - Back button (floats over the hero)
+    // MARK: - Back button (floats over the hero) and the bar it sits on past the title
+
+    /// The page colour behind the status bar and the back button, with the theme's name.
+    @ViewBuilder
+    private var topBar: some View {
+        if isPastTitle, let title = viewModel.detail?.title {
+            Text(title)
+                .font(AppTypography.headingSmall)
+                .foregroundColor(AppColors.textPrimary)
+                .lineLimit(1)
+                // Clear of the back button on the left, and centred with the same on the right.
+                .padding(.horizontal, 60)
+                .frame(maxWidth: .infinity)
+                .frame(height: Self.topBarHeight)
+                .background(AppColors.background, ignoresSafeAreaEdges: .top)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(AppColors.textPrimary.opacity(0.06)).frame(height: 1)
+                }
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
 
     private var backButton: some View {
         Button { dismiss() } label: {
@@ -327,8 +424,25 @@ struct ThemeDetailView: View {
                 .background(Circle().fill(AppColors.mediaScrim))
                 .hitSlop(reaching: 36)
         }
+        .accessibilityLabel("Back")
         .padding(.horizontal, AppSpacing.lg)
         .padding(.top, AppSpacing.sm)
+    }
+
+    /// Opposite the back button, on the same scrim: readable over the hero and over the bar.
+    @ViewBuilder
+    private var refreshSpinner: some View {
+        if isPulling {
+            ProgressView()
+                .tint(AppColors.textOnAccent)
+                .frame(width: 36, height: 36)
+                .background(Circle().fill(AppColors.mediaScrim))
+                .accessibilityLabel("Refreshing")
+                .padding(.horizontal, AppSpacing.lg)
+                .padding(.top, AppSpacing.sm)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .allowsHitTesting(false)
+        }
     }
 
     // MARK: - Empty / error
@@ -338,9 +452,16 @@ struct ThemeDetailView: View {
             Image(systemName: "tray")
                 .font(AppTypography.iconDisplay)
                 .foregroundColor(AppColors.textMuted)
-            Text("No companies to show yet.")
+            Text("We couldn't load the companies right now.")
                 .font(AppTypography.bodySmall)
                 .foregroundColor(AppColors.textSecondary)
+            if viewModel.isLoading {
+                ProgressView().tint(AppColors.primaryBlue)
+            } else {
+                Button("Retry") { Task { await viewModel.load() } }
+                    .font(AppTypography.bodySmallEmphasis)
+                    .foregroundColor(AppColors.primaryBlue)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, AppSpacing.xxl)

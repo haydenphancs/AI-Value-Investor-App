@@ -193,11 +193,20 @@ class FakeFMP:
         self.histories = histories
         self.news = news if news is not None else (lambda csv: news_rows(csv))
         self.history_calls: List = []
+        self.profiles: Dict[str, Any] = {}
+        self.profile_calls: List[str] = []
         self.news_calls: List = []
 
     async def get_historical_prices(self, ticker, from_date=None, to_date=None):
         self.history_calls.append((ticker, from_date, to_date))
         v = self.histories.get(ticker, [])
+        if isinstance(v, BaseException):
+            raise v
+        return copy.deepcopy(v)
+
+    async def get_company_profile(self, ticker):
+        self.profile_calls.append(ticker)
+        v = self.profiles.get(ticker, {})
         if isinstance(v, BaseException):
             raise v
         return copy.deepcopy(v)
@@ -279,8 +288,10 @@ def stored(db, slug, as_of=AS_OF.isoformat()):
 def _reset(monkeypatch):
     tis._read_cache.clear()
     tis._read_inflight.clear()
+    tis._degraded_slugs.clear()
     monkeypatch.setattr(tis.settings, "THEME_INSIGHTS_ENABLED", True)
     yield
+    tis._degraded_slugs.clear()
     tis._read_cache.clear()
     tis._read_inflight.clear()
 
@@ -1529,3 +1540,741 @@ def test_a_late_run_does_not_pull_the_next_sessions_news():
     assert {a["published_at"] for a in corpus} == {evening["published_at"], premarket["published_at"]}
     corpus, _ = tis.select_theme_corpus([evening, premarket, next_session], late_run)
     assert len(corpus) == 3                                                # no session given
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════
+# 2026-12-20 review fixes
+# ══════════════════════════════════════════════════════════════════════════════════════
+
+# ── 1. Regulator, court and company news is not a solicitation ───────────────────────
+
+@pytest.mark.parametrize("title", [
+    "FTC investigates whether Microsoft abused its cloud dominance",
+    "DOJ investigates whether Nvidia violated antitrust law",
+    "SEC investigates whether Super Micro misled investors",
+    "NHTSA investigates whether Tesla recall fixed Autopilot",
+    "European Commission investigates whether Nvidia favored its own chips",
+    "EU investigates whether Microsoft bundled Teams",
+    "Commerce Department investigates whether Nvidia chips reached China",
+    "Delaware judge finds Musk liable for breach of fiduciary duty",
+    "Breach of fiduciary duty suit against Tesla board tossed by Delaware judge",
+    "IonQ adopts shareholder rights plan after activist builds stake",
+    "Tesla faces class action over Autopilot claims",
+    "Apple hit with consumer class action over Siri",
+    "Intuitive Surgical settles $90 million class action over robot repairs",
+    "Oklo shares fall as short seller alleges securities fraud",
+    "Prosecutors accuse chip executive of securities fraud",
+    "U.S. attorney charges three over Nvidia chip smuggling",
+    "SEC charges Super Micro with securities law violations",
+    "Justice Department opens investigation into potential export violations by Nvidia",
+    "SEC investigation of potential accounting fraud at SMCI",
+    "Nvidia loses bid to dismiss securities fraud lawsuit",
+    "Nikola founder found guilty of securities fraud",
+    "EU announces investigation into Microsoft",
+    "Nvidia faces class action over chip claims - Bloomberg Law",
+    "Judge certifies class action against Tesla after three-year fight",
+    "Supreme Court rejects Nvidia appeal, letting class action proceed",
+    "Founder accused of securities fraud, SEC says",
+])
+def test_reported_legal_news_survives_the_filter(title):
+    assert tis.is_solicitation(title) is False
+    rows = [{"symbol": "VRT", "title": title, "publishedDate": "2026-09-23 10:00:00", "url": "u"}]
+    assert len(tis.normalize_news_rows(rows, ["VRT"])) == 1
+
+
+@pytest.mark.parametrize("title", [
+    "Vertiv Faces Class Action: Shareholders With Losses Urged to Join Before Deadline",
+    "Vertiv Holdings Faces Securities Class Action After Stock Drop",
+    "Vertiv hit with class action, contact us",
+    "China-based Acme (ACME) Class Action Filed After Stock Drop",
+    "Class Action Filed Against Acme Pharma After FDA Rejection",
+    "FDA Rejection: Class Action Reminds Acme Investors With Losses",
+    "Smith Partners Investigates Whether Vertiv Directors Acted Properly",
+    "Smith Partners Investigates Whether Vertiv Misled Investors After SEC Probe",
+    "Smith Partners Investigates Vertiv for Breach of Fiduciary Duty After SEC Probe",
+    "SEC Probe: Smith LLP Investigates Whether Acme Misled Investors",
+    "Protect Your Shareholder Rights in Vertiv",
+    # a firm the list did not know, or only its signature
+    "Vertiv (VRT) Faces Class Action Over AI Order Claims - BFA Law",
+    "Vertiv Faces Class Action Over AI Order Claims - Doe & Roe Law",
+    "Capricor Hit With Class Action After FDA Letter - Berger Montague",
+    "NuScale Settles Class Action with Investors: File Claim",
+    # the agency is the event, not the subject
+    "FDA Rejection Triggers Class Action Against Capricor - BFA",
+    "FDA Rejection Triggers Class Action Against Capricor",
+    "SEC Probe Prompts Class Action Against Vertiv",
+    "Class Action Filed Against Vertiv After SEC Probe",
+    "Smith Partners Announces Investigation of Vertiv After SEC Subpoena",
+    # the phrases that now need a regulator as their subject
+    "Smith Partners Investigates Potential Securities Claims Against Vertiv",
+    "SEC Probe: Smith Partners Investigates Potential Securities Law Violations at Vertiv",
+    "Smith Partners: Investigation of Potential Claims on Behalf of Vertiv Holders After SEC Suit",
+    "Securities Fraud Suit Filed Against Vertiv",
+])
+def test_the_law_firm_twins_are_still_dropped(title):
+    assert tis.is_solicitation(title) is True
+
+
+# ── 2. A changed basket never reuses the old basket's summary ────────────────────────
+
+def _basket(*tickers, **kw):
+    return {"constituents": [{"ticker": t, "day_change_pct": 1.0} for t in tickers], **kw}
+
+
+@pytest.mark.parametrize("performance, changed", [
+    (_basket("AAA", "BBB"), False),
+    (_basket("BBB", "AAA"), False),                        # order is not membership
+    (_basket("aaa", "BBB"), False),
+    (_basket("AAA", "CCC"), True),
+    (_basket("AAA"), True),
+    (_basket("AAA", "BBB", "CCC"), True),
+    # not KNOWN to differ: today's behaviour
+    ({"x": 1}, False), (None, False), ({}, False), (_basket(), False), ("junk", False),
+    ({"constituents": [{"ticker": "ZZZ"}, "junk"]}, False),
+    ({"constituents": [{"ticker": "ZZZ"}, {"ticker": None}]}, False),
+])
+def test_basket_changed_needs_a_known_stored_basket(performance, changed):
+    prev = dict(PREV, summary_as_of="2026-09-23", performance=performance)
+    assert tis.basket_changed(prev, ["AAA", "BBB"]) is changed
+    assert tis.should_skip_regeneration(prev, "fp1", 0.1, AS_OF, tickers=["AAA", "BBB"]) == (
+        (False, "basket_changed") if changed else (True, "already_generated_for_session"))
+
+
+def test_basket_compare_uses_the_canonical_symbol():
+    assert tis.basket_changed({"performance": _basket("BRK-B")}, ["BRK.B"]) is False
+
+
+def _swap_alpha(db, old="EEE", new="FFF"):
+    for r in db.tables["trending_themes"]:
+        if r["slug"] == "alpha":
+            r["tickers"] = [new if t == old else t for t in r["tickers"]]
+
+
+def _quiet_news(csv):
+    """News on AAA only, so swapping another stock leaves the selected articles alone."""
+    return news_rows("AAA")
+
+
+@pytest.mark.asyncio
+async def test_a_rotation_rewrites_the_summary_even_when_the_news_is_the_same():
+    svc, db, fmp, gem = make_service(news=_quiet_news, themes=theme_rows()[:1])
+    await svc.run_daily(NOW)
+    assert len(gem.calls) == 1
+    first = stored(db, "alpha")["news_fingerprint"]
+    _swap_alpha(db)
+    gem.handler = lambda p, s: {"text": json.dumps(ok_output(s, summary="A new text."))}
+    summary = await svc.run_daily(NOW + timedelta(minutes=20), slugs=["alpha"])
+    assert len(gem.calls) == 2 and summary["summaries_generated"] == 1
+    row = stored(db, "alpha")
+    assert row["summary_text"] == "A new text." and row["news_fingerprint"] == first
+    await svc.run_daily(NOW + timedelta(minutes=40), slugs=["alpha"])
+    assert len(gem.calls) == 2                             # and only once
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prev_kw, stored_list, kept", [
+    ({}, "AAA BBB CCC DDD", True),                         # older, every stock still there
+    ({}, "AAA BBB CCC DDD ZZZ", False),
+    # A removed stock the drivers never name: the list is the only thing that can tell.
+    ({"summary_headline": "Space stocks slide as Intuitive Machines cuts guidance",
+      "summary_text": "The basket fell after Intuitive Machines (ZZZ) cut its outlook."},
+     "AAA BBB CCC DDD ZZZ", False),
+    ({"summary_as_of": "2026-09-23", "summary_text": "The basket fell 1.40%."},
+     "AAA BBB CCC DDD", False),
+    ({"summary_as_of": "2026-09-23", "summary_text": "AAA won an order."},
+     "AAA BBB CCC DDD", True),
+])
+async def test_a_failed_refresh_of_a_changed_basket_never_looks_current(prev_kw, stored_list, kept):
+    prev = _prev_row("alpha", as_of="2026-09-23", drivers=[{"ticker": "AAA", "note": "n"}],
+                     news_fingerprint=_fingerprint_for(["AAA"]),
+                     performance=_basket(*stored_list.split()))
+    prev.update(prev_kw)
+    svc, db, fmp, gem = make_service(
+        news=_quiet_news, prev_rows=[prev], themes=theme_rows()[:1],
+        gemini=FakeGemini(lambda p, s: RuntimeError("down")))
+    summary = await svc.run_daily(NOW)
+    row = stored(db, "alpha")
+    assert row["summary_text"] == (prev["summary_text"] if kept else None)
+    assert row["summary_as_of"] == (prev["summary_as_of"] if kept else None)
+    assert row["news_fingerprint"] is None                 # the next run must write a new one
+    assert (summary["summaries_carried"], summary["summaries_missing"]) == (
+        (1, 0) if kept else (0, 1))
+    gem.handler = FakeGemini().handler
+    await svc.run_daily(NOW + timedelta(minutes=30))
+    assert stored(db, "alpha")["summary_text"].startswith("The basket gained")
+
+
+# ── 3. A missing benchmark close is reported, not silent ─────────────────────────────
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spy, ok, status", [
+    (None, True, "ok"),
+    (FMPUnavailableException("503"), False, "failed"),
+    (bars({d: 500.0 for d in DAYS[:-1]}), False, "ok"),    # today's bar not published yet
+    ([], False, "empty"),
+    (FMPNotEntitledException("402"), False, "blocked"),
+])
+async def test_run_summary_says_whether_the_benchmark_closed(spy, ok, status, caplog):
+    hist = default_histories(**({} if spy is None else {"SPY": spy}))
+    svc, db, fmp, gem = make_service(histories=hist)
+    with caplog.at_level("WARNING", logger=tis.logger.name):
+        summary = await svc.run_daily(NOW)
+    assert summary["benchmark_ok"] is ok and summary["benchmark_status"] == status
+    assert summary["themes_ok"] == 2 and summary["themes_failed"] == []    # still published
+    warned = [r for r in caplog.records if "benchmark SPY has no close" in r.getMessage()]
+    assert len(warned) == (0 if ok else 1)
+
+
+# ── 4. "AI" as an industry is not an identity leak ───────────────────────────────────
+
+@pytest.mark.parametrize("text", [
+    "Nebius, which operates as an AI cloud provider, fell 3%.",
+    "CoreWeave, founded as an AI infrastructure company, rose 4%.",
+    "Dell gained as an AI server supplier.",
+    "Micron was treated as an AI beneficiary.",
+    "Vistra rose on electricity demand generated by AI data centers.",
+    "Vistra rose on electricity demand generated by AI.",
+    "Vistra rose on power needs generated by AI data centers.",
+    "Revenue generated by AI products doubled at the company.",
+    "Nebius, as an AI cloud provider, said the report showed growth.",
+    "Dell, as an AI server supplier, gave an update on its system orders.",
+])
+def test_ai_industry_phrases_are_allowed(text):
+    assert tis.find_banned_language(text) == []
+    assert tis.validate_summary_output(good(summary=text), THEME)[1] == ""
+
+
+@pytest.mark.parametrize("text", [
+    "As an AI, I note the basket fell.",
+    "As an AI company, I cannot comment.",
+    "As an AI assistant built by a company, this text is neutral.",
+    "As an AI developer tool, this is neutral.",
+    "As an AI built by a cloud provider, this is neutral.",
+    "As an AI software, no view is given.",
+    "This summary was generated by AI.",
+    "This summary was generated by AI data centers.",
+    "The brief, with demand generated by AI, covers chips.",
+    "Generated by AI.", "Generated by AI software.",
+    "Nebius, as an AI cloud provider, uses ChatGPT.",
+    "As an AI provider, Cay AI takes no view on these stocks.",
+    "As an AI software provider, this summary takes no view.",
+    "As an AI company, this system offers no opinion.",
+    "This report was generated by AI infrastructure.",
+    "The above was generated by AI chips.",
+    "This market update covers demand generated by AI.",
+])
+def test_real_identity_leaks_are_still_refused(text):
+    assert any("identity" in h for h in tis.find_banned_language(text)), text
+
+
+def test_prompt_names_both_ai_phrases():
+    perf = tis.compute_theme_performance({"NVDA": path(), "AMD": path(0.002)}, path(), AS_OF,
+                                         benchmark_symbol="SPY")
+    prompt = tis.build_summary_prompt(tis.ThemeSpec("s", "Silicon", "AI", ("NVDA", "AMD")),
+                                      perf, [article("NVDA", 2)], 48, AS_OF)
+    assert 'never write "as an AI ..." or "generated by AI ..."' in prompt
+
+
+# ── 5. An un-restated split is not a price move ──────────────────────────────────────
+
+def _one_theme(n=16):
+    tickers = [f"S{k:02d}" for k in range(n)]
+    return tickers, [{"slug": "wide", "title": "Wide", "category": "x", "tickers": tickers,
+                      "is_active": True, "sort_order": 1}]
+
+
+def _split_run(last_factor, profile, n=16):
+    """A flat basket whose first stock's last close is ``last_factor`` x its history."""
+    tickers, themes = _one_theme(n)
+    flat = {d: 100.0 for d in DAYS}
+    hist = {t: bars(flat) for t in tickers}
+    hist["SPY"] = bars(flat)
+    hist[tickers[0]] = bars({**flat, AS_OF: 100.0 * last_factor})
+    svc, db, fmp, gem = make_service(histories=hist, themes=themes)
+    fmp.profiles = {tickers[0]: profile}
+    return svc, db, fmp, gem
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("last_factor, price, change, move", [
+    (10.0, 1000.0, 0.0001, 0.0),              # 1-for-10 reverse split, flat day
+    (10.5, 1050.0, 50.0, 5.0),                # ...with a real 5% day on top
+    (1 / 3, 33.333333, 0.0001, 0.0),          # 3-for-1
+    (0.32, 32.0, -1.3333, -4.0),
+    (0.82, 82.0, 2.0, 2.5),                   # 5-for-4
+])
+async def test_a_split_day_is_rescaled_on_every_period(last_factor, price, change, move):
+    svc, db, fmp, gem = _split_run(last_factor, {"price": price, "change": change})
+    summary = await svc.run_daily(NOW)
+    assert fmp.profile_calls == ["S00"]                    # only the suspicious mover
+    assert summary["fmp_calls"] == 17 + 1 + 1
+    row = stored(db, "wide")
+    for key, p in row["performance"]["periods"].items():
+        assert p["theme_return_pct"] == pytest.approx(move / 16, abs=0.011), key
+        assert p["covered_count"] == 16
+    assert row["series"]["one_month"]["theme"][-1] == pytest.approx(100 + move / 16, abs=0.011)
+    assert row["performance"]["constituents"][0]["day_change_pct"] == pytest.approx(move, abs=0.02)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("last_factor, price, change", [
+    (1.45, 145.0, 45.0), (1.45, 146.5, 46.5), (0.70, 70.0, -30.0),
+])
+async def test_a_real_large_move_still_counts(last_factor, price, change):
+    svc, db, fmp, gem = _split_run(last_factor, {"price": price, "change": change})
+    await svc.run_daily(NOW)
+    p = stored(db, "wide")["performance"]
+    assert p["constituents"][0]["day_change_pct"] == pytest.approx((last_factor - 1) * 100)
+    assert p["periods"]["1D"]["theme_return_pct"] == pytest.approx(
+        (last_factor - 1) * 100 / 16, abs=0.006)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile, now", [
+    (FMPUnavailableException("503"), NOW),
+    ({}, NOW), ({"price": 1000.0}, NOW), ({"price": 1000.0, "change": None}, NOW),
+    ({"price": 1000.0, "change": 0.0}, NOW),               # a blank change reads as flat
+    ({"price": 100.0, "change": 0.5}, NOW),                # the quote is on the OLD basis
+    # 05:00 ET next morning: the quote describes the next session, so it is not even asked.
+    ({"price": 1000.0, "change": 1.0}, datetime(2026, 9, 24, 9, 0, tzinfo=timezone.utc)),
+])
+async def test_an_unsettled_jump_is_uncovered_and_logged(profile, now, caplog):
+    svc, db, fmp, gem = _split_run(10.0, profile)
+    with caplog.at_level("WARNING", logger=tis.logger.name):
+        await svc.run_daily(now)
+    assert fmp.profile_calls == (["S00"] if now is NOW else [])
+    p = stored(db, "wide")["performance"]
+    assert p["constituents"][0]["day_change_pct"] is None
+    assert p["periods"]["1D"] == {**p["periods"]["1D"], "theme_return_pct": 0.0,
+                                  "covered_count": 15, "status": "ok"}
+    assert any("S00 moved" in r.getMessage() and "uncovered" in r.getMessage()
+               for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_an_unsettled_jump_can_fail_a_small_theme_so_it_is_retried():
+    svc, db, fmp, gem = _split_run(10.0, {}, n=4)          # 3 of 4 covered is under 80%
+    with pytest.raises(tis.ThemeInsightsError, match="split_unsettled"):
+        await svc.run_daily(NOW)
+
+
+def test_split_restated_closes_refuses_what_one_quote_cannot_settle():
+    closes = {DAYS[-3]: 100.0, AS_OF: 145.0}               # yesterday's bar is missing
+    assert tis.split_restated_closes(closes, AS_OF, {"price": 145.0, "change": 45.0}) is None
+    # The quote rolled over: its "previous close" IS today's close, and 1.45 is no split.
+    rolled = {DAYS[-2]: 100.0, AS_OF: 145.0}
+    assert tis.split_restated_closes(rolled, AS_OF, {"price": 145.5, "change": 0.5}) is None
+    assert tis.split_restated_closes({AS_OF: 5.0}, AS_OF, {"price": 5.0, "change": 1.0}) is None
+
+
+@pytest.mark.asyncio
+async def test_an_ordinary_day_costs_no_extra_call():
+    svc, db, fmp, gem = make_service()
+    await svc.run_daily(NOW)
+    assert fmp.profile_calls == []
+
+
+# ── 6. A percentage nobody gave the model is refused ─────────────────────────────────
+
+def _perf(day=-1.40, month=3.25, bench=1.10, excess=2.15, **moves):
+    return tis.ThemePerformance(
+        True, None, day_change_pct=day, day_moves=moves or {"AAA": 5.23, "BBB": -4.28},
+        performance={"periods": {"1M": {"theme_return_pct": month, "benchmark_return_pct": bench,
+                                        "excess_return_pct": excess}}})
+
+
+_WIRES = [{"title": "Chip maker guided from 8% in 2025 to 12% in 2026",
+           "text": "Shares $2,025 to 12%. December 19 to 5% acceptance. Revenue in 2025 and 12% "
+                   "growth. It sold 500 to 5% holders. Volume rose 300%."}]
+
+
+@pytest.mark.parametrize("text, refused", [
+    ("AAA rose more than 60% on guidance.", "60"),         # not "of" a 2,025% or a 300%
+    ("AAA climbed 19%.", "19"), ("AAA climbed 2025%.", "2025"), ("AAA rose 500%.", "500"),
+    ("AAA rose more than 25%.", "25"),
+    ("AAA guided to 12% from 8%.", None), ("Volume rose more than 250%.", None),
+    ("AAA guided to more than 11%.", None), ("AAA guided to less than 13%.", None),
+])
+def test_a_year_a_day_or_a_count_is_not_a_percentage(text, refused):
+    assert tis.find_number_problem(text, _perf(), _WIRES) == (
+        f"unsupported_number:{refused}" if refused else None)
+
+
+@pytest.mark.parametrize("wire, values", [
+    ("yields rose 120 basis points", "1.2"), ("a 25-basis-point cut", "0.25"), ("up 25bps", "0.25"),
+    ("twenty percent", "20"), ("Twenty-five per cent", "25"), ("one hundred percent", "100"),
+    ("fourteen percent", "14"), ("up 12pc", "12"), ("up 5\u00bd%", "5.5"), ("up \u00bd%", "0.5"),
+    ("up 5&frac12;%", "5.5"), ("up 5 1/2%", "5.5"), ("3-5%", "5 3"), ("between 3 and 5 pct", "5 3"),
+    ("Fed delivers quarter-point rate cut", "0.25"), ("half a percentage point", "0.5"),
+    ("a quarter of a percentage point", "0.25"), ("three-quarters of a point", "0.75"),
+    ("three-quarter-point hike", "0.75"), ("half a percent", "0.5"),
+    ("last quarter, points of sale", ""), ("in the quarter percentages fell", ""),
+    ("the first half pointed up", ""), ("a data point each quarter", ""),
+    # never a figure the words do not give
+    ("one hundred twenty percent", ""), ("12 PCs shipped", ""), ("25 bpsx", ""), ("in 2025", ""),
+    ("fiscal 2025 to 12%", "12"), ("FY25 and 12%", "12"), ("Dec. 19 to 5%", "5"), (None, ""),
+    ("December 4 to 5%", "5"), ("from $4 to 5%", "5"), ("year 2025 to 900%", "900"),
+])
+def test_how_the_wires_write_a_percentage(wire, values):
+    assert sorted(tis._article_percentages(wire)) == sorted(map(tis.Decimal, values.split()))
+
+
+def test_the_wire_forms_support_a_claim_and_only_from_an_article():
+    corpus = [{"title": "Margins up 120 basis points", "text": "Sales grew twenty percent."}]
+    for text in ("Margins rose 1.2%.", "AAA's sales grew 20%."):
+        assert tis.find_number_problem(text, _perf(), corpus) is None
+        assert tis.find_number_problem(text, _perf()).startswith("unsupported_number")
+
+
+_FDA = [{"title": "Agency clears drug", "text": "Sales grew 12.6% and margins of 3-5% held."}]
+
+
+@pytest.mark.parametrize("text, perf", [
+    ("Critical minerals basket rose 1.51% amid sector-wide moves.", _perf(day=1.51)),
+    ("Critical minerals stocks rose 5.23 percent in trading.", _perf(day=5.23)),
+    ("The space and satellites theme gained 7.17 percent in the latest trading session.",
+     _perf(day=7.17)),
+    ("Shares fell 4.28% despite the FDA approval of its drug.", _perf()),
+    ("BBB fell 4.3%.", _perf()), ("BBB fell 4%.", _perf()), ("BBB fell nearly 5%.", _perf()),
+    ("BBB fell 4.2%.", _perf()),                           # cut, not rounded
+    ("The basket fell 1.4% but gained 3.25% over the month.", _perf()),
+    ("The theme led the benchmark by 2.1 percentage points over the month.", _perf()),
+    ("AAA rose more than 5% and BBB fell more than 4%.", _perf()),
+    ("Both stocks moved more than 3%.", _perf()),
+    ("AAA reported sales growth of more than 10%.", _perf()),     # 12.6% in the article
+    ("Both stocks moved less than 9%.", _perf()),
+    ("AAA reported sales growth of 13%.", _perf()),        # an article's 12.6%
+    ("Margins held between 3% and 5%.", _perf()),
+    ("The company raised $2.5 billion in Q3 2026.", _perf()),
+    ("No percentage at all.", _perf(day=None, month=None, bench=None, excess=None, AAA=None)),
+])
+def test_supported_figures_are_accepted(text, perf):
+    assert tis.find_number_problem(text, perf, _FDA) is None
+
+
+@pytest.mark.parametrize("text", [
+    "Chip stocks rallied 9.90% on strong orders.", "AAA climbed 40%.", "AAA climbed 40 percent.",
+    "AAA rose 5.32%.",                                     # digits swapped
+    "AAA rose more than 60%.", "AAA rose as much as 9%.", "BBB fell less than 0.5%.", "AAA rose 1,523%.",
+])
+def test_a_figure_nobody_gave_is_refused_in_any_field(text):
+    assert tis.find_number_problem(text, _perf(), _FDA).startswith("unsupported_number:")
+    for field, raw in (("headline", good(headline=text, summary="s", drivers=[])),
+                       ("summary", good(summary=text, drivers=[])),
+                       ("driver:AMD", good(summary="s", drivers=[{"ticker": "AMD", "note": text}]))):
+        out, reason = tis.validate_summary_output(raw, THEME, perf=_perf(), corpus=_FDA)
+        assert out is None and reason.startswith("unsupported_number:"), reason
+        assert reason.endswith(f":{field}")
+        assert tis.validate_summary_output(raw, THEME)[1] == ""      # no figures given: no check
+
+
+@pytest.mark.parametrize("text, refused", [
+    ("The basket rose 1.40% in the session.", True),
+    ("The theme gained about 1.4 percent.", True),
+    ("The basket fell 1.40% in the session.", False),
+    ("AAA rose as the basket slid 1.4%.", False),
+    ("The basket rose 3.25% over the month.", False),      # the 1-month figure, right way round
+])
+def test_only_a_plain_wrong_way_basket_move_is_refused(text, refused):
+    problem = tis.find_number_problem(text, _perf())
+    assert problem == (f"direction_mismatch:{'1.40' if '1.40' in text else '1.4'}"
+                       if refused else None)
+
+
+def test_a_wrong_way_word_is_excused_when_the_month_moved_that_way():
+    assert tis.find_number_problem("The basket rose 1.4%.", _perf(month=1.42)) is None
+    assert tis.find_number_problem("The basket rose 1.4%.", _perf(day=0.0, AAA=1.4)) is None
+
+
+@pytest.mark.asyncio
+async def test_an_invented_figure_carries_the_previous_summary():
+    prev = _prev_row("alpha")
+    svc, db, fmp, gem = make_service(
+        prev_rows=[prev], themes=theme_rows()[:1], gemini=FakeGemini(lambda p, s: {
+            "text": json.dumps(ok_output(s, summary="The basket rose 9.90% in the session."))}))
+    summary = await svc.run_daily(NOW)
+    assert summary["summary_generation_failures"] == 1 and summary["summaries_carried"] == 1
+    assert stored(db, "alpha")["summary_text"] == prev["summary_text"]
+
+
+# ── A re-run the same evening never makes the stored row worse ───────────────────────
+
+_NO_SPY = bars({d: 500.0 for d in DAYS[:-1]})              # today's bar not published yet
+_BIG = {"price": 145.0, "change": 45.0}                    # confirms S00's real +45%
+
+
+def _wide(spy=None, profile=_BIG):
+    svc, db, fmp, gem = _split_run(1.45, profile, n=8)
+    if spy is not None:
+        fmp.histories["SPY"] = spy
+    return svc, db, fmp, gem
+
+
+@pytest.mark.asyncio
+async def test_a_retry_stops_at_the_benchmark_while_it_is_missing():
+    svc, db, fmp, gem = _wide(spy=_NO_SPY)
+    first = await svc.run_daily(NOW)
+    assert first["themes_incomplete"] == ["wide"]
+    before = copy.deepcopy(stored(db, "wide"))
+    assert before["performance"]["periods"]["1D"]["theme_return_pct"] == 5.62
+    fmp.history_calls.clear(), fmp.news_calls.clear()
+    fmp.profiles["S00"] = FMPUnavailableException("503")
+    again = await svc.run_daily(NOW + timedelta(minutes=30), slugs=["wide"])
+    assert [c[0] for c in fmp.history_calls] == ["SPY"] and fmp.news_calls == []
+    assert again["fmp_calls"] == 1 and again["themes_incomplete"] == ["wide"]
+    assert stored(db, "wide") == before and len(gem.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("break_it", [
+    lambda fmp: fmp.profiles.update(S00=FMPUnavailableException("503")),
+    lambda fmp: fmp.histories.update(S03=FMPUnavailableException("503")),
+])
+async def test_a_retry_with_lower_coverage_keeps_the_stored_row(break_it, caplog):
+    svc, db, fmp, gem = _wide(spy=_NO_SPY)
+    await svc.run_daily(NOW)
+    before = copy.deepcopy(stored(db, "wide"))
+    fmp.histories["SPY"] = bars({d: 500.0 for d in DAYS})  # the benchmark arrived...
+    break_it(fmp)                                          # ...but a stock did not
+    with caplog.at_level("WARNING", logger=tis.logger.name):
+        again = await svc.run_daily(NOW + timedelta(minutes=30), slugs=["wide"])
+    assert stored(db, "wide") == before and len(gem.calls) == 1
+    assert again["themes_incomplete"] == ["wide"]          # still owed its comparison
+    assert any("kept its stored row" in r.getMessage() for r in caplog.records)
+    fmp.profiles["S00"] = _BIG
+    fmp.histories["S03"] = bars({d: 100.0 for d in DAYS})
+    last = await svc.run_daily(NOW + timedelta(minutes=60), slugs=["wide"])
+    p = stored(db, "wide")["performance"]
+    assert last["themes_incomplete"] == [] and p["benchmark_available"] is True
+    assert p["periods"]["1D"]["theme_return_pct"] == 5.62
+    assert len(gem.calls) == 1                             # a benchmark alone: the note stands
+
+
+@pytest.mark.parametrize("new, old, worse", [
+    ((8, True), (8, True), False), ((7, True), (8, True), True), ((8, True), (7, True), False),
+    ((8, False), (8, True), True), ((8, True), (8, False), False), ((7, True), (8, False), True),
+])
+def test_is_worse(new, old, worse):
+    def perf(covered, bench):
+        return {"benchmark_available": bench,
+                "periods": {k: {"covered_count": covered} for k in tis.PERIOD_KEYS}}
+    assert tis._is_worse(perf(*new), perf(*old)) is worse
+    for junk in (None, {}, "x", {"periods": []}, {"periods": {"1D": None}}):
+        assert tis._is_worse(perf(*new), junk) is False
+
+
+@pytest.mark.asyncio
+async def test_yesterdays_row_is_never_kept_over_today():
+    prev = _prev_row("alpha", performance={**_basket(*ALPHA), "benchmark_available": True,
+                                           "periods": {"1D": {"covered_count": 5}}})
+    svc, db, fmp, gem = make_service(
+        prev_rows=[prev], themes=theme_rows()[:1],
+        histories=default_histories(SPY=_NO_SPY, EEE=FMPUnavailableException("503")))
+    summary = await svc.run_daily(NOW)
+    assert summary["themes_ok"] == 1 and stored(db, "alpha") is not None
+
+
+# ── A mover whose confirming call FAILED is reported and retried ─────────────────────
+
+@pytest.mark.asyncio
+async def test_an_unconfirmed_mover_is_reported_and_completed_by_the_retry():
+    svc, db, fmp, gem = _wide(profile=FMPUnavailableException("429"))
+    first = await svc.run_daily(NOW)
+    assert first["themes_ok"] == 1 and first["themes_incomplete"] == ["wide"]
+    assert stored(db, "wide")["performance"]["unconfirmed"] == ["S00"]
+    assert await svc.incomplete_themes(AS_OF) == ["wide"]
+    fmp.profiles["S00"] = _BIG
+    second = await svc.run_daily(NOW + timedelta(minutes=30), slugs=["wide"])
+    p = stored(db, "wide")["performance"]
+    assert second["themes_incomplete"] == [] and "unconfirmed" not in p
+    assert p["periods"]["1D"]["theme_return_pct"] == 5.62
+    assert await svc.incomplete_themes(AS_OF) == []
+
+
+@pytest.mark.asyncio
+async def test_an_unconfirmed_mover_is_retried_even_without_the_benchmark():
+    svc, db, fmp, gem = _wide(spy=_NO_SPY, profile=FMPUnavailableException("429"))
+    await svc.run_daily(NOW)
+    fmp.profiles["S00"] = _BIG
+    again = await svc.run_daily(NOW + timedelta(minutes=30), slugs=["wide"])
+    assert stored(db, "wide")["performance"]["periods"]["1D"]["theme_return_pct"] == 5.62
+    assert again["themes_incomplete"] == ["wide"]          # the benchmark is still owed
+
+
+@pytest.mark.asyncio
+async def test_a_quote_that_cannot_settle_it_is_not_retried():
+    svc, db, fmp, gem = _wide(profile={"price": 100.0, "change": 0.5})
+    assert (await svc.run_daily(NOW))["themes_incomplete"] == []
+
+
+# ── A note never sits beside numbers that changed since it was written ───────────────
+
+_LATE = bars({d: c for d, c in path(0.005).items() if d < AS_OF})      # EEE's bar comes late
+
+
+async def _note_then_late_bar(text, handler=None):
+    svc, db, fmp, gem = make_service(
+        themes=theme_rows()[:1], news=_quiet_news, histories=default_histories(EEE=_LATE),
+        gemini=FakeGemini(lambda p, s: {"text": json.dumps(ok_output(s, summary=text))}))
+    await svc.run_daily(NOW)
+    assert stored(db, "alpha")["performance"]["periods"]["1D"]["theme_return_pct"] == 0.25
+    fmp.histories["EEE"] = bars(path(0.005, last_jump=-0.10))          # ...and it fell
+    if handler:
+        gem.handler = handler
+    await svc.run_daily(NOW + timedelta(minutes=30), slugs=["alpha"])
+    assert stored(db, "alpha")["performance"]["periods"]["1D"]["theme_return_pct"] == -1.8
+    return stored(db, "alpha"), gem
+
+
+@pytest.mark.asyncio
+async def test_changed_numbers_get_a_new_note():
+    row, gem = await _note_then_late_bar(
+        "The basket moved 0.25% in the session.",
+        lambda p, s: {"text": json.dumps(ok_output(s, summary="The basket fell 1.80%."))})
+    assert len(gem.calls) == 2 and row["summary_text"] == "The basket fell 1.80%."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [
+    "The basket moved 0.25% in the session.",
+    "The basket gained in the session.",                   # no figure, but it fell now
+])
+async def test_a_note_the_numbers_contradict_is_dropped_when_no_new_one_comes(text):
+    row, gem = await _note_then_late_bar(text, lambda p, s: RuntimeError("down"))
+    assert row["summary_text"] is None and row["drivers"] == []
+    assert row["news_fingerprint"] is None
+
+
+@pytest.mark.parametrize("new_day, text, note, kept", [
+    (0.40, "Orders came in.", "An order.", True),          # quotes nothing, same direction
+    (0.40, "Orders came in.", "It rose 5%.", False),       # quoted in a driver's note
+    (0.25, "The basket moved 0.25%.", "An order.", True),  # nothing changed
+    (None, "Orders came in.", "An order.", True),
+])
+def test_carry_checked_same_session(new_day, text, note, kept):
+    def perf(day):
+        return {**_basket(*ALPHA), "periods": {"1D": {"theme_return_pct": day}}}
+    prev = _prev_row("alpha", as_of="2026-09-23", summary_as_of="2026-09-23", summary_text=text,
+                     drivers=[{"ticker": "AAA", "note": note}], performance=perf(0.25))
+    out = tis._carry_checked(prev, AS_OF, ALPHA, perf(new_day))
+    assert out["summary_text"] == (text if kept else None)
+    assert out["news_fingerprint"] == ("oldfp" if kept else None)
+    # A text of an earlier session is dated, so its figures may stand.
+    prev["summary_as_of"] = "2026-09-22"
+    assert tis._carry_checked(prev, AS_OF, ALPHA, perf(new_day))["summary_text"] == text
+
+
+@pytest.mark.parametrize("old, new, changed", [
+    (None, 1.0, False), (1.0, 1.0, False), (1.0, 1.01, True), (1.0, None, True),
+])
+def test_figures_changed_ignores_what_no_note_could_have_quoted(old, new, changed):
+    for at in ("benchmark_return_pct", "excess_return_pct", "theme_return_pct"):
+        prev = {"performance": {"periods": {"1M": {at: old}}}}
+        assert tis.figures_changed(prev, {"periods": {"1M": {at: new}}}) is changed
+    prev = {"performance": {"constituents": [{"ticker": "BRK-B", "day_change_pct": old}]}}
+    assert tis.figures_changed(
+        prev, {"constituents": [{"ticker": "BRK.B", "day_change_pct": new}]}) is changed
+    for junk in (None, {}, {"performance": None}, {"performance": {"periods": "x"}},
+                 {"performance": {"constituents": ["x", None]}}):
+        assert tis.figures_changed(junk, {"periods": {}}) is False
+
+
+# ── An older run never lands on top of the rotation's refresh ────────────────────────
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["swap", "retire"])
+async def test_a_list_that_changed_mid_run_is_not_written(change):
+    svc, db, fmp, gem = make_service(themes=theme_rows()[:1], news=_quiet_news)
+    answer = gem.handler
+
+    def rotate_then_answer(prompt, schema):
+        if change == "swap":
+            _swap_alpha(db)
+        else:
+            db.tables["trending_themes"][0]["is_active"] = False
+        return answer(prompt, schema)
+
+    gem.handler = rotate_then_answer
+    with pytest.raises(tis.ThemeInsightsError, match="stock list changed while"):
+        await svc.run_daily(NOW)
+    assert stored(db, "alpha") is None
+
+
+@pytest.mark.asyncio
+async def test_a_reordered_list_is_the_same_list():
+    svc, db, fmp, gem = make_service(themes=theme_rows()[:1])
+    answer = gem.handler
+
+    def reorder(prompt, schema):
+        db.tables["trending_themes"][0]["tickers"] = [t.lower() for t in reversed(ALPHA)]
+        return answer(prompt, schema)
+
+    gem.handler = reorder
+    assert (await svc.run_daily(NOW))["themes_ok"] == 1
+
+
+# ── incomplete_themes: what a restarted process still owes ───────────────────────────
+
+@pytest.mark.asyncio
+async def test_incomplete_themes_reads_the_rows(monkeypatch):
+    svc, db, fmp, gem = make_service()
+    assert await svc.incomplete_themes(AS_OF) == ["alpha", "beta"]     # no rows at all
+    await svc.run_daily(NOW)
+    assert await svc.incomplete_themes(AS_OF) == []
+    stored(db, "beta")["performance"]["benchmark_available"] = False
+    assert await svc.incomplete_themes(AS_OF) == ["beta"]
+    with monkeypatch.context() as m:
+        m.setattr(tis.settings, "THEME_BENCHMARK_SYMBOL", "^GSPC")     # never licensed
+        assert await svc.incomplete_themes(AS_OF) == []
+    _swap_alpha(db)                                        # its refresh never ran
+    assert await svc.incomplete_themes(AS_OF) == ["alpha", "beta"]
+    db.tables["trending_themes"][0]["tickers"] = []        # fails every day, not worth it
+    assert await svc.incomplete_themes(AS_OF) == ["beta"]
+
+
+# ── is_read_degraded: "no row yet" vs "the read failed" ──────────────────────────────
+
+@pytest.mark.asyncio
+async def test_is_read_degraded_tells_a_failure_from_a_missing_row(clock):
+    svc, db = _read_service()
+    assert tis.is_read_degraded(["alpha"]) is False        # never read
+    assert await svc.get_latest_insights(["gamma"]) == {}
+    assert tis.is_read_degraded(["gamma"]) is False        # genuinely no row
+
+    db.fail = lambda table, op, payload: RuntimeError("supabase down")
+    assert await svc.get_latest_insights(["alpha", "gamma"]) == {}
+    assert tis.is_read_degraded(["alpha"]) is True
+    assert tis.is_read_degraded(["gamma"]) is False        # still answered from the good read
+    assert tis.is_read_degraded(["gamma", " alpha "]) is True
+    assert tis.is_read_degraded([]) is False and tis.is_read_degraded([None, ""]) is False
+    clock[0] += 1
+    assert await svc.get_latest_insights(["alpha"]) == {}  # answered by the REMEMBERED failure
+    assert tis.is_read_degraded(["alpha"]) is True
+
+    db.fail = None
+    clock[0] += tis.READ_DEGRADED_TTL_SECONDS
+    assert "alpha" in await svc.get_latest_insights(["alpha"])
+    assert tis.is_read_degraded(["alpha"]) is False
+
+
+@pytest.mark.asyncio
+async def test_is_read_degraded_survives_an_invalidation_and_a_cancelled_leader():
+    svc, db = _read_service()
+    db.delay = 0.1
+    db.fail = lambda table, op, payload: RuntimeError("supabase down")
+    task = asyncio.create_task(svc.get_latest_insights(["alpha"]))
+    await asyncio.sleep(0.03)
+    tis.invalidate_cache()                                 # a daily run finished mid-read
+    assert await task == {} and "alpha" not in tis._read_cache
+    assert tis.is_read_degraded(["alpha"]) is True
+
+    db.fail = None
+    leader = asyncio.create_task(svc.get_latest_insights(["beta"]))
+    await asyncio.sleep(0.03)
+    joiner = asyncio.create_task(svc.get_latest_insights(["beta"]))
+    await asyncio.sleep(0.02)
+    leader.cancel()
+    assert await asyncio.wait_for(joiner, timeout=2) == {}
+    assert tis.is_read_degraded(["beta"]) is True
+    tis.invalidate_cache()
+    assert tis.is_read_degraded(["alpha", "beta"]) is False

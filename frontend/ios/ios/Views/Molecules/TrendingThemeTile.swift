@@ -16,8 +16,8 @@ enum ThemeHeroSource {
     /// one-off uses.
     case remote
     /// The caller already loaded the image — nil while loading or after a failure — and
-    /// shares ONE decoded bitmap across every tile showing it. The endless carousel draws each
-    /// theme several times, and an `AsyncImage` per tile would decode a full-size copy each.
+    /// shares the display-sized bitmap: an `AsyncImage` per tile would decode every photo at
+    /// full size.
     case shared(UIImage?)
 }
 
@@ -46,7 +46,6 @@ struct TrendingThemeTile: View {
             .cardBorder(cornerRadius: 15)
         }
         .buttonStyle(.plain)
-        .accessibilityValue(theme.trend.isEmpty ? "" : (theme.trendIsPositive ? "Up over the past month" : "Down over the past month"))
     }
 
     // MARK: - Image band (full-bleed hero across the top of the card)
@@ -75,24 +74,11 @@ struct TrendingThemeTile: View {
             .overlay(alignment: .topTrailing) { changeChip }
     }
 
-    /// The sign-coloured change capsule. A SOLID fill with white text (not a low-opacity
-    /// tint) so it stays legible on any photo. Hidden when the backend had no resolvable
-    /// quotes (empty text).
+    /// The theme's day change. No day is named here: every card is about the same one, and the
+    /// theme's page says which. Hidden when the backend had no resolvable quotes (empty text).
     @ViewBuilder private var changeChip: some View {
         if !theme.changeText.isEmpty {
-            Text(theme.changeText)
-                .font(AppTypography.captionEmphasis)
-                .foregroundColor(AppColors.textOnFill)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(
-                    // FILL tokens, opaque. `bullish`/`bearish` are text-safe tokens —
-                    // white on `bullish` #22C55E is 2.28:1 opaque and 2.60:1 at the old
-                    // 0.92, and this capsule sits on a PHOTO, so there is no surface
-                    // whose luminance can be assumed. Opaque `gainFill`/`lossFill`
-                    // measure 5.42 / 5.55 under this ink regardless of the image.
-                    Capsule().fill(theme.isPositive ? AppColors.gainFill : AppColors.lossFill)
-                )
+            DayChangeBadge(text: theme.changeText, isPositive: theme.isPositive)
                 .shadow(color: AppColors.shadowKey, radius: 3, y: 1)
                 .padding(10)
         }
@@ -105,34 +91,19 @@ struct TrendingThemeTile: View {
             Text(theme.title)
                 .font(AppTypography.bodySmallEmphasis)
                 .foregroundColor(AppColors.textPrimary)
-                .lineLimit(2)
-                .multilineTextAlignment(.leading)
+                // One line, shrunk a little when long: "Hack Human Health" wrapped and pushed
+                // its whole column out of line with the next one.
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
 
-            HStack(alignment: .center, spacing: 6) {
-                Text(theme.count)
-                    .font(AppTypography.caption)
-                    .foregroundColor(AppColors.textSecondary)
-                Spacer(minLength: 0)
-                trendLine
-            }
+            Text(theme.count)
+                .font(AppTypography.caption)
+                .foregroundColor(AppColors.textSecondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
         .padding(.top, 10)
         .padding(.bottom, 12)
-    }
-
-    /// The last month of the theme's current stocks, equal-weighted. A GRAPHIC token (a
-    /// stroke, never text); the non-colour direction cue comes from `isPositive`.
-    @ViewBuilder private var trendLine: some View {
-        if !theme.trend.isEmpty {
-            TintedSparkline(points: theme.trend,
-                            color: theme.trendIsPositive ? AppColors.gainGraphic : AppColors.lossGraphic,
-                            lineWidth: 1.5,
-                            isPositive: theme.trendIsPositive)
-                .frame(width: 44, height: 16)
-                .accessibilityHidden(true)
-        }
     }
 
     // MARK: - Card image (remote, with an accent-gradient fallback)

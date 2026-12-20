@@ -1039,7 +1039,7 @@ def _article(i: int, **over: Any) -> Dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_theme_news_maps_articles_and_caps(monkeypatch):
+async def test_theme_news_maps_every_usable_article(monkeypatch):
     articles = [_article(0, headline="  Padded  ", source_name="  Bloomberg "),
                 _article(1, headline="   "),                          # blank → skipped
                 _article(2, related_tickers=[], article_url="", published_at=None),
@@ -1050,15 +1050,16 @@ async def test_theme_news_maps_articles_and_caps(monkeypatch):
     tickers = [f"T{i}" for i in range(20)]
     items = await hds._theme_news("silicon-rush", tickers)
 
-    assert len(items) == 8                                          # capped
+    assert len(items) == 19                  # the page shows eight; a Free page picks its own
     assert all(isinstance(x, ThemeNewsItemResponse) for x in items)
     assert items[0].title == "Padded" and items[0].source == "Bloomberg"
     assert items[0].ticker == "NVDA"                                 # first related, upper-cased
     assert items[1].title == "Headline 2"                            # the blank one dropped
     assert items[1].ticker is None and items[1].url is None and items[1].published_at is None
     assert items[2].ticker is None
-    assert fake.calls == [{"symbol": "THEME-silicon-rush", "limit": 8,
-                           "news_tickers": ",".join(tickers[:12])}]
+    # ONE call for EVERY stock: a list cut at twelve never asked about the newest members.
+    assert fake.calls == [{"symbol": hds._theme_news_key("silicon-rush", tickers), "limit": 50,
+                           "news_tickers": ",".join(tickers)}]
     json.dumps([x.model_dump() for x in items], allow_nan=False)
 
 

@@ -65,7 +65,7 @@ def _no_live_side_reads(monkeypatch):
 # 174 added the monthly-review + insights keys; the full Swift↔Pydantic parity (including
 # the nested detail types) is `test_theme_rotation_contract.py`.
 _THEME_KEYS = {"slug", "title", "image_url", "accent_hex", "ticker_count", "change_percent",
-               "updated_on", "change_count", "return_1m", "spark_1m"}
+               "change_date", "updated_on", "change_count", "return_1m", "spark_1m"}
 
 
 def test_trending_theme_item_keys_match_ios_dto():
@@ -291,7 +291,8 @@ async def test_build_themes_non_finite_quote_is_dropped():
 
 # ── 4. Theme DETAIL (drill-down) — schema parity ──────────────────────
 
-_DETAIL_KEYS = {"slug", "title", "subtitle", "image_url", "accent_hex", "constituents",
+_DETAIL_KEYS = {"change_percent", "change_date",
+                "slug", "title", "subtitle", "image_url", "accent_hex", "constituents",
                 "updated_on", "changes", "performance", "insight", "news",
                 # The plan gate (2026-10-04) — tests/test_theme_detail_entitlement.py.
                 "is_locked", "tier_required", "locked_constituents_count",

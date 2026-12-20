@@ -218,7 +218,7 @@ struct HomeDashboardView: View {
         // PaywallView, which reads `\.appState`.
         .fullScreenCover(item: $themeDetailTarget) { target in
             NavigationStack {
-                ThemeDetailView(slug: target.slug)
+                ThemeDetailView(slug: target.slug, cardMove: target.cardMove)
             }
             .environment(appState)
             .environment(\.appState, appState)
@@ -391,7 +391,7 @@ struct HomeDashboardView: View {
                     if !data.themes.isEmpty {
                         TrendingThemesSection(
                             themes: data.themes,
-                            onThemeTap: { themeDetailTarget = ThemeDetailTarget(slug: $0.slug) }
+                            onThemeTap: { themeDetailTarget = ThemeDetailTarget(slug: $0.slug, cardMove: $0.dayMove) }
                         )
                     }
 
@@ -537,6 +537,7 @@ private struct SignalDetailTarget: Identifiable {
 private struct ThemeDetailTarget: Identifiable {
     let id = UUID()
     let slug: String
+    let cardMove: ThemeDayMove?
 }
 
 /// A tapped Trillion-Dollar Club card, presented as that company's stakes.

@@ -24,10 +24,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import date, datetime, time as dtime, timedelta, timezone
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from app.config import settings
-from app.utils.market_hours import ET, is_trading_day
+from app.utils.market_hours import ET, is_trading_day, last_completed_close
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +42,7 @@ INSIGHTS_RETRY_SECONDS = 1800
 MAX_IDLE_SLEEP_SECONDS = 6 * 3600        # re-read the enable flags at least this often
 _ROTATION_STALE_SECONDS = 3 * 3600
 _INSIGHTS_STALE_SECONDS = 3600
-INSIGHTS_SAME_DAY_RETRIES = 2    # re-runs of the themes that failed for a reason that can clear
+INSIGHTS_SAME_DAY_RETRIES = 2    # re-runs of failed or incomplete themes
 
 
 # ── Schedule math (pure; tested) ──────────────────────────────────────────────────────
@@ -188,14 +188,27 @@ async def run_theme_insights_loop() -> None:
                          exc_info=True)
             wait = INSIGHTS_RETRY_SECONDS
         now = datetime.now(timezone.utc)
-        await asyncio.sleep(wait if wait is not None else _sleep_until(next_insights_run(now), now))
+        if wait is None:
+            wait = _sleep_until(next_insights_run(now), now)
+            if insights_due(now):
+                # The rotation publishes on these evenings and may leave a retry here.
+                wait = min(wait, INSIGHTS_RETRY_SECONDS)
+        await asyncio.sleep(wait)
 
 
-# {ET date: (retries used, slugs still to retry)} — this instance's same-evening retry of
-# themes that failed on a PARTIAL run. The day claim closes on a partial success (a whole
-# re-run every 30 min would multiply the job's cost when a theme fails for good), so the
-# instance that ran it retries just those themes, a bounded number of times.
+# {session date: (retries used, slugs still to run again)} — this process's same-evening retry
+# of themes a run left failed or incomplete (no benchmark close, an unconfirmed move). The day
+# claim closes on a partial success (a whole re-run every 30 min would multiply the job's cost
+# when a theme fails for good), so just those themes run again, a bounded number of times. Keyed
+# by the session and not the ET day: a rotation that published at 23:50, or on a Saturday, can
+# still have its refresh retried — until the next close makes it pointless.
 _insights_retry: Dict[date, Tuple[int, List[str]]] = {}
+# The last session this process ran itself, or looked up after a restart.
+_insights_known: Set[date] = set()
+
+
+def _session(now: datetime) -> date:
+    return last_completed_close(now).astimezone(ET).date()
 
 
 def _retryable(summary: object) -> List[str]:
@@ -210,46 +223,98 @@ def _retryable(summary: object) -> List[str]:
     return out
 
 
+def _retry_scope(summary: object) -> List[str]:
+    """What to run again after a run: the failed themes that can recover, and the stored ones
+    it reports incomplete."""
+    incomplete = summary.get("themes_incomplete") if isinstance(summary, dict) else None
+    return sorted({*_retryable(summary), *(s for s in incomplete or [] if isinstance(s, str))})
+
+
+def _remember_retry(session: date, used: int, slugs: Iterable[str]) -> None:
+    """Merge into whatever is already waiting; the count never goes back."""
+    had_used, waiting = _insights_retry.get(session, (0, []))
+    used, merged = max(used, had_used), sorted({*waiting, *slugs})
+    if merged and used < INSIGHTS_SAME_DAY_RETRIES:
+        _insights_retry[session] = (used, merged)
+
+
+def queue_insights_retry(summary: object, ran: Sequence[str],
+                         now: Optional[datetime] = None) -> None:
+    """Give a run made OUTSIDE the loop (the refresh after a rotation) the same bounded retry.
+    ``summary`` is None when that run raised: everything it ``ran`` is tried again."""
+    slugs = list(ran) if summary is None else _retry_scope(summary)
+    if slugs:
+        logger.warning("theme insights: %s left to retry after the rotation", slugs)
+        _remember_retry(_session(now or datetime.now(timezone.utc)), 0, slugs)
+
+
+async def _restore_retry(session: date) -> None:
+    """Once per process and session: the retry a restart lost, read back from the rows."""
+    from app.services.notification_jobs import scheduled_job_state
+    from app.services.theme_insights_service import get_theme_insights_service
+
+    state = await asyncio.to_thread(scheduled_job_state, JOB_THEME_INSIGHTS_DAILY)
+    if not state or not state.get("enabled", True) \
+            or str(state.get("run_day") or "")[:10] != session.isoformat():
+        return                    # unreadable, switched off, or another instance is still at it
+    try:
+        slugs = await get_theme_insights_service().incomplete_themes(session)
+    except Exception as e:
+        logger.warning("theme insights: could not check the stored rows of %s for a lost retry "
+                       "(%s: %s) — asking again next wake", session, type(e).__name__, e)
+        return
+    _insights_known.add(session)
+    if slugs:
+        logger.warning("theme insights: %s incomplete for %s after a restart — retrying",
+                       slugs, session)
+        _remember_retry(session, 0, slugs)
+
+
 async def _insights_tick(now: datetime) -> Optional[float]:
-    if not settings.THEME_INSIGHTS_ENABLED or not insights_due(now):
+    if not settings.THEME_INSIGHTS_ENABLED:
+        return None
+    session = _session(now)
+    for stale in [d for d in _insights_retry if d != session]:
+        _insights_retry.pop(stale, None)
+    _insights_known.intersection_update({session})
+    if session in _insights_retry:
+        return await _run_retry(now, session)
+    if not insights_due(now):
         return None
     from app.services.notification_jobs import claimed_scheduled_job
     from app.services.theme_insights_service import get_theme_insights_service
-
-    today = now.astimezone(ET).date()
-    for stale in [d for d in _insights_retry if d != today]:
-        _insights_retry.pop(stale, None)
-    pending = _insights_retry.get(today)
-    if pending is not None:
-        used, slugs = pending
-        try:
-            summary = await get_theme_insights_service().run_daily(now, slugs=slugs)
-            still = _retryable(summary)
-        except Exception as e:
-            logger.warning("theme insights: retry of %s failed (%s: %s)", slugs,
-                           type(e).__name__, e)
-            still = slugs
-        used += 1
-        if still and used < INSIGHTS_SAME_DAY_RETRIES:
-            _insights_retry[today] = (used, still)
-            return INSIGHTS_RETRY_SECONDS
-        _insights_retry.pop(today, None)
-        if still:
-            logger.warning("theme insights: %s still failing after %d retries — they keep "
-                           "the previous session's row", still, used)
-        return None
 
     async with claimed_scheduled_job(JOB_THEME_INSIGHTS_DAILY, timezone_name="America/New_York",
                                      stale_seconds=_INSIGHTS_STALE_SECONDS) as run:
         if run is None:
             # Done for this ET day, held by another instance (which may still fail), or
             # disabled — ask again later; the claim answers cheaply until midnight ET.
+            if session not in _insights_known:
+                await _restore_retry(session)
             return INSIGHTS_RETRY_SECONDS
         summary = await get_theme_insights_service().run_daily(now)
         run.items = int((summary or {}).get("themes_ok", 0) or 0)
         run.success = True
-    retry = _retryable(summary)
-    if retry and INSIGHTS_SAME_DAY_RETRIES > 0:
-        _insights_retry[today] = (0, retry)
+    _insights_known.add(session)
+    _remember_retry(session, 0, _retry_scope(summary))
+    return INSIGHTS_RETRY_SECONDS if session in _insights_retry else None
+
+
+async def _run_retry(now: datetime, session: date) -> Optional[float]:
+    from app.services.theme_insights_service import get_theme_insights_service
+
+    # Taken out first: a rotation may queue its own themes while this run is going.
+    used, slugs = _insights_retry.pop(session)
+    used += 1
+    try:
+        still = _retry_scope(await get_theme_insights_service().run_daily(now, slugs=slugs))
+    except Exception as e:
+        logger.warning("theme insights: retry of %s failed (%s: %s)", slugs, type(e).__name__, e)
+        still = slugs
+    _remember_retry(session, used, still)
+    if session in _insights_retry:
         return INSIGHTS_RETRY_SECONDS
+    if still:
+        logger.warning("theme insights: %s still failing or incomplete after %d retries — they "
+                       "keep the row they have", still, used)
     return None

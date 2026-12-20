@@ -41,7 +41,11 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, FrozenSet, List, Set
 
-from app.schemas.themes_detail import ThemeChangeResponse, ThemeDetailResponse
+from app.schemas.themes_detail import (
+    THEME_NEWS_LIMIT,
+    ThemeChangeResponse,
+    ThemeDetailResponse,
+)
 
 # A change row with this action names a stock that LEFT the list: a former member, never one
 # of the companies a locked caller is denied. Every other action ("added", "returned", and any
@@ -59,6 +63,8 @@ THEME_DETAIL_REDACTION_POLICY: Dict[str, str] = {
     "image_url": "kept",
     "accent_hex": "kept",
     "constituents": "the first `limit` rows (largest market cap first); the rest withheld",
+    "change_percent": "kept — the Home card's average of the whole list, already shown to everyone",
+    "change_date": "kept",
     "updated_on": "kept, unless EVERY change row was withheld: then null, so a build that "
                   "predates the gate never prints 'no changes this month' for a month whose "
                   "changes it was not sent",
@@ -245,6 +251,13 @@ def redact_theme_detail(
             update["summary"] = LOCKED_INSIGHT_SUMMARY
         insight = insight.model_copy(update=update)
 
+    # The first items about a VISIBLE company, out of everything the build read (a private
+    # attribute of the ORIGINAL): filtering the page's eight left a Free reader with none
+    # whenever the newest eight were about withheld companies.
+    pool = getattr(detail, "_news_pool", None) or detail.news
+    news = [item.model_copy() for item in pool if _key(item.ticker) in shown]
+    news = news[:THEME_NEWS_LIMIT]
+
     return ThemeDetailResponse(
         slug=copy.slug,
         title=copy.title,
@@ -252,11 +265,13 @@ def redact_theme_detail(
         image_url=copy.image_url,
         accent_hex=copy.accent_hex,
         constituents=visible,
+        change_percent=copy.change_percent,
+        change_date=copy.change_date,
         updated_on=None if (locked_changes and not changes) else copy.updated_on,
         changes=changes,
         performance=copy.performance,
         insight=insight,
-        news=[item for item in copy.news if _key(item.ticker) in shown],
+        news=news,
         is_locked=True,
         tier_required=tier_required,
         locked_constituents_count=len(withheld),

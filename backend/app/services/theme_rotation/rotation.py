@@ -11,10 +11,21 @@ Rules, in order (the index-provider playbook, adapted to a monthly display list)
    is eligible only if it passes the newcomer floors AND the relevance check confirmed its
    own description is on-theme (`fit` core/adjacent — a failed check means NOT eligible).
    A stock that flipped in and out ≥3 times in 6 months carries a −5 penalty to re-enter.
+   ONE SEAT PER ISSUER for newcomers: a share class of a company that keeps its seat is not
+   eligible, and of two outsider classes only the better scored one is (ties: the more
+   traded, then ticker). Members are never removed for it.
 4. BUFFER: a member ranked within 1.25·N stays. A member ranked beyond it takes a STRIKE.
    It is removed only on a SECOND consecutive strike (or on the first if it ranks beyond
    2·N — decisively off-pace) and only after 2 months of tenure. An off-theme AI verdict
    alone always needs two strikes. A member with no recorded history counts as seasoned.
+   A member whose evidence could not be READ this month is not judged: no new strike, no
+   natural removal, and last month's strike is carried forward unchanged. Two limits:
+   a failed relevance check counts as unread only once in a row (some descriptions can never
+   be answered, and such a member would hold its seat for good); and when a seed ETF could
+   not be read, only the members whose strike depends on what it holds are left unjudged.
+   The 2·N rule can fire only when more than 2·N stocks are ranked. The service ranks the
+   members plus the outsiders it had checked (about 0.75·N + 4), so today that means a
+   12-stock list; from 13 stocks up (to 26) the second strike does the work.
 5. ENTRY + PAIRING: an outsider must rank within 0.75·N, and a natural removal only happens
    when such an outsider takes the seat — one out, one in, so list sizes stay stable.
    Seats opened by forced removals (or a list below 12) are filled first.
@@ -48,6 +59,95 @@ from app.services.theme_rotation.models import (
 )
 
 _FORCED_REASONS = (Reason.DELISTED, Reason.BELOW_FLOORS)
+
+
+def forced_removals(members: Sequence[str], floors: Mapping[str, Optional[Reason]],
+                    pinned: Set[str], blocked: Set[str]) -> List[Tuple[str, Reason]]:
+    """Rule 1. Shared with the service, which must know the open seats before it plans."""
+    forced: List[Tuple[str, Reason]] = []
+    for t in members:
+        floor = floors.get(t)
+        if t in blocked:
+            forced.append((t, Reason.BLOCKED))
+        elif floor is Reason.DELISTED:
+            forced.append((t, Reason.DELISTED))
+        elif floor in _FORCED_REASONS and t not in pinned:
+            forced.append((t, floor))
+    return forced
+
+
+def eligible_outsiders(
+    *,
+    candidates: Mapping[str, Candidate],
+    scores: Mapping[str, ScoreBreakdown],
+    floors: Mapping[str, Optional[Reason]],
+    members: Set[str],
+    survivors: Sequence[str],
+    blocked: Set[str],
+    history: Mapping[str, MemberHistory],
+    cfg: RotationConfig,
+) -> Tuple[List[str], Dict[str, Reason]]:
+    """(outsiders that may take a seat, {outsider: why not}). Shared with the service, so
+    "enough outsiders passed the check" there means exactly what the plan will accept."""
+    eligible: List[str] = []
+    rejected: Dict[str, Reason] = {}
+    for t in sorted(candidates):
+        if t in members:
+            continue
+        reason = _newcomer_rejection(candidates[t], floors.get(t), scores.get(t), t in blocked)
+        if reason is not None:
+            rejected[t] = reason
+        else:
+            eligible.append(t)
+
+    # One seat per issuer. Only SURVIVING members hold one: a class forced out this month
+    # must not keep its company out. Between two outsider classes the one that would RANK
+    # higher wins: the funds often hold only one of them, and it need not be the most traded.
+    seated = [candidates[t] for t in survivors if t in candidates]
+    chosen: Set[str] = set()
+    for t in sorted(eligible, key=lambda t: (
+            -(scores[t].total - _pingpong(history.get(t), cfg)),
+            -_traded_value(candidates[t]), t)):
+        if any(_same_issuer(candidates[t], other) for other in seated):
+            rejected[t] = Reason.SAME_ISSUER
+            continue
+        chosen.add(t)
+        seated.append(candidates[t])
+    return [t for t in eligible if t in chosen], rejected
+
+
+def _newcomer_rejection(c: Candidate, floor: Optional[Reason], score: Optional[ScoreBreakdown],
+                        blocked: bool) -> Optional[Reason]:
+    if blocked:
+        return Reason.BLOCKED
+    if floor is not None:
+        return floor
+    if score is None:
+        return Reason.NO_DATA
+    if c.fit == Fit.NOT_RELATED.value:
+        return Reason.NOT_ON_THEME
+    if c.fit not in ADDABLE_FITS:
+        return Reason.FIT_UNVERIFIED
+    if c.fit == Fit.ADJACENT.value and not _backed_by_data(c, score):
+        return Reason.WEAK_EVIDENCE
+    return None
+
+
+def _same_issuer(a: Candidate, b: Candidate) -> bool:
+    """CIK when both have one, else the company name. Two unknowns never match."""
+    if a.issuer_cik and b.issuer_cik:
+        return a.issuer_cik == b.issuer_cik
+    return bool(a.issuer_name) and a.issuer_name == b.issuer_name
+
+
+def _pingpong(h: Optional[MemberHistory], cfg: RotationConfig) -> float:
+    """Points an OUTSIDER loses for flipping in and out."""
+    return cfg.pingpong_penalty if h is not None and h.flips_6m >= cfg.pingpong_flips else 0.0
+
+
+def _traded_value(c: Candidate) -> float:
+    v = c.adtv_6m
+    return v if isinstance(v, (int, float)) and math.isfinite(v) else 0.0
 
 
 def plan_rotation(
@@ -87,57 +187,31 @@ def plan_rotation(
             parts["fit"] = c.fit
             parts["fit_band"] = c.fit_band
             parts["etf_holders"] = c.etf_holders
+            if c.evidence_failed or c.fit_failed:
+                parts["evidence_failed"] = True      # audit: the score is missing evidence
+            if c.fit_failed:
+                parts["fit_failed"] = True           # read back next month (`build_history`)
+            if c.etf_missing:
+                parts["etf_missing"] = c.etf_missing
         return parts
 
     # 1. Forced removals ------------------------------------------------------------------
-    forced: List[Tuple[str, Reason]] = []
-    for t in members:
-        floor = floors.get(t)
-        if t in blocked:
-            forced.append((t, Reason.BLOCKED))
-        elif floor is Reason.DELISTED:
-            forced.append((t, Reason.DELISTED))
-        elif floor in _FORCED_REASONS and t not in pinned:
-            forced.append((t, floor))
+    forced = forced_removals(members, floors, pinned, blocked)
     forced_set = {t for t, _ in forced}
     survivors = [t for t in members if t not in forced_set]
 
     # 3. Eligible outsiders + ranking -------------------------------------------------------
-    rejected: Dict[str, Reason] = {}
-    outsiders: List[str] = []
-    for t in sorted(candidates):
-        if t in member_set:
-            continue
-        c = candidates[t]
-        if t in blocked:
-            rejected[t] = Reason.BLOCKED
-            continue
-        floor = floors.get(t)
-        if floor is not None:
-            rejected[t] = floor
-            continue
-        if scores.get(t) is None:
-            rejected[t] = Reason.NO_DATA
-            continue
-        if c.fit == Fit.NOT_RELATED.value:
-            rejected[t] = Reason.NOT_ON_THEME
-            continue
-        if c.fit not in ADDABLE_FITS:
-            rejected[t] = Reason.FIT_UNVERIFIED
-            continue
-        if c.fit == Fit.ADJACENT.value and not _backed_by_data(c, scores.get(t)):
-            rejected[t] = Reason.WEAK_EVIDENCE
-            continue
-        outsiders.append(t)
+    outsiders, rejected = eligible_outsiders(
+        candidates=candidates, scores=scores, floors=floors, members=member_set,
+        survivors=survivors, blocked=blocked, history=history, cfg=cfg)
 
-    def effective_score(t: str) -> float:
-        base = score_of(t)
+    def effective(t: str, base: Optional[float]) -> float:
         if base is None:
             return float("-inf")
-        h = history.get(t)
-        if t not in member_set and h is not None and h.flips_6m >= cfg.pingpong_flips:
-            return base - cfg.pingpong_penalty
-        return base
+        return base if t in member_set else base - _pingpong(history.get(t), cfg)
+
+    def effective_score(t: str) -> float:
+        return effective(t, score_of(t))
 
     def market_cap(t: str) -> float:
         c = candidates.get(t)
@@ -147,6 +221,25 @@ def plan_rotation(
     pool = survivors + outsiders
     ranked = sorted(pool, key=lambda t: (-effective_score(t), -market_cap(t), t))
     rank = {t: i + 1 for i, t in enumerate(ranked)}
+
+    # (lowest, highest) score each stock can have once the unread seed ETFs answer.
+    span: Dict[str, Tuple[float, float]] = {}
+    for t in pool:
+        s = scores.get(t)
+        if s is not None and s.total_low is not None and s.total_high is not None:
+            span[t] = (effective(t, s.total_low), effective(t, s.total_high))
+        else:
+            span[t] = (effective_score(t), effective_score(t))
+
+    def rank_range(t: str) -> Tuple[int, int]:
+        """(best, worst) rank of a member; its exact rank twice when every ETF was read."""
+        c = candidates.get(t)
+        if c is None or c.etf_missing <= 0:
+            return rank[t], rank[t]
+        low, high = span[t]
+        others = [span[o] for o in pool if o != t]
+        return (1 + sum(1 for lo, _ in others if lo > high),
+                1 + sum(1 for _, hi in others if hi >= low))
 
     # 2. Anchors ----------------------------------------------------------------------------
     def anchor_key(t: str) -> Tuple[float, str]:
@@ -162,13 +255,28 @@ def plan_rotation(
     kept_reason: Dict[str, Reason] = {}
     for t in survivors:
         c = candidates.get(t)
+        h = history.get(t)
         # A "not related" verdict on the DESCRIPTION alone never strikes a member most of
         # the theme's funds hold: the market's own judgement outweighs one paragraph of
         # text (Tesla's description is about cars; all three robotics ETFs hold it).
-        off_theme = (c is not None and c.fit == Fit.NOT_RELATED.value
-                     and c.etf_holders < cfg.fund_consensus)
-        outranked = rank.get(t, 10**9) > keep_limit
+        # A fund that could not be read may hold it too, so it counts toward the shield.
+        not_related = c is not None and c.fit == Fit.NOT_RELATED.value
+        missing = max(0, c.etf_missing) if c is not None else 0
+        off_theme = not_related and c.etf_holders + missing < cfg.fund_consensus
+        best_rank, worst_rank = rank_range(t)
+        outranked = best_rank > keep_limit
         strike = outranked or off_theme
+        # A failed read moves the score either way (a segment read that fails hides 90%
+        # theme revenue, or a known zero), so it may neither add a strike nor clear one.
+        unreadable = c is not None and (
+            c.evidence_failed
+            or (c.fit_failed and not (h is not None and h.fit_failed_last_month)))
+        if missing and not strike:
+            # The best case clears it. Not judged if the worst case would strike it.
+            unreadable = (unreadable or worst_rank > keep_limit
+                          or (not_related and c.etf_holders < cfg.fund_consensus))
+        if unreadable:
+            strike = h is not None and h.struck_last_month
         strikes[t] = strike
         if t in pinned:
             kept_reason[t] = Reason.PINNED
@@ -176,16 +284,18 @@ def plan_rotation(
         if t in anchors:
             kept_reason[t] = Reason.ANCHOR
             continue
+        if unreadable:
+            kept_reason[t] = Reason.EVIDENCE_UNREADABLE
+            continue
         if not strike:
             kept_reason[t] = Reason.STILL_ON_THEME
             continue
-        h = history.get(t)
         seasoned = h is None or h.tenure_months is None or h.tenure_months >= cfg.min_tenure_months
         if not seasoned:
             kept_reason[t] = Reason.TENURE_PROTECTED
             continue
         second_strike = h is not None and h.struck_last_month
-        decisive = outranked and rank.get(t, 10**9) > decisive_limit
+        decisive = outranked and best_rank > decisive_limit
         if second_strike or decisive:
             natural.append((t, Reason.OUTRANKED if outranked else Reason.OFF_THEME))
         else:

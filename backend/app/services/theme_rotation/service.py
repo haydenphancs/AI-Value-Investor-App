@@ -15,11 +15,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from app.config import settings
+from app.log_redaction import redact_secrets
+from app.services.insight_move import SHARE_CLASS_TAIL_RE
 from app.utils.market_hours import ET
 from app.utils.postgrest_paging import fetch_all_rows
 from app.services.theme_rotation.definitions import DEFINITIONS_VERSION, THEME_DEFINITIONS
@@ -35,7 +38,11 @@ from app.services.theme_rotation.models import (
     ThemePlan,
 )
 from app.services.theme_rotation.reasons import user_reason
-from app.services.theme_rotation.rotation import plan_rotation
+from app.services.theme_rotation.rotation import (
+    eligible_outsiders,
+    forced_removals,
+    plan_rotation,
+)
 from app.services.theme_rotation.scoring import (
     build_pool_context,
     count_keyword_hits,
@@ -60,6 +67,15 @@ logger = logging.getLogger(__name__)
 HISTORY_RUNS = 6                 # published live runs that count as history
 OUTSIDER_FETCH_LIMIT = 40        # outsiders per theme that get the full (costly) data pull
 FIT_CONTENTION_EXTRA = 4         # outsiders beyond the entry zone that still get a fit check
+FIT_NEXT_BATCH = 8               # more checks at a time, only while an open seat has no taker
+MAX_FIT_OUTSIDERS = 40           # … and never more outsiders than this per theme
+# An AI outage must not close the month with every newcomer "unverified". Same share as the
+# FMP sources once there are enough failures to judge one by.
+MAX_FIT_FAILURE_FRACTION = 0.20
+MIN_FIT_FAILURES_TO_ABORT = 10
+# Good answers are cached, so in a normal month only a few checks are asked at all: when most
+# of those RAISE (no answer: transport, quota, 5xx) the model is down, however few they are.
+MIN_FIT_ERRORS_FOR_OUTAGE = 3
 # Spread over the 7-day catch-up window, not burned hourly: attempt 1 at the anchor, one
 # retry an hour later (a blip), then at most ONE a day — three hourly failures used to
 # skip a month on a ~3-hour upstream outage with six days of the window left.
@@ -93,9 +109,12 @@ class RunResult:
     stored_baskets: Dict[str, List[Optional[str]]] = field(default_factory=dict)
     skipped_themes: List[str] = field(default_factory=list)
     fmp_calls: int = 0
-    llm_calls: int = 0
-    llm_failures: int = 0
+    llm_calls: int = 0           # checks the model answered
+    llm_attempts: int = 0        # checks it was asked (answered + raised)
+    llm_failures: int = 0        # raised or off-schema
     llm_tokens: int = 0
+    # {slug: outsiders above the floors that were never fit-checked}
+    fit_unchecked: Dict[str, int] = field(default_factory=dict)
     error: Optional[str] = None
 
     def summary(self) -> Dict[str, object]:
@@ -156,11 +175,13 @@ class ThemeRotationService:
                     await self._refresh_insights(result)
             for slug, plan in result.plans.items():
                 if plan.shortfall:
-                    logger.error("theme rotation %s %s: list is SHORT (%d < %d) — pool ran dry",
-                                 run_month.isoformat(), slug, len(plan.after), self.cfg.min_size)
-            logger.info("theme rotation %s (%s): %s — fmp=%d llm=%d/%d failed",
+                    logger.error("theme rotation %s %s: list is SHORT (%d < %d) — no eligible "
+                                 "outsider left; %d above the floors were never fit-checked",
+                                 run_month.isoformat(), slug, len(plan.after),
+                                 self.cfg.min_size, result.fit_unchecked.get(slug, 0))
+            logger.info("theme rotation %s (%s): %s — fmp=%d llm=%d asked, %d failed",
                         run_month.isoformat(), mode, result.status, result.fmp_calls,
-                        result.llm_calls, result.llm_failures)
+                        result.llm_attempts, result.llm_failures)
             return result
         except asyncio.CancelledError:
             # Shielded: a redeploy cancels us, and the write that says so must not be
@@ -169,7 +190,8 @@ class ThemeRotationService:
             raise
         except Exception as e:
             result.status = "failed"
-            result.error = f"{type(e).__name__}: {e}"
+            # Redacted before anything stores, cuts or logs it (an httpx error names the URL).
+            result.error = redact_secrets(f"{type(e).__name__}: {e}")
             logger.error("theme rotation %s (%s) FAILED — nothing published: %s",
                          run_month.isoformat(), mode, result.error, exc_info=True)
             await self._mark_failed(run_id, result.error, result)
@@ -357,9 +379,11 @@ class ThemeRotationService:
                 pools[row.slug] = _candidate_pool(row, defn, universe, etf_holdings,
                                                   _bench(history.get(row.slug, {})))
             everyone = sorted({t for pool in pools.values() for t in pool})
-            profiles = await load_profiles(fmp, everyone, counter)
-            segments = await load_segments(fmp, everyone, counter)
-            prices = await load_price_stats(fmp, everyone, as_of=as_of, counter=counter)
+            unreadable: Set[str] = set()
+            profiles = await load_profiles(fmp, everyone, counter, unreadable)
+            segments = await load_segments(fmp, everyone, counter, unreadable)
+            prices = await load_price_stats(fmp, everyone, as_of=as_of, counter=counter,
+                                            failed=unreadable)
 
             gate = FitGate(definitions_version=DEFINITIONS_VERSION, supabase=self._supabase,
                            gemini=self._gemini, persist=result.run_id is not None)
@@ -367,13 +391,21 @@ class ThemeRotationService:
             # Pass 2: score, check, plan.
             for row, defn in active:
                 members = {t.upper() for t in row.tickers}
+                missing = [e for e in defn.seed_etfs if e in etf_failed]
+                if missing:
+                    logger.warning("theme rotation %s: seed ETFs %s could not be read — members "
+                                   "their holdings could decide are not judged this month",
+                                   row.slug, missing)
                 candidates = {
                     t: _candidate(t, t in members, defn, universe.get(t), profiles.get(t),
-                                  segments.get(t), prices.get(t, None), t in prices, etf_holdings)
+                                  segments.get(t), prices.get(t, None), t in prices, etf_holdings,
+                                  evidence_failed=t in unreadable, etf_missing=len(missing))
                     for t in pools[row.slug]
                 }
                 etfs_loaded = sum(1 for e in defn.seed_etfs if e in etf_holdings)
-                candidates = await self._apply_fit(gate, defn, candidates, row, etfs_loaded, segments)
+                candidates, result.fit_unchecked[row.slug] = await self._apply_fit(
+                    gate, defn, candidates, row, etfs_loaded, segments,
+                    history.get(row.slug, {}))
                 ctx = build_pool_context(list(candidates.values()), etfs_loaded=etfs_loaded)
                 scores = {t: score_candidate(c, defn, ctx) for t, c in candidates.items()}
                 floors = {t: floor_failure(c, defn, median_member_cap=ctx.median_member_cap)
@@ -384,55 +416,84 @@ class ThemeRotationService:
                     blocked=row.blocked, cfg=self.cfg,
                 )
                 result.stored_baskets[row.slug] = list(row.stored)
+            _check_fit_failures(gate)
         finally:
             result.fmp_calls = counter.calls
             if gate is not None:
                 result.llm_calls, result.llm_failures = gate.calls, gate.failures
+                result.llm_attempts = gate.attempted
                 result.llm_tokens = gate.tokens_used
 
     async def _apply_fit(self, gate: FitGate, defn: ThemeDefinition,
                          candidates: Dict[str, Candidate], row: ThemeRow,
                          etfs_loaded: int,
                          segments: Optional[Mapping[str, Optional[Dict[str, float]]]] = None,
-                         ) -> Dict[str, Candidate]:
+                         history: Optional[Mapping[str, MemberHistory]] = None,
+                         ) -> Tuple[Dict[str, Candidate], int]:
         """Run the relevance check on every member and on the outsiders in contention.
+        Returns the candidates with their verdicts, and how many outsiders above the floors
+        were left unchecked.
 
         Contention = outsiders that pass the newcomer floors and rank (on a provisional score)
         within the entry zone plus a few. Checking everyone would spend on stocks that could
-        never enter this month.
+        never enter this month. Only when those leave an OPEN seat without a taker does the
+        check go further down the order, so a normal month makes no extra call.
         """
         ctx = build_pool_context(list(candidates.values()), etfs_loaded=etfs_loaded)
         provisional = {t: score_candidate(c, defn, ctx).total for t, c in candidates.items()}
+        floors = {t: floor_failure(c, defn, median_member_cap=ctx.median_member_cap)
+                  for t, c in candidates.items()}
         n_target = max(self.cfg.min_size, min(self.cfg.max_size, len(row.tickers)))
         entry_zone = max(1, math.floor(self.cfg.entry_rank_fraction * n_target + 1e-9))
-        outsiders = sorted(
+        ordered = sorted(
             (t for t, c in candidates.items()
-             if not c.is_member and t not in row.blocked
-             and floor_failure(c, defn, median_member_cap=ctx.median_member_cap) is None),
+             if not c.is_member and t not in row.blocked and floors[t] is None),
             key=lambda t: (-provisional[t], t),
-        )[: entry_zone + FIT_CONTENTION_EXTRA]
-        to_check = [t for t, c in candidates.items() if c.is_member] + outsiders
-
-        async def check(t: str) -> Tuple[str, Optional[Tuple[str, str]]]:
-            c = candidates[t]
-            verdict = await gate.verdict(defn, t, c.name or t, c.description,
-                                         industry=c.industry,
-                                         segments=(segments or {}).get(t))
-            return t, ((verdict.fit, verdict.pure_play_band) if verdict is not None else None)
-
+        )
+        out = dict(candidates)
         sem = asyncio.Semaphore(6)
 
-        async def bounded(t: str):
-            async with sem:
-                return await check(t)
-
-        fits = dict(await asyncio.gather(*(bounded(t) for t in to_check)))
-        out = dict(candidates)
-        for t, verdict in fits.items():
+        async def check(t: str) -> bool:
+            """Fill in `out[t]`'s verdict. True when the check FAILED (not a thin text)."""
             c = candidates[t]
-            fit, band = verdict if verdict is not None else (None, None)
-            out[t] = Candidate(**{**c.__dict__, "fit": fit, "fit_band": band})
-        return out
+            async with sem:
+                verdict = await gate.verdict(defn, t, c.name or t, c.description,
+                                             industry=c.industry,
+                                             segments=(segments or {}).get(t))
+            errored = verdict is None and gate.judgeable(c.description)
+            out[t] = replace(c, fit=verdict.fit if verdict else None,
+                             fit_band=verdict.pure_play_band if verdict else None,
+                             fit_failed=errored)
+            return errored
+
+        members = [t for t, c in candidates.items() if c.is_member]
+        batch = ordered[: entry_zone + FIT_CONTENTION_EXTRA]
+        outcomes = await asyncio.gather(*(check(t) for t in members + batch))
+        errored = list(outcomes[len(members):])
+        checked = len(batch)
+
+        forced = {t for t, _ in forced_removals(members, floors, row.pinned, row.blocked)}
+        survivors = [t for t in members if t not in forced]
+        open_seats = n_target - len(survivors)
+        limit = min(len(ordered), max(MAX_FIT_OUTSIDERS, checked))
+        while checked < limit:
+            addable, _ = eligible_outsiders(
+                candidates=out, scores={t: score_candidate(out[t], defn, ctx) for t in ordered},
+                floors=floors, members=set(members), survivors=survivors, blocked=row.blocked,
+                history=history or {}, cfg=self.cfg)
+            if len(addable) >= open_seats:
+                break
+            if all(errored):
+                logger.warning("theme rotation %s: every check of the last %d outsiders failed — "
+                               "not asking for more", row.slug, len(errored))
+                break
+            batch = ordered[checked:min(checked + FIT_NEXT_BATCH, limit)]
+            logger.info("theme rotation %s: %d open seat(s), %d eligible outsider(s) among %d "
+                        "checked — checking %d more", row.slug, open_seats, len(addable),
+                        checked, len(batch))
+            errored = list(await asyncio.gather(*(check(t) for t in batch)))
+            checked += len(batch)
+        return out, len(ordered) - checked
 
     # ── Record / publish ─────────────────────────────────────────────────────────────
 
@@ -519,13 +580,18 @@ class ThemeRotationService:
                          if plan.added or plan.returned or plan.removed)
         if not changed:
             return
+        from app.services.theme_rotation.scheduler import queue_insights_retry
+        summary = None
         try:
             from app.services.theme_insights_service import get_theme_insights_service
-            await get_theme_insights_service().run_daily(slugs=changed)
+            summary = await get_theme_insights_service().run_daily(slugs=changed)
         except Exception as e:
             logger.warning("theme rotation: insights refresh after publish failed for %s "
-                           "(%s: %s) — the next daily run catches up", changed,
+                           "(%s: %s) — the insights loop retries it", changed,
                            type(e).__name__, e)
+        # A partial answer counts too: without the benchmark's close these rows just lost
+        # the comparison the evening run had stored.
+        queue_insights_retry(summary, changed)
 
     # ── Reads ────────────────────────────────────────────────────────────────────────
 
@@ -583,7 +649,7 @@ class ThemeRotationService:
         decisions = await asyncio.to_thread(
             fetch_all_rows,
             lambda: db.table("theme_rotation_decisions")
-            .select("id, run_id, slug, ticker, action, strike, was_member")
+            .select("id, run_id, slug, ticker, action, strike, was_member, score_parts")
             .in_("run_id", list(order)),
             order_by="id", what="theme rotation history")
         return build_history(decisions, order)
@@ -648,12 +714,14 @@ def build_history(rows: Iterable[Mapping[str, object]],
         else:
             tenure_months = None
         latest = by_run.get(0)
+        parts = latest.get("score_parts") if latest else None
         out.setdefault(slug, {})[ticker] = MemberHistory(
             tenure_months=tenure_months,
             struck_last_month=bool(latest and latest.get("strike") and _member_after(latest)),
             flips_6m=sum(1 for r in by_run.values() if r.get("action") in (
                 Action.ADDED.value, Action.RETURNED.value, Action.REMOVED.value)),
             removed_recently=any(r.get("action") == Action.REMOVED.value for r in by_run.values()),
+            fit_failed_last_month=isinstance(parts, dict) and parts.get("fit_failed") is True,
         )
     return out
 
@@ -708,7 +776,8 @@ def _candidate_pool(row: ThemeRow, defn: ThemeDefinition, universe: Mapping[str,
 def _candidate(t: str, is_member: bool, defn: ThemeDefinition, u: Optional[dict],
                profile: Optional[dict], segments: Optional[Dict[str, float]],
                stats: Optional[PriceStats], history_known: bool,
-               etf_holdings: Mapping[str, Mapping[str, float]]) -> Candidate:
+               etf_holdings: Mapping[str, Mapping[str, float]],
+               evidence_failed: bool = False, etf_missing: int = 0) -> Candidate:
     p = profile or {}
     u = u or {}
     holders = [etf_holdings[e][t] for e in defn.seed_etfs if t in (etf_holdings.get(e) or {})]
@@ -734,7 +803,56 @@ def _candidate(t: str, is_member: bool, defn: ThemeDefinition, u: Optional[dict]
         session_coverage=stats.session_coverage if stats else None,
         sessions_listed=stats.sessions_listed if stats else None,
         history_blocked=history_known and stats is None,
+        evidence_failed=evidence_failed,
+        etf_missing=etf_missing,
+        issuer_cik=_issuer_cik(p.get("cik")),
+        issuer_name=_issuer_name(p.get("companyName") or u.get("companyName")),
     )
+
+
+_NOT_A_NAME = frozenset({"n a", "na", "none", "null", "unknown"})
+
+
+def _issuer_cik(value: object) -> Optional[str]:
+    """SEC's id without its zero padding, or None. "0000000000" is a blank, not an issuer."""
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    text = str(value).strip()
+    return (text.lstrip("0") or None) if text.isascii() and text.isdigit() else None
+
+
+def _issuer_name(value: object) -> Optional[str]:
+    """A company name comparable across its share classes, or None. A missing or placeholder
+    name must never match another one."""
+    if not isinstance(value, str):
+        return None
+    name = " ".join(re.sub(r"[^\w]+", " ", SHARE_CLASS_TAIL_RE.sub("", value.strip())).split())
+    name = name.casefold()
+    return name if name and name not in _NOT_A_NAME else None
+
+
+def _check_fit_failures(gate: FitGate) -> None:
+    """Abort the run when the relevance check itself is down: every outsider would read as
+    "unverified", no seat could be filled, and publishing would close the month that way.
+    The retry schedule reopens it; verdicts that did come back are cached, so it is cheap.
+
+    An off-schema answer is NOT measured against the questions asked: a description the model
+    can never answer is asked again every run while every good answer comes from the cache, so
+    a handful would read as "100% failed" and block each attempt of each month. Its share is
+    of ALL verdicts needed this run."""
+    if not gate.failures:
+        return
+    detail = (f"{gate.raised}/{gate.attempted} relevance checks raised, {gate.off_schema} of "
+              f"{gate.judged} verdicts off-schema")
+
+    def too_many(failed: int, of: int) -> bool:
+        return failed >= MIN_FIT_FAILURES_TO_ABORT and failed > MAX_FIT_FAILURE_FRACTION * of
+
+    down = gate.raised >= MIN_FIT_ERRORS_FOR_OUTAGE and gate.raised > 0.5 * gate.attempted
+    if down or too_many(gate.raised, gate.attempted) or too_many(gate.off_schema, gate.judged):
+        raise ThemeSourceError("fit check", detail)
+    logger.warning("theme rotation: %s — those newcomers are not added and those members are "
+                   "not judged this month", detail)
 
 
 def _num(value: object) -> Optional[float]:

@@ -78,6 +78,8 @@ struct ThemePerformanceDTO: nonisolated Decodable {
     let periods: [ThemePeriodReturnDTO]?
     let themeSeries: [Double]?
     let benchmarkSeries: [Double]?
+    /// ISO dates of the series' first, middle and last point; absent on an older backend.
+    let chartDates: [String]?
 
     enum CodingKeys: String, CodingKey {
         case periods
@@ -85,6 +87,7 @@ struct ThemePerformanceDTO: nonisolated Decodable {
         case benchmarkLabel = "benchmark_label"
         case themeSeries = "theme_series"
         case benchmarkSeries = "benchmark_series"
+        case chartDates = "chart_dates"
     }
 }
 
@@ -121,6 +124,9 @@ struct ThemeDetailDTO: nonisolated Decodable {
     let imageUrl: String?
     let accentHex: String
     let constituents: [ThemeConstituentDTO]
+    /// The theme's average day change and its trading day; absent on an older backend.
+    let changePercent: Double?
+    let changeDate: String?
     let updatedOn: String?
     let changes: [ThemeChangeDTO]?
     let performance: ThemePerformanceDTO?
@@ -138,6 +144,8 @@ struct ThemeDetailDTO: nonisolated Decodable {
         case slug, title, subtitle, constituents, changes, performance, insight, news
         case imageUrl = "image_url"
         case accentHex = "accent_hex"
+        case changePercent = "change_percent"
+        case changeDate = "change_date"
         case updatedOn = "updated_on"
         case isLocked = "is_locked"
         case tierRequired = "tier_required"
@@ -150,6 +158,15 @@ struct ThemeDetailDTO: nonisolated Decodable {
         let locked: Bool = isLocked ?? false
         let lockedCompanies: Int = ThemeDetail.lockedRowCount(lockedConstituentsCount)
         let lockedChanges: Int = Swift.max(0, lockedChangesCount ?? 0)
+        let move: String = ThemeDayChange.text(changePercent)
+        let dayMove: ThemeDayMove? = move.isEmpty ? nil
+            : ThemeDayMove(text: move, day: changeDate,
+                           isPositive: ThemeDayChange.readsNonNegative(changePercent))
+        // A withheld company may be the biggest mover, and this list must not stand in for the
+        // whole one: with any row withheld, the page names no mover at all.
+        let rows: [(ticker: String, change: Double?)] = lockedCompanies > 0 ? []
+            : constituents.map { (ticker: $0.ticker, change: $0.changePercent) }
+        let movers = ThemeMovers(rows)
         return ThemeDetail(
             slug: slug,
             title: title,
@@ -174,7 +191,9 @@ struct ThemeDetailDTO: nonisolated Decodable {
             news: (news ?? []).compactMap { ThemeNewsItem(dto: $0) },
             isLocked: locked,
             lockedCompanyCount: lockedCompanies,
-            lockedChangeCount: lockedChanges
+            lockedChangeCount: lockedChanges,
+            dayMove: dayMove,
+            movers: movers
         )
     }
 }
@@ -239,6 +258,9 @@ struct ThemeChange: Identifiable {
         reason = (dto.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// "NVIDIA · NVDA", or the ticker alone when no name came with it (a delisted stock).
+    var title: String { name == ticker ? ticker : "\(name) · \(ticker)" }
+
     var label: String {
         switch kind {
         case .added: return "Added"
@@ -263,6 +285,8 @@ struct ThemePerformance {
     let periods: [ThemePeriodReturn]
     let themeSeries: [Double]
     let benchmarkSeries: [Double]
+    /// The three labels under the chart (left, middle, right), or none.
+    let chartLabels: [String]
 
     init?(dto: ThemePerformanceDTO) {
         let periods = (dto.periods ?? []).map { p in
@@ -281,6 +305,31 @@ struct ThemePerformance {
         self.periods = periods
         self.themeSeries = ThemeTrend.points(dto.themeSeries)
         self.benchmarkSeries = ThemeTrend.points(dto.benchmarkSeries)
+        // A dropped point would shift the line under its labels, so then there are none.
+        let complete: Bool = themeSeries.count == (dto.themeSeries ?? []).count
+        let hasFullYear: Bool = periods.contains { $0.period == "1Y" && $0.hasTheme }
+        let dates: [String]? = dto.chartDates ?? Self.yearDates(endingOn: dto.asOf, hasFullYear: hasFullYear)
+        self.chartLabels = complete ? Self.labels(dates) : []
+    }
+
+    /// The chart's dates when the server does not send them (a backend older than this build):
+    /// a year back, half a year back and the last session. Only when the 1-year return exists:
+    /// without it the line may start later than a year ago, and a label would be wrong.
+    static func yearDates(endingOn asOf: String?, hasFullYear: Bool) -> [String]? {
+        guard hasFullYear, let end = ThemeReviewDate.parse(asOf) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        let dates: [Date] = [-12, -6, 0].compactMap { calendar.date(byAdding: .month, value: $0, to: end) }
+        return dates.map { ThemeReviewDate.iso($0) }
+    }
+
+    /// Three ISO dates → "Dec 2025", "Jun 2026", "Dec 2026"; a chart too short for three
+    /// different months is labelled by day ("Nov 3"). Anything else → no labels.
+    static func labels(_ dates: [String]?) -> [String] {
+        let parsed: [Date] = (dates ?? []).compactMap { ThemeReviewDate.parse($0) }
+        guard parsed.count == 3, dates?.count == 3 else { return [] }
+        let months: [String] = parsed.map { ThemeReviewDate.monthYear($0) }
+        return Set(months).count == 3 ? months : parsed.map { ThemeReviewDate.short($0) }
     }
 }
 
@@ -297,6 +346,71 @@ struct ThemeInsight {
         self.headline = (dto.headline ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         self.summary = summary
         self.tickers = (dto.tickers ?? []).filter { !$0.isEmpty }
+    }
+
+    /// Always the past tense with its day: the note is written once, after a close, so during
+    /// the next session "Why it's moving" presented yesterday's reason as today's.
+    var title: String {
+        guard let asOf else { return "Why it moved" }
+        return "Why it moved on \(ThemeReviewDate.short(asOf))"
+    }
+
+    /// The day change this note explains: only a number about the note's own day. During the
+    /// next session the number stands on the "What's moving today" card instead.
+    func explained(_ move: ThemeDayMove?) -> ThemeDayMove? {
+        guard let move, let asOf, ThemeReviewDate.parse(move.day) == asOf else { return nil }
+        return move
+    }
+}
+
+/// The session's biggest moves in the list — plain prices, no AI. Shown above the note while
+/// the numbers are about a newer day than the note is.
+struct ThemeMovers {
+    struct Mover: Identifiable {
+        let ticker: String
+        let change: Double
+        var id: String { ticker }
+        /// Printed exactly like the company's own row.
+        var text: String { ThemeDayChange.text(change) }
+    }
+
+    let gains: [Mover]
+    let drops: [Mover]
+    var isEmpty: Bool { gains.isEmpty && drops.isEmpty }
+
+    static let perSide = 2
+
+    /// The largest moves each way, by the printed number; a flat or unpriced stock is neither.
+    init(_ rows: [(ticker: String, change: Double?)]) {
+        var movers: [Mover] = []
+        for row in rows {
+            guard let change = row.change, change.isFinite, !row.ticker.isEmpty else { continue }
+            movers.append(Mover(ticker: row.ticker, change: (change * 100).rounded() / 100))
+        }
+        let up = movers.filter { $0.change > 0 }
+            .sorted { $0.change == $1.change ? $0.ticker < $1.ticker : $0.change > $1.change }
+        let down = movers.filter { $0.change < 0 }
+            .sorted { $0.change == $1.change ? $0.ticker < $1.ticker : $0.change < $1.change }
+        gains = Array(up.prefix(Self.perSide))
+        drops = Array(down.prefix(Self.perSide))
+    }
+
+    /// The numbers are about a newer day than the note (or there is no dated note). An unknown
+    /// day shows nothing: the card could not say which day it is about.
+    static func isNews(day: String?, note: Date?) -> Bool {
+        guard let day = ThemeReviewDate.parse(day) else { return false }
+        guard let note else { return true }
+        return day > note
+    }
+
+    /// "What's moving today" while the market is open, "What moved today" once it has closed,
+    /// "What moved on Dec 18" for an earlier day.
+    static func title(day: String?, now: Date, isOpen: Bool) -> String {
+        guard let date = ThemeReviewDate.parse(day) else { return "What moved" }
+        if ThemeDayChange.isToday(day, now: now) {
+            return isOpen ? "What's moving today" : "What moved today"
+        }
+        return "What moved on \(ThemeReviewDate.short(date))"
     }
 }
 
@@ -338,6 +452,10 @@ struct ThemeDetail {
     var lockedCompanyCount: Int = 0
     /// "What changed this month" rows withheld (they named a withheld company).
     var lockedChangeCount: Int = 0
+    /// The theme's day change, from the same quotes as the rows; nil when the server sent none.
+    var dayMove: ThemeDayMove? = nil
+    /// The biggest moves among the rows; empty when any company is withheld.
+    var movers = ThemeMovers([])
 
     /// Nothing at all to list — neither a company nor a locked stand-in.
     var isEmpty: Bool { companies.isEmpty && lockedCompanyCount == 0 }
@@ -372,8 +490,9 @@ enum ThemeDetailFormat {
     /// scanners: `3.1e12 → "3.1T Cap"`, `4.52e10 → "45.2B Cap"`, `2.6e8 → "260.0M Cap"`.
     static func marketCap(_ cap: Double?) -> String {
         guard let cap, cap.isFinite, cap > 0 else { return "" }
-        if cap >= 1_000_000_000_000 { return String(format: "%.1fT Cap", cap / 1_000_000_000_000) }
-        if cap >= 1_000_000_000 { return String(format: "%.1fB Cap", cap / 1_000_000_000) }
+        // Each step starts where the smaller unit would print "1000.0".
+        if cap >= 999_950_000_000 { return String(format: "%.1fT Cap", cap / 1_000_000_000_000) }
+        if cap >= 999_950_000 { return String(format: "%.1fB Cap", cap / 1_000_000_000) }
         return String(format: "%.1fM Cap", cap / 1_000_000)
     }
 

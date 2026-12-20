@@ -81,8 +81,8 @@ def test_the_screen_reloads_when_a_purchase_lands():
 
 @pytest.mark.parametrize("mutation", [
     (".onChange(of: appState.entitlementGeneration)", ".onChange(of: appState.presentationResetToken)"),
-    ("            Task { await viewModel.load() }\n        }\n        .inAppBrowser",
-     "            Task { }\n        }\n        .inAppBrowser"),
+    ("            Task { await viewModel.load() }\n        }\n        // Back in the app",
+     "            Task { }\n        }\n        // Back in the app"),
     ("guard appState.auth.status == .authenticated else { return }\n            Task { await viewModel.load() }",
      "Task { await viewModel.load() }"),
     ("@Environment(AppState.self) private var appState", "@Environment(\\.appState) private var appState"),
@@ -103,7 +103,7 @@ def stale_answer_violations(src: str) -> List[str]:
     out = []
     if not re.search(r"loadGeneration\s*&\+=\s*1", load):
         out.append("a load does not start a new generation")
-    assign = load.find("detail = dto.toDisplay()")
+    assign = load.find("detail = fresh")
     guard = load.find("guard generation == loadGeneration else { return }")
     if assign == -1:
         out.append("the load no longer assigns the detail (scan drifted)")
@@ -117,8 +117,8 @@ def test_a_stale_answer_cannot_re_lock_the_list():
 
 
 @pytest.mark.parametrize("mutation", [
-    ("            guard generation == loadGeneration else { return }\n            detail = dto.toDisplay()",
-     "            detail = dto.toDisplay()"),
+    ("            guard generation == loadGeneration else { return }\n            let fresh = dto.toDisplay()",
+     "            let fresh = dto.toDisplay()"),
     ("loadGeneration &+= 1", "loadGeneration = loadGeneration"),
 ])
 def test_stale_answer_guard_fires(mutation):
@@ -156,10 +156,10 @@ def test_covers_inject_both_app_states(path, struct, binding, view):
 
 def test_cover_guard_fires_when_an_injection_is_dropped():
     src = _src(HOME)
-    anchor = ("ThemeDetailView(slug: target.slug)\n            }\n            .environment(appState)\n"
+    anchor = ("ThemeDetailView(slug: target.slug, cardMove: target.cardMove)\n            }\n            .environment(appState)\n"
               "            .environment(\\.appState, appState)")
     assert anchor in src
-    dropped = src.replace(anchor, "ThemeDetailView(slug: target.slug)\n            }\n"
+    dropped = src.replace(anchor, "ThemeDetailView(slug: target.slug, cardMove: target.cardMove)\n            }\n"
                                   "            .environment(appState)", 1)
     assert cover_violations(dropped, "HomeDashboardView", "themeDetailTarget", "ThemeDetailView(slug:")
 

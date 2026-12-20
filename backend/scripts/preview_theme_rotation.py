@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import sys
 from datetime import date
 from pathlib import Path
@@ -32,6 +33,7 @@ from dotenv import load_dotenv  # noqa: E402
 
 load_dotenv(REPO / "backend" / ".env")
 
+from app.log_redaction import SecretRedactingFilter, redact_secrets  # noqa: E402
 from app.services.theme_rotation.models import Action  # noqa: E402
 from app.services.theme_rotation.reasons import user_reason  # noqa: E402
 from app.services.theme_rotation.service import ThemeRotationService  # noqa: E402
@@ -54,7 +56,7 @@ async def main() -> int:
     result = await service.run(_month(args.month), "preview", slugs=args.slug,
                                record=args.record)
     print(f"\nRotation preview for {args.month} — status {result.status}; "
-          f"{result.fmp_calls} FMP calls, {result.llm_calls} relevance checks "
+          f"{result.fmp_calls} FMP calls, {result.llm_attempts} relevance checks "
           f"({result.llm_failures} failed)")
     if result.skipped_themes:
         print(f"Copied unchanged (no definition / rotation off): {', '.join(result.skipped_themes)}")
@@ -88,5 +90,25 @@ async def main() -> int:
     return 0
 
 
+def _configure_logging() -> None:
+    """The redaction filter lives in `app.main`, which a script never runs: without it an
+    FMP error prints its URL, apikey included, and httpx logs every URL at INFO."""
+    logging.basicConfig(level=logging.WARNING)
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(SecretRedactingFilter())
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
+def cli() -> int:
+    _configure_logging()
+    try:
+        return asyncio.run(main())
+    except Exception as e:
+        # Caught, not left to the interpreter: an uncaught traceback bypasses every logging
+        # filter. The service has already logged the redacted stack.
+        print(f"Preview FAILED — {redact_secrets(f'{type(e).__name__}: {e}')}", file=sys.stderr)
+        return 1
+
+
 if __name__ == "__main__":
-    raise SystemExit(asyncio.run(main()))
+    raise SystemExit(cli())

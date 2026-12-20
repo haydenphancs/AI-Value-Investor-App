@@ -206,8 +206,12 @@ async def get_theme_detail(
         logger.error(
             "Theme detail failed (%s): %s: %s", slug, type(e).__name__, e, exc_info=True
         )
-        return error_response_from_exception(
-            e, step="theme_detail", extra_details={"slug": slug}
+        # Typed and retryable: only the theme-row read can raise here (prices, news, review and
+        # insights all degrade). The generic mapping said "The report failed to generate".
+        return make_error_response(
+            ErrorCode.THEME_UNAVAILABLE,
+            message=f"theme detail read failed: {type(e).__name__}",
+            details={"slug": slug, "step": "theme_detail"},
         )
     if detail is None:
         return make_error_response(
@@ -235,8 +239,10 @@ async def get_theme_detail(
             "Theme detail redaction failed (slug=%s user=%s tier=%r): %s: %s",
             slug, user.get("id"), tier, type(e).__name__, e, exc_info=True,
         )
-        return error_response_from_exception(
-            e, step="theme_detail_redaction", extra_details={"slug": slug}
+        return make_error_response(
+            ErrorCode.THEME_UNAVAILABLE,
+            message=f"theme detail redaction failed: {type(e).__name__}",
+            details={"slug": slug, "step": "theme_detail_redaction"},
         )
 
 

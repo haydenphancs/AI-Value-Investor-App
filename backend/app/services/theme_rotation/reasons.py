@@ -28,7 +28,8 @@ _TEXT = {
     Reason.RETURNED_TOP_RANKS: "Back: it again ranks among the top on-theme companies in our "
                                "monthly review.",
     Reason.REFILL: "Added to keep the list complete after a company left.",
-    # No "for two months": a member ranked far off the pace leaves on its FIRST strike.
+    # No "for two months": a member ranked beyond 2·N leaves on its FIRST strike. Only a
+    # 12-stock list ranks that many stocks today, but the line must stay true when it happens.
     Reason.OUTRANKED: "Rotated out: still related, but other on-theme companies ranked ahead "
                       "of it in our monthly review.",
     Reason.OFF_THEME: "Removed: its business no longer centres on this theme.",

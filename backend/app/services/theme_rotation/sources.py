@@ -10,6 +10,10 @@ Every FMP read here either returns real data or says clearly that it could not:
 * A PER-TICKER gap is recorded as UNKNOWN (`None`), never as zero: no segment data, a
   symbol whose price history is not licensed (`history_blocked`), a missing profile. The
   scoring treats unknown neutrally for members and as unproven for newcomers.
+* A FAILED profile, segment or price read is not the same as "the source has nothing": it is
+  retried once after the first pass, and a ticker that fails again is reported through the
+  caller's `failed` set, so the rotation does not judge a member on it. A seed ETF is retried
+  once too; one still missing leaves unjudged only the members its holdings could decide.
 
 `get_etf_holders` / `get_stock_peers` swallow failures to `[]`, so they are not used here
 (`FMPClient.get_etf_holdings_strict` exists for this). `quote`/`batch-quote` are not
@@ -23,10 +27,11 @@ import math
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from statistics import mean
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from app.integrations.fmp import FMPClient, FMPNotEntitledException
+from app.integrations.fmp import FMPClient, FMPNotEntitledException, FMPRateLimitException
 from app.integrations.fmp_entitlements import is_blocked_symbol
+from app.log_redaction import redact_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +50,9 @@ MAX_ETF_FAILURE_FRACTION = 0.5
 HISTORY_LOOKBACK_DAYS = 200               # covers 126 sessions (6 months) with holidays
 SESSIONS_3M, SESSIONS_6M = 63, 126
 CONCURRENCY = 8
+RETRY_PAUSE_SECONDS = 2.0                 # before the one retry pass
+RATE_LIMIT_PAUSE_SECONDS = 30.0           # … when a 429 named no Retry-After (a per-minute quota)
+MAX_RETRY_PAUSE_SECONDS = 60.0
 _SEGMENT_META_KEYS = frozenset({"symbol", "fiscalYear", "calendarYear", "period",
                                 "reportedCurrency", "date", "acceptedDate", "filingDate"})
 
@@ -98,8 +106,11 @@ async def load_universe(fmp: FMPClient, counter: CallCounter) -> Dict[str, dict]
                 limit=SCREENER_PAGE_LIMIT, page=page,
             )
         except Exception as e:
-            raise ThemeSourceError("company-screener",
-                                   f"page {page}: {type(e).__name__}: {e}") from e
+            # Redacted: httpx puts the full URL, apikey included, in a 4xx's message, and
+            # this text is stored in `theme_rotation_runs.error`.
+            raise ThemeSourceError(
+                "company-screener",
+                f"page {page}: {type(e).__name__}: {redact_secrets(e)}") from e
         if not batch:
             if page == 0:
                 raise ThemeSourceError("company-screener", "the first page returned no rows")
@@ -129,11 +140,12 @@ async def load_etf_holdings(fmp: FMPClient, etfs: Sequence[str],
     """{etf: {ticker: weight%}} for every ETF that answered, plus the ones that failed.
 
     An ETF answering with no holdings counts as failed (a thematic ETF is never empty).
+    A failed one is asked once more, unless FMP refused it (402/403/404).
     Callers decide per theme whether enough of its seed ETFs answered.
     """
     sem = asyncio.Semaphore(CONCURRENCY)
     out: Dict[str, Dict[str, float]] = {}
-    failed: List[str] = []
+    errors: Dict[str, Exception] = {}
 
     async def one(etf: str) -> None:
         async with sem:
@@ -143,7 +155,7 @@ async def load_etf_holdings(fmp: FMPClient, etfs: Sequence[str],
             except Exception as e:
                 logger.warning("theme rotation: ETF holdings %s failed (%s: %s)",
                                etf, type(e).__name__, e)
-                failed.append(etf)
+                errors[etf] = e
                 return
         holdings: Dict[str, float] = {}
         for row in rows:
@@ -156,23 +168,29 @@ async def load_etf_holdings(fmp: FMPClient, etfs: Sequence[str],
             holdings[sym.strip().upper()] = max(0.0, weight) if weight is not None else 0.0
         if not holdings:
             logger.warning("theme rotation: ETF %s returned no usable holdings", etf)
-            failed.append(etf)
+            errors[etf] = ThemeSourceError("etf/holdings", f"{etf}: no usable holdings")
             return
         out[etf.upper()] = holdings
 
     await asyncio.gather(*(one(e) for e in dict.fromkeys(x.upper() for x in etfs)))
-    return out, sorted(failed)
+    refused = {e for e, err in errors.items() if _is_refusal(err)}
+    await _retry_once("etf/holdings", errors, one, None)
+    return out, sorted(refused | set(errors))
 
 
 # ── Profiles ──────────────────────────────────────────────────────────────────────────
 
-async def load_profiles(fmp: FMPClient, tickers: Iterable[str],
-                        counter: CallCounter) -> Dict[str, dict]:
-    """{ticker: profile}; a ticker with no profile is simply absent (unknown)."""
+async def load_profiles(fmp: FMPClient, tickers: Iterable[str], counter: CallCounter,
+                        failed: Optional[Set[str]] = None) -> Dict[str, dict]:
+    """{ticker: profile}; a ticker with no profile is simply absent (unknown).
+
+    `failed` (when given) collects the tickers whose read failed twice for a transient
+    reason — never a refusal (402/403/404) or an empty answer.
+    """
     symbols = sorted(set(t.upper() for t in tickers))
     sem = asyncio.Semaphore(CONCURRENCY)
     out: Dict[str, dict] = {}
-    failures: List[str] = []
+    errors: Dict[str, Exception] = {}
 
     async def one(sym: str) -> None:
         async with sem:
@@ -180,29 +198,31 @@ async def load_profiles(fmp: FMPClient, tickers: Iterable[str],
             try:
                 profile = await fmp.get_company_profile(sym)
             except Exception as e:
-                failures.append(f"{sym}:{type(e).__name__}")
+                errors[sym] = e
                 return
         if isinstance(profile, dict) and profile:
             out[sym] = profile
 
     await asyncio.gather(*(one(s) for s in symbols))
-    _check_failures("profile", failures, len(symbols))
+    await _check_and_retry("profile", errors, len(symbols), one, failed)
     return out
 
 
 # ── Revenue segments ──────────────────────────────────────────────────────────────────
 
-async def load_segments(fmp: FMPClient, tickers: Iterable[str],
-                        counter: CallCounter) -> Dict[str, Optional[Dict[str, float]]]:
+async def load_segments(fmp: FMPClient, tickers: Iterable[str], counter: CallCounter,
+                        failed: Optional[Set[str]] = None,
+                        ) -> Dict[str, Optional[Dict[str, float]]]:
     """{ticker: latest annual {segment: revenue}} or None when there is no usable data.
 
     Not licensed or empty → None (unknown). A transient failure is also None for that
-    ticker, but counts toward the systemic-failure threshold.
+    ticker, but counts toward the systemic-failure threshold, is retried once, and lands in
+    `failed` (when given) if the retry fails too.
     """
     symbols = sorted(set(t.upper() for t in tickers))
     sem = asyncio.Semaphore(CONCURRENCY)
     out: Dict[str, Optional[Dict[str, float]]] = {}
-    failures: List[str] = []
+    errors: Dict[str, Exception] = {}
 
     async def one(sym: str) -> None:
         async with sem:
@@ -214,17 +234,14 @@ async def load_segments(fmp: FMPClient, tickers: Iterable[str],
                 out[sym] = None
                 return
             except Exception as e:
-                status = getattr(getattr(e, "response", None), "status_code", None)
-                if status in (403, 404):
-                    out[sym] = None
-                    return
-                failures.append(f"{sym}:{type(e).__name__}")
                 out[sym] = None
+                if not _is_refusal(e):
+                    errors[sym] = e
                 return
         out[sym] = latest_segments(raw)
 
     await asyncio.gather(*(one(s) for s in symbols))
-    _check_failures("revenue-product-segmentation", failures, len(symbols))
+    await _check_and_retry("revenue-product-segmentation", errors, len(symbols), one, failed)
     return out
 
 
@@ -247,12 +264,17 @@ def latest_segments(raw: object) -> Optional[Dict[str, float]]:
 # ── Price history ─────────────────────────────────────────────────────────────────────
 
 async def load_price_stats(fmp: FMPClient, tickers: Iterable[str], *, as_of: date,
-                           counter: CallCounter) -> Dict[str, Optional[PriceStats]]:
-    """{ticker: PriceStats} or None when the symbol's history is not licensed/available."""
+                           counter: CallCounter, failed: Optional[Set[str]] = None,
+                           ) -> Dict[str, Optional[PriceStats]]:
+    """{ticker: PriceStats} or None when the symbol's history is not licensed/available.
+
+    A failed read is None too, but it is retried once and lands in `failed` (when given) if
+    the retry fails — never a refusal (402/403/404) or a blocked symbol.
+    """
     symbols = sorted(set(t.upper() for t in tickers))
     sem = asyncio.Semaphore(CONCURRENCY)
     out: Dict[str, Optional[PriceStats]] = {}
-    failures: List[str] = []
+    errors: Dict[str, Exception] = {}
     start = (as_of - timedelta(days=HISTORY_LOOKBACK_DAYS)).isoformat()
 
     async def one(sym: str) -> None:
@@ -263,16 +285,10 @@ async def load_price_stats(fmp: FMPClient, tickers: Iterable[str], *, as_of: dat
             counter.add()
             try:
                 raw = await fmp.get_historical_prices(sym, from_date=start, to_date=as_of.isoformat())
-            except FMPNotEntitledException:
-                out[sym] = None
-                return
             except Exception as e:
-                status = getattr(getattr(e, "response", None), "status_code", None)
-                if status in (402, 403, 404):
-                    out[sym] = None
-                    return
-                failures.append(f"{sym}:{type(e).__name__}")
                 out[sym] = None
+                if not _is_refusal(e):
+                    errors[sym] = e
                 return
         try:
             out[sym] = price_stats(_bars(raw), window_start=date.fromisoformat(start))
@@ -281,13 +297,13 @@ async def load_price_stats(fmp: FMPClient, tickers: Iterable[str], *, as_of: dat
             # every theme. Counted, so a systematic parse bug still trips the threshold.
             logger.warning("theme rotation: price stats for %s unusable (%s: %s)",
                            sym, type(e).__name__, e)
-            failures.append(f"{sym}:{type(e).__name__}")
+            errors[sym] = e
             out[sym] = None
 
     await asyncio.gather(*(one(s) for s in symbols))
     # Blocked symbols were never requested — they must not dilute the failure rate.
-    _check_failures("historical-price-eod", failures,
-                    sum(1 for s in symbols if not is_blocked_symbol(s)))
+    await _check_and_retry("historical-price-eod", errors,
+                           sum(1 for s in symbols if not is_blocked_symbol(s)), one, failed)
     return out
 
 
@@ -369,6 +385,56 @@ def _approx_sessions(start: date, end: date) -> int:
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────────────
+
+def _is_refusal(e: Exception) -> bool:
+    """FMP's definite "not licensed / no such data" — asking again cannot change it."""
+    return (isinstance(e, FMPNotEntitledException)
+            or getattr(getattr(e, "response", None), "status_code", None) in (402, 403, 404))
+
+
+async def _check_and_retry(source: str, errors: Dict[str, Exception], asked: int,
+                           fetch: Callable[[str], Awaitable[None]],
+                           failed: Optional[Set[str]]) -> None:
+    """Abort on a systemic first pass, else retry its transient failures ONCE.
+
+    The threshold is judged on the first pass, so an outage is not hammered a second time.
+    """
+    _check_failures(source, [f"{s}:{type(e).__name__}" for s, e in errors.items()], asked)
+    await _retry_once(source, errors, fetch, failed)
+
+
+async def _retry_once(source: str, errors: Dict[str, Exception],
+                      fetch: Callable[[str], Awaitable[None]],
+                      failed: Optional[Set[str]]) -> None:
+    """Ask again for everything in `errors` that was not refused. `errors` is the dict `fetch`
+    writes to: it is emptied before the retry and holds what failed again after it."""
+    again = {s: e for s, e in errors.items() if not _is_refusal(e)}
+    if not again:
+        return
+    await asyncio.sleep(_retry_pause(again.values()))
+    errors.clear()
+    await asyncio.gather(*(fetch(s) for s in again))
+    still = sorted(s for s, e in errors.items() if not _is_refusal(e))
+    if still:
+        logger.warning("theme rotation: %s — %d of %d still failing after a retry: %s",
+                       source, len(still), len(again),
+                       ", ".join(f"{s}:{type(errors[s]).__name__}" for s in still[:20]))
+    else:
+        logger.info("theme rotation: %s — all %d failed reads recovered on retry",
+                    source, len(again))
+    if failed is not None:
+        failed.update(still)
+
+
+def _retry_pause(errors: Iterable[Exception]) -> float:
+    """Long enough to matter: the client never retries a 429, and its quota is per minute."""
+    pause = RETRY_PAUSE_SECONDS
+    for e in errors:
+        if isinstance(e, FMPRateLimitException):
+            asked = _finite(e.retry_after)
+            pause = max(pause, asked if asked is not None else RATE_LIMIT_PAUSE_SECONDS)
+    return min(pause, MAX_RETRY_PAUSE_SECONDS)
+
 
 def _check_failures(source: str, failures: List[str], asked: int) -> None:
     if not failures:

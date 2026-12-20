@@ -811,6 +811,9 @@ def test_fakes_match_the_real_signatures():
             [(n, k) for n, k, _d in _param_shape(getattr(real, name))], name
     assert [(n, k) for n, k, _d in _param_shape(_FakeInsights.run_daily)] == \
         [(n, k) for n, k, _d in _param_shape(theme_insights_service.ThemeInsightsService.run_daily)]
+    assert _param_shape(_FakeInsights.incomplete_themes) == [
+        (n, k, d) for n, k, d in _param_shape(
+            theme_insights_service.ThemeInsightsService.incomplete_themes)]
 
 
 @pytest.fixture
@@ -1135,6 +1138,14 @@ class _FakeInsights:
         self.exc: Optional[BaseException] = None
         self.calls: List[tuple] = []
         self.slug_calls: List[Any] = []
+        self.incomplete: Any = []
+        self.incomplete_calls: List[date] = []
+
+    async def incomplete_themes(self, as_of):
+        self.incomplete_calls.append(as_of)
+        if isinstance(self.incomplete, BaseException):
+            raise self.incomplete
+        return self.incomplete
 
     async def run_daily(self, now=None, *, force=False, slugs=None):
         self.calls.append((now, force))
@@ -1158,7 +1169,11 @@ def ins(monkeypatch):
     monkeypatch.setattr(notification_jobs, "claimed_scheduled_job", claim)
     monkeypatch.setattr(scheduler.settings, "THEME_INSIGHTS_ENABLED", True)
     monkeypatch.setattr(scheduler, "_insights_retry", {})
-    return SimpleNamespace(svc=svc, claim=claim, factory_calls=factory_calls)
+    monkeypatch.setattr(scheduler, "_insights_known", set())
+    state = _FakeState({"job": scheduler.JOB_THEME_INSIGHTS_DAILY, "run_day": None,
+                        "claim_at": None, "enabled": True})
+    monkeypatch.setattr(notification_jobs, "scheduled_job_state", state)
+    return SimpleNamespace(svc=svc, claim=claim, state=state, factory_calls=factory_calls)
 
 
 DUE = et(2026, 9, 23, 18, 30)
@@ -1554,3 +1569,197 @@ async def test_a_retry_left_from_yesterday_is_dropped(ins):
     ins.svc.summary = {"themes_ok": 8, "themes_failed": []}
     assert await scheduler._insights_tick(_EVENING) is None
     assert ins.svc.slug_calls == [None] and scheduler._insights_retry == {}
+
+
+# ── Same-evening retry of incomplete rows (2026-12-20 review) ────────────────────────
+
+_ALL = ["a", "b", "c"]
+
+
+def _answer(*, failed=(), incomplete=(), bench=True, **kw):
+    return {"themes_ok": 3 - len(failed), "themes_incomplete": list(incomplete),
+            "themes_failed": [{"slug": f, "error": "APIError: 503"} for f in failed],
+            "benchmark_ok": bench, "benchmark_status": "ok", **kw}
+
+
+_DONE = _answer()
+_NO_BENCH = _answer(incomplete=_ALL, bench=False)
+_SESSION = date(2026, 9, 23)
+
+
+async def _evening(ins, *summaries):
+    """Tick through the evening; each tick's run answers with the next summary."""
+    waits, now = [], _EVENING
+    for summary in summaries:
+        if isinstance(summary, Exception):
+            ins.svc.exc = summary
+        else:
+            ins.svc.exc, ins.svc.summary = None, summary
+        waits.append(await scheduler._insights_tick(now))
+        now += timedelta(minutes=30)
+        if waits[-1] is None:
+            break
+    return waits
+
+
+@pytest.mark.asyncio
+async def test_rows_without_the_benchmark_run_again_until_it_is_there(ins):
+    assert await _evening(ins, _NO_BENCH, _DONE) == [scheduler.INSIGHTS_RETRY_SECONDS, None]
+    assert ins.svc.slug_calls == [None, _ALL]
+    assert len(ins.claim.calls) == 1 and ins.claim.runs[0].success is True
+    assert scheduler._insights_retry == {}
+
+
+@pytest.mark.asyncio
+async def test_incomplete_retries_share_the_same_day_bound(ins, sched_logs):
+    waits = await _evening(ins, *[_NO_BENCH] * 6)
+    assert len(ins.svc.slug_calls) == 1 + scheduler.INSIGHTS_SAME_DAY_RETRIES
+    assert waits[-1] is None and scheduler._insights_retry == {}
+    assert len(sched_logs.matching(logging.WARNING, "still failing or incomplete")) == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_and_incomplete_themes_are_retried_together_then_narrow(ins):
+    await _evening(ins, _answer(failed=["b"], incomplete=["a"]), _answer(failed=["b"]), _DONE)
+    assert ins.svc.slug_calls == [None, ["a", "b"], ["b"]]
+
+
+@pytest.mark.asyncio
+async def test_a_retry_that_raises_is_tried_again(ins):
+    boom = theme_insights_service.ThemeInsightsError("every theme failed")
+    await _evening(ins, _NO_BENCH, boom, _DONE)
+    assert ins.svc.slug_calls == [None, _ALL, _ALL]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("summary", [
+    {"themes_ok": 8, "themes_failed": []},                      # an older shape: no key
+    {"themes_ok": 8, "themes_failed": [], "themes_incomplete": None},
+    _answer(bench=False, benchmark_status="blocked"),           # it can never come
+])
+async def test_nothing_reported_incomplete_is_not_retried(ins, summary):
+    assert await _evening(ins, summary) == [None]
+    assert ins.svc.slug_calls == [None]
+
+
+# A refresh after a rotation gets the same retry.
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("summary, queued", [
+    (_answer(incomplete=["b"], bench=False), ["b"]),
+    (_answer(failed=["a"]), ["a"]),
+    (None, ["a", "b"]),                                         # the refresh raised
+    (_DONE, None), ({"as_of": "2026-09-23", "skipped": "disabled"}, None),
+])
+async def test_a_rotation_refresh_hands_over_what_it_left(ins, summary, queued):
+    scheduler.queue_insights_retry(summary, ["a", "b"], _EVENING)
+    assert scheduler._insights_retry == ({} if queued is None else {_SESSION: (0, queued)})
+    ins.svc.summary = _DONE
+    if queued:
+        assert await scheduler._insights_tick(_EVENING + timedelta(minutes=10)) is None
+        assert ins.svc.slug_calls == [queued] and ins.claim.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_queued_refresh_merges_and_never_resets_the_count(ins):
+    scheduler._insights_retry[_SESSION] = (1, ["z"])
+    scheduler.queue_insights_retry(None, ["a"], _EVENING)
+    assert scheduler._insights_retry == {_SESSION: (1, ["a", "z"])}
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_queued_while_a_retry_runs_is_not_lost(ins):
+    scheduler._insights_retry[_SESSION] = (0, ["z"])
+
+    async def run_daily(now=None, *, force=False, slugs=None):
+        ins.svc.slug_calls.append(slugs)
+        if len(ins.svc.slug_calls) == 1:
+            scheduler.queue_insights_retry(None, ["a"], _EVENING)
+        return _DONE
+
+    ins.svc.run_daily = run_daily
+    assert await scheduler._insights_tick(_EVENING) == scheduler.INSIGHTS_RETRY_SECONDS
+    assert await scheduler._insights_tick(_EVENING + timedelta(minutes=30)) is None
+    assert ins.svc.slug_calls == [["z"], ["a"]]
+
+
+@pytest.mark.asyncio
+async def test_a_friday_night_refresh_is_retried_on_saturday_and_dies_at_the_next_close(ins):
+    friday = datetime(2026, 9, 26, 3, 50, tzinfo=timezone.utc)          # 23:50 ET on the 25th
+    scheduler.queue_insights_retry(None, ["a"], friday)
+    ins.svc.summary = _DONE
+    assert await scheduler._insights_tick(friday + timedelta(hours=10)) is None
+    assert ins.svc.slug_calls == [["a"]]
+    scheduler.queue_insights_retry(None, ["a"], friday)
+    monday_after_close = datetime(2026, 9, 28, 20, 30, tzinfo=timezone.utc)
+    assert await scheduler._insights_tick(monday_after_close) is None
+    assert ins.svc.slug_calls == [["a"]] and scheduler._insights_retry == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hour, wait", [(18, 1800.0), (2, 6 * 3600.0)])
+async def test_the_loop_wakes_every_half_hour_on_a_trading_evening(monkeypatch, hour, wait):
+    """Otherwise a retry queued at 18:35 waits out a six-hour sleep started at 18:16."""
+    sleeps: list = []
+    monkeypatch.setattr(scheduler, "asyncio", _asyncio_proxy(sleeps, stop_after=2))
+    monkeypatch.setattr(scheduler, "datetime", _frozen_datetime(et(2026, 9, 23, hour, 16)))
+
+    async def fake_tick(now):
+        return None
+
+    monkeypatch.setattr(scheduler, "_insights_tick", fake_tick)
+    with pytest.raises(_StopLoop):
+        await scheduler.run_theme_insights_loop()
+    assert sleeps == [240, wait]
+
+
+# A restart loses the retry held in memory, not the rows that show it is owed.
+
+def _restarted(ins, run_day="2026-09-23", **state):
+    ins.claim.granted = False
+    ins.state.value = {**ins.state.value, "run_day": run_day, **state}
+
+
+@pytest.mark.asyncio
+async def test_a_restart_rebuilds_the_retry_once(ins):
+    _restarted(ins)
+    ins.svc.incomplete, ins.svc.summary = ["a", "b"], _NO_BENCH
+    now = _EVENING
+    for _ in range(6):
+        await scheduler._insights_tick(now)
+        now += timedelta(minutes=30)
+    assert ins.svc.slug_calls[0] == ["a", "b"]
+    assert len(ins.svc.slug_calls) == scheduler.INSIGHTS_SAME_DAY_RETRIES
+    assert ins.svc.incomplete_calls == [_SESSION]               # one look, not one a wake
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", [
+    {"run_day": None}, {"run_day": "2026-09-22"},               # another instance is at it
+    {"enabled": False},
+])
+async def test_a_refused_claim_that_is_not_a_finished_day_looks_up_nothing(ins, state):
+    _restarted(ins, **state)
+    assert await scheduler._insights_tick(_EVENING) == scheduler.INSIGHTS_RETRY_SECONDS
+    assert ins.svc.incomplete_calls == [] and scheduler._insights_retry == {}
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_state_or_row_is_asked_again(ins, sched_logs):
+    _restarted(ins)
+    good, ins.state.value = ins.state.value, None
+    await scheduler._insights_tick(_EVENING)
+    ins.state.value, ins.svc.incomplete = good, RuntimeError("supabase down")
+    await scheduler._insights_tick(_EVENING)
+    assert len(sched_logs.matching(logging.WARNING, "lost retry")) == 1
+    ins.svc.incomplete = ["a"]
+    await scheduler._insights_tick(_EVENING)
+    assert scheduler._insights_retry == {_SESSION: (0, ["a"])}
+
+
+@pytest.mark.asyncio
+async def test_the_process_that_ran_the_day_never_looks_itself_up(ins):
+    await _evening(ins, _DONE)
+    _restarted(ins)
+    await scheduler._insights_tick(_EVENING + timedelta(minutes=30))
+    assert ins.svc.incomplete_calls == []

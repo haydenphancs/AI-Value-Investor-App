@@ -414,13 +414,44 @@ The redesigned Home tab (`HomeDashboardView`) is fed by ONE aggregation endpoint
      month. Exactly-once = the day-keyed `notification_job_state` claim + the month-keyed
      `theme_rotation_runs` row; failed attempts spread over the 7-day window (one quick
      retry, then one a day; a redeploy is not an attempt).
+     A failed profile, segment, price or seed-fund read is asked once more; a member whose data
+     still cannot be read (or whose strike depends on the missing fund) is not judged that month:
+     no new strike, no natural removal, last month's strike carried forward. A failed AI check
+     excuses a member only once in a row. The run aborts for a later attempt when most AI checks
+     get no answer. One seat per company for newcomers (share classes: the better-scored one).
    - **Daily insights** (18:15 ET) — equal-weight performance of the CURRENT stocks vs
      an S&P 500 ETF and a dated "why it's moving" summary, written once per theme into
      `theme_daily_insights` (cost does not scale with users). A publish recomputes the
      changed themes the same evening, and the read path shows no numbers computed on a
      different list than the one on screen.
+     A changed list always gets a new summary; every percentage in it is checked against the
+     figures and articles the model was given; a split-sized last move is settled
+     (`settle_previous_close`) or left uncovered; a missing benchmark close is retried the same
+     evening (at most two re-runs). A stored row records what it still lacks, so a theme with a
+     failed read (`themes_incomplete`) joins that retry, also after a restart and after a
+     rotation's refresh; a retry never replaces a row with one covering fewer stocks. When no new
+     note can be written the last one stays; it is dropped if a stock left the list since. The
+     app always titles it with its own day, in the past tense ("Why it moved on Dec 17"). While
+     the page's numbers are about a newer day than the note (the whole next session, until
+     ~18:15 ET), a card stands above it, titled "What's moving today" while the market is open and
+     "What moved today" after the bell (half-days and holidays included): the day change and the two biggest
+     gains and drops, worked out in the app from the rows it was sent (no AI, no extra request).
+     A Free reader, sent part of the list, sees only the day change there.
    Both surfaces are additive, Optional fields; with the tables missing or unreadable the
    cards and detail render exactly as before.
+   A card shows ONE number, its day change, and no day: every card is about the same one. The
+   detail repeats it once (two decimals on both; nothing beside "Companies"): on its "What's
+   moving today" card, or on the "Why it moved on Dec 18" note when the number is of that day, from its own `change_percent` / `change_date` (the card's rule, over the whole list, also for Free). Once the
+   day's note exists, both show its official 1-day number instead of the live average, so the
+   badge and "rose 1.51%" agree (`_settled_theme_change`: same day, same list of stocks); the
+   app opens the page with the tapped card's number and uses the page's after a reload. The
+   strip has a start and an end (the 2026-09-23 endless loop was removed on 2026-12-20). The 1-month line left the card on 2026-12-20 (a red month under a green day),
+   and `return_1m` / `spark_1m` stay on the wire for the 1.05 app. Only quotes of one trading
+   session are averaged (`_changes_session`), over at least half of the list. The detail's
+   1-year chart carries `chart_dates` (first, middle, last point). With an older server that omits them, the app works them out from `as_of` when the 1-year return exists. A build without prices keeps
+   the last good cards (and is not retried for 60 s); a build missing a side read (review, insights, news, prices) is held
+   60 s, not 600; and `_themes_generation` stops a build begun before a publish from writing
+   the old list back (`tests/test_theme_cards_and_detail_outages.py`).
 5. **Trillion-Dollar Club Bets** (migration 175, off until `TRILLION_CLUB_ENABLED`) — what the
    companies worth $1T or more own in other companies, with a drill-down at
    `GET /home/trillion-club/{slug}`. Two kinds of data, never mixed: U.S.-listed holdings
@@ -505,7 +536,7 @@ Three pieces keep every shared section warm:
   start, and `tests/test_home_dashboard_warmer.py` pins the ordering. A forced build (`force=True` on the
   pulse, scanner, theme, signals and Trillion getters) skips only the freshness check and still
   leads or joins the section's `_inflight` future, so a request and the warmer never build one
-  section twice; forced signals still read their Supabase tier first. A forced pulse, scanner or
+  section twice; forced signals still read their Supabase tier first. A forced pulse, scanner, theme or
   signals build that comes back degraded or empty never replaces a still-valid good entry, and a
   warm build that fails, degrades or caches nothing puts its section on a cooldown of 45 s, or
   its own degraded TTL when longer (signals 300 s).

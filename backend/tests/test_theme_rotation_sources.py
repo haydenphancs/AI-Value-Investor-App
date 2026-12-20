@@ -56,6 +56,12 @@ _LOGGER = "app.services.theme_rotation.sources"
 
 # ── Fakes / helpers ───────────────────────────────────────────────────────────────────
 
+@pytest.fixture(autouse=True)
+def _no_retry_pause(monkeypatch):
+    """The loaders wait before their one retry pass; a test must not."""
+    monkeypatch.setattr(sources, "MAX_RETRY_PAUSE_SECONDS", 0.0)
+
+
 def _http_error(status: int) -> httpx.HTTPStatusError:
     """A real HTTPStatusError carrying `.response.status_code` — built, never sent."""
     req = httpx.Request("GET", "https://fmp.invalid/stable/x")
@@ -507,7 +513,8 @@ async def test_etf_holdings_error_is_returned_as_failed_not_raised(exc, caplog):
         out, failed = await load_etf_holdings(fmp, ["BAD", "OK"], counter)
     assert out == {"OK": {"NVDA": 1.0}}
     assert failed == ["BAD"]
-    assert counter.calls == 2                 # the failed call still counts
+    refused = not isinstance(exc, (FMPUnavailableException, FMPRateLimitException, RuntimeError))
+    assert counter.calls == (2 if refused else 3)      # failed calls count, the retry included
     assert any("BAD" in r.getMessage() and type(exc).__name__ in r.getMessage()
                for r in caplog.records)
 
@@ -536,8 +543,9 @@ async def test_etf_names_are_deduped_case_insensitively_and_failed_is_sorted():
     counter = CallCounter()
     out, failed = await load_etf_holdings(
         fmp, ["botz", "BOTZ", "Botz", "zzz", "ZZZ", "mmm", "AAA", "aaa"], counter)
-    assert sorted(fmp.holdings_calls) == ["AAA", "BOTZ", "MMM", "ZZZ"]
-    assert counter.calls == 4
+    # Each name once, then one more try for the three that failed.
+    assert sorted(fmp.holdings_calls) == ["AAA"] * 2 + ["BOTZ"] + ["MMM"] * 2 + ["ZZZ"] * 2
+    assert counter.calls == 7
     assert out == {"BOTZ": {"NVDA": 1.0}}
     assert failed == ["AAA", "MMM", "ZZZ"]
 
@@ -1095,7 +1103,7 @@ async def test_price_stats_transient_failure_at_twenty_percent_warns(caplog):
         out = await load_price_stats(fmp, list("ABCDE"), as_of=AS_OF, counter=counter)
     assert out["E"] is None
     assert all(isinstance(out[s], PriceStats) for s in "ABCD")
-    assert counter.calls == 5
+    assert counter.calls == 6                          # E was asked once more
     assert any("historical-price-eod" in r.getMessage() and "1/5" in r.getMessage()
                for r in caplog.records)
 
@@ -1177,12 +1185,12 @@ async def test_call_counter_counts_every_fmp_call_across_all_loaders():
                   "E": _mk_bars(START, 138)}
     counter = CallCounter()
     await load_universe(fmp, counter)                                    # 2
-    await load_etf_holdings(fmp, ["BOTZ", "ROBO"], counter)              # 2 (1 failed)
-    await load_profiles(fmp, list("ABCDE"), counter)                     # 5 (1 failed)
+    await load_etf_holdings(fmp, ["BOTZ", "ROBO"], counter)              # 3 (1 failed + its retry)
+    await load_profiles(fmp, list("ABCDE"), counter)                     # 6 (1 failed + its retry)
     await load_segments(fmp, list("ABCDE"), counter)                     # 5
     await load_price_stats(fmp, list("ABCDE") + ["^GSPC"], as_of=AS_OF,
                            counter=counter)                              # 5 (^GSPC skipped)
-    assert counter.calls == 2 + 2 + 5 + 5 + 5
+    assert counter.calls == 2 + 3 + 6 + 5 + 5
     total_fake_calls = (len(fmp.screener_calls) + len(fmp.holdings_calls)
                         + len(fmp.profile_calls) + len(fmp.segment_calls)
                         + len(fmp.price_calls))
@@ -1233,3 +1241,141 @@ async def test_an_unparseable_history_degrades_one_ticker_and_is_counted(monkeyp
     fmp = FakeFMP(default=_mk_bars(START, 138))
     with pytest.raises(ThemeSourceError):            # every ticker failed → over threshold
         await load_price_stats(fmp, ["AAA", "BBB"], as_of=AS_OF, counter=CallCounter())
+
+
+# ── 2026-12-20: one retry pass, the `failed` set, and the key in the error text ───────
+
+def _fails_first(n: int, exc: Exception, then: Any):
+    """A per-symbol answer that raises `n` times, then succeeds."""
+    left = [n]
+
+    def answer(_ticker: str) -> Any:
+        if left[0] > 0:
+            left[0] -= 1
+            raise exc
+        return then
+    return answer
+
+
+async def _load_prices(fmp, tickers, counter, failed):
+    return await load_price_stats(fmp, tickers, as_of=AS_OF, counter=counter, failed=failed)
+
+
+_LOADERS = [(load_profiles, "profiles", {"symbol": "E"}), (load_segments, "segments", _SEG),
+            (_load_prices, "prices", _mk_bars(START, 138))]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("load, table, good", _LOADERS)
+async def test_a_failed_read_is_retried_once_and_recovers(load, table, good):
+    fmp = FakeFMP(**{table: {"E": _fails_first(1, FMPRateLimitException("429"), good)}},
+                  default=good)
+    counter, failed = CallCounter(), set()
+    out = await load(fmp, list("ABCDE"), counter, failed)
+    assert out["E"] == out["A"] and out["E"]
+    assert failed == set() and counter.calls == 6               # only E was asked again
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("load, table, good", _LOADERS)
+async def test_a_read_that_fails_twice_is_reported_and_not_asked_a_third_time(
+        load, table, good, caplog):
+    fmp = FakeFMP(**{table: {"E": _fails_first(2, FMPUnavailableException("503"), good)}},
+                  default=good)
+    counter, failed = CallCounter(), set()
+    with caplog.at_level(logging.WARNING, logger=_LOGGER):
+        out = await load(fmp, list("ABCDE"), counter, failed)
+    assert failed == {"E"} and not out.get("E") and counter.calls == 6
+    assert any("still failing after a retry: E:FMPUnavailableException" in r.getMessage()
+               for r in caplog.records)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("load, table, good", _LOADERS)
+@pytest.mark.parametrize("answer", [FMPNotEntitledException("402"), _http_error(402),
+                                    _http_error(403), _http_error(404), None, []])
+async def test_a_refusal_or_an_empty_answer_is_neither_retried_nor_a_failed_read(
+        load, table, good, answer):
+    fmp = FakeFMP(**{table: {"E": answer}}, default=good)
+    counter, failed = CallCounter(), set()
+    await load(fmp, list("ABCDE"), counter, failed)
+    assert failed == set() and counter.calls == 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("load, table, good", _LOADERS)
+async def test_a_systemic_failure_aborts_before_any_retry(load, table, good):
+    fmp = FakeFMP(**{table: {s: _fails_first(1, FMPRateLimitException("429"), good)
+                             for s in "DE"}}, default=good)
+    counter = CallCounter()
+    with pytest.raises(ThemeSourceError):
+        await load(fmp, list("ABCDE"), counter, set())
+    assert counter.calls == 5
+
+
+@pytest.mark.parametrize("errors, pause", [
+    ([FMPUnavailableException("x")], 2.0),
+    ([FMPUnavailableException("x"), FMPRateLimitException("429")], 30.0),
+    ([FMPRateLimitException("429", retry_after="12")], 12.0),
+    ([FMPRateLimitException("429", retry_after="0")], 2.0),
+    ([FMPRateLimitException("429", retry_after="3600")], 60.0),
+    ([FMPRateLimitException("429", retry_after="Wed, 21 Oct 2026 07:28:00 GMT")], 30.0),
+])
+def test_the_retry_waits_for_the_rate_limit_but_never_long(monkeypatch, errors, pause):
+    monkeypatch.setattr(sources, "MAX_RETRY_PAUSE_SECONDS", 60.0)
+    assert sources._retry_pause(errors) == pause
+
+
+@pytest.mark.asyncio
+async def test_a_screener_error_never_carries_the_api_key(monkeypatch):
+    """httpx names the full URL in a 4xx's text, and that text is stored on the run row."""
+    client = FMPClient()
+    req = httpx.Request("GET", "https://fmp.invalid/stable/company-screener?limit=1&apikey=SECRETKEY123")
+
+    async def refuse(*_a: Any, **_k: Any) -> Any:
+        httpx.Response(400, request=req).raise_for_status()
+
+    monkeypatch.setattr(client, "_make_request", refuse)
+    with pytest.raises(ThemeSourceError) as ei:
+        await load_universe(client, CallCounter())
+    assert "SECRETKEY123" not in str(ei.value) and "SECRETKEY123" not in ei.value.detail
+    assert "400" in ei.value.detail and "company-screener" in ei.value.detail   # still useful
+
+
+# ── 2026-12-20 review of the fixes: price reads and seed ETFs retry too ───────────────
+
+@pytest.mark.asyncio
+async def test_a_blocked_symbol_is_never_a_failed_price_read():
+    fmp = FakeFMP(default=_mk_bars(START, 138))
+    counter, failed = CallCounter(), set()
+    out = await load_price_stats(fmp, ["AAA", "^GSPC"], as_of=AS_OF, counter=counter, failed=failed)
+    assert out["^GSPC"] is None and failed == set() and counter.calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", [FMPRateLimitException("429"), FMPUnavailableException("503"),
+                                   []])
+async def test_a_failed_seed_etf_is_asked_once_more_and_recovers(first):
+    good = [{"asset": "NVDA", "weightPercentage": 8.0}]
+    answers = [first, good]
+
+    def robo(_etf: str) -> Any:
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+    fmp, counter = FakeFMP(holdings={"BOTZ": good, "ROBO": robo}), CallCounter()
+    out, failed = await load_etf_holdings(fmp, ["BOTZ", "ROBO"], counter)
+    assert out == {"BOTZ": {"NVDA": 8.0}, "ROBO": {"NVDA": 8.0}} and failed == []
+    assert counter.calls == 3 and answers == []
+
+
+@pytest.mark.asyncio
+async def test_a_refused_seed_etf_stays_failed_while_another_recovers():
+    good = [{"asset": "NVDA", "weightPercentage": 8.0}]
+    fmp = FakeFMP(holdings={"GONE": _http_error(404), "BOTZ": good,
+                            "ROBO": _fails_first(1, FMPRateLimitException("429"), good)})
+    out, failed = await load_etf_holdings(fmp, ["GONE", "BOTZ", "ROBO"], CallCounter())
+    assert failed == ["GONE"] and sorted(out) == ["BOTZ", "ROBO"]
+    assert fmp.holdings_calls.count("GONE") == 1

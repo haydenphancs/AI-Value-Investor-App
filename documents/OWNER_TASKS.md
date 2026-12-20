@@ -733,6 +733,8 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 - [ ] **Migration 172** (data-only 'N/A' sector cleanup): run its two VERIFY counts. Both must be 0; if not, apply it.
 - [ ] **Migration 166 constraint:** run the count query in `166_…sql`. If it returns 0, run `ALTER TABLE public.credit_transactions VALIDATE CONSTRAINT credit_transactions_split_sums;`.
 - [x] **Trillion Club go-live.** — done 2026-09-24. Still to see (around 2026-10-03): the degraded Alphabet 2025-Q3 filing (ambiguous CUSIP `91864C107`, retried daily) cleared.
+- [ ] **Emerging Frontiers fixes (2026-12-20, committed, NOT pushed):** deploy the backend first, then ship the next iOS build ("+1.53%" on the card, no endless scroll, three months under the chart, back-button bar, a live "What's moving today" card ("What moved today" after the close) above the dated AI note "Why it moved on Dec 18").
+- [ ] **Decide: let the monthly lists publish?** `THEME_ROTATION_DRY_RUN=true` since October, so no list has ever changed. "The New Oil" still holds `PLL` (Piedmont Lithium, delisted: no price). Either set it to `false` before the next first trading day, or remove `PLL` from that row's `tickers` in Studio. Until then Free users never see that theme's "Why it's moving".
 - [x] **Emerging Frontiers flags are on**, with `THEME_ROTATION_DRY_RUN=true`. — done.
 - [ ] **After Thu 2026-10-01 18:30 ET:** review October's dry-run decisions in `theme_rotation_runs`. If the lists should publish, set `THEME_ROTATION_DRY_RUN=false` (or delete it) **by Oct 7**. After Oct 8 18:30 ET there is no October rotation.
 - [x] **Learn misattribution reseed** — done 2026-10-23.

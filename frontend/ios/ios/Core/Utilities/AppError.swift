@@ -822,6 +822,11 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
             if code == "THEME_NOT_FOUND" {
                 return .notFound(resource: "theme")
             }
+            // 503 THEME_UNAVAILABLE: the theme page could not be read (a backend blip). Retryable,
+            // so the backend's own copy through `.apiError`, like TRILLION_CLUB_UNAVAILABLE.
+            if code == "THEME_UNAVAILABLE" {
+                return .apiError(code: code, message: message)
+            }
             // A Trillion-Dollar Club card whose company left the club (or was unpublished)
             // between the Home load and the tap → the same typed .notFound, whose `.goBack`
             // action fits: retrying cannot bring the card back.

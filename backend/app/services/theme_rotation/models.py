@@ -39,6 +39,7 @@ class Reason(str, Enum):
     FIRST_STRIKE = "first_strike"            # ranked low this month; one more month to confirm
     TENURE_PROTECTED = "tenure_protected"    # joined too recently to rotate out
     KEPT_FOR_SIZE = "kept_for_size"          # would have left, but no stronger stock can take its seat
+    EVIDENCE_UNREADABLE = "evidence_unreadable"  # a read or check failed; not judged this month
     # added / returned
     ENTERED_TOP_RANKS = "entered_top_ranks"
     RETURNED_TOP_RANKS = "returned_top_ranks"
@@ -47,7 +48,7 @@ class Reason(str, Enum):
     BLOCKED = "blocked"                      # editor override
     DELISTED = "delisted"                    # no longer actively trading
     BELOW_FLOORS = "below_floors"            # size / liquidity / price fell below the minimums
-    OUTRANKED = "outranked"                  # two months below the keep zone
+    OUTRANKED = "outranked"                  # two months below the keep zone (one if beyond 2·N)
     OFF_THEME = "off_theme"                  # description judged not on theme, two months running
     # deferred
     CHANGE_CAP = "change_cap"
@@ -58,6 +59,7 @@ class Reason(str, Enum):
     WEAK_EVIDENCE = "weak_evidence"          # only "adjacent" without the data to back it
     NO_DATA = "no_data"                      # price history unavailable → cannot be judged
     IPO_SEASONING = "ipo_seasoning"
+    SAME_ISSUER = "same_issuer"              # another share class of a company already seated
     NOT_US_LISTED = "not_us_listed"
     # bench (eligible outsider, not added)
     RANKED_BELOW_ENTRY = "ranked_below_entry"
@@ -135,6 +137,15 @@ class Candidate:
     history_blocked: bool = False            # price history unavailable/unlicensed
     fit: Optional[str] = None                # Fit value, or None = not checked / check failed
     fit_band: Optional[str] = None           # the check's revenue-share band, e.g. "over_50"
+    # A profile / segment / price read FAILED (not "the source has nothing"), so the score rests
+    # on weaker evidence than exists. Never held against a member.
+    evidence_failed: bool = False
+    # The fit check failed on a description that CAN be judged. Held against a member only when
+    # it also failed at the last review (`MemberHistory.fit_failed_last_month`).
+    fit_failed: bool = False
+    etf_missing: int = 0                     # seed ETFs of the theme that could not be read
+    issuer_cik: Optional[str] = None         # who the company is, for one seat per issuer
+    issuer_name: Optional[str] = None        # normalised; compared only when a CIK is missing
 
 
 @dataclass(frozen=True)
@@ -146,6 +157,10 @@ class ScoreBreakdown:
     size_pts: float
     exposure: float                          # 0..1 as scored
     exposure_source: str                     # segments | industry | description | unknown
+    # Where the total could land once the seed ETFs that could not be read answer: none of them
+    # holds it … all do, heavily. None = every fund was read, the total is exact.
+    total_low: Optional[float] = None
+    total_high: Optional[float] = None
 
     def as_parts(self) -> Dict[str, object]:
         return {
@@ -166,6 +181,7 @@ class MemberHistory:
     struck_last_month: bool = False
     flips_6m: int = 0                        # joins + departures in the last 6 published runs
     removed_recently: bool = False           # removed in the last 6 published runs → "returned"
+    fit_failed_last_month: bool = False      # its fit check already failed at the last review
 
 
 @dataclass(frozen=True)
@@ -177,7 +193,8 @@ class RotationConfig:
     max_change_fraction: float = 0.30        # CEILING on replaced slots per month
     anchors: int = 3
     min_tenure_months: int = 2
-    decisive_rank_multiple: float = 2.0      # ranked beyond 2·N: one strike is enough
+    # Ranked beyond 2·N: one strike is enough. Rarely reachable — see rule 4 in `rotation`.
+    decisive_rank_multiple: float = 2.0
     pingpong_flips: int = 3
     pingpong_penalty: float = 5.0
     fund_consensus: int = 2                  # seed ETFs holding a member that shield it from

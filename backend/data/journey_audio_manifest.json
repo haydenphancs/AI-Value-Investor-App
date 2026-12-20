@@ -563,11 +563,11 @@
   "seconds": 12.71,
   "words": "4edd18f32e42deb18be3f10659393bd8"
  },
- "income_statement_03": {
-  "bytes": 154603,
-  "md5": "e66602560298612bbb786e0aa8f1a90a",
-  "seconds": 12.35,
-  "words": "118d5a377b5c1170094548d5fe7d132b"
+ "income_statement_03-r2": {
+  "bytes": 163708,
+  "md5": "6a196f1f734969db863491992a496e10",
+  "seconds": 13.78,
+  "words": "a06553a9a12d746f92c85070b2f7fa53"
  },
  "income_statement_04": {
   "bytes": 144825,

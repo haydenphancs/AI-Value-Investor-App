@@ -11078,178 +11078,208 @@
         },
         {
           "type": "content",
-          "text": "It starts at the very top with revenue, all the money from sales. People call this the top line. It's the size of the river of cash flowing **in**, before any bills get paid.",
-          "audioClip": "income_statement_03",
+          "text": "It starts at the very top with revenue, all the money earned from sales. People call this the top line. It counts a sale when it's made, even if the customer hasn't paid yet, and before any costs come **out**.",
+          "audioClip": "income_statement_03-r2",
           "readAlongWords": [
             {
               "text": "It",
-              "start": 0.3,
-              "end": 0.38
+              "start": 0.48,
+              "end": 0.56
             },
             {
               "text": "starts",
-              "start": 0.46,
-              "end": 0.84
+              "start": 0.66,
+              "end": 1.0
             },
             {
               "text": "at",
-              "start": 0.88,
-              "end": 0.94
+              "start": 1.04,
+              "end": 1.1
             },
             {
               "text": "the",
-              "start": 0.98,
-              "end": 1.04
+              "start": 1.12,
+              "end": 1.2
             },
             {
               "text": "very",
-              "start": 1.14,
-              "end": 1.4
+              "start": 1.3,
+              "end": 1.56
             },
             {
               "text": "top",
-              "start": 1.52,
-              "end": 1.88
+              "start": 1.64,
+              "end": 1.94
             },
             {
               "text": "with",
-              "start": 2.08,
-              "end": 2.24
+              "start": 2.16,
+              "end": 2.32
             },
             {
               "text": "revenue,",
-              "start": 2.3,
-              "end": 2.78
+              "start": 2.38,
+              "end": 2.84
             },
             {
               "text": "all",
-              "start": 3.22,
-              "end": 3.38
+              "start": 3.33,
+              "end": 3.47
             },
             {
               "text": "the",
-              "start": 3.44,
-              "end": 3.52
+              "start": 3.51,
+              "end": 3.61
             },
             {
               "text": "money",
-              "start": 3.58,
-              "end": 3.82
+              "start": 3.67,
+              "end": 3.89
+            },
+            {
+              "text": "earned",
+              "start": 4.05,
+              "end": 4.25
             },
             {
               "text": "from",
-              "start": 3.86,
-              "end": 4.02
+              "start": 4.29,
+              "end": 4.43
             },
             {
               "text": "sales.",
-              "start": 4.14,
-              "end": 4.58
+              "start": 4.53,
+              "end": 4.95
             },
             {
               "text": "People",
-              "start": 5.18,
-              "end": 5.48
+              "start": 5.49,
+              "end": 5.79
             },
             {
               "text": "call",
-              "start": 5.56,
-              "end": 5.8
+              "start": 5.85,
+              "end": 6.07
             },
             {
               "text": "this",
-              "start": 5.84,
-              "end": 6.04
+              "start": 6.11,
+              "end": 6.27
             },
             {
               "text": "the",
-              "start": 6.14,
-              "end": 6.24
+              "start": 6.33,
+              "end": 6.43
             },
             {
               "text": "top",
-              "start": 6.32,
-              "end": 6.58
+              "start": 6.51,
+              "end": 6.81
             },
             {
               "text": "line.",
-              "start": 6.68,
-              "end": 7.06
+              "start": 6.91,
+              "end": 7.25
             },
             {
-              "text": "It's",
-              "start": 7.54,
-              "end": 7.7
+              "text": "It",
+              "start": 7.59,
+              "end": 7.67
+            },
+            {
+              "text": "counts",
+              "start": 7.73,
+              "end": 8.03
+            },
+            {
+              "text": "a",
+              "start": 8.07,
+              "end": 8.09
+            },
+            {
+              "text": "sale",
+              "start": 8.19,
+              "end": 8.47
+            },
+            {
+              "text": "when",
+              "start": 8.49,
+              "end": 8.61
+            },
+            {
+              "text": "it's",
+              "start": 8.63,
+              "end": 8.77
+            },
+            {
+              "text": "made,",
+              "start": 8.83,
+              "end": 9.14
+            },
+            {
+              "text": "even",
+              "start": 9.5,
+              "end": 9.7
+            },
+            {
+              "text": "if",
+              "start": 9.74,
+              "end": 9.82
             },
             {
               "text": "the",
-              "start": 7.74,
-              "end": 7.84
+              "start": 9.86,
+              "end": 9.94
             },
             {
-              "text": "size",
-              "start": 7.94,
-              "end": 8.31
+              "text": "customer",
+              "start": 9.98,
+              "end": 10.44
             },
             {
-              "text": "of",
-              "start": 8.33,
-              "end": 8.39
+              "text": "hasn't",
+              "start": 10.5,
+              "end": 10.78
             },
             {
-              "text": "the",
-              "start": 8.43,
-              "end": 8.51
+              "text": "paid",
+              "start": 10.8,
+              "end": 11.04
             },
             {
-              "text": "river",
-              "start": 8.57,
-              "end": 8.85
+              "text": "yet,",
+              "start": 11.08,
+              "end": 11.3
             },
             {
-              "text": "of",
-              "start": 8.91,
-              "end": 8.97
-            },
-            {
-              "text": "cash",
-              "start": 9.05,
-              "end": 9.41
-            },
-            {
-              "text": "flowing",
-              "start": 9.49,
-              "end": 9.89
-            },
-            {
-              "text": "in,",
-              "start": 9.95,
-              "end": 10.09
+              "text": "and",
+              "start": 11.62,
+              "end": 11.72
             },
             {
               "text": "before",
-              "start": 10.45,
-              "end": 10.81
+              "start": 11.76,
+              "end": 12.02
             },
             {
               "text": "any",
-              "start": 10.93,
-              "end": 11.11
+              "start": 12.06,
+              "end": 12.2
             },
             {
-              "text": "bills",
-              "start": 11.21,
-              "end": 11.49
+              "text": "costs",
+              "start": 12.28,
+              "end": 12.7
             },
             {
-              "text": "get",
-              "start": 11.53,
-              "end": 11.69
+              "text": "come",
+              "start": 12.76,
+              "end": 12.94
             },
             {
-              "text": "paid.",
-              "start": 11.75,
-              "end": 12.07
+              "text": "out.",
+              "start": 12.98,
+              "end": 13.16
             }
           ]
         },

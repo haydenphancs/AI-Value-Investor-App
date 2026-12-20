@@ -11,6 +11,7 @@ would notice if they stopped agreeing.
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -239,7 +240,140 @@ async def test_an_empty_catalog_degrades_instead_of_raising(monkeypatch, fake_si
     assert out.books == [] and out.audio_locked is False
 
 
+# ── revisions: a re-recorded book and the apps already installed ─────────────
+
+_TWO_BOOKS = {
+    1: ((1, "audio/1_old.m4a"),),
+    9: ((1, "audio/9_book.m4a"), (2, "audio/9_book-r2.m4a"), (4, "audio/9_book-r4.m4a")),
+}
+
+
+async def _paths(audio_rev=None) -> dict[int, str]:
+    kw = {} if audio_rev is None else {"audio_rev": audio_rev}
+    out = await svc.get_books_audio(unlocked=True, tier_required=None, **kw)
+    return {b.curriculum_order: b.audio_url.split("/book-media/")[1].split("?")[0] for b in out.books}
+
+
+@pytest.mark.asyncio
+async def test_an_app_gets_the_recording_its_offsets_describe(monkeypatch, fake_sign):
+    """An installed app has the old core times compiled in. Handed the new file, it would play the
+    wrong core from the first re-recorded one to the end of the book."""
+    monkeypatch.setattr(svc, "BOOK_AUDIO_REVISIONS", _TWO_BOOKS)
+    monkeypatch.setattr(svc, "BOOK_AUDIO_CATALOG", {o: r[-1][1] for o, r in _TWO_BOOKS.items()})
+    first = {1: "audio/1_old.m4a", 9: "audio/9_book.m4a"}
+    assert await _paths() == first                    # an app that sends nothing
+    assert await _paths(1) == first
+    assert (await _paths(2))[9] == "audio/9_book-r2.m4a"
+    assert (await _paths(3))[9] == "audio/9_book-r2.m4a"   # revision 3 re-recorded another book
+    assert (await _paths(99)) == {1: "audio/1_old.m4a", 9: "audio/9_book-r4.m4a"}
+    assert await _paths(0) == await _paths(-5) == first    # nonsense never blanks a book
+
+
+def test_a_manifest_names_its_older_files(caplog):
+    rev = svc._revisions({"audio_file": "9_b-r3.m4a", "revision": 3, "previous_audio": [
+        {"revision": 2, "audio_file": "9_b-r2.m4a"}, {"revision": 1, "audio_file": "9_b.m4a"}]}, "x")
+    assert rev == ((1, "audio/9_b.m4a"), (2, "audio/9_b-r2.m4a"), (3, "audio/9_b-r3.m4a"))
+    # One bad older entry costs only itself; a manifest with none is revision 1, as all ten were.
+    bad = svc._revisions({"audio_file": "9_b-r2.m4a", "revision": 2, "previous_audio": [
+        {"revision": 2, "audio_file": "dup.m4a"}, {"audio_file": "x"}, None, {"revision": 1, "audio_file": " "}]}, "x")
+    assert bad == ((2, "audio/9_b-r2.m4a"),) and "previous_audio" in caplog.text
+    assert svc._revisions({"audio_file": "1_a.m4a"}, "x") == ((1, "audio/1_a.m4a"),)
+    with pytest.raises(ValueError):
+        svc._revisions({"audio_file": " "}, "x")
+
+
+def test_every_re_recorded_book_keeps_its_first_file():
+    """Dropping revision 1 from a manifest hands installed apps a file their offsets do not fit."""
+    for order, revisions in svc.BOOK_AUDIO_REVISIONS.items():
+        numbers = [n for n, _ in revisions]
+        assert numbers[0] == 1 and numbers == sorted(set(numbers)), (order, revisions)
+        assert len({path for _, path in revisions}) == len(revisions), (order, revisions)
+        assert svc.BOOK_AUDIO_CATALOG[order] == revisions[-1][1]
+
+
+def test_the_app_asks_for_the_revision_its_offsets_were_generated_from():
+    newest = max(n for r in svc.BOOK_AUDIO_REVISIONS.values() for n, _ in r)
+    stated = re.search(r"^    nonisolated static let libraryRevision = (\d+)$", _SWIFT.read_text(), re.M)
+    assert stated and int(stated[1]) == newest, "re-run backend/scripts/gen_book_audio_swift.py"
+    endpoint = (_REPO / "frontend/ios/ios/Core/Services/APIEndpoint.swift").read_text()
+    params = endpoint.split("nonisolated var queryParameters")[1]
+    arm = re.sub(r"//[^\n]*", "", params.split("case .getBooksAudio:")[1].split("case .")[0])
+    assert 'return ["audio_rev": String(BookAudioInfo.libraryRevision)]' in arm
+
+
+def test_the_shipped_offsets_are_what_the_manifests_say(monkeypatch, tmp_path):
+    """A book assembled again without regenerating the Swift ships the old core starts."""
+    monkeypatch.syspath_prepend(str(_REPO / "backend/scripts"))
+    import gen_book_audio_swift as gen
+
+    monkeypatch.setattr(gen, "OUT", tmp_path / "BookAudioContent.swift")
+    gen.main()
+    assert (tmp_path / "BookAudioContent.swift").read_text() == _SWIFT.read_text(), (
+        "re-run backend/scripts/gen_book_audio_swift.py")
+
+
+def test_a_core_start_is_rounded_down_into_the_silence():
+    """Rounded up, a tap on the core starts after its first word has begun."""
+    swift = _SWIFT.read_text()
+    for path in (_REPO / "backend/data/book_audio").glob("*.manifest.json"):
+        m = json.loads(path.read_text())
+        line = re.search(rf"^        {m['curriculum_order']}: BookAudioInfo\(\n.*?\n        \),", swift, re.M | re.S)[0]
+        shown = {int(a): int(b) for a, b in re.findall(r"(\d+): (\d+)[,\]]", line.split("coreStartSeconds:")[1])}
+        for core in m["cores"]:
+            assert 0 <= core["start_seconds"] - shown[core["number"]] < 1, (path.name, core)
+
+
+def test_the_app_refuses_a_recording_its_offsets_are_not_for():
+    """A build newer than the server (shipped early, or the server rolled back) is handed revision 1."""
+    for order, revisions in svc.BOOK_AUDIO_REVISIONS.items():
+        name = revisions[-1][1].removeprefix("audio/")
+        assert re.search(rf'^        {order}: BookAudioInfo\(\n            audioFile: "{re.escape(name)}",$',
+                         _SWIFT.read_text(), re.M), (order, name)
+    store = re.sub(r"//[^\n]*", "", (
+        _REPO / "frontend/ios/ios/Core/Services/BookAudioURLStore.swift").read_text())
+    loop = store[store.index("for book in response.books where"):]
+    loop = loop[:loop.index("audioLocked = response.audioLocked")]
+    guard = loop.index("?.audioFile, served != expected {")
+    assert guard < loop.index("continue") < loop.index("next[book.curriculumOrder] = book.audioURL")
+    assert "URL(string: book.audioURL)?.lastPathComponent" in loop
+
+
+@pytest.mark.asyncio
+async def test_a_book_whose_first_file_is_unlisted_goes_silent_not_wrong(monkeypatch, fake_sign, caplog):
+    books = {1: _TWO_BOOKS[1], 9: _TWO_BOOKS[9][1:]}
+    monkeypatch.setattr(svc, "BOOK_AUDIO_REVISIONS", books)
+    monkeypatch.setattr(svc, "BOOK_AUDIO_CATALOG", {o: r[-1][1] for o, r in books.items()})
+    assert await _paths() == {1: "audio/1_old.m4a"}
+    assert "no recording of book 9" in caplog.text
+    assert (await _paths(2))[9] == "audio/9_book-r2.m4a"
+
+
+@pytest.mark.asyncio
+async def test_the_route_passes_the_revision_on(monkeypatch):
+    from app.api.v1.endpoints import learn
+
+    seen = {}
+
+    async def _get(**kw):
+        seen.update(kw)
+    monkeypatch.setattr(learn, "get_books_audio", _get)
+    await learn.get_books_audio_urls(audio_rev=2, user={"id": "u", "tier": "pro"})
+    assert seen["audio_rev"] == 2 and seen["unlocked"] is True
+
+
 # ── schema parity with the iOS decoder ───────────────────────────────────────
+
+def test_a_book_that_cannot_play_says_why_in_words():
+    """2026-12-19: the toast read "(Caydex.LibraryBook.PlayableAudioFailure error 1.)"."""
+    swift = (_REPO / "frontend/ios/ios/Models/LearnModels.swift").read_text()
+    swift = "\n".join(line.split("//")[0] for line in swift.splitlines())
+    start = swift.index("enum PlayableAudioFailure")
+    body = swift[start:swift.index("func playableAudioEpisode", start)]
+    assert re.match(r"enum PlayableAudioFailure:\s*LocalizedError\b", body)
+    said = body[body.index("var errorDescription: String?"):]
+    for case in re.findall(r"^\s*case (\w+)$", body, re.M):
+        assert re.search(rf'case \.{case}: "[A-Z][^"]{{20,}}\."', said), case
+
 
 def test_the_wire_keys_match_the_swift_coding_keys():
     """iOS decodes these exact snake_case keys in `BookAudioURLStore.swift`."""

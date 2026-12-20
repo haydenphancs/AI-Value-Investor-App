@@ -1,21 +1,40 @@
 Core 12: Winning by Not Losing
-The "Highlight Reel" Trap
+The Highlight Reel
 
-We are obsessed with the knockout punch. In every other arena of life, we are taught that greatness is the result of spectacular, aggressive action. We want to be the investor who spotted the next world-changing tech giant at two dollars a share, or the one who timed the exact bottom of a market crash. The friction here is that your ego wants a "highlight reel," but your bank account needs a "boring reality."
+Everybody remembers the great shot. We replay the winning goal, the last-second basket, the investor who spotted a giant when it was tiny. Nobody makes a highlight reel of mistakes that didn't happen.
 
-Most people fail at investing because they play a "Winner's Game." They try to hit the impossible cross-court shot, betting their capital on high-risk, high-reward plays that require perfect timing and superhuman foresight. They focus so much on the potential "win" that they ignore the devastating math of the "loss." In the markets, as in life, trying to be a hero usually just makes you a casualty. The insider secret is that wealth is not built by being right; it is built by refusing to be catastrophically wrong.
+Here is the friction. Your attention goes to the winners, but your results depend just as much on the losers. Lose 20% and you need a gain of 25% to get back to where you started. Lose 50% and you need 100%, because $50 has to double to become $100 again. The deeper the hole, the steeper the climb. Avoiding a disaster isn't exciting, but it is worth more than it looks.
 
-The Amateur's Tennis Match
+Two Games With the Same Name
 
-John Bogle, the founder of Vanguard, explains this shift in mindset by borrowing a powerful observation from Simon Ramo’s book, Extraordinary Tennis for the Ordinary Player. Ramo noticed a fundamental difference between how professionals play tennis and how amateurs play it.
+Howard Marks borrows a lesson from tennis. A scientist named Simon Ramo studied how the game is played and decided that it is really two different games. Professionals win points. They hit shots their opponents can't reach. Ordinary players mostly lose points. They hit the ball into the net, or out of the court, when nobody made them miss. Those are called unforced errors. The other person wins by simply keeping the ball in play.
 
-In professional tennis, it is a "Winner's Game." Players are so skilled that they must hit powerful, precise "winners" to beat their opponents. But in amateur tennis, the game is entirely different. Amateurs don't win by hitting great shots; they win because their opponent eventually hits the ball into the net or out of bounds. It is a "Loser's Game," where the person who makes the fewest unforced errors—the one who simply keeps the ball in play—is the one who walks away with the trophy.
+In 1975 a consultant to investment firms named Charles Ellis took that idea to the stock market. He called investing a loser's game. So many skilled people are competing that brilliant shots rarely work, and the result is often decided by who makes fewer mistakes.
 
-Bogle argues that for 99% of us, the stock market is an amateur tennis match. You are not competing against a wall; you are competing against the costs of trading, the taxes of turnover, and the emotional volatility of your own brain. Every time you try to "beat the market" with a speculative bet, you are attempting a high-risk power shot. Most of the time, you hit it into the net. Bogle’s solution is to stop trying to hit winners. If you simply own the entire market through a low-cost index fund, you are effectively keeping the ball in play while everyone else exhausts themselves making unforced errors.
+Marks agrees with a lot of this, and it shaped how he invests. The motto of his firm, Oaktree, says that if you avoid the losers, the winners will take care of themselves. But he adds a picture of his own. Investing, he says, is not like American football, where one squad comes on to attack and another comes on to defend. It is more like soccer, where nearly the same players handle both jobs from start to finish. They have to attack and defend without ever knowing exactly when they will need each one. So every investor has to choose a balance of offense and defense before the game starts, because nobody will call a time-out to let you switch.
 
-The Modern Context: The High-Speed Net
-Today, the "net" is higher, and the game is played at a much faster pace. The challenge isn't the assets themselves—whether it's AI, Data Centers, or Crypto—it’s how we trade them.
+What Defense Looks Like
 
-The modern "unforced error" isn't buying a specific technology; it's the high-frequency tinkering that happens because of 24/7 access. When you look at high-volatility sectors like Crypto or AI-driven tech, the temptation is to "play the swings." You see a 10% dip and try to time a perfect exit, or you see a vertical spike and try to leverage your position. These are the amateur's "power shots." They feel like active management, but they often result in hitting the ball straight into the net of taxes, slippage, and bad timing.
+Defense does not mean hiding your money under a mattress. It has two parts.
 
-In a world of "0DTE" options and instant liquidity, your greatest edge is your defensive posture. Whether you are holding a total market index or a specific digital asset, the person who wins is the one who refuses to be shaken out by short-term noise. Defensive investing today means realizing that the person who simply refuses to blow up their portfolio through over-trading or excessive fees is the one who stays on the court long enough to see the "winners" fail.
+The first is keeping losers out. That means doing the homework, setting a high standard and insisting on a fair price. It means turning down investments that only work if everything goes right.
+
+The second is being ready for a terrible year. That means spreading your money across different kinds of businesses, and staying away from borrowed money that could force you out at the worst moment.
+
+Both parts come down to one idea: margin for error. It is the same cushion that Core 11 called a margin of safety. Warren Buffett has a well-known picture for it. If the trucks crossing your bridge weigh 10 tons, build the bridge to hold 30. The extra strength looks like a waste on every normal day. You only find out what it was for on the day something unexpected drives across.
+
+Margin for error has a cost. In a roaring market, a defensive investor will often trail the bold ones, and will have to listen to them talk about it. Marks is also clear that too much defense fails in its own way. If you never take any risk, you will never earn much of a return. The goal is not to avoid risk. It is to avoid the kind that can knock you out of the game.
+
+The Modern Context: The One-Tap Mistake
+
+Making an unforced error used to take some effort. You had to call a broker and say the order out loud. Today it takes one tap, at midnight, while you are annoyed.
+
+The modern errors look familiar. Too much money in one exciting idea. Borrowing to make a bet bigger. Trading because you are bored. Jumping into something because a stranger sounded sure. None of these are failures of intelligence. They are balls hit into the net.
+
+The Action Plan
+
+Review Your Errors, Not Your Winners: Look back at your last few investing mistakes. Put each one in a group: paid too much, skipped the homework, bet too big, or acted on a feeling. The biggest group is the one to work on first.
+
+Check Your Balance: Open the Tracking tab, enter how much you own of each holding, and turn on Portfolio Insights. Look at the Sector breakdown and ask yourself one question: if your largest sector had a terrible year, would you still be in the game?
+
+Look for the Margin: For a company you follow, open the Financial Health card in Snapshots. Then ask Cay AI what would happen to this business if its sales fell for two years in a row. You are checking how many extra tons the bridge can hold.

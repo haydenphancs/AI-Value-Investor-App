@@ -45,10 +45,10 @@ def main():
     sb = get_supabase()
 
     # Learn which audio objects already exist so we only upload new ones.
-    existing: set[str] = set()
+    existing: dict[str, int | None] = {}
     try:
         listed = sb.storage.from_(BUCKET).list("audio", {"limit": 2000})
-        existing.update(item["name"] for item in listed)
+        existing.update({item["name"]: (item.get("metadata") or {}).get("size") for item in listed})
         print(f"{len(existing)} audio file(s) already in book-media/audio — will skip those.\n")
     except Exception as exc:  # noqa: BLE001
         print(f"(could not list existing audio: {exc})\n")
@@ -63,12 +63,20 @@ def main():
 
         path = f"audio/{fname}"
         if fname in existing and not FORCE:
+            # An app is built for one exact recording. The same name with other bytes means this file
+            # was made again after it was published: give it a new revision (render_book_cores.py).
+            stored = existing[fname]
+            if stored is not None and stored != local.stat().st_size:
+                raise SystemExit(
+                    f"{path} is already published with {stored} bytes; the local file has "
+                    f"{local.stat().st_size}. Nothing was uploaded. Assemble it as a new --revision."
+                )
             print(f"  {fname:34s} (exists, skip upload)")
         else:
             sb.storage.from_(BUCKET).upload(
                 path,
                 local.read_bytes(),
-                {"content-type": "audio/mp4", "upsert": "true"},
+                {"content-type": "audio/mp4", "upsert": "true" if FORCE else "false"},
             )
             print(f"  {fname:34s} + uploaded ({local.stat().st_size // 1024} KB)")
 

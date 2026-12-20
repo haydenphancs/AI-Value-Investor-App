@@ -26,7 +26,7 @@ saved, so PUT replaces instead of appending and the response carries one nullabl
 import asyncio
 import logging
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from supabase import Client
 
 from app.api.error_response import error_response_from_exception
@@ -124,7 +124,11 @@ async def get_money_moves(user: dict = Depends(get_learn_identity)):
 
 
 @router.get("/books/audio", response_model=BooksAudioResponse)
-async def get_books_audio_urls(user: dict = Depends(get_learn_identity)):
+async def get_books_audio_urls(
+    audio_rev: int = Query(
+        1, description="BookAudioInfo.libraryRevision of the calling app; absent = an app built before re-recordings existed"),
+    user: dict = Depends(get_learn_identity),
+):
     """
     Signed narration URLs for the book library, one per book.
 
@@ -135,11 +139,14 @@ async def get_books_audio_urls(user: dict = Depends(get_learn_identity)):
     A locked caller gets 200 with an empty list and `audio_locked: true`, matching
     /journey and /money-moves rather than raising a 403 on a screen whose job is to show
     the upgrade offer.
+
+    An app gets the recording its compiled-in core times describe, never a newer one.
     """
     tier = user.get("tier")
     unlocked = learn_audio_unlocked(tier)
     return await get_books_audio(
         unlocked=unlocked,
+        audio_rev=audio_rev,
         tier_required=None if unlocked else (required_tier_for_learn_audio(tier) or TIER_PRO),
     )
 

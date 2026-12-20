@@ -22,6 +22,9 @@
 import Foundation
 
 struct BookAudioInfo {
+    /// The recording the numbers below describe. `BookAudioURLStore` drops a URL of any other file:
+    /// no narration is better than the wrong core under the right title.
+    let audioFile: String
     /// Real measured length of the whole book narration, in seconds.
     let totalSeconds: Int
     /// Core number -> start offset (seconds) within the single book audio file.
@@ -29,48 +32,62 @@ struct BookAudioInfo {
 }
 
 extension BookAudioInfo {
+    /// Which recordings the offsets below describe. Sent with GET /learn/books/audio so the server
+    /// hands this build the files it was generated from, and older builds keep the older ones.
+    nonisolated static let libraryRevision = 2
+
     /// Keyed by LibraryBook.curriculumOrder. Only books with generated narration appear here;
     /// a missing order means "no narration yet" (the app shows no Listen audio for that book).
     static let byOrder: [Int: BookAudioInfo] = [
         1: BookAudioInfo(
+            audioFile: "1_rich-dad-poor-dad.m4a",
             totalSeconds: 1386,
-            coreStartSeconds: [1: 0, 2: 193, 3: 395, 4: 575, 5: 775, 6: 985, 7: 1180]
+            coreStartSeconds: [1: 0, 2: 192, 3: 394, 4: 574, 5: 775, 6: 984, 7: 1180]
         ),
         2: BookAudioInfo(
+            audioFile: "2_the-intelligent-investor.m4a",
             totalSeconds: 2246,
-            coreStartSeconds: [1: 0, 2: 179, 3: 350, 4: 558, 5: 748, 6: 944, 7: 1114, 8: 1290, 9: 1486, 10: 1663, 11: 1858, 12: 2035]
+            coreStartSeconds: [1: 0, 2: 178, 3: 349, 4: 557, 5: 748, 6: 943, 7: 1114, 8: 1290, 9: 1486, 10: 1662, 11: 1857, 12: 2034]
         ),
         3: BookAudioInfo(
+            audioFile: "3_the-psychology-of-money.m4a",
             totalSeconds: 3040,
-            coreStartSeconds: [1: 0, 2: 255, 3: 476, 4: 705, 5: 909, 6: 1252, 7: 1499, 8: 1730, 9: 2028, 10: 2235, 11: 2477, 12: 2748]
+            coreStartSeconds: [1: 0, 2: 255, 3: 476, 4: 704, 5: 908, 6: 1252, 7: 1498, 8: 1730, 9: 2028, 10: 2234, 11: 2476, 12: 2748]
         ),
         4: BookAudioInfo(
+            audioFile: "4_one-up-on-wall-street.m4a",
             totalSeconds: 2361,
-            coreStartSeconds: [1: 0, 2: 185, 3: 368, 4: 550, 5: 750, 6: 927, 7: 1107, 8: 1281, 9: 1535, 10: 1712, 11: 1896, 12: 2093]
+            coreStartSeconds: [1: 0, 2: 184, 3: 368, 4: 549, 5: 750, 6: 927, 7: 1107, 8: 1281, 9: 1535, 10: 1712, 11: 1895, 12: 2092]
         ),
         5: BookAudioInfo(
+            audioFile: "5_common-stocks-and-uncommon-profits.m4a",
             totalSeconds: 1141,
-            coreStartSeconds: [1: 0, 2: 189, 3: 395, 4: 583, 5: 780, 6: 957]
+            coreStartSeconds: [1: 0, 2: 189, 3: 395, 4: 582, 5: 779, 6: 956]
         ),
         6: BookAudioInfo(
+            audioFile: "6_the-little-book-of-common-sense-investing.m4a",
             totalSeconds: 2867,
-            coreStartSeconds: [1: 0, 2: 222, 3: 423, 4: 647, 5: 861, 6: 1046, 7: 1225, 8: 1480, 9: 1669, 10: 1893, 11: 2135, 12: 2337, 13: 2579]
+            coreStartSeconds: [1: 0, 2: 222, 3: 422, 4: 647, 5: 861, 6: 1046, 7: 1225, 8: 1479, 9: 1668, 10: 1892, 11: 2135, 12: 2336, 13: 2578]
         ),
         7: BookAudioInfo(
+            audioFile: "7_a-random-walk-down-wall-street.m4a",
             totalSeconds: 2081,
-            coreStartSeconds: [1: 0, 2: 225, 3: 425, 4: 626, 5: 830, 6: 1020, 7: 1214, 8: 1424, 9: 1626, 10: 1846]
+            coreStartSeconds: [1: 0, 2: 224, 3: 425, 4: 626, 5: 830, 6: 1020, 7: 1213, 8: 1423, 9: 1625, 10: 1846]
         ),
         8: BookAudioInfo(
+            audioFile: "8_the-essays-of-warren-buffett.m4a",
             totalSeconds: 1286,
-            coreStartSeconds: [1: 0, 2: 180, 3: 423, 4: 669, 5: 860, 6: 1096]
+            coreStartSeconds: [1: 0, 2: 179, 3: 422, 4: 669, 5: 859, 6: 1096]
         ),
         9: BookAudioInfo(
-            totalSeconds: 1446,
-            coreStartSeconds: [1: 0, 2: 237, 3: 495, 4: 876, 5: 1181]
+            audioFile: "9_the-little-book-that-still-beats-the-market-r2.m4a",
+            totalSeconds: 1587,
+            coreStartSeconds: [1: 0, 2: 236, 3: 495, 4: 875, 5: 1180]
         ),
         10: BookAudioInfo(
-            totalSeconds: 3502,
-            coreStartSeconds: [1: 0, 2: 231, 3: 473, 4: 690, 5: 906, 6: 1145, 7: 1389, 8: 1638, 9: 1904, 10: 2123, 11: 2443, 12: 2715, 13: 2941, 14: 3211]
+            audioFile: "10_the-most-important-thing-r2.m4a",
+            totalSeconds: 3712,
+            coreStartSeconds: [1: 0, 2: 231, 3: 473, 4: 690, 5: 903, 6: 1142, 7: 1385, 8: 1670, 9: 1960, 10: 2226, 11: 2546, 12: 2818, 13: 3114, 14: 3407]
         ),
     ]
 }

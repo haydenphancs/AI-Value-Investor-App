@@ -1,21 +1,38 @@
 Core 9: Scavenging for Neglected Value
-The Glamour Trap
+The Beauty Contest
 
-There is a dangerous assumption that a "world-changing company" automatically makes for a "great investment." The friction here is that the stock market does not reward you for identifying what is brilliant; it rewards you for identifying what is mispriced.
+Ask a room full of people to name a great investment and they will name great companies. The famous ones. The ones with beautiful products and proud owners. It is a natural answer, and it skips the most important question.
 
-Most people fail because their ego demands they invest in the glamorous, the revolutionary, and the shiny. They want to brag at dinner parties about owning the company curing a disease or building the fastest microchip. It is incredibly tempting to build complex data mining models, running sophisticated cluster analyses to hunt for perfectly mispriced anomalies hiding in the shadows. But the brutal truth of the market is that glamour is expensive. The crowd bids up the price of "revolutionary" companies until the math guarantees a mediocre return. True wealth isn't found in the spotlight; it is scavenged in the neglected, boring, and unsexy corners of the market that everyone else is too impatient to analyze.
+Here is the friction. A bargain is not the same as a great company. A bargain is anything that costs less than it is worth. Something that everybody admires rarely sells for less than it is worth, because admiration pushes the price up. So if you only search among the things everyone loves, you are searching in the one room where bargains are least likely to be.
 
-The Triumph of the Tortoise
+One Question That Changed a Career
 
-John Bogle, the founder of Vanguard, solved this puzzle by dissecting exactly where stock market money comes from. He revealed that your total return is made of two entirely different beasts: "Speculative Return" and "Fundamental Return."
+In 1978, Howard Marks was asked to work with what we now call high-yield bonds. Most people called them junk. These were loans to weaker companies. Many respectable investors wouldn't touch them, and many others couldn't, because their own rules didn't allow it. Even the rating agencies, the firms that grade how safe a loan is, warned people off. One of them said, in effect, that a whole class of these bonds did not make a desirable investment.
 
-Speculative Return is the hype. It is the change in the Price-to-Earnings (P/E) ratio based on human emotion. It is the hare—leaping forward one year, collapsing in a panic the next.
+Marks had a simple question: at what price? How can anyone call something a bad investment without first asking what it costs? If the interest is high enough to pay for the companies that fail, and still leave a good return, then a collection of shaky loans can be a sensible investment. And if the price is too high, the safest company in the world can be a terrible investment.
 
-Fundamental Return is the neglected value. It consists of just two boring numbers: the initial dividend yield and the company's actual earnings growth. This is the tortoise. It is unsexy. It doesn't generate breaking news alerts. But Bogle points out a staggering historical fact: over the long span of market history, Speculative Return effectively cancels itself out to zero. The booms and busts net out. Therefore, virtually 100% of the wealth created in the stock market over the last century came from the tortoise—the quiet, neglected, compounding cash flows of boring businesses. The insider secret is to stop obsessing over the unpredictable hare of speculation and start scavenging for the relentless tortoise of fundamental value.
+He built a career on that question. Pay too much, and even the finest company will disappoint you. Pay little enough, and a surprising number of plain ones can work out well.
 
-The Modern Context: The Unsexy Backbone
-In today’s hyper-financialized world, the obsession with the "hare" has reached a fever pitch.
+Where Bargains Hide
 
-Look at the current landscape. Millions of investors are throwing capital into purely speculative assets like Crypto meme coins, which have zero earnings, zero dividends, and zero fundamental value. It is 100% Speculative Return—a pure gamble on the next person's willingness to pay more. Or look at the AI frenzy. Everyone is desperately trying to identify the next flashy software startup that will disrupt the world.
+So where do you look? Bargains tend to live where people don't want to go, or aren't allowed to go. Something about them makes investors uncomfortable. The business may be little known or hard to understand. It may be boring. It may have an ugly recent record, a real problem, or a bad reputation. It may be something a careful professional would be embarrassed to explain to a client.
 
-But where is the neglected value? It is in the unsexy backbone. While the crowd fights over the AI software companies trading at 100 times their earnings, the neglected value is in the boring industrial utility companies that have to supply the massive electrical power to the new Data Centers. It is in the unglamorous copper miners providing the wiring for the Clean Energy grid. These companies often pay steady dividends and grow their earnings predictably, but they don't get trending hashtags. In a market obsessed with disrupting the future, your greatest edge is finding the quiet, highly profitable companies that are simply selling the shovels for the gold rush.
+Notice what most of these have in common. They describe how people feel, not what the business is worth. A bargain appears when the feeling is worse than the facts.
+
+But be careful, because most things that look ugly really are ugly. A falling price is a clue, not a verdict. That is why Marks treats the search as patient work. You need a list of candidates. You need an honest estimate of what each one is worth. You need to compare that value with the price. And you need to understand what could go wrong. Then you pick the few best deals and leave the rest alone.
+
+The Modern Context: The Other Side of the Spotlight
+
+Attention is the most crowded thing in today's market. A handful of exciting themes soak up the headlines, the videos and the arguments. Everything else sits in the dark: the company that makes industrial pumps, the regional trucking firm, the old brand that had one bad year.
+
+Being ignored does not make a company cheap, and it certainly does not make it good. It only means fewer people have checked. That is an opening for anyone willing to read a dull annual report on a Tuesday night.
+
+There is a trap here too. Some businesses are unloved because their world is disappearing. The question that separates a bargain from a trap is whether the problem is temporary or permanent.
+
+The Action Plan
+
+Look Where It Is Quiet: Write down three companies whose products you use but that you never hear investors talk about. Open each one in the app and read what it does. You are only practicing where to look.
+
+Ask at What Price: Take a company you admire and one you dislike. Compare the Price card in Snapshots for both. Now ask which one is the better business, and then which one is the better deal. They may not be the same company.
+
+Test the Problem: For a stock that has fallen hard, ask Cay AI what went wrong and whether the problem looks temporary or permanent. Then read the Critical Factors to Watch in its research report before you form an opinion.

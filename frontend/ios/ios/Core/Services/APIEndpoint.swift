@@ -975,6 +975,10 @@ enum APIEndpoint: Sendable {
         case .lookupNotification(let dedupKey):
             return ["dedup_key": dedupKey]
 
+        case .getBooksAudio:
+            // The core times compiled into this build describe these recordings and no others.
+            return ["audio_rev": String(BookAudioInfo.libraryRevision)]
+
         case .getEarningsLive(_, let reportDate, let history):
             // Each omitted when it says nothing: no date lets the server pick the report, and
             // the sheet's ask (history on) keeps the request line it always had.

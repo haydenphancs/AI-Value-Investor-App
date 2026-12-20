@@ -5910,59 +5910,124 @@ extension CoreChapterContent {
         )
         cores[5] = CoreChapterContent(
             chapterNumber: 5,
-            chapterTitle: "The Spreadsheet Delusion",
+            chapterTitle: "The Magic Formula: Good Companies at Bargain Prices",
             bookTitle: "The Little Book that Still Beats the Market",
             bookAuthor: "Joel Greenblatt",
             sections: [
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Have you ever noticed how the smartest people in the room often make the most disastrous financial decisions? The friction comes from a fundamental misunderstanding: we treat finance like it is physics. We believe it operates on immutable laws, formulas, and perfectly rational answers. We assume that if we just build a complex enough system—perhaps engineering intricate data architecture to process market trends and chart the future—we can perfectly conquer the market.")
+                    content: .text("Picture a store with two shelves. One shelf holds beautiful things at outrageous prices. The other holds junk at a huge discount. Most investors spend their whole lives standing at one shelf or the other. The first crowd chases famous companies and never asks what they cost. The second crowd chases low prices and never asks why they are low. Both crowds are looking at half the picture.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("But human beings aren't code. We fail because we optimize for a spreadsheet instead of optimizing for a peaceful night's sleep. When you design a flawless financial plan on a quiet Sunday afternoon, you are acting rationally. When the market drops 15% on a Tuesday morning and your heart starts pounding, rationality evaporates. The perfectly calculated plan shatters against the reality of human emotion. The secret the industry tries to hide is that trying to be completely, coldly rational is actually a trap.")
+                    content: .text("Joel Greenblatt's answer is almost embarrassingly simple: insist on both. A good company, and a good price. Then let two numbers do the choosing, so your moods don't have to. He calls it the Magic Formula, and there isn't a drop of magic in it.")
                 ),
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("The Fever of the Era")
+                    content: .text("Number One: Is It Cheap")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The author tells a compelling story about how our personal history dictates our financial reality. Imagine two different people. One was born in 1950 and watched the stock market go essentially nowhere during their formative years in the 1970s. The other was born in 1970 and came of age during the unstoppable roaring bull market of the 1990s.")
+                    content: .text("You already own the first number. In Core 3, we met Earnings Yield: what a business earns, compared with the price you pay for it. Jason's Gum Shops earned $1.20 for every $12 share, which is a yield of 10%. The higher the yield, the more profit you get for your money.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("If you ask both of them about risk, you will get two entirely opposite answers. And the fascinating part? No one is crazy. The author points out that every financial decision makes perfect sense to the person making it at that exact moment, heavily filtered through the tiny sliver of economic history they personally experienced. We are all viewing money through a highly distorted, individualized lens.")
-                ),
-                CoreChapterSection(
-                    type: .paragraph,
-                    title: nil,
-                    content: .text("Because our lenses are so biased, the author argues that aiming for strict rationality is a vulnerability. A purely rational investor might look at historical data and decide to leverage themselves to the absolute limit because the expected return is mathematically positive. But a reasonable investor knows that if a sudden dip causes a margin call, or simply triggers enough anxiety to force a panic exit, the math is entirely useless. You must aim for a strategy that is reasonable enough to let you stay in the game long-term, even if it isn't flawlessly rational on paper.")
+                    content: .text("But a high yield on its own can be a trap. Sometimes a business looks cheap because it is falling apart, and last year's profit is never coming back. That is why you need the second number.")
                 ),
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("Trading the Algorithm for the Human")
+                    content: .text("Number Two: Is It Good")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Let’s drag this into the reality of right now. We are living in an era of overwhelming technological acceleration. AI infrastructure is booming, data centers are eating massive amounts of capital, and markets swing wildly based on geopolitical murmurs or the sudden movement of a single crypto whale.")
+                    content: .text("The second number is Return on Capital. It asks one blunt question: for all the money tied up in this business, how much does it earn each year?")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Today, you hold an unprecedented amount of analytical power right in your pocket. You can deploy an autonomous Deep Research Agent to parse a decade of dense 10-K filings in minutes, and it might tell you exactly what you need to know about a company. The AI feels no fear. It doesn't sweat. It only sees pure expected value and cold, hard rationality. But you are the one who has to stare at the screen when a sudden supply chain shock causes those exact companies to plummet 20% in a week. When you look at your phone and see those red numbers flashing across your live widget, the psychological pain immediately overrides the AI's logical blueprint.")
+                    content: .text("Go back to the gum shops. Say it costs Jason $400,000 to open one store, counting the building, the displays and the gum on the shelves. If that store earns $200,000 a year, its return on capital is 50%. Every dollar he puts in brings back 50 cents, year after year.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("In today's world of frictionless, hyper-fast mobile finance, the ultimate edge isn't just having the most sophisticated data or the fastest alert system. It is building a strategy that actively accommodates your own human flaws. If maintaining a theoretically \"perfect\" portfolio keeps you staring at the ceiling at 2 AM, it is a catastrophic strategy for you. Wealth isn't built by the person with the smartest data; it is built by the person who creates a framework reasonable enough to survive their own worst impulses.")
+                    content: .text("Now imagine a shop that sells nothing but broccoli. It also costs $400,000 to open, but it earns just $10,000 a year. That is a return of 2.5%. The 6% government bond from Core 1 would pay you more than twice as much, and you would never have to wash a vegetable.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("A business that can earn 50% and then open another store and do it again is rare. It usually means the company has something its rivals can't easily copy, like a trusted name or a better product. Without that protection, competitors move in and the high returns fade.")
+                ),
+                CoreChapterSection(
+                    type: .heading,
+                    title: nil,
+                    content: .text("Letting the Numbers Vote")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Here is how the formula works. Start with a long list of companies. Greenblatt used the 3,500 largest in the United States, and he left out banks, insurers and utilities, because these two numbers don't describe them well. Then rank the whole list twice: once from the highest Return on Capital to the lowest, and once from the highest Earnings Yield to the lowest. Add each company's two ranks together. The lowest total wins.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Try it with a made-up list of 100 companies. The Star is the best business on the list, so it ranks 1st for quality. But it is so expensive that it ranks 90th for price, and its total is 91. The Wreck is the second cheapest, so it ranks 2nd for price. But it ranks 95th for quality, and its total is 97. Then there is Steady, a company nobody talks about. It ranks 12th for quality and 15th for price. Its total is 27, and it beats them both.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Notice what won. Not the best company, and not the cheapest one. The winner was the best mix of the two.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("One more detail matters. In the full version, both numbers use profit before interest and taxes, and the price includes the company's debt. That puts a company with heavy debt and a company with none on a level field.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("And you never bet on a single winner. The book's plan is to own 20 to 30 of the top-ranked companies, adding a few at a time over the first year. Each one is held for about a year, and then the list is run again. Any single pick can go wrong, and many do. The formula only has to be right on average.")
+                ),
+                CoreChapterSection(
+                    type: .heading,
+                    title: nil,
+                    content: .text("The Price of Being Patient")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("In Greenblatt's own test, covering 1988 through 2004, a portfolio of about 30 top-ranked stocks returned roughly 30.8% a year. The S&P 500 returned about 12.4%. Read that number with care. It comes from running the rules on old data, not from money that people actually earned. Researchers who tested the idea later mostly found smaller gains, and in some stretches they found no advantage at all.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Even in his winning test, the ride was rough. The formula fell behind the market in about five of every twelve months, and in about one of every four full years. At one point it trailed for three years in a row.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Put yourself inside that. Year one, you are behind. Year two, your friends are bragging about the hot stock you refused to touch, and you are still behind. Most people quit right there. Greenblatt's argument is that this pain is exactly what protects the idea. If it worked every month, everyone would pile in and the bargains would disappear. He may be right, but no formula comes with a guarantee.")
+                ),
+                CoreChapterSection(
+                    type: .heading,
+                    title: nil,
+                    content: .text("The Modern Context: Excitement Is Not a Number")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Today's market sorts companies by story. Giant data centers get the headlines, while a company that makes cardboard boxes gets a yawn. The formula doesn't care. It asks the data center company the same two questions it asks the box maker. How much do you earn on all the money you are spending? And how much am I paying for that profit?")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Sometimes the exciting company passes. Sometimes the boring one does. Neither gets extra credit for its story.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -5974,14 +6039,24 @@ extension CoreChapterContent {
                     title: nil,
                     content: .actionPlan([
                         ActionStep(
-                            title: "Audit Your Sleep Factor",
-                            description: "Open your Tracking tab and review your Watchlist. Look at those assets and ask yourself a ruthless question: \"If the market drops 20% tomorrow, will staring at these red numbers cause me to panic?\" Adjust your exposure until you can sleep.Adjust your exposure until the answer is a definitive \"no.\"",
+                            title: "Ask Both Questions",
+                            description: "Pick one company you follow and open the Snapshots on its page. Find Earnings Yield on the Price card and Return on Equity on the Profitability card. Return on Equity is a close cousin of Return on Capital, but heavy debt can make it look better than it is, so check the Financial Health card as well.",
+                            isCompleted: false
+                        ),
+                        ActionStep(
+                            title: "Run a Tiny Formula",
+                            description: "Choose five companies from the same industry. Rank them from 1 to 5 on each number, giving 1 to the highest, then add the two ranks. The lowest total is not an order to invest. It simply tells you which company to study first.",
+                            isCompleted: false
+                        ),
+                        ActionStep(
+                            title: "Find Out Why It Is Cheap",
+                            description: "Take that company to Cay AI and ask two things. Why might this stock be cheap right now? And was last year's profit normal for this business? A low price always has a reason, and your job is to find out whether that reason is temporary.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 279,
+            audioDurationSeconds: 450,
             currentProgress: 0.0
         )
         books[9] = cores
@@ -6397,117 +6472,82 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("The Gravity of the Crowd")
+                    content: .text("The Pull You Can't See")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The greatest threat to your financial survival is not the Federal Reserve, a market crash, or a geopolitical crisis. It is your own biology. We are herd animals, hardwired over millennia to find safety in numbers. If you saw the rest of your tribe running in terror, your instincts demanded you run too, without stopping to ask why. That instinct kept your ancestors alive, but in the modern financial markets, it is a wealth-destroying disease.")
+                    content: .text("Nobody decides to panic. Nobody wakes up and plans to be greedy. It happens slowly, the way a current moves a swimmer who never notices the beach sliding away.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The friction here is that the math of wealth creation requires you to act completely unnaturally. When the market plunges into a sea of red, the financial pain registers in your brain exactly like physical pain. Your amygdala—the fear center of your brain—hijacks your logic and screams for you to escape. Conversely, when everyone around you is getting rich on a speculative bubble, the fear of missing out acts as an irresistible gravitational pull. Most investors fail not because they lack intelligence or data, but because they lack the emotional shock absorbers required to withstand the gravity of a panicking crowd.")
+                    content: .text("Here is the friction. When prices rise for a long time, you feel smarter, calmer and braver. When they fall for a long time, you feel foolish, anxious and cautious. Those feelings arrive at exactly the wrong moments. You feel bravest when prices are high and the danger is greatest. You feel most afraid when prices are low and much of the danger is already in the price. Emotion in the market works like gravity. You can't switch it off. You can only learn which way it is pulling.")
                 ),
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("The Pendulum of Expectations")
+                    content: .text("The Pendulum That Never Rests")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("John Bogle, the founder of Vanguard, understood that investing is ultimately an exercise in psychological endurance. To combat this emotional gravity, he introduced the metaphor of the \"Emotional Pendulum.\"")
+                    content: .text("In Core 6, Howard Marks used a pendulum to show where the market stands. Now look at what moves it, which is how people feel. On one side sit excitement, greed and easy belief. On the other sit gloom, fear and doubt. The middle of the arc is where things make sense. If you averaged out every swing, you would land right there. But look up on any given day and you will rarely catch the pendulum in the middle. It is on its way out to one side, or on its way home from the other.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Bogle teaches us to look at the history of the stock market as a tale of two different realities. The first reality is the business itself—the \"Real Market.\" This is the actual dividend yield and earnings growth of the corporations you own. This reality is remarkably stable; it slowly and steadily marches upward over the decades.")
+                    content: .text("Nobody can tell you where this swing will end, or which day it will turn. What you can know is that no extreme has lasted for good.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The second reality is the \"Expectations Market.\" This is the speculative return, driven entirely by what people are willing to pay for those earnings. This is the pendulum. It swings wildly from irrational exuberance (when investors view the future through rose-colored glasses) to unjustified pessimism (when they believe the sky is falling). Bogle tells us that while the pendulum swings violently from side to side, generating terrifying headlines and euphoric manias, it always, eventually, rests at the center—anchored to the true economic value of the businesses. The insider secret is realizing that the swings of the pendulum are an illusion. If you anchor your emotions to the \"Real Market,\" the wild swings of the crowd lose their power over you.")
+                    content: .text("So how do you tell where it is? Marks passes along a lesson he learned early in his career. A bull market, which is a long stretch of rising prices, has three stages. In the first, the news is still bad, and only a handful of careful observers expect a recovery. In the second, the recovery is real and most people can see it. In the third, nobody can imagine the good times ending.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Years later he wrote the mirror image. A bear market, a long stretch of falling prices, has three stages too. First, while the party is still loud, a handful of careful observers start to worry. Next, the trouble is real and most people can see it. Finally, nobody can imagine the bad times ending.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Think about who pays what. In the first stage of a bull market, hope costs nothing, because nobody is paying for it. By the third stage, the price includes a perfect future. The business may be the same. The mood is what changed.")
                 ),
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("The Modern Context: The Weaponized Panic Machine")
+                    content: .text("The Weaknesses the Pendulum Uses")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("In Bogle's era, the pendulum swung slowly. You had to wait for the morning newspaper to feel the panic. Today, emotional gravity has been weaponized by technology, and the pendulum swings at the speed of light.")
+                    content: .text("Marks argues that the biggest investing mistakes come from psychology, not from missing information. Plenty of people read the same facts and study them well. Then a feeling takes the wheel.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("We live in a financial ecosystem engineered to harvest your attention by spiking your cortisol. Consider a sudden escalation in a Trade War or a rumored regulatory crackdown on Crypto. Within seconds, algorithms push catastrophic headlines to your lock screen. Social media \"finfluencers\" broadcast emergency updates with apocalyptic thumbnails. The screens on your zero-commission trading apps flash aggressively in red, triggering a physiological stress response.")
+                    content: .text("He names the usual suspects. Greed turns a sensible plan into a reckless one. Fear grows into panic. We stop doubting stories that sound too good, because we want them to be true. We bend toward what the group thinks. We envy people who are making more money than we are, even when we are doing fine. Ego makes us take a chance to look brilliant. And last comes capitulation, the moment a careful person finally gives up and joins the crowd, usually near the very end of the swing.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("This applies perfectly to the hyper-volatile sectors of today. Look at Data Center and AI infrastructure companies. The underlying businesses are growing steadily—building facilities and laying cables. That is the Real Market. But the stocks swing 30% in a single week based on a whispered rumor about a delayed microchip. When you let the gamified alerts and the 24/7 news cycle dictate your mood, you are tying your emotional state to a pendulum being violently pushed by high-frequency trading bots and engagement-hungry media companies. Your only true edge in the modern era is emotional detachment. You win by building a psychological fortress that the noise cannot penetrate.")
-                ),
-            ],
-            audioDurationSeconds: 244,
-            currentProgress: 0.0
-        )
-        cores[8] = CoreChapterContent(
-            chapterNumber: 8,
-            chapterTitle: "The Illusion of Safety in Numbers",
-            bookTitle: "The Most Important Thing",
-            bookAuthor: "Howard Marks",
-            sections: [
-                CoreChapterSection(
-                    type: .paragraph,
-                    title: nil,
-                    content: .text("There is a paradox in investing that breaks the brains of most beginners: The safer an investment feels, the more dangerous it actually is.")
-                ),
-                CoreChapterSection(
-                    type: .paragraph,
-                    title: nil,
-                    content: .text("In normal life, consensus is a great filter. If a thousand people say a restaurant is terrible, you don’t eat there. If everyone agrees a specific car is reliable, you buy it. But the stock market is a mirror universe. By the time everyone agrees that a specific technology or company is the undeniable future, the price of that asset has already been bid up to the stratosphere. The friction here is that you want to buy the \"obvious\" winner, but you forget that the stock market operates as an auction. When you buy what is universally loved, you pay a massive premium. I call this the \"Comfort Tax.\" Most people fail because they think they are buying a great business, when in reality, they are just buying a great consensus—and paying top dollar for it.")
+                    content: .text("Read that list again and be honest. Most of us have one favorite.")
                 ),
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("Standing in Front of the Pendulum")
+                    content: .text("The Modern Context: A Pendulum in Your Pocket")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("John Bogle, the founder of Vanguard, understood this psychological warfare intimately. He frequently leaned on the metaphor of the pendulum to describe the manic-depressive nature of the stock market.")
+                    content: .text("Not long ago, you met the market's mood once a day, in a newspaper. Now it buzzes in your pocket. Apps show you the biggest winners first. Friends post their gains and stay quiet about their losses. By lunchtime you can feel greedy, envious and afraid, all before you have learned one new fact about a business.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("He tells us that the investment markets swing like a giant pendulum. At the exact center of the arc lies intrinsic value—the boring, mathematical reality of corporate earnings and dividends. But the pendulum rarely rests there. It is constantly swinging outward toward the extremes of irrational exuberance, fueled by greed, and then violently crashing back toward the extremes of unjustified pessimism, fueled by terror.")
-                ),
-                CoreChapterSection(
-                    type: .paragraph,
-                    title: nil,
-                    content: .text("Bogle reminds us of the tragic story of Sir Isaac Newton, one of the smartest humans to ever live. Newton invested in the South Sea Company during a massive speculative bubble. He initially made a fortune, exited, but then—watching his friends get richer as the pendulum swung further into euphoria—he abandoned his logic, jumped back in at the peak, and lost his life savings. Newton famously lamented, \"I can calculate the motions of the heavenly bodies, but not the madness of the people.\" Bogle’s lesson is that intelligence cannot save you from the pendulum. Only aggressive disagreement can. When the pendulum is at its highest, most euphoric arc, you must stubbornly disagree with the optimism. When it swings to the darkest depths of despair, you must stubbornly disagree with the doom.")
-                ),
-                CoreChapterSection(
-                    type: .heading,
-                    title: nil,
-                    content: .text("The Modern Context: The Algorithmic Echo Chamber")
-                ),
-                CoreChapterSection(
-                    type: .paragraph,
-                    title: nil,
-                    content: .text("Today, disagreeing with the crowd is ten times harder because the crowd now lives in your pocket, amplified by algorithmic echo chambers.")
-                ),
-                CoreChapterSection(
-                    type: .paragraph,
-                    title: nil,
-                    content: .text("Think about the recent frenzies surrounding Crypto \"super-cycles\" or the parabolic rise of AI and Data Center infrastructure. The modern pendulum isn't just pushed by human emotion; it is accelerated by social media feeds, Reddit communities, and gamified apps that curate a reality where everyone is making money except you. When you open an app and see a wall of green, and every influencer is predicting a \"new paradigm\" for Clean Energy or Remote Work tech, the algorithmic consensus feels like an undeniable fact.")
-                ),
-                CoreChapterSection(
-                    type: .paragraph,
-                    title: nil,
-                    content: .text("The trap is that the modern financial ecosystem punishes contrarians. If you disagree with a meme-stock rally, you are ridiculed. If you doubt the immediate profitability of a massive AI rollout, you are called a dinosaur. The modern pendulum swings faster and hits harder. To survive it, you have to realize that when your curated feed is uniformly euphoric about a sector, the pendulum has reached its maximum extension. The risk is highest exactly when the crowd feels the safest. You must learn to view overwhelming consensus not as a green light, but as a blinding siren warning you to step back.")
+                    content: .text("None of that tells you what a company is worth. It does tell you something useful, though: where the pendulum is. When a whole feed agrees that a group of stocks can't lose, you are probably hearing the third stage. Treat the noise as a reading of the crowd's temperature, not as advice.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -6519,14 +6559,130 @@ extension CoreChapterContent {
                     title: nil,
                     content: .actionPlan([
                         ActionStep(
-                            title: "The \"Devil’s Advocate\" Prompt",
-                            description: "Whenever you feel absolute certainty that a popular stock is a guaranteed winner, open your Chat with Caydex. The Instruction: Type exactly this: \"Give me the most brutal, pessimistic bear case for [Ticker]. Tell me exactly how and why this company will fail.\" Force the AI to aggressively disagree with your optimism before you make a decision.",
+                            title: "Name the Stage",
+                            description: "Pick one industry that everyone is talking about. Decide which of the three stages it sounds like, and write down one thing you saw or heard that makes you think so.",
+                            isCompleted: false
+                        ),
+                        ActionStep(
+                            title: "Find Your Favorite Weakness",
+                            description: "Think about your last investing decision that you regret. Was it greed, fear, envy, ego, or going along with the group? Knowing your own pattern is the first defense against it.",
+                            isCompleted: false
+                        ),
+                        ActionStep(
+                            title: "Separate Mood From Business",
+                            description: "The next time a stock you follow makes a big move, ask Cay AI what changed in the business itself. If the answer is very little, you may be watching the pendulum.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 270,
+            audioDurationSeconds: 317,
+            currentProgress: 0.0
+        )
+        cores[8] = CoreChapterContent(
+            chapterNumber: 8,
+            chapterTitle: "The Art of Aggressive Disagreement",
+            bookTitle: "The Most Important Thing",
+            bookAuthor: "Howard Marks",
+            sections: [
+                CoreChapterSection(
+                    type: .heading,
+                    title: nil,
+                    content: .text("The Comfort Tax")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("In normal life, agreement is a good sign. If a thousand people love a restaurant, it is probably a good place to eat. The stock market plays by different rules, because the crowd's opinion is already in the price. By the time everyone agrees that a company is wonderful, everyone who wanted it has paid up for it. Agreement feels safe, but it comes with a hidden charge. Call it the comfort tax.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Here is the friction. If you do what everyone else does, you will get roughly what everyone else gets. At the extremes you may get much worse, because the crowd is most united just before it is wrong. Doing better means standing somewhere else, and standing alone feels awful.")
+                ),
+                CoreChapterSection(
+                    type: .heading,
+                    title: nil,
+                    content: .text("When Nobody Believed Anything Good")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("October 2008 shows what that looks like. The world was in a financial crisis. A month earlier, Lehman Brothers, one of the biggest investment banks in America, had collapsed. For weeks, prices had been tumbling. In the middle of October, just after the first big bounce, Howard Marks wrote to his clients about something strange he had seen. A few years before, people had swallowed every cheerful story they were told. Now they were swallowing every terrible one.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Marks had always told investors to be skeptics. Most people think that means being gloomy, and he realized that was only half right. Skepticism means not simply accepting what everyone believes. When the crowd is wildly hopeful, a skeptic asks what could go wrong. When the crowd is certain of disaster, the very same skeptic asks what could go right. In those weeks, people kept accepting every horror story without question. They thought they were being careful. They were following a crowd.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("His reasoning was simple. The terrible story might turn out to be true, but prices already assumed it. If it turned out to be even a little too dark, there was a lot of room for prices to recover. He did not claim to know where the bottom was, and he was right not to. American stocks did not reach their low until the following March. He only said that the odds had shifted.")
+                ),
+                CoreChapterSection(
+                    type: .heading,
+                    title: nil,
+                    content: .text("Being Different Is Not Enough")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("This is where many would-be contrarians get hurt. Doing the opposite of the crowd is easy, and it isn't a strategy. Sometimes the crowd runs out of a building because the building is on fire.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Marks asks for two things. First, know what the crowd believes. Second, know why it is wrong, with reasons and numbers behind you. If you can't explain the mistake, you don't have an insight. You just have an attitude.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Then comes the hardest part, which is timing. A stock that costs too much can go on rising for years. A cheap one can keep getting cheaper. Being too early can look exactly like being wrong, and it can feel that way for a long time. There is an old warning: never try to catch a falling knife. The knife is a stock whose price is still dropping. Marks answers that catching falling knives, with care and skill, is the contrarian's job. The low price exists because people are frightened, so by the time the fear is gone, the low price is usually gone too. But notice the words care and skill. They mean doing the homework first, and never betting so much that being early can ruin you.")
+                ),
+                CoreChapterSection(
+                    type: .heading,
+                    title: nil,
+                    content: .text("The Modern Context: The Echo in Your Feed")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Disagreeing is harder now, because your phone quietly builds a crowd around you. Tap on two hopeful videos about a stock and you will be shown ten more. After a week it seems as if the whole world agrees. The whole world doesn't. You are sitting in a room full of people who were picked because they agree with you.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("It works in both directions. After a bad month, the same feed fills with disaster. A good contrarian doesn't automatically bet against either one. They notice how one-sided the room has become, and they go looking for the people who were never let in.")
+                ),
+                CoreChapterSection(
+                    type: .heading,
+                    title: nil,
+                    content: .text("The Action Plan")
+                ),
+                CoreChapterSection(
+                    type: .actionPlan,
+                    title: nil,
+                    content: .actionPlan([
+                        ActionStep(
+                            title: "Write the Crowd's View",
+                            description: "Choose a popular stock and finish this sentence: \"Everyone believes that...\" Then write one reason they may be right and one reason they may be wrong.",
+                            isCompleted: false
+                        ),
+                        ActionStep(
+                            title: "Argue the Other Side",
+                            description: "Choose one company you have a strong opinion about and open its research report, or generate one, which uses credits. If you love the company, read the Bear Case first. If you have written it off, start with the Bull Case. You are looking for the strongest argument against yourself.",
+                            isCompleted: false
+                        ),
+                        ActionStep(
+                            title: "Ask What Is Already in the Price",
+                            description: "Ask Cay AI, \"What would have to go right for today's price of this stock to make sense?\" If the answer is a perfect future, the comfort tax is high.",
+                            isCompleted: false
+                        ),
+                    ])
+                )
+            ],
+            audioDurationSeconds: 326,
             currentProgress: 0.0
         )
         cores[9] = CoreChapterContent(
@@ -6538,60 +6694,106 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("The Glamour Trap")
+                    content: .text("The Beauty Contest")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("There is a dangerous assumption that a \"world-changing company\" automatically makes for a \"great investment.\" The friction here is that the stock market does not reward you for identifying what is brilliant; it rewards you for identifying what is mispriced.")
+                    content: .text("Ask a room full of people to name a great investment and they will name great companies. The famous ones. The ones with beautiful products and proud owners. It is a natural answer, and it skips the most important question.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Most people fail because their ego demands they invest in the glamorous, the revolutionary, and the shiny. They want to brag at dinner parties about owning the company curing a disease or building the fastest microchip. It is incredibly tempting to build complex data mining models, running sophisticated cluster analyses to hunt for perfectly mispriced anomalies hiding in the shadows. But the brutal truth of the market is that glamour is expensive. The crowd bids up the price of \"revolutionary\" companies until the math guarantees a mediocre return. True wealth isn't found in the spotlight; it is scavenged in the neglected, boring, and unsexy corners of the market that everyone else is too impatient to analyze.")
+                    content: .text("Here is the friction. A bargain is not the same as a great company. A bargain is anything that costs less than it is worth. Something that everybody admires rarely sells for less than it is worth, because admiration pushes the price up. So if you only search among the things everyone loves, you are searching in the one room where bargains are least likely to be.")
                 ),
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("The Triumph of the Tortoise")
+                    content: .text("One Question That Changed a Career")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("John Bogle, the founder of Vanguard, solved this puzzle by dissecting exactly where stock market money comes from. He revealed that your total return is made of two entirely different beasts: \"Speculative Return\" and \"Fundamental Return.\"")
+                    content: .text("In 1978, Howard Marks was asked to work with what we now call high-yield bonds. Most people called them junk. These were loans to weaker companies. Many respectable investors wouldn't touch them, and many others couldn't, because their own rules didn't allow it. Even the rating agencies, the firms that grade how safe a loan is, warned people off. One of them said, in effect, that a whole class of these bonds did not make a desirable investment.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Speculative Return is the hype. It is the change in the Price-to-Earnings (P/E) ratio based on human emotion. It is the hare—leaping forward one year, collapsing in a panic the next.")
+                    content: .text("Marks had a simple question: at what price? How can anyone call something a bad investment without first asking what it costs? If the interest is high enough to pay for the companies that fail, and still leave a good return, then a collection of shaky loans can be a sensible investment. And if the price is too high, the safest company in the world can be a terrible investment.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Fundamental Return is the neglected value. It consists of just two boring numbers: the initial dividend yield and the company's actual earnings growth. This is the tortoise. It is unsexy. It doesn't generate breaking news alerts. But Bogle points out a staggering historical fact: over the long span of market history, Speculative Return effectively cancels itself out to zero. The booms and busts net out. Therefore, virtually 100% of the wealth created in the stock market over the last century came from the tortoise—the quiet, neglected, compounding cash flows of boring businesses. The insider secret is to stop obsessing over the unpredictable hare of speculation and start scavenging for the relentless tortoise of fundamental value.")
+                    content: .text("He built a career on that question. Pay too much, and even the finest company will disappoint you. Pay little enough, and a surprising number of plain ones can work out well.")
                 ),
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("The Modern Context: The Unsexy Backbone")
+                    content: .text("Where Bargains Hide")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("In today’s hyper-financialized world, the obsession with the \"hare\" has reached a fever pitch.")
+                    content: .text("So where do you look? Bargains tend to live where people don't want to go, or aren't allowed to go. Something about them makes investors uncomfortable. The business may be little known or hard to understand. It may be boring. It may have an ugly recent record, a real problem, or a bad reputation. It may be something a careful professional would be embarrassed to explain to a client.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Look at the current landscape. Millions of investors are throwing capital into purely speculative assets like Crypto meme coins, which have zero earnings, zero dividends, and zero fundamental value. It is 100% Speculative Return—a pure gamble on the next person's willingness to pay more. Or look at the AI frenzy. Everyone is desperately trying to identify the next flashy software startup that will disrupt the world.")
+                    content: .text("Notice what most of these have in common. They describe how people feel, not what the business is worth. A bargain appears when the feeling is worse than the facts.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("But where is the neglected value? It is in the unsexy backbone. While the crowd fights over the AI software companies trading at 100 times their earnings, the neglected value is in the boring industrial utility companies that have to supply the massive electrical power to the new Data Centers. It is in the unglamorous copper miners providing the wiring for the Clean Energy grid. These companies often pay steady dividends and grow their earnings predictably, but they don't get trending hashtags. In a market obsessed with disrupting the future, your greatest edge is finding the quiet, highly profitable companies that are simply selling the shovels for the gold rush.")
+                    content: .text("But be careful, because most things that look ugly really are ugly. A falling price is a clue, not a verdict. That is why Marks treats the search as patient work. You need a list of candidates. You need an honest estimate of what each one is worth. You need to compare that value with the price. And you need to understand what could go wrong. Then you pick the few best deals and leave the rest alone.")
                 ),
+                CoreChapterSection(
+                    type: .heading,
+                    title: nil,
+                    content: .text("The Modern Context: The Other Side of the Spotlight")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Attention is the most crowded thing in today's market. A handful of exciting themes soak up the headlines, the videos and the arguments. Everything else sits in the dark: the company that makes industrial pumps, the regional trucking firm, the old brand that had one bad year.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Being ignored does not make a company cheap, and it certainly does not make it good. It only means fewer people have checked. That is an opening for anyone willing to read a dull annual report on a Tuesday night.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("There is a trap here too. Some businesses are unloved because their world is disappearing. The question that separates a bargain from a trap is whether the problem is temporary or permanent.")
+                ),
+                CoreChapterSection(
+                    type: .heading,
+                    title: nil,
+                    content: .text("The Action Plan")
+                ),
+                CoreChapterSection(
+                    type: .actionPlan,
+                    title: nil,
+                    content: .actionPlan([
+                        ActionStep(
+                            title: "Look Where It Is Quiet",
+                            description: "Write down three companies whose products you use but that you never hear investors talk about. Open each one in the app and read what it does. You are only practicing where to look.",
+                            isCompleted: false
+                        ),
+                        ActionStep(
+                            title: "Ask at What Price",
+                            description: "Take a company you admire and one you dislike. Compare the Price card in Snapshots for both. Now ask which one is the better business, and then which one is the better deal. They may not be the same company.",
+                            isCompleted: false
+                        ),
+                        ActionStep(
+                            title: "Test the Problem",
+                            description: "For a stock that has fallen hard, ask Cay AI what went wrong and whether the problem looks temporary or permanent. Then read the Critical Factors to Watch in its research report before you form an opinion.",
+                            isCompleted: false
+                        ),
+                    ])
+                )
             ],
-            audioDurationSeconds: 219,
+            audioDurationSeconds: 294,
             currentProgress: 0.0
         )
         cores[10] = CoreChapterContent(
@@ -6785,122 +6987,82 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("The \"Highlight Reel\" Trap")
+                    content: .text("The Highlight Reel")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("We are obsessed with the knockout punch. In every other arena of life, we are taught that greatness is the result of spectacular, aggressive action. We want to be the investor who spotted the next world-changing tech giant at two dollars a share, or the one who timed the exact bottom of a market crash. The friction here is that your ego wants a \"highlight reel,\" but your bank account needs a \"boring reality.\"")
+                    content: .text("Everybody remembers the great shot. We replay the winning goal, the last-second basket, the investor who spotted a giant when it was tiny. Nobody makes a highlight reel of mistakes that didn't happen.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Most people fail at investing because they play a \"Winner's Game.\" They try to hit the impossible cross-court shot, betting their capital on high-risk, high-reward plays that require perfect timing and superhuman foresight. They focus so much on the potential \"win\" that they ignore the devastating math of the \"loss.\" In the markets, as in life, trying to be a hero usually just makes you a casualty. The insider secret is that wealth is not built by being right; it is built by refusing to be catastrophically wrong.")
+                    content: .text("Here is the friction. Your attention goes to the winners, but your results depend just as much on the losers. Lose 20% and you need a gain of 25% to get back to where you started. Lose 50% and you need 100%, because $50 has to double to become $100 again. The deeper the hole, the steeper the climb. Avoiding a disaster isn't exciting, but it is worth more than it looks.")
                 ),
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("The Amateur's Tennis Match")
+                    content: .text("Two Games With the Same Name")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("John Bogle, the founder of Vanguard, explains this shift in mindset by borrowing a powerful observation from Simon Ramo’s book, Extraordinary Tennis for the Ordinary Player. Ramo noticed a fundamental difference between how professionals play tennis and how amateurs play it.")
+                    content: .text("Howard Marks borrows a lesson from tennis. A scientist named Simon Ramo studied how the game is played and decided that it is really two different games. Professionals win points. They hit shots their opponents can't reach. Ordinary players mostly lose points. They hit the ball into the net, or out of the court, when nobody made them miss. Those are called unforced errors. The other person wins by simply keeping the ball in play.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("In professional tennis, it is a \"Winner's Game.\" Players are so skilled that they must hit powerful, precise \"winners\" to beat their opponents. But in amateur tennis, the game is entirely different. Amateurs don't win by hitting great shots; they win because their opponent eventually hits the ball into the net or out of bounds. It is a \"Loser's Game,\" where the person who makes the fewest unforced errors—the one who simply keeps the ball in play—is the one who walks away with the trophy.")
+                    content: .text("In 1975 a consultant to investment firms named Charles Ellis took that idea to the stock market. He called investing a loser's game. So many skilled people are competing that brilliant shots rarely work, and the result is often decided by who makes fewer mistakes.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Bogle argues that for 99% of us, the stock market is an amateur tennis match. You are not competing against a wall; you are competing against the costs of trading, the taxes of turnover, and the emotional volatility of your own brain. Every time you try to \"beat the market\" with a speculative bet, you are attempting a high-risk power shot. Most of the time, you hit it into the net. Bogle’s solution is to stop trying to hit winners. If you simply own the entire market through a low-cost index fund, you are effectively keeping the ball in play while everyone else exhausts themselves making unforced errors.")
+                    content: .text("Marks agrees with a lot of this, and it shaped how he invests. The motto of his firm, Oaktree, says that if you avoid the losers, the winners will take care of themselves. But he adds a picture of his own. Investing, he says, is not like American football, where one squad comes on to attack and another comes on to defend. It is more like soccer, where nearly the same players handle both jobs from start to finish. They have to attack and defend without ever knowing exactly when they will need each one. So every investor has to choose a balance of offense and defense before the game starts, because nobody will call a time-out to let you switch.")
                 ),
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("The Modern Context: The High-Speed Net")
+                    content: .text("What Defense Looks Like")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Today, the \"net\" is higher, and the game is played at a much faster pace. The challenge isn't the assets themselves—whether it's AI, Data Centers, or Crypto—it’s how we trade them.")
+                    content: .text("Defense does not mean hiding your money under a mattress. It has two parts.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("The modern \"unforced error\" isn't buying a specific technology; it's the high-frequency tinkering that happens because of 24/7 access. When you look at high-volatility sectors like Crypto or AI-driven tech, the temptation is to \"play the swings.\" You see a 10% dip and try to time a perfect exit, or you see a vertical spike and try to leverage your position. These are the amateur's \"power shots.\" They feel like active management, but they often result in hitting the ball straight into the net of taxes, slippage, and bad timing.")
+                    content: .text("The first is keeping losers out. That means doing the homework, setting a high standard and insisting on a fair price. It means turning down investments that only work if everything goes right.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("In a world of \"0DTE\" options and instant liquidity, your greatest edge is your defensive posture. Whether you are holding a total market index or a specific digital asset, the person who wins is the one who refuses to be shaken out by short-term noise. Defensive investing today means realizing that the person who simply refuses to blow up their portfolio through over-trading or excessive fees is the one who stays on the court long enough to see the \"winners\" fail.")
-                ),
-            ],
-            audioDurationSeconds: 247,
-            currentProgress: 0.0
-        )
-        cores[13] = CoreChapterContent(
-            chapterNumber: 13,
-            chapterTitle: "Designing the Asymmetric Trade",
-            bookTitle: "The Most Important Thing",
-            bookAuthor: "Howard Marks",
-            sections: [
-                CoreChapterSection(
-                    type: .heading,
-                    title: nil,
-                    content: .text("The Symmetrical Trap")
+                    content: .text("The second is being ready for a terrible year. That means spreading your money across different kinds of businesses, and staying away from borrowed money that could force you out at the worst moment.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Most investors are trapped in a \"fair fight\" with the market, and in a fair fight, the house eventually wins. The friction here is the belief that to get higher returns, you must accept equally high risks. We are taught that if you want a 20% gain, you must be comfortable with a 20% loss. This is \"Symmetrical Investing,\" and it is a recipe for exhaustion.")
+                    content: .text("Both parts come down to one idea: margin for error. It is the same cushion that Core 11 called a margin of safety. Warren Buffett has a well-known picture for it. If the trucks crossing your bridge weigh 10 tons, build the bridge to hold 30. The extra strength looks like a waste on every normal day. You only find out what it was for on the day something unexpected drives across.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("People fail because they treat their portfolio like a mirror—when the market goes up, they go up; when it crashes, they crash just as hard. They lack \"convexity.\" They are constantly one bad month away from wiping out a year of progress. The insider secret is that the elite don't play fair. They aren't looking for a 50/50 gamble; they are looking for \"Asymmetry.\" They want trades where the ceiling is the moon, but the floor is made of reinforced concrete. If you are participating in 100% of the market's pain just to get 100% of its gain, you aren't an investor; you’re a passenger.")
+                    content: .text("Margin for error has a cost. In a roaring market, a defensive investor will often trail the bold ones, and will have to listen to them talk about it. Marks is also clear that too much defense fails in its own way. If you never take any risk, you will never earn much of a return. The goal is not to avoid risk. It is to avoid the kind that can knock you out of the game.")
                 ),
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("The Weighted Coin")
+                    content: .text("The Modern Context: The One-Tap Mistake")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("John Bogle, the founder of Vanguard, spent his career proving that the \"Alpha\" everyone chases—the ability to beat the market—is often just a ghost. But he highlights a specific, rare form of value-add: the ability to tilt the odds.")
+                    content: .text("Making an unforced error used to take some effort. You had to call a broker and say the order out loud. Today it takes one tap, at midnight, while you are annoyed.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("He tells the story of the \"Gross Return\" vs. the \"Net Return.\" Imagine a game where you and the market both start with $100. The market goes up 10%, then down 10%. The market is back at $99. But if you have high fees, taxes, and bad timing, you might go up 8% and down 12%. You are at $95. You have \"Negative Asymmetry.\"")
-                ),
-                CoreChapterSection(
-                    type: .paragraph,
-                    title: nil,
-                    content: .text("Bogle’s solution was to use the \"Index\" as the ultimate defensive shield. He argued that by ruthlessly cutting costs and taxes, you create a natural asymmetry. While the active trader loses 2% of their wealth every year to the \"Croupiers\" (brokers and managers), the indexer keeps that 2%. Over decades, that 2% acts as a structural cushion. You participate in the full upside of the \"Real Market,\" but your \"Net\" downside is significantly less than the frantic gambler's. True skill isn't picking the winning horse; it’s making sure you don't pay the bookie so much that even a win makes you broke.")
-                ),
-                CoreChapterSection(
-                    type: .heading,
-                    title: nil,
-                    content: .text("The Modern Context: The \"Infrastructure\" Edge")
-                ),
-                CoreChapterSection(
-                    type: .paragraph,
-                    title: nil,
-                    content: .text("In the modern landscape, asymmetry is found by shifting your focus from the \"front-end\" hype to the \"back-end\" necessity. Everyone is currently obsessed with picking the winning AI model or the fastest-growing clean energy startup. These are symmetric bets: if the specific technology fails or gets disrupted, the investment can vanish.")
-                ),
-                CoreChapterSection(
-                    type: .paragraph,
-                    title: nil,
-                    content: .text("True asymmetry today lies in the infrastructure that must exist regardless of which individual company wins the race. For instance, rather than gambling on a single AI software firm, the asymmetric move is looking at the power grid and data center real estate that the entire industry relies upon. If AI flourishes, these utilities are essential; if the hype cools, these assets still possess high intrinsic value and physical utility. This creates a \"heads I win, tails I don't lose much\" scenario.")
-                ),
-                CoreChapterSection(
-                    type: .paragraph,
-                    title: nil,
-                    content: .text("Similarly, in sectors like Crypto or remote work tech, the goal is to avoid betting on the \"flash in the pan.\" Instead, you look for the protocols or service providers that have become the standard pipes of the system. By learning how these systems fit together, you can identify these \"bottleneck\" companies. You aren't guessing which app people will use; you are investing in the infrastructure they are forced to use. This is how you capture the massive upside of innovation while anchoring your floor in tangible, indispensable value.")
+                    content: .text("The modern errors look familiar. Too much money in one exciting idea. Borrowing to make a bet bigger. Trading because you are bored. Jumping into something because a stranger sounded sure. None of these are failures of intelligence. They are balls hit into the net.")
                 ),
                 CoreChapterSection(
                     type: .heading,
@@ -6912,14 +7074,145 @@ extension CoreChapterContent {
                     title: nil,
                     content: .actionPlan([
                         ActionStep(
-                            title: "The \"Infrastructure\" Check",
-                            description: "Open your Chat tab and ask Caydex to identify the \"unsexy\" infrastructure providers for any hyped sector on your watchlist. Focus on companies that provide the power, land, or basic protocols required for that industry to function, ensuring your floor is supported by physical necessity rather than just sentiment.",
+                            title: "Review Your Errors, Not Your Winners",
+                            description: "Look back at your last few investing mistakes. Put each one in a group: paid too much, skipped the homework, bet too big, or acted on a feeling. The biggest group is the one to work on first.",
+                            isCompleted: false
+                        ),
+                        ActionStep(
+                            title: "Check Your Balance",
+                            description: "Open the Tracking tab, enter how much you own of each holding, and turn on Portfolio Insights. Look at the Sector breakdown and ask yourself one question: if your largest sector had a terrible year, would you still be in the game?",
+                            isCompleted: false
+                        ),
+                        ActionStep(
+                            title: "Look for the Margin",
+                            description: "For a company you follow, open the Financial Health card in Snapshots. Then ask Cay AI what would happen to this business if its sales fell for two years in a row. You are checking how many extra tons the bridge can hold.",
                             isCompleted: false
                         ),
                     ])
                 )
             ],
-            audioDurationSeconds: 268,
+            audioDurationSeconds: 327,
+            currentProgress: 0.0
+        )
+        cores[13] = CoreChapterContent(
+            chapterNumber: 13,
+            chapterTitle: "Designing the Asymmetric Trade",
+            bookTitle: "The Most Important Thing",
+            bookAuthor: "Howard Marks",
+            sections: [
+                CoreChapterSection(
+                    type: .heading,
+                    title: nil,
+                    content: .text("When Everyone Wins")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("In a strong market, almost everyone looks talented. Your portfolio goes up, your friend's portfolio goes up, and so does the portfolio of the person who picks stocks by the color of the logo. It is very easy to mistake a good market for a good investor.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Here is the friction. Earning more than the market in a good year proves very little. Maybe you were skillful. Or maybe you just took more risk, and risk happened to pay that year. The bill for that risk arrives in the bad years. You can't judge an investor, including yourself, until you have seen both.")
+                ),
+                CoreChapterSection(
+                    type: .heading,
+                    title: nil,
+                    content: .text("Skill and Volume")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Howard Marks separates two things that get mixed up all the time. Investors use two Greek letters for them, and you don't need any Greek to follow along.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("The first is called beta. Think of it as a volume knob. Core 5 warned that you can't turn up the risk just to get richer, and this is why: the knob makes the losses louder along with the gains. Beta tells you how strongly your portfolio moves when the market moves. Turn it up and you get bigger gains and bigger losses. Turn it down and both get smaller. Turning a knob is not a skill. Anyone can do it.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("The second is called alpha. That is skill: the part of your result that came from judgment, and not from the market or the knob.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Now here is the test. An aggressive investor with no skill makes more in good markets and loses more in bad ones. A cautious investor with no skill loses less in bad markets and makes less in good ones. In both cases the good years and the bad years match. Big gains come with big losses, and small losses come with small gains. Nothing has been added. Skill shows up only when the two sides stop matching, when an investor keeps most of the gains and takes a smaller share of the losses. That uneven shape has a name. It is called asymmetry.")
+                ),
+                CoreChapterSection(
+                    type: .heading,
+                    title: nil,
+                    content: .text("The Quiet Arithmetic")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Watch what a little asymmetry can do. Imagine ten years that take turns, good then bad. In every good year the market gains 10%. In every bad year it loses 10%.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Someone who simply matches the market and starts with $100 ends with about $95. The losses bite a little harder than the gains, because each one comes off a bigger pile.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Now imagine a careful investor who always trails in the good years, gaining just 9%. In the bad years, she loses only 5%. She never once has an exciting year. After the same ten years, her $100 is worth about $119.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("She didn't win by flying higher. She won by falling less. These are made-up numbers, and real markets are never this tidy, but the arithmetic is real.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("This is the goal Marks describes: stay close to the market when things are good, and do better than the market when things are bad. It sounds modest, and it is very hard to do. It takes careful judgment about what things are worth, a price that leaves room for mistakes, and the patience to look ordinary for long stretches. Most people who try don't manage it, and plenty of professionals fall short too. Honest investors keep asking whether their own results come from skill or from the knob.")
+                ),
+                CoreChapterSection(
+                    type: .heading,
+                    title: nil,
+                    content: .text("The Modern Context: Everyone's a Genius on the Way Up")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Social media is full of results from good years. A screenshot of a huge gain never tells you how big the bet was, what was borrowed, or what happened next. It shows you the height of the jump and leaves out the landing.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Today's products make the volume knob easy to turn without noticing. Some funds are built to move two or three times as much as the market each day. Options and borrowed money can do the same. In a good month that looks like talent. It is only volume.")
+                ),
+                CoreChapterSection(
+                    type: .heading,
+                    title: nil,
+                    content: .text("The Action Plan")
+                ),
+                CoreChapterSection(
+                    type: .actionPlan,
+                    title: nil,
+                    content: .actionPlan([
+                        ActionStep(
+                            title: "Compare Both Kinds of Years",
+                            description: "Pick a fund you admire and look up its year-by-year returns on the fund company's website. Put one strong year and one bad year next to the market's. If the fund gained more and also lost more, you may be looking at volume, not skill.",
+                            isCompleted: false
+                        ),
+                        ActionStep(
+                            title: "Ask the Two-Sided Question",
+                            description: "For any company you are studying, write one line about what you could gain if you are right, and one about what you could lose if you are wrong. Then compare the Bull Case and the Bear Case in its research report with what you wrote.",
+                            isCompleted: false
+                        ),
+                        ActionStep(
+                            title: "Judge Your Own Results",
+                            description: "Look at your best investment from the last year. Ask how much of it came from your judgment and how much came from the whole market rising. Check how the market did over the same time before you answer.",
+                            isCompleted: false
+                        ),
+                    ])
+                )
+            ],
+            audioDurationSeconds: 328,
             currentProgress: 0.0
         )
         cores[14] = CoreChapterContent(
@@ -6931,75 +7224,131 @@ extension CoreChapterContent {
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("The \"Just This Once\" Fallacy")
+                    content: .text("The Mistake You Haven't Met Yet")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("You have survived the gauntlet. You understand the math of the market, the parasite of fees, and the illusion of the stock-picking guru. You have built a fortress. Yet, there is one final friction point where the smartest investors on earth still manage to destroy their own wealth: the finish line.")
+                    content: .text("You have made it to the last core. You know about second-level thinking, price and value, risk, cycles and the pendulum. So here is an uncomfortable thought to finish on. Knowing all of it will not stop you from making mistakes. It can only make them smaller, rarer and easier to spot.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Most people fail here because they become victims of their own boredom. The brutal reality of compounding wealth is that it is extraordinarily monotonous. Once your system is set, there is nothing left to \"do.\" But human beings hate doing nothing. Eventually, your ego will whisper a dangerous lie: \"Just this once.\" You will see a friend double their net worth on a speculative gamble, or you will read a terrifying macroeconomic headline, and you will convince yourself that the rules you learned no longer apply to this one specific, unique situation. You will break your own system just to feel the thrill of participation. The insider secret is that wealth is not lost because an investor lacked knowledge; it is lost because they lacked the endurance to tolerate a lifetime of boredom. The final checkmate is protecting your portfolio from the greatest threat it will ever face: you.")
+                    content: .text("That is the final friction. People expect wisdom to feel like certainty. Howard Marks suggests that it feels more like staying alert.")
                 ),
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("The Grand Master’s Blunder")
+                    content: .text("Two Kinds of Error")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("John Bogle, the founder of Vanguard, viewed the successful index investor as a chess Grand Master who has already mathematically won the game, but who still has to play out the final moves. The only way the Grand Master loses is if they get arrogant, lose focus, and make a careless, unforced blunder.")
+                    content: .text("Marks sorts investing mistakes into two groups. The first kind is analytical. You had too little information, or you got the numbers wrong, or you misread the business. The second kind is psychological. You had what you needed, and then greed, fear, envy or ego made the decision for you.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("To prevent this, Bogle created a final checklist of psychological pitfalls. He tells the story of the \"New Era\" delusion—the recurring historical fantasy where investors convince themselves that because technology has changed, the fundamental rules of corporate profits have somehow vanished. He warned against the \"Rearview Mirror\" trap, where investors blindly chase the sector that performed best last year, mathematically guaranteeing they pay peak prices.")
+                    content: .text("There is one error he treats as special: a failure of imagination. Most of us picture the future as a slightly different version of today. We plan for the things that usually happen. Then something happens that almost never does, and it turns out that our plan had no room for it.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Most importantly, Bogle preached the philosophy of \"Stay the Course.\" He argued that the ultimate investing superpower is an iron-clad commitment to your original plan, regardless of market weather. The successful investor does not pivot when the market crashes, nor do they leverage up when the market soars. They simply pull all the principles together—low costs, broad diversification, and zero emotion—and they lock the door. The game is won by the player who refuses to make the final, fatal blunder.")
+                    content: .text("There is an old line about a six-foot man who drowned crossing a stream that was five feet deep on average. The average was correct. It just wasn't the part of the stream that mattered. Investors drown the same way. The average year is fine. The trouble comes from the deep spot that nobody imagined.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("There is a second half to this that people often miss. Things you think are separate can fall at the same time. In the crisis of 2007 and 2008, investors owned many different investments and felt safely spread out. When trouble came, a great many of them dropped together. The same worried people owned them all, often with borrowed money, and they had to sell everything at the same time.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Not every mistake is a loss, either. Sitting out when things are truly cheap is also an error. It just never shows up on a statement.")
                 ),
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("The Modern Context: The Algorithmic Siren Song")
+                    content: .text("The Board in Front of You")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Today, the \"Just this once\" fallacy is no longer a quiet whisper; it is a deafening roar amplified by algorithms.")
+                    content: .text("A chess player doesn't win with one brilliant move. They win by checking the same things on every turn, even when they are tired, and even when they are ahead. Here is the whole course as that kind of check.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Every time you open your phone, the financial machine is trying to force you into a blunder. It presents you with \"New Era\" narratives that feel impossible to ignore. A breakthrough in Generative AI, a sudden regulatory shift in Crypto, or a geopolitical Trade War—each event is packaged by financial media as an unprecedented emergency requiring your immediate action.")
+                    content: .text("Start with value. Form your own view of what the business is worth, because everything else hangs on it. Then look at the price. A good company can be a bad investment, and an ugly one can be a good investment.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("You will see new \"Thematic ETFs\" launched precisely at the peak of a trend’s hype, charging premium fees for the privilege of owning what is already popular. The modern checkmate requires you to view this entire digital ecosystem not as a source of actionable intelligence, but as a psychological testing ground. When everyone on your timeline is screaming that a specific Data Center stock or Clean Energy token is \"going to the moon,\" your discipline must be a brick wall. The ultimate modern edge is looking at the most exciting, paradigm-shifting technological revolution in human history, and having the sheer audacity to say, \"That is fascinating, but I am not touching my portfolio.\"")
+                    content: .text("Ask what everyone else believes, and whether you see something they don't. Ask what could cause a loss you would never recover from. Ask where the pendulum seems to be, without pretending to know where it goes next. Leave room for being wrong. Be patient when nothing is on sale, and accept that luck will sometimes make a bad decision look good and a good one look bad.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("None of these steps will tell you what happens tomorrow. Together, they put the odds a little more on your side. That is all anyone can honestly offer.")
                 ),
                 CoreChapterSection(
                     type: .heading,
                     title: nil,
-                    content: .text("Final Words: The Ultimate Edge")
+                    content: .text("The Modern Context: More Answers, Same Questions")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("As we close this journey through the principles of common sense investing, remember what you actually possess. You are not just using an app; you are wielding the mathematical truth of the markets. The financial industry will always try to sell you complexity, because complexity is profitable for them. But simplicity is profitable for you.")
+                    content: .text("You have tools that professionals could only dream about a generation ago. You can read a company's filings on the bus. You can ask an AI to explain a balance sheet in plain words. That is a real advantage, and it comes with a new version of an old danger.")
                 ),
                 CoreChapterSection(
                     type: .paragraph,
                     title: nil,
-                    content: .text("Your journey through these 14 Cores was designed to strip away the noise. You now know that the \"croupiers\" in suits and the \"influencers\" on screens are playing a different game than you are. Let them chase the wind. Let them pay the taxes, the fees, and the emotional toll of the casino. Your money is quietly, ruthlessly capturing the growth of human progress. Trust the math, ignore the crowd, and above all else, stay the course.")
+                    content: .text("Fast answers feel like certainty. A clean chart, a confident summary or a precise-looking score can make you stop asking questions too soon. Use the tools to ask better questions, and to find the facts that disagree with you. The judgment is still your job.")
                 ),
+                CoreChapterSection(
+                    type: .heading,
+                    title: nil,
+                    content: .text("Final Words")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("Marks named his book The Most Important Thing, and then he filled it with one most important thing after another. That is the joke, and it is also the lesson. There is no single secret. Value matters, and so do price, risk, patience and humility, and you have to keep all of them in your head at once.")
+                ),
+                CoreChapterSection(
+                    type: .paragraph,
+                    title: nil,
+                    content: .text("It shouldn't feel easy. If it ever does, look around and check where the pendulum is. Think a level deeper than the crowd. Respect what you don't know. And make sure that whatever comes next, you are still at the board to play it.")
+                ),
+                CoreChapterSection(
+                    type: .heading,
+                    title: nil,
+                    content: .text("The Action Plan")
+                ),
+                CoreChapterSection(
+                    type: .actionPlan,
+                    title: nil,
+                    content: .actionPlan([
+                        ActionStep(
+                            title: "Build Your Own Checklist",
+                            description: "Write down five questions you will answer before any investing decision. Take at least one from value, one from price, one from risk and one from your own emotions. Keep it somewhere you will actually see it.",
+                            isCompleted: false
+                        ),
+                        ActionStep(
+                            title: "Imagine the Deep Spot",
+                            description: "Choose your largest holding and describe one bad event that has never happened to it. Ask Cay AI how the business would cope. You are stretching your imagination, not predicting.",
+                            isCompleted: false
+                        ),
+                        ActionStep(
+                            title: "Keep a Decision Note",
+                            description: "The next time you make an investing decision, write two sentences about why. Read them again in six months. You will learn more from your reasons than from the result.",
+                            isCompleted: false
+                        ),
+                    ])
+                )
             ],
-            audioDurationSeconds: 299,
+            audioDurationSeconds: 337,
             currentProgress: 0.0
         )
         books[10] = cores
@@ -7109,7 +7458,7 @@ extension BookCoreChapter {
             BookCoreChapter(number: 2, title: "The Myth of the Rational Machine", description: "In the realms of computer science and finance, we are trained to search for elegant algorithms and rational models to predict beha…"),
             BookCoreChapter(number: 3, title: "The Casino Chip Delusion", description: "Let me pull back the curtain on the greatest psychological trap in modern finance. In today’s hyper-connected, digital world, the…"),
             BookCoreChapter(number: 4, title: "The Steamroller and the Pennies", description: "Most retail investors fail because they step onto a battlefield where they are mathematically guaranteed to lose. When two compani…"),
-            BookCoreChapter(number: 5, title: "The Spreadsheet Delusion", description: "Have you ever noticed how the smartest people in the room often make the most disastrous financial decisions? The friction comes f…"),
+            BookCoreChapter(number: 5, title: "The Magic Formula: Good Companies at Bargain Prices", description: "Picture a store with two shelves. One shelf holds beautiful things at outrageous prices. The other holds junk at a huge discount.…"),
         ],
         10: [
             BookCoreChapter(number: 1, title: "The Illusion of the Crowded Room", description: "Here is the uncomfortable truth most retail investors never figure out: the market is a giant, ruthlessly efficient weighing machi…"),
@@ -7118,14 +7467,14 @@ extension BookCoreChapter {
             BookCoreChapter(number: 4, title: "The Volatility Illusion", description: "The financial industry has brainwashed you with a mathematical lie. They desperately want you to believe that \"risk\" simply means…"),
             BookCoreChapter(number: 5, title: "The Illusion of the Risk-Reward Contract", description: "Here is the silent trap most investors fall into: they treat risk like a binding contract. They look at a highly speculative asset…"),
             BookCoreChapter(number: 6, title: "The Crystal Ball Delusion", description: "Humans are desperately uncomfortable with uncertainty, which is why the financial industry makes billions selling the illusion of…"),
-            BookCoreChapter(number: 7, title: "Combating Emotional Gravity", description: "The greatest threat to your financial survival is not the Federal Reserve, a market crash, or a geopolitical crisis. It is your ow…"),
-            BookCoreChapter(number: 8, title: "The Illusion of Safety in Numbers", description: "There is a paradox in investing that breaks the brains of most beginners: The safer an investment feels, the more dangerous it act…"),
-            BookCoreChapter(number: 9, title: "Scavenging for Neglected Value", description: "There is a dangerous assumption that a \"world-changing company\" automatically makes for a \"great investment.\" The friction here is…"),
+            BookCoreChapter(number: 7, title: "Combating Emotional Gravity", description: "Nobody decides to panic. Nobody wakes up and plans to be greedy. It happens slowly, the way a current moves a swimmer who never no…"),
+            BookCoreChapter(number: 8, title: "The Art of Aggressive Disagreement", description: "In normal life, agreement is a good sign. If a thousand people love a restaurant, it is probably a good place to eat. The stock ma…"),
+            BookCoreChapter(number: 9, title: "Scavenging for Neglected Value", description: "Ask a room full of people to name a great investment and they will name great companies. The famous ones. The ones with beautiful…"),
             BookCoreChapter(number: 10, title: "The Discipline of Inaction", description: "There is a toxic lie baked into our culture that dictates how we measure success: we worship the \"hustle.\" From the moment you ent…"),
             BookCoreChapter(number: 11, title: "Surviving the Coin Toss", description: "There is a psychological trap in the financial world that quietly bankrupts the smartest people in the room: the asymmetry of ego.…"),
-            BookCoreChapter(number: 12, title: "Winning by Not Losing", description: "We are obsessed with the knockout punch. In every other arena of life, we are taught that greatness is the result of spectacular,…"),
-            BookCoreChapter(number: 13, title: "Designing the Asymmetric Trade", description: "Most investors are trapped in a \"fair fight\" with the market, and in a fair fight, the house eventually wins. The friction here is…"),
-            BookCoreChapter(number: 14, title: "The Final Checkmate", description: "You have survived the gauntlet. You understand the math of the market, the parasite of fees, and the illusion of the stock-picking…"),
+            BookCoreChapter(number: 12, title: "Winning by Not Losing", description: "Everybody remembers the great shot. We replay the winning goal, the last-second basket, the investor who spotted a giant when it w…"),
+            BookCoreChapter(number: 13, title: "Designing the Asymmetric Trade", description: "In a strong market, almost everyone looks talented. Your portfolio goes up, your friend's portfolio goes up, and so does the portf…"),
+            BookCoreChapter(number: 14, title: "The Final Checkmate", description: "You have made it to the last core. You know about second-level thinking, price and value, risk, cycles and the pendulum. So here i…"),
         ],
     ]
 }
@@ -7141,7 +7490,7 @@ extension LibraryBook {
         6: 48,  // The Little Book of Common Sense Investing
         7: 32,  // A Random Walk Down Wall Street
         8: 19,  // The Essays of Warren Buffett
-        9: 24,  // The Little Book that Still Beats the Market
-        10: 58,  // The Most Important Thing
+        9: 27,  // The Little Book that Still Beats the Market
+        10: 65,  // The Most Important Thing
     ]
 }

@@ -22,6 +22,7 @@ Usage (from backend/):
     ./venv/bin/python scripts/gen_book_audio_swift.py
 """
 import json
+import math
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]                 # backend/
@@ -37,16 +38,21 @@ def main():
         raise SystemExit(f"No manifests in {AUDIO_DIR} (run generate_book_audio.py first).")
 
     entries = []
+    revision = 1
     for mpath in manifests:
         m = json.loads(mpath.read_text())
         order = m["curriculum_order"]
+        revision = max(revision, int(m.get("revision", 1)))
         total = int(round(m["total_seconds"]))
+        # Down, never to the nearest: a start rounded UP cuts the core's first word when it is tapped.
+        # Rounded down it lands in the silence between two cores.
         starts = ", ".join(
-            f"{c['number']}: {int(round(c['start_seconds']))}"
+            f"{c['number']}: {math.floor(c['start_seconds'])}"
             for c in sorted(m["cores"], key=lambda c: c["number"])
         )
         entry = (
             f"        {order}: BookAudioInfo(\n"
+            f"            audioFile: \"{m['audio_file']}\",\n"
             f"            totalSeconds: {total},\n"
             f"            coreStartSeconds: [{starts}]\n"
             f"        ),"
@@ -80,6 +86,9 @@ def main():
 import Foundation
 
 struct BookAudioInfo {{
+    /// The recording the numbers below describe. `BookAudioURLStore` drops a URL of any other file:
+    /// no narration is better than the wrong core under the right title.
+    let audioFile: String
     /// Real measured length of the whole book narration, in seconds.
     let totalSeconds: Int
     /// Core number -> start offset (seconds) within the single book audio file.
@@ -87,6 +96,10 @@ struct BookAudioInfo {{
 }}
 
 extension BookAudioInfo {{
+    /// Which recordings the offsets below describe. Sent with GET /learn/books/audio so the server
+    /// hands this build the files it was generated from, and older builds keep the older ones.
+    nonisolated static let libraryRevision = {revision}
+
     /// Keyed by LibraryBook.curriculumOrder. Only books with generated narration appear here;
     /// a missing order means "no narration yet" (the app shows no Listen audio for that book).
     static let byOrder: [Int: BookAudioInfo] = [

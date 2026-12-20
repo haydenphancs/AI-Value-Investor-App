@@ -34,11 +34,6 @@ _RESEARCH_MODELS = _IOS / "Models/ResearchModels.swift"
 _ALERTS_TAB = _IOS / "Views/Organisms/AlertsTabContent.swift"
 _SOURCES = _REPO / "documents/Books"
 
-# KNOWN, OWED (2026-12-19): book 9 core 5 ships a copy of book 3 core 1, in text AND narration. The
-# real core needs the owner (new text, new audio). When it lands, the tests below fail until this
-# is removed; a second duplicate fails today.
-_KNOWN_COPY = ((3, 1), (9, 5))
-
 _STR = r'"((?:\\.|[^"\\])*)"'
 _STATEMENT = re.compile(r"(?m)^        (?=cores\[\d+\] = |books\[\d+\] = cores)")
 
@@ -174,9 +169,7 @@ def test_no_paragraph_is_shared_by_two_cores():
             if kind == "paragraph" and len(text) > 80:
                 seen.setdefault(_key(text), set()).add(core)
     shared = {tuple(sorted(cores)) for cores in seen.values() if len(cores) > 1}
-    assert shared == {_KNOWN_COPY}, (
-        f"cores sharing a paragraph: {shared}. If book 9 core 5 was rewritten, remove _KNOWN_COPY."
-    )
+    assert not shared, f"cores sharing a paragraph: {shared}"
 
 
 def test_the_named_author_is_the_books_author():
@@ -206,8 +199,8 @@ def test_no_garbled_text(what, pattern):
 
 
 def test_no_sentence_runs_into_the_next():
-    """`sleep.Adjust`. Book 9 core 5 still carries it: that whole core is the known copy."""
-    assert {core for core, *_ in _hits(r"[a-z][.!?][A-Z]")} == {_KNOWN_COPY[1]}
+    """`sleep.Adjust`."""
+    assert not _hits(r"[a-z][.!?][A-Z]")
 
 
 def test_steps_name_what_the_app_shows():

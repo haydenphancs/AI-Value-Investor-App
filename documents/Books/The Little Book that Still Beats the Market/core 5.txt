@@ -1,26 +1,55 @@
-Core 1: The Spreadsheet Delusion
+The Magic Formula: Good Companies at Bargain Prices
 
-Have you ever noticed how the smartest people in the room often make the most disastrous financial decisions? The friction comes from a fundamental misunderstanding: we treat finance like it is physics. We believe it operates on immutable laws, formulas, and perfectly rational answers. We assume that if we just build a complex enough system—perhaps engineering intricate data architecture to process market trends and chart the future—we can perfectly conquer the market.
+Picture a store with two shelves. One shelf holds beautiful things at outrageous prices. The other holds junk at a huge discount. Most investors spend their whole lives standing at one shelf or the other. The first crowd chases famous companies and never asks what they cost. The second crowd chases low prices and never asks why they are low. Both crowds are looking at half the picture.
 
-But human beings aren't code. We fail because we optimize for a spreadsheet instead of optimizing for a peaceful night's sleep. When you design a flawless financial plan on a quiet Sunday afternoon, you are acting rationally. When the market drops 15% on a Tuesday morning and your heart starts pounding, rationality evaporates. The perfectly calculated plan shatters against the reality of human emotion. The secret the industry tries to hide is that trying to be completely, coldly rational is actually a trap.
+Joel Greenblatt's answer is almost embarrassingly simple: insist on both. A good company, and a good price. Then let two numbers do the choosing, so your moods don't have to. He calls it the Magic Formula, and there isn't a drop of magic in it.
 
-The Fever of the Era
+Number One: Is It Cheap
 
-The author tells a compelling story about how our personal history dictates our financial reality. Imagine two different people. One was born in 1950 and watched the stock market go essentially nowhere during their formative years in the 1970s. The other was born in 1970 and came of age during the unstoppable roaring bull market of the 1990s.
+You already own the first number. In Core 3, we met Earnings Yield: what a business earns, compared with the price you pay for it. Jason's Gum Shops earned $1.20 for every $12 share, which is a yield of 10%. The higher the yield, the more profit you get for your money.
 
-If you ask both of them about risk, you will get two entirely opposite answers. And the fascinating part? No one is crazy. The author points out that every financial decision makes perfect sense to the person making it at that exact moment, heavily filtered through the tiny sliver of economic history they personally experienced. We are all viewing money through a highly distorted, individualized lens.
+But a high yield on its own can be a trap. Sometimes a business looks cheap because it is falling apart, and last year's profit is never coming back. That is why you need the second number.
 
-Because our lenses are so biased, the author argues that aiming for strict rationality is a vulnerability. A purely rational investor might look at historical data and decide to leverage themselves to the absolute limit because the expected return is mathematically positive. But a reasonable investor knows that if a sudden dip causes a margin call, or simply triggers enough anxiety to force a panic exit, the math is entirely useless. You must aim for a strategy that is reasonable enough to let you stay in the game long-term, even if it isn't flawlessly rational on paper.
+Number Two: Is It Good
 
-Trading the Algorithm for the Human
+The second number is Return on Capital. It asks one blunt question: for all the money tied up in this business, how much does it earn each year?
 
-Let’s drag this into the reality of right now. We are living in an era of overwhelming technological acceleration. AI infrastructure is booming, data centers are eating massive amounts of capital, and markets swing wildly based on geopolitical murmurs or the sudden movement of a single crypto whale.
+Go back to the gum shops. Say it costs Jason $400,000 to open one store, counting the building, the displays and the gum on the shelves. If that store earns $200,000 a year, its return on capital is 50%. Every dollar he puts in brings back 50 cents, year after year.
 
-Today, you hold an unprecedented amount of analytical power right in your pocket. You can deploy an autonomous Deep Research Agent to parse a decade of dense 10-K filings in minutes, and it might tell you exactly what you need to know about a company. The AI feels no fear. It doesn't sweat. It only sees pure expected value and cold, hard rationality. But you are the one who has to stare at the screen when a sudden supply chain shock causes those exact companies to plummet 20% in a week. When you look at your phone and see those red numbers flashing across your live widget, the psychological pain immediately overrides the AI's logical blueprint.
+Now imagine a shop that sells nothing but broccoli. It also costs $400,000 to open, but it earns just $10,000 a year. That is a return of 2.5%. The 6% government bond from Core 1 would pay you more than twice as much, and you would never have to wash a vegetable.
 
-In today's world of frictionless, hyper-fast mobile finance, the ultimate edge isn't just having the most sophisticated data or the fastest alert system. It is building a strategy that actively accommodates your own human flaws. If maintaining a theoretically "perfect" portfolio keeps you staring at the ceiling at 2 AM, it is a catastrophic strategy for you. Wealth isn't built by the person with the smartest data; it is built by the person who creates a framework reasonable enough to survive their own worst impulses.
+A business that can earn 50% and then open another store and do it again is rare. It usually means the company has something its rivals can't easily copy, like a trusted name or a better product. Without that protection, competitors move in and the high returns fade.
 
+Letting the Numbers Vote
+
+Here is how the formula works. Start with a long list of companies. Greenblatt used the 3,500 largest in the United States, and he left out banks, insurers and utilities, because these two numbers don't describe them well. Then rank the whole list twice: once from the highest Return on Capital to the lowest, and once from the highest Earnings Yield to the lowest. Add each company's two ranks together. The lowest total wins.
+
+Try it with a made-up list of 100 companies. The Star is the best business on the list, so it ranks 1st for quality. But it is so expensive that it ranks 90th for price, and its total is 91. The Wreck is the second cheapest, so it ranks 2nd for price. But it ranks 95th for quality, and its total is 97. Then there is Steady, a company nobody talks about. It ranks 12th for quality and 15th for price. Its total is 27, and it beats them both.
+
+Notice what won. Not the best company, and not the cheapest one. The winner was the best mix of the two.
+
+One more detail matters. In the full version, both numbers use profit before interest and taxes, and the price includes the company's debt. That puts a company with heavy debt and a company with none on a level field.
+
+And you never bet on a single winner. The book's plan is to own 20 to 30 of the top-ranked companies, adding a few at a time over the first year. Each one is held for about a year, and then the list is run again. Any single pick can go wrong, and many do. The formula only has to be right on average.
+
+The Price of Being Patient
+
+In Greenblatt's own test, covering 1988 through 2004, a portfolio of about 30 top-ranked stocks returned roughly 30.8% a year. The S&P 500 returned about 12.4%. Read that number with care. It comes from running the rules on old data, not from money that people actually earned. Researchers who tested the idea later mostly found smaller gains, and in some stretches they found no advantage at all.
+
+Even in his winning test, the ride was rough. The formula fell behind the market in about five of every twelve months, and in about one of every four full years. At one point it trailed for three years in a row.
+
+Put yourself inside that. Year one, you are behind. Year two, your friends are bragging about the hot stock you refused to touch, and you are still behind. Most people quit right there. Greenblatt's argument is that this pain is exactly what protects the idea. If it worked every month, everyone would pile in and the bargains would disappear. He may be right, but no formula comes with a guarantee.
+
+The Modern Context: Excitement Is Not a Number
+
+Today's market sorts companies by story. Giant data centers get the headlines, while a company that makes cardboard boxes gets a yawn. The formula doesn't care. It asks the data center company the same two questions it asks the box maker. How much do you earn on all the money you are spending? And how much am I paying for that profit?
+
+Sometimes the exciting company passes. Sometimes the boring one does. Neither gets extra credit for its story.
 
 The Action Plan
 
-Audit Your Sleep Factor: Open your Tracking tab and review your Watchlist. Look at those assets and ask yourself a ruthless question: "If the market drops 20% tomorrow, will staring at these red numbers cause me to panic?" Adjust your exposure until you can sleep.Adjust your exposure until the answer is a definitive "no."
+Ask Both Questions: Pick one company you follow and open the Snapshots on its page. Find Earnings Yield on the Price card and Return on Equity on the Profitability card. Return on Equity is a close cousin of Return on Capital, but heavy debt can make it look better than it is, so check the Financial Health card as well.
+
+Run a Tiny Formula: Choose five companies from the same industry. Rank them from 1 to 5 on each number, giving 1 to the highest, then add the two ranks. The lowest total is not an order to invest. It simply tells you which company to study first.
+
+Find Out Why It Is Cheap: Take that company to Cay AI and ask two things. Why might this stock be cheap right now? And was last year's profit normal for this business? A low price always has a reason, and your job is to find out whether that reason is temporary.

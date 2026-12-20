@@ -110,6 +110,13 @@ final class BookAudioURLStore: ObservableObject {
             guard started == epoch else { return }
             var next: [Int: String] = [:]
             for book in response.books where !book.audioURL.isEmpty {
+                // A server older than this build answers with the older recording, whose cores
+                // start elsewhere. Refuse it: it would play the wrong core with no error.
+                let served = URL(string: book.audioURL)?.lastPathComponent
+                if let expected = BookAudioInfo.byOrder[book.curriculumOrder]?.audioFile, served != expected {
+                    print("[BookAudioURLStore] book \(book.curriculumOrder): served \(served ?? "nothing"), this build's offsets are for \(expected) — dropped")
+                    continue
+                }
                 next[book.curriculumOrder] = book.audioURL
             }
             audioLocked = response.audioLocked

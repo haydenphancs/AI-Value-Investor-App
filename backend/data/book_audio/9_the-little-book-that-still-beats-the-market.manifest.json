@@ -3,14 +3,14 @@
   "book_title": "The Little Book that Still Beats the Market",
   "author": "Joel Greenblatt",
   "slug": "the-little-book-that-still-beats-the-market",
-  "audio_file": "9_the-little-book-that-still-beats-the-market.m4a",
+  "audio_file": "9_the-little-book-that-still-beats-the-market-r2.m4a",
   "voice": "clone:achird_patient_teacher+aged_v1_mature",
   "engine": "chatterbox",
   "target_wpm": null,
   "pitch_semitones": 0,
   "break_seconds": 2.5,
-  "total_seconds": 1445.94,
-  "total_label": "24:06",
+  "total_seconds": 1587.05,
+  "total_label": "26:27",
   "cores": [
     {
       "number": 1,
@@ -38,11 +38,18 @@
     },
     {
       "number": 5,
-      "title": "The Spreadsheet Delusion",
+      "title": "The Magic Formula: Good Companies at Bargain Prices",
       "start_seconds": 1180.88,
       "start_label": "19:41"
     }
   ],
   "aging_filter": "asetrate=24000*0.95,aresample=24000,atempo=1/0.95,treble=-2",
-  "audio_url": "https://gutlnhsjxrkxvrbqbbqq.supabase.co/storage/v1/object/public/book-media/audio/9_the-little-book-that-still-beats-the-market.m4a?"
+  "audio_url": "https://gutlnhsjxrkxvrbqbbqq.supabase.co/storage/v1/object/public/book-media/audio/9_the-little-book-that-still-beats-the-market-r2.m4a?",
+  "revision": 2,
+  "previous_audio": [
+    {
+      "revision": 1,
+      "audio_file": "9_the-little-book-that-still-beats-the-market.m4a"
+    }
+  ]
 }

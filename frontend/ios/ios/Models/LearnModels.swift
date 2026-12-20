@@ -530,12 +530,22 @@ struct LibraryBook: Identifiable {
     /// and must be reported (auth.md §6 bans a silent revert). Before this existed both
     /// collapsed into `nil` and the play sites did a bare `return` — the spinner reverted and
     /// the user was told nothing.
-    enum PlayableAudioFailure: Error {
+    ///
+    /// `LocalizedError`, because the play sites report it and `AppError.from` shows an unmapped
+    /// error's own description: without one the toast read "(Caydex.LibraryBook.… error 1.)".
+    enum PlayableAudioFailure: LocalizedError {
         /// No narration has been produced for this book at all.
         case notNarrated
         /// Narration exists but the signed URL could not be obtained (offline, signing outage,
         /// or the server omitted this book from /learn/books/audio).
         case urlUnavailable
+
+        var errorDescription: String? {
+            switch self {
+            case .notNarrated: "This book has no narration yet."
+            case .urlUnavailable: "The recording couldn't be loaded. Check your connection and try again."
+            }
+        }
     }
 
     /// The episode with a playable signed URL attached, fetching one if needed.

@@ -477,7 +477,7 @@ def banned_hits(text: str) -> List[str]:
 
 
 @pytest.mark.parametrize("text", ["Alphabet", "Holdings", "Photonics", "Coherent", "Hotel Shilla",
-                                  "Mitsubishi", TITLE, "What the $1 trillion companies own in other companies",
+                                  "Mitsubishi", TITLE, "Where the $1 trillion companies have invested",
                                   "not a recommendation to buy, sell or hold any security",
                                   "committed up to $10B", "not necessarily a new purchase"])
 def test_banned_words_do_not_fire_on_legal_text(text):
@@ -557,7 +557,7 @@ def test_the_plans_exact_copy_is_present():
     models = _strings(_src(MODELS))
     required = [
         TITLE,
-        "What the $1 trillion companies own in other companies",
+        "Where the $1 trillion companies have invested",
         "Informational only — not a recommendation to buy, sell or hold any security.",
         "13F filer",
         "Private", "Non-U.S. listed", "Tied to a deal", "Commitment", "Club member",

@@ -443,3 +443,81 @@ def test_the_owners_cut_lines_stay_out_of_every_picked_story():
     said = json.dumps(list(PICKED.values())) + Path(SC.__file__).read_text()
     assert not re.search(r"say why|no reason|forty-five days|45 days", said)
     assert not re.search(r'"[^"\n]*\b(sold|bought)\b[^"\n]*"', Path(SC.__file__).read_text().split("class FiveMembers")[1].split("class FirstPurchase")[0])
+
+
+# ── the post picture in the Money Map frame (owner 2026-12-20: "Redo all nine", "add stock code") ─────────────────
+
+
+def _framed(spec, logos, tmp_path):
+    from PIL import Image
+    from marketing import story_frame as SF
+    fr = SF.derive(spec)
+    assert fr is not None, "a story without a frame would fall back to the old picture"
+    out = tmp_path / "f.jpg"
+    V.still(spec, logos, out)
+    with Image.open(out) as im:
+        assert im.size == V.STILL_SIZE and im.format == "JPEG"
+    assert out.stat().st_size <= 950_000
+    return fr
+
+
+@pytest.mark.parametrize("name", sorted(n for n in PICKED if "frame" in PICKED[n]))
+def test_every_framed_scene_draws_its_picture_and_names_each_company_with_its_code(name, square, tmp_path):
+    spec = PICKED[name]
+    fr = _framed(spec, [square] * len(spec["symbols"]), tmp_path)
+    assert fr["badge"] != "logo" or fr["code"] in spec["symbols"] or fr["code"].replace(".", "-") in spec["symbols"]
+    for c in fr["cards"]:
+        if c["kind"] == "list":
+            for logo, name_, code, *_ in c["rows"]:
+                if logo is not None:                       # a company: its stock code is shown beside its name
+                    assert code and code.replace(".", "-") == spec["symbols"][logo], name_
+
+
+def test_money_one_and_rivals_derive_their_frame_from_their_own_figures(square, tmp_path):
+    one = M.one_company(msft())
+    fr = _framed(one.spec, [square], tmp_path)
+    assert fr["code"] == "MSFT" and fr["title"][1] == "MICROSOFT MONEY?"
+    shown = [r[2] for r in fr["cards"][0]["rows"]]
+    assert sorted(shown) == sorted(b["amount"] for b in one.spec["blocks"])
+    two = M.pair(PEP, KO)
+    fr = _framed(two.spec, [square, square], tmp_path)
+    assert fr["title"] == ["PEPSICO TAKES IN MORE.", "COCA-COLA MAKES MORE."] and fr["code"] == "PEP · KO"
+    circ = fr["cards"][0]["rows"]
+    assert [r[2] for r in circ] == ["$93.9B", "$47.9B"] and [r[4] for r in circ] == ["$8.2B", "$13.1B"]
+    assert fr["callout"][0] == "So Coca-Cola keeps more"
+
+
+def test_the_same_slice_pair_keeps_the_older_picture(square, tmp_path):
+    from marketing import story_frame as SF
+    s = M.pair(COST, WMT)
+    assert s.template == "money_pair" and SF.derive(s.spec) is None
+    V.still(s.spec, [square, square], tmp_path / "p.jpg")
+
+
+@pytest.mark.parametrize("bad", [
+    "x", {}, {"tag": "NEWS!", "title": ["A", "B"], "sub": "", "badge": None, "cards": [{"kind": "bars"}]},
+    {"tag": "LEARN", "title": ["A"], "sub": "", "badge": None, "cards": [{"kind": "bars"}]},
+    {"tag": "LEARN", "title": ["A", "B"], "sub": "", "badge": "face", "cards": [{"kind": "bars"}]},
+    {"tag": "LEARN", "title": ["A", "B"], "sub": "", "badge": None, "cards": []},
+    {"tag": "LEARN", "title": ["A", "B"], "sub": "", "badge": None, "cards": [{"kind": "pie"}]},
+    {"tag": "LEARN", "title": ["A", "B"], "sub": "", "badge": None, "cards": [{"kind": "bars"}], "callout": ["a", "b"]},
+])
+def test_a_malformed_frame_is_refused(bad):
+    from marketing import story_frame as SF
+    with pytest.raises(V.StoryRefused):
+        SF.check_frame(bad)
+
+
+def test_cards_taller_than_the_page_or_a_word_too_wide_are_refused_never_clipped(square, tmp_path):
+    from marketing import story_frame as SF
+    rows = [[f"Row {i}", None, "$1", 1, "green"] for i in range(5)]
+    fr = {"tag": "LEARN", "title": ["A", "B"], "sub": "s", "badge": None, "cards": [{"kind": "bars", "title": "t", "rows": rows}] * 3}
+    with pytest.raises(V.StoryRefused, match="picture_too_tall"):
+        SF.draw(fr, [], ["foot", "x"])
+    fr = {"tag": "LEARN", "title": ["A" * 80, "B"], "sub": "s", "badge": None, "cards": [{"kind": "bars", "title": "t", "rows": rows[:1]}]}
+    with pytest.raises(V.StoryRefused, match="text_too_wide"):
+        SF.draw(fr, [], ["foot", "x"])
+    fr = {"tag": "LEARN", "title": ["A", "B"], "sub": "s", "badge": None,
+          "cards": [{"kind": "bars", "title": "t", "rows": [["r", None, "$1", 1, "pink"]]}]}
+    with pytest.raises(V.StoryRefused, match="frame_colour"):
+        SF.draw(fr, [], ["foot", "x"])

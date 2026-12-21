@@ -181,7 +181,7 @@ def test_times_are_new_york_times_in_summer_and_winter():
             R.at_utc(DAY, bad)
     assert page.at_home(DAY, "17:00") == R.at_utc(DAY, "19:00")
     assert R.default_platforms(date(2026, 12, 26), video=True, image=True) == ["tiktok", "instagram", "facebook", "youtube",
-                                                                               "x", "bluesky"]
+                                                                               "threads", "x", "bluesky"]
 
 
 # ── the release step ────────────────────────────────────────────────────────────────────────────
@@ -901,7 +901,7 @@ def test_the_page_calls_only_doors_that_exist(door):
     """A button whose address was renamed or removed on one side only."""
     import re as _re
     html = page.PAGE.read_text()
-    used = set(_re.findall(r'api\("(/api/[a-z]+)"', html))
+    used = set(_re.findall(r'api\("(/api/[a-z_]+)"', html))
     have = {r.path for r in door.app.routes if r.path.startswith("/api/")}
     assert used == have
 
@@ -933,9 +933,8 @@ async def test_two_clicks_at_once_never_schedule_a_story_twice(svc, root, door, 
                                                 "posts": CHOSEN, "rev": rev_of(root)})
         got = await asyncio.gather(go(3), go(4))
         assert sorted(r.status_code for r in got) == [200, 409]
-        row = rows(svc, S.ITEMS)[0]
-        both = await asyncio.gather(c.post("/api/move", json={"id": row["id"], "version": 1,
-                                                              "day": (real + timedelta(days=6)).isoformat()}), go(7))
+        (root / "2026-nvda-money" / "image.jpg").write_bytes(b"a new picture" * 40)      # changed: Approve swaps it
+        both = await asyncio.gather(c.post("/api/approve_now", json={"slug": "2026-nvda-money", "rev": rev_of(root)}), go(7))
     assert [r.status_code for r in both] == [200, 409]
     assert [r["status"] for r in rows(svc, S.ITEMS)].count("scheduled") == 1
 
@@ -970,3 +969,107 @@ def test_the_note_box_has_its_own_send_button_beside_it():
     send = html.split("async function sendNote(")[1].split("\nasync function ")[0]
     assert 'state:"changes"' in send and "noteLook(b,s,true)" in send and "show(" not in send   # it stays here and says so
     assert "Sent ✓" in html and "Not sent." in send
+
+
+# ── the ONE approve (owner 2026-12-20: "only 2 modes: edit and approve ... only one approve is enough") ───────────────
+
+
+@pytest.mark.asyncio
+async def test_one_approve_sets_a_new_story_at_the_usual_times_and_keeps_its_day(svc, root, door):
+    got = await page.approve_now(svc.sb, root, "2026-nvda-money", rev=rev_of(root), day=DAY, now=NOW)
+    assert got["already"] is False and got["run_date"] == DAY.isoformat()
+    (row,) = rows(svc, S.ITEMS)
+    usual = {p for p, t in page.defaults(DAY, page.read_item(root, "2026-nvda-money")).items() if t["on"]}
+    assert {p["platform"] for p in row["posts"]} == usual and R.item_problems(row) == []
+    assert page.read_item(root, "2026-nvda-money")["day"] == DAY.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_approving_an_unchanged_story_again_does_nothing(svc, root, door):
+    first = await page.approve(svc.sb, root, "2026-nvda-money", DAY, CHOSEN, now=NOW, rev=rev_of(root))
+    got = await page.approve_now(svc.sb, root, "2026-nvda-money", rev=rev_of(root), now=NOW)
+    assert got == {"id": first["id"], "run_date": first["run_date"], "already": True}
+    assert [r["status"] for r in rows(svc, S.ITEMS)] == ["scheduled"]
+
+
+@pytest.mark.asyncio
+async def test_approving_a_changed_story_swaps_in_the_new_version_same_day_and_times(svc, root, door):
+    first = await page.approve(svc.sb, root, "2026-nvda-money", DAY, CHOSEN, now=NOW, rev=rev_of(root))
+    (root / "2026-nvda-money" / "image.jpg").write_bytes(b"a new picture" * 40)
+    got = await page.approve_now(svc.sb, root, "2026-nvda-money", rev=rev_of(root), day=date(2026, 12, 28), now=NOW)
+    old, new = rows(svc, S.ITEMS)
+    assert old["id"] == first["id"] and old["status"] == "cancelled" and new["status"] == "scheduled"
+    assert got["already"] is False and new["run_date"] == first["run_date"]          # its own day wins over the page's
+    assert [(p["platform"], p["at"]) for p in new["posts"]] == [(p["platform"], p["at"]) for p in first["posts"]]
+    assert new["media"]["image"]["sha256"] != first["media"]["image"]["sha256"]
+
+
+@pytest.mark.asyncio
+async def test_a_swap_that_cannot_work_leaves_the_old_version_on(svc, root, door, monkeypatch):
+    first = await page.approve(svc.sb, root, "2026-nvda-money", DAY, CHOSEN, now=NOW, rev=rev_of(root))
+    (root / "2026-nvda-money" / "image.jpg").write_bytes(b"a new picture" * 40)
+    def broken(*_):
+        raise ValueError("storage is down")
+    monkeypatch.setattr(page, "upload", broken)
+    with pytest.raises(ValueError, match="storage is down"):
+        await page.approve_now(svc.sb, root, "2026-nvda-money", rev=rev_of(root), now=NOW)
+    (only,) = rows(svc, S.ITEMS)
+    assert only["id"] == first["id"] and only["status"] == "scheduled"
+
+
+@pytest.mark.asyncio
+async def test_a_swap_that_fails_halfway_says_the_old_version_is_off(svc, root, door, monkeypatch):
+    await page.approve(svc.sb, root, "2026-nvda-money", DAY, CHOSEN, now=NOW, rev=rev_of(root))
+    (root / "2026-nvda-money" / "image.jpg").write_bytes(b"a new picture" * 40)
+    async def broken(*_):
+        raise RuntimeError("database went away")
+    monkeypatch.setattr(S, "schedule", broken)
+    with pytest.raises(ValueError, match="old version is off"):
+        await page.approve_now(svc.sb, root, "2026-nvda-money", rev=rev_of(root), now=NOW)
+
+
+@pytest.mark.asyncio
+async def test_one_approve_without_a_day_asks_for_one(svc, root, door):
+    with pytest.raises(ValueError, match="no day yet"):
+        await page.approve_now(svc.sb, root, "2026-nvda-money", rev=rev_of(root), now=NOW)
+    assert rows(svc, S.ITEMS) == []
+
+
+def test_the_page_has_two_buttons_per_story_edit_and_approve():
+    html = (Path(page.__file__).parent / "marketing_studio.html").read_text()
+    row = html[html.index("function storyRow("):html.index("async function approveNow(")]
+    assert 'textContent:"Edit"' in row and '"Approve"' in row and "/api/approve_now" in html
+    assert "Take off" not in row and "Move to" not in row          # the week row is two buttons, nothing else
+
+
+def test_threads_is_ticked_every_day_and_linkedin_only_tue_to_thu():
+    """Owner 2026-12-20: "Yes, Threads daily"."""
+    monday = date(2026, 12, 21)
+    for n in range(7):
+        on = R.default_platforms(monday + timedelta(days=n), video=True, image=True)
+        assert "threads" in on and ("linkedin" in on) == (n in (1, 2, 3))
+
+
+@pytest.mark.asyncio
+async def test_ticking_a_platform_on_an_approved_story_adds_it_on_the_same_day(svc, root, door):
+    first = await page.approve(svc.sb, root, "2026-nvda-money", DAY, CHOSEN, now=NOW, rev=rev_of(root))
+    more = [*CHOSEN, {"platform": "bluesky", "time": "16:00"}]
+    got = await page.approve_now(svc.sb, root, "2026-nvda-money", rev=rev_of(root), chosen=more, now=NOW)
+    old, new = rows(svc, S.ITEMS)
+    assert old["status"] == "cancelled" and new["status"] == "scheduled" and got["already"] is False
+    assert new["run_date"] == first["run_date"] and {p["platform"] for p in new["posts"]} == {"tiktok", "x", "bluesky"}
+
+
+@pytest.mark.asyncio
+async def test_the_same_platforms_in_another_order_change_nothing(svc, root, door):
+    await page.approve(svc.sb, root, "2026-nvda-money", DAY, CHOSEN, now=NOW, rev=rev_of(root))
+    got = await page.approve_now(svc.sb, root, "2026-nvda-money", rev=rev_of(root), chosen=list(reversed(CHOSEN)), now=NOW)
+    assert got["already"] is True and [r["status"] for r in rows(svc, S.ITEMS)] == ["scheduled"]
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_plan_is_refused_and_the_old_version_stays(svc, root, door):
+    await page.approve(svc.sb, root, "2026-nvda-money", DAY, CHOSEN, now=NOW, rev=rev_of(root))
+    with pytest.raises(ValueError):
+        await page.approve_now(svc.sb, root, "2026-nvda-money", rev=rev_of(root), chosen=[{"platform": "myspace"}], now=NOW)
+    assert [r["status"] for r in rows(svc, S.ITEMS)] == ["scheduled"]

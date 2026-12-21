@@ -658,6 +658,12 @@ STILL_BOX, STILL_SIZE = (48, 328, 912, 1408), (1080, 1350)
 def still(spec: Mapping[str, Any], logos: Sequence[Path], out: Path) -> None:
     """The story as one 1080x1350 picture for the platforms that read pictures: the moment all its figures are up."""
     from PIL import Image, ImageDraw
+    from . import story_frame
+    check_spec(spec)
+    fr = story_frame.derive(spec)
+    if fr is not None:                             # the Money Map frame (owner, 2026-12-20)
+        img = story_frame.draw(fr, logos, spec["foot"])
+        return _save_still(img, out)
     words, end = _clock(spec)
     sc = scene(spec, logos, words, end)
     if hasattr(sc, "still"):
@@ -673,6 +679,10 @@ def still(spec: Mapping[str, Any], logos: Sequence[Path], out: Path) -> None:
     for i, s in enumerate([*spec["foot"][:-1], "Caydex · Not investment advice"]):
         rows = len(spec["foot"])
         text(d, (540, 1322 - 30 * (rows - 1 - i)), s, 24, (170, 180, 202), maxw=1000, floor=20)
+    _save_still(img, out)
+
+
+def _save_still(img: Any, out: Path) -> None:
     for q in (90, 84, 76):
         img.save(out, "JPEG", quality=q, optimize=True)
         if out.stat().st_size <= 950_000:

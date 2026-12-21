@@ -675,5 +675,127 @@ class TwoHits(Scene):
         pill(d, 1250, "Only $1.2B of the two hits is cash", 1.0, GOLD, 390, 84)
 
 
+# ── 7. a profitable bank, shut in two weeks (Learn) ─────────────────────────────────────────────
+
+
+@lru_cache(maxsize=4)
+def bank(w: int, col: Tuple[int, int, int] = PAPER) -> Any:
+    """A plain bank building: a roof, four columns, a step. No name, no sign."""
+    h = int(w * .78)
+
+    def go(d: Any, k: int) -> None:
+        W, H = w * k, h * k
+        d.polygon([(.04 * W, .3 * H), (W / 2, 0), (.96 * W, .3 * H)], fill=col)
+        d.rectangle((.08 * W, .32 * H, .92 * W, .38 * H), fill=col)
+        for i in range(4):
+            x = .16 * W + i * .2 * W
+            d.rectangle((x, .42 * H, x + .1 * W, .84 * H), fill=col)
+        d.rectangle((.04 * W, .88 * H, .96 * W, H - 1), fill=col)
+    return _smooth(w, h, go)
+
+
+class BankRun(Scene):
+    """Learn, told as "how", no dates: a bank lends its customers' money out, so a profit is not cash on hand."""
+
+    ROLES = ("hook", "vault", "bonds", "rush", "empty", "lesson", "follow")
+    LOGOS = 0
+    WHOOSH, TICKS = ("vault", "bonds", "rush"), ("empty", "lesson")
+    PARTS = (("Long-term bonds", "$117B", 117.4, VIOLET, "bonds"), ("Loans", "$74B", 73.6, BLUE, "loans"),
+             ("Cash", "$14B", 13.8, GREEN, "fourteen"))       # 10-K, December 31, 2022 (bonds: both kinds)
+    STEPS = (("Into bonds and loans", "$191B", VIOLET), ("Cash, end of 2022", "$14B", GREEN),
+             ("Asked back in one day", "$42B", RED), ("The cash ran out. Shut.", "", RED))
+
+    def hook(self, img: Any, d: Any, t: float) -> None:
+        put(img, bank(250), MID, 470)
+        text(d, (MID, 650), "Silicon Valley Bank, yearly profit", 46, SUB, maxw=780)
+        text(d, (MID, 760), "$1.5 billion", 120, GREEN_INK, maxw=780)
+        box(d, (X0 + 40, 860, X1 - 40, 1080), 34, PANEL)
+        text(d, (MID, 920), "two weeks after filing it", 44, SUB, maxw=640)
+        text(d, (MID, 1015), "shut down", 104, RED_INK)
+        pill(d, 1180, "How?", 1.0, MINT, 200, 112)
+
+    def money(self, img: Any, d: Any, t: float) -> None:
+        """Customers' money goes in; then where it was, to scale: bonds, loans, and a thin slice of cash."""
+        if t < self.tl.at("bonds"):
+            put(img, bank(200), MID, 660)
+            for i in range(5):
+                put(img, person(96, SKIN), 160 + 160 * i, 870, pop(t, self.tl.at("vault") + .08 * i))
+            q = ease((t - self.tl.at("vault")) / .6)
+            box(d, (X0, 940, X0 + 800 * q, 1040), 26, BLUE)
+            if q > .7:
+                text(d, (MID, 990), "Customers' money", 50, WHITE)
+            return
+        k, y = 800 / self.PARTS[0][2], 600
+        for name, usd, v, col, word in self.PARTS:
+            q = ease((t - self.said("bonds", word)) / .6)
+            if q > 0:
+                text(d, (X0, y), name, 46, WHITE, "lm", 500)
+                text(d, (X1, y), usd, 56, GREEN_INK if col == GREEN else WHITE, "rm")
+                bar(d, y + 40, k * v, 90, col, q)
+            y += 200
+        if t >= self.said("bonds", "fourteen") + .6:
+            text(d, (X0, 1220), "At the end of 2022", 34, SUB, "lm", 800)
+
+    def rush(self, img: Any, d: Any, t: float) -> None:
+        """$42B asked for against $14B of cash, to scale; the cash runs out; the bank is shut."""
+        a = self.tl.at("rush")
+        for i in range(7):
+            put(img, person(100, SKIN), 140 + 113 * i, 590, pop(t, a + .1 * i))
+        k = 800 / 42
+        q = ease((t - self.said("rush", "forty-two")) / .6)
+        if q > 0:
+            text(d, (X0, 700), "Asked for back, in one day", 44, WHITE, "lm", 560)
+            text(d, (X1, 700), "$42B", 60, RED_INK, "rm")
+            bar(d, 740, 800, 90, RED, q)
+        e = self.tl.at("empty")
+        z = ease((t - e) / .9) if t >= e else 0.0
+        text(d, (X0, 900), "Cash, end of 2022", 44, WHITE, "lm", 500)
+        text(d, (X1, 900), "ran out" if z >= 1 else "$14B", 60, RED_INK if z >= 1 else GREEN_INK, "rm")
+        if z < 1:
+            bar(d, 940, k * 13.8 * (1 - z), 90, GREEN, 1)
+        q = pop(t, self.said("empty", "shut"))
+        if q > .05:
+            box(d, (MID - 220 * q, 1130 - 64 * q, MID + 220 * q, 1130 + 64 * q), 64 * q, RED)
+            if q > .7:
+                text(d, (MID, 1130), "SHUT", 70, WHITE)
+            if q >= 1:
+                text(d, (MID, 1226), "Customers later got access to all their money", 30, SUB, maxw=780)
+
+    def lesson(self, d: Any, t: float) -> None:
+        for cx, top, big, col, ink in ((280, "Profit", "$1.5B", GREEN, INK), (680, "Cash today", "ran out", RED, WHITE)):
+            box(d, (cx - 190, 640, cx + 190, 900), 30, col)
+            text(d, (cx, 710), top, 42, ink, maxw=340)
+            text(d, (cx, 810), big, 74, ink, maxw=340)
+        text(d, (MID, 1000), "Profit isn't cash", 60, WHITE)
+        text(d, (MID, 1085), "you can hand back today", 54, GOLD, maxw=780)
+
+    def video(self, img: Any, d: Any, t: float) -> None:
+        tl = self.tl
+        if t < tl.at("rush"):
+            head(img, d, None, "Where the money was", "Not in a vault", 66)
+            self.money(img, d, t)
+        elif t < tl.at("lesson"):
+            head(img, d, None, "Then, all at once", "Everyone wants it back", 62)
+            self.rush(img, d, t)
+        else:
+            head(img, d, None, "The lesson", "Profit and cash are not the same", 56, GOLD)
+            self.lesson(d, t)
+
+    def poster(self, img: Any, d: Any) -> None:
+        put(img, bank(150), 160, 430)
+        text(d, (270, 392), "A $1.5B yearly profit", 40, GREEN_INK, "lm", 610)
+        text(d, (270, 456), "Shut two weeks later. How?", 50, WHITE, "lm", 610)
+        y = 600
+        for i, (what, usd, col) in enumerate(self.STEPS):
+            box(d, (X0, y - 52, X0 + 104, y + 52), 52, col)
+            text(d, (X0 + 52, y), str(i + 1), 54, WHITE)
+            text(d, (X0 + 136, y), what, 44, WHITE, "lm", 420 if usd else 660)
+            if usd:
+                text(d, (X1, y), usd, 60, RED_INK if col == RED else WHITE, "rm")
+            y += 140
+        pill(d, 1250, "Profit isn't cash you can hand back today", 1.0, GOLD, 390, 84)
+
+
 SCENES: Dict[str, type] = {"father_and_son": FatherAndSon, "trust_list": TrustList, "five_members": FiveMembers,
-                           "first_purchase": FirstPurchase, "sells_miles": SellsMiles, "two_hits": TwoHits}
+                           "first_purchase": FirstPurchase, "sells_miles": SellsMiles, "two_hits": TwoHits,
+                           "bank_run": BankRun}

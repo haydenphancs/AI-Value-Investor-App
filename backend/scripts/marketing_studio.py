@@ -29,7 +29,7 @@ import uuid
 import webbrowser
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request
@@ -112,6 +112,8 @@ def save_item(root: Path, slug: str, change: Mapping[str, Any], *, rev: Any = No
             item["note"] = value
         elif key == "state" and value in STATES:
             item["state"] = value
+        elif key == "day" and isinstance(value, str) and len(value) == 10:
+            item["day"] = date.fromisoformat(value).isoformat()      # the day it was last set for: it stays on that day
         else:
             raise ValueError(f"cannot change {str(key)[:30]!r}")
     write_json(path, item)
@@ -285,6 +287,67 @@ async def approve(sb: Any, root: Path, slug: str, day: date, chosen: Any, *, rev
     return saved
 
 
+def _plan_key(chosen: Any) -> Any:
+    """Where and when, order ignored; anything malformed never equals a real plan (then `build` names the problem)."""
+    try:
+        return sorted((str(c["platform"]), str(c["time"])) for c in chosen)
+    except (TypeError, KeyError):
+        return None
+
+
+def safe_changed(root: Path, row: Mapping[str, Any]) -> bool:
+    """`changed_since` for the week view: a story whose folder is gone or unreadable shows as unchanged, never breaks the page."""
+    try:
+        return changed_since(root, row)
+    except (OSError, ValueError, KeyError) as e:
+        logger.warning("could not compare %s with its approved version: %s: %s", row.get("slug"), type(e).__name__, e)
+        return False
+
+
+def live_row(rows: Sequence[Mapping[str, Any]], slug: str, rehearsal: bool) -> Optional[Dict[str, Any]]:
+    """The story's row that will still post: scheduled, nothing sent yet, and of this page's kind (real or rehearsal)."""
+    return next((dict(r) for r in rows if r["slug"] == slug and r["status"] == "scheduled" and not r.get("released")
+                 and bool(r.get("dry_run")) == rehearsal), None)
+
+
+async def approve_now(sb: Any, root: Path, slug: str, *, rev: Any, day: Optional[date] = None, rehearsal: bool = False,
+                      chosen: Any = None, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """The ONE approve (owner 2026-12-20: "only one approve is enough"). Not scheduled → set for `day` at the usual times on
+    the usual platforms. Scheduled and unchanged → nothing to do. Scheduled but changed on the laptop → the new version takes
+    its place, same day, same platforms and times. Every check and the upload come BEFORE the old version is taken off."""
+    now = now or datetime.now(timezone.utc)
+    today = now.astimezone(HOME).date()
+    row = live_row(await S.list_items(sb, today - timedelta(days=60), today + timedelta(days=R.MAX_DAYS_AHEAD + 1)), slug,
+                   rehearsal)
+    if row is not None:
+        set_day = date.fromisoformat(str(row["run_date"])[:10])
+        had = [{"platform": p["platform"], "time": R.parse_at(p["at"]).astimezone(HOME).strftime("%H:%M")}
+               for p in row["posts"]]
+        same = chosen is None or _plan_key(chosen) == _plan_key(had)     # the owner ticked or re-timed a platform
+        if same and not changed_since(root, row):
+            return {"id": row["id"], "run_date": row["run_date"], "already": True}
+        chosen = had if chosen is None else chosen
+        new = await prepare(sb, root, slug, set_day, chosen, rev=rev, rehearsal=rehearsal, now=now, moving=row["id"])
+        await S.cancel(sb, row["id"], version=row["version"])
+        try:
+            saved = await S.schedule(sb, new)
+        except Exception as e:
+            logger.exception("replacing %s on %s failed after the old version was taken off", slug, set_day)
+            raise ValueError(f"The old version is off {set_day}, and the new one may not be on. Press Approve again") from e
+    else:
+        if day is None:
+            raise ValueError("this story has no day yet: press Edit and choose one")
+        if chosen is None:
+            chosen = [{"platform": p, "time": t["time"]} for p, t in defaults(day, read_item(root, slug)).items() if t["on"]]
+        saved = await approve(sb, root, slug, day, chosen, rev=rev, rehearsal=rehearsal, now=now)
+        set_day = day
+    try:
+        save_item(root, slug, {"day": set_day.isoformat(), "state": "review"})
+    except (OSError, ValueError) as e:      # it IS scheduled: never answer that it is not
+        logger.warning("story %s is scheduled but its day was not saved: %s: %s", slug, type(e).__name__, e)
+    return {"id": saved["id"], "run_date": saved["run_date"], "already": False}
+
+
 def changed_since(root: Path, row: Mapping[str, Any]) -> bool:
     """Do the words or files on the laptop differ from what the owner approved?"""
     d = folder(root, row["slug"])
@@ -415,6 +478,7 @@ def make_app(sb: Any, root: Path, *, token: str, port: int = PORT, rehearsal: bo
                     if r["status"] != "cancelled" or r.get("released")]
             closed = {r["id"] for r in await closed_to(sb, rows, rehearsal)}
             out["week"] = [{"again": r["id"] not in closed,
+                            "changed": r["status"] == "scheduled" and not r.get("released") and safe_changed(root, r),
                             **{k: r.get(k) for k in ("id", "slug", "run_date", "lane", "title", "status", "released",
                                                      "last_error", "dry_run", "version")},
                             "posts": [{"platform": p["platform"], "at": p["at"],
@@ -456,6 +520,16 @@ def make_app(sb: Any, root: Path, *, token: str, port: int = PORT, rehearsal: bo
             return {"id": saved["id"], "run_date": saved["run_date"]}
         return await answer(work())
 
+    @app.post("/api/approve_now")
+    async def do_approve_now(body: Dict[str, Any]) -> Any:
+        async def work() -> Any:
+            d = body.get("day")
+            async with one_at_a_time:
+                return await approve_now(sb, root, body.get("slug"), rev=body.get("rev"),
+                                         day=date.fromisoformat(str(d)) if d else None, rehearsal=rehearsal,
+                                         chosen=body.get("posts"))
+        return await answer(work())
+
     @app.post("/api/cancel")
     async def do_cancel(body: Dict[str, Any]) -> Any:
         async def work() -> Any:
@@ -463,18 +537,11 @@ def make_app(sb: Any, root: Path, *, token: str, port: int = PORT, rehearsal: bo
                 raise ValueError("reload the page")
             async with one_at_a_time:
                 row = await S.cancel(sb, str(uuid.UUID(str(body.get("id")))), version=body["version"])
+            try:                            # taken off, it stays on its day in the week, ready to approve again
+                save_item(root, row["slug"], {"day": str(row["run_date"])[:10]})
+            except (OSError, ValueError, KeyError) as e:
+                logger.warning("taken off, but its day was not kept: %s: %s", type(e).__name__, e)
             return {"released": row.get("released") or []}
-        return await answer(work())
-
-    @app.post("/api/move")
-    async def do_move(body: Dict[str, Any]) -> Any:
-        async def work() -> Any:
-            if type(body.get("version")) is not int:
-                raise ValueError("reload the page")
-            async with one_at_a_time:
-                saved = await move(sb, root, str(uuid.UUID(str(body.get("id")))), date.fromisoformat(str(body.get("day"))),
-                                   version=body["version"], rehearsal=rehearsal)
-            return {"id": saved["id"], "run_date": saved["run_date"]}
         return await answer(work())
 
     @app.post("/api/plan")

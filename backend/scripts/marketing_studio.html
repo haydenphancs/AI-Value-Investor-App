@@ -74,7 +74,6 @@ const onDay=d=>st.week.filter(w=>w.run_date===d&&(w.status!=="cancelled"||w.rele
 const ideaOf=id=>st.ideas.find(i=>i.id===id);
 const madeFrom=id=>id&&st.items.find(i=>i.idea===id);
 const canStop=w=>w.status==="scheduled"&&w.posts.some(p=>!w.released.includes(p.platform));
-const canMove=w=>w.status==="scheduled"&&!w.released.length&&!!w.dry_run===!!st.rehearsal;
 const canPost=p=>!st.production.on||st.production.platforms.includes(p);
 const say=(t,cls="")=>{const s=$("#say");if(s){s.textContent=t;s.className=cls}};
 const link=s=>/^https:\/\//.test(s?.url||"")?el("a",{href:s.url,target:"_blank",rel:"noreferrer noopener",textContent:s.label}):s?.label||"";
@@ -105,7 +104,7 @@ const thumb=i=>i?.image?el("img",{src:`/media/${i.slug}/image.jpg?${i.rev}`,alt:
 const started=d=>d.pick&&ideaOf(d.pick);
 function drawWeek(){const m=$("#week"),today=st.today,top=scrollY;m.replaceChildren();
   const ahead=st.plan.filter(d=>d.day>=today),days=ahead.length?ahead:Array.from({length:7},(_,n)=>({day:plus(today,n+1),label:"",ideas:[],pick:null,note:""}));
-  const ready=days.filter(d=>onDay(d.day).length).length,todo=days.filter(d=>d.ideas.length&&(!d.pick||madeFrom(d.pick)?.state==="skipped")).length,watch=days.filter(d=>{const s=madeFrom(d.pick);return s&&!setFor(s.slug)&&s.state==="review"}).length;
+  const ready=days.filter(d=>onDay(d.day).length).length,todo=days.filter(d=>d.ideas.length&&(!d.pick||madeFrom(d.pick)?.state==="skipped")).length,watch=days.filter(d=>{const s=madeFrom(d.pick);return s&&!setFor(s.slug)&&s.state==="review"}).length+st.week.filter(w=>w.changed).length;
   const making=days.filter(d=>d.pick&&!madeFrom(d.pick)).length;
   const next=watch?`Next: watch and approve ${watch} finished ${watch>1?"stories":"story"}.`:todo?`Next: pick one idea for ${todo} more ${todo>1?"days":"day"}.`:making?`You're done picking. Go back to the chat and tell Claude to make ${making>1?"these "+making+" stories":"this story"}.`:"";
   m.append(el("h2",{textContent:`${dayName(days[0].day)} to ${dayName(days.at(-1).day)}`}),el("p",{className:"lead",textContent:`${ready} of ${days.length} days have a story set to post. ${next}`}));
@@ -116,31 +115,40 @@ function drawWeek(){const m=$("#week"),today=st.today,top=scrollY;m.replaceChild
   if(later.length)m.append(el("div",{className:"day"},el("div",{},el("div",{className:"when",textContent:"A later week"}),el("div",{className:"tag",textContent:"Ideas you already chose"})),el("div",{},...later.map(i=>el("p",{style:"margin:0 0 8px",textContent:i.question})))));
   scrollTo(0,top)}
 function dayRow(d){const box=el("div"),set=onDay(d.day),one=madeFrom(d.pick),skipped=one?.state==="skipped"&&!setFor(one.slug),made=skipped?null:one;
-  for(const w of set)box.append(setRow(w));
-  if(made&&!set.some(w=>w.slug===made.slug)){const w=setFor(made.slug);
-    box.append(el("div",{className:"one"},thumb(made),el("div",{className:"mid"},el("h3",{textContent:made.question}),el("div",{className:"tag",textContent:w?`Set for ${dayName(w.run_date)}.`:made.state==="changes"?"Claude has your note and will change it.":"Ready. Watch it, then approve it."})),el("button",{className:w||made.state==="changes"?"":"main",textContent:w?"Open":"Watch",onclick:()=>openStory(made.slug,d.day)})))}
-  else if(!made&&!skipped&&started(d)&&changing!==d.day){const i=ideaOf(d.pick);
+  const shown=new Set();
+  for(const w of set){const i=st.items.find(x=>x.slug===w.slug);shown.add(w.slug);box.append(storyRow(i,w,d.day))}
+  // a story planned for this day, or last set for it (taken off), that is not on the schedule: it stays on its day
+  const here=st.items.filter(i=>!shown.has(i.slug)&&!setFor(i.slug)&&i.state!=="skipped"&&(i===made||i.day===d.day));
+  for(const i of here){shown.add(i.slug);box.append(storyRow(i,null,d.day))}
+  if(!made&&!skipped&&started(d)&&changing!==d.day){const i=ideaOf(d.pick);
     box.append(el("div",{className:"one"},el("div",{className:"mid"},el("div",{className:"tag good",textContent:"You picked"}),el("h3",{textContent:i.question}),el("div",{className:"tag",textContent:"Claude makes the video and picture next."})),el("button",{textContent:"See the other ideas",onclick:()=>{changing=d.day;drawWeek()}})))}
-  else if(!made&&d.ideas.length){if(skipped)box.append(el("p",{className:"tag",style:"margin:0 0 8px",textContent:`You skipped “${one.question}”. Pick another idea.`}));box.append(ask(d,set.length))}
+  else if(!made&&!box.childNodes.length&&d.ideas.length){if(skipped)box.append(el("p",{className:"tag",style:"margin:0 0 8px",textContent:`You skipped “${one.question}”. Pick another idea.`}));box.append(ask(d,0))}
   if(!box.childNodes.length)box.append(el("p",{className:"tag",style:"margin:4px 0",textContent:"Nothing planned. The automatic post runs, and asks you on Telegram."}));
   return el("section",{className:"day"},el("div",{},el("div",{className:"when",textContent:weekday(d.day)}),el("div",{className:"tag",textContent:fmt(d.day,{month:"long",day:"numeric"})}),d.label?el("div",{style:"margin-top:8px",textContent:d.label}):null),box)}
-function setRow(w){const i=st.items.find(x=>x.slug===w.slug),first=w.posts.slice().sort((a,b)=>a.at<b.at?-1:1),go=first.filter(p=>!w.released.includes(p.platform));
-  const when=w.status==="done"?"Handed over to post.":go.length?`Posts by itself on ${go.length} ${go.length>1?"platforms":"platform"}, from ${inZone(go[0].at,"America/Denver")} Denver time.`:"Handed over to post.";
+/* One story, two buttons (owner 2026-12-20): Edit = watch it, change its words, leave a note. Approve = it posts by itself. */
+function storyRow(i,w,dayIso){const go=w?w.posts.filter(p=>!w.released.includes(p.platform)).sort((a,b)=>a.at<b.at?-1:1):[];
+  let line,cls="tag",ok=true,label="Approve";
+  if(w&&(w.status==="done"||!go.length)){line="Handed over to post.";cls="tag good";ok=false;label="Approved ✓"}
+  else if(w&&!w.changed){line=`Approved. Posts by itself on ${go.length} ${go.length>1?"platforms":"platform"}, from ${inZone(go[0].at,"America/Denver")} Denver time.`;cls="tag good";ok=false;label="Approved ✓"}
+  else if(w){line="You changed it since you approved it. Approve again to post this new version, same day and times."}
+  else if(i?.state==="changes"){line="Claude has your note and will change it."}
+  else{line="Ready. Edit to watch it or leave a note, then approve."}
+  const title=w?w.title+(w.dry_run?" (rehearsal)":""):i?.question||"";
   const acts=el("div",{className:"row"});
-  if(i)acts.append(el("button",{textContent:"Open",onclick:()=>openStory(w.slug)}));
-  if(canMove(w)){const s=el("select",{onchange:()=>{if(s.value)moveTo(w,s.value,s)}},el("option",{value:"",textContent:"Move to…"}));s.setAttribute("aria-label",`Move “${w.title}” to another day`);
-    for(let n=1;n<=14;n++){const x=plus(st.today,n);if(x===w.run_date)continue;const c=onDay(x).length;s.append(el("option",{value:x,disabled:c>1,textContent:dayName(x)+(c?` (has ${c})`:"")}))}acts.append(s)}
-  if(canStop(w))acts.append(el("button",{textContent:"Take off",onclick:()=>cancel(w)}));
-  return el("div",{className:"one"},thumb(i),el("div",{className:"mid"},el("h3",{textContent:w.title+(w.dry_run?" (rehearsal)":"")+(w.status==="cancelled"?" (stopped)":"")}),el("div",{className:"tag good",textContent:when}),w.last_error?el("div",{className:"bad",textContent:w.last_error}):null),acts)}
+  if(i)acts.append(el("button",{textContent:"Edit",onclick:()=>openStory(i.slug,dayIso)}));
+  const ap=el("button",{className:ok?"main":"",textContent:label,disabled:!ok||!i,onclick:()=>approveNow(i,dayIso,ap)});acts.append(ap);
+  return el("div",{className:"one"},thumb(i),el("div",{className:"mid"},el("h3",{textContent:title}),el("div",{className:cls,textContent:line}),w?.last_error?el("div",{className:"bad",textContent:w.last_error}):null),acts)}
+async function approveNow(i,dayIso,btn){btn.disabled=true;btn.textContent="Approving…";
+  try{const r=await api("/api/approve_now",{slug:i.slug,rev:i.rev,day:dayIso});await load()}
+  catch(e){btn.disabled=false;btn.textContent="Approve";alert(e.message)}}
 function ask(d,already){const wrap=el("div",{className:"ask"}),cards=el("div",{className:"cards"});
-  wrap.append(el("div",{className:"row"},el("strong",{textContent:already?`This day's topic is ${d.label}. Pick one, and move the story above to another day.`:"Pick one"}),changing===d.day?el("button",{className:"plain",textContent:"Keep my pick",onclick:()=>{changing=null;drawWeek()}}):null));
+  wrap.append(el("div",{className:"row"},el("strong",{textContent:already?`The story above already posts this day, and nothing here replaces it. This day was planned for ${d.label}: pick one only if you want a ${d.label} story too, then move one of the two to a free day.`:"Pick one"}),changing===d.day?el("button",{className:"plain",textContent:"Keep my pick",onclick:()=>{changing=null;drawWeek()}}):null));
   for(const id of d.ideas){const i=ideaOf(id);if(!i)continue;
     const b=el("button",{className:"main",textContent:d.pick===id?"Picked":"Pick this",disabled:d.pick===id,onclick:()=>setPlan(d,{pick:id})});b.setAttribute("aria-label",`Pick “${i.question}”`);
     cards.append(el("article",{className:"card"},el("h3",{textContent:i.question}),el("p",{textContent:i.answer}),i.see?el("p",{className:"tag",textContent:"You'd see: "+i.see}):null,sources(i.sources||[i.source],1),b))}
   const note=el("input",{type:"text",value:d.note,placeholder:"Like none of them? Say what you want instead."});note.setAttribute("aria-label",`Note for ${weekday(d.day)}`);note.onchange=()=>setPlan(d,{note:note.value},true);
   wrap.append(cards,note);return wrap}
 async function setPlan(d,change,quiet){try{const n=await api("/api/plan",{day:d.day,...change}),p=st.plan.find(x=>x.day===d.day);for(const k in change)p[k]=n[k];if("pick"in change)changing=null;if(!quiet)drawWeek()}catch(e){alert(e.message)}}
-async function moveTo(w,d,s){s.disabled=true;try{await api("/api/move",{id:w.id,version:w.version,day:d})}catch(e){alert(e.message)}await load()}
 async function cancel(w){const left=w.posts.filter(p=>!w.released.includes(p.platform)).map(p=>nameOf(p.platform));
   if(!confirm(`Take “${w.title}” off the schedule? It will not post on: ${left.join(", ")}.`))return;
   try{await api("/api/cancel",{id:w.id,version:w.version})}catch(e){alert(e.message)}await load()}
@@ -181,18 +189,18 @@ async function drawDetail(){const d=$("#detail"),i=st.items.find(x=>x.slug===cur
     w?"":el("div",{className:"row",style:"margin-top:10px"},send,sent)));
   const plats=el("section",{},el("h3",{textContent:"Where and when it posts"}),el("p",{className:"tag",style:"margin:4px 0 10px",textContent:"The usual times are filled in. Open “Words” to read or change what each post says."}));
   for(const p of st.platforms){const c=got.captions[p.id],has=p.format==="video"?i.video:i.image,me=plan[p.id];
-    const on=el("input",{type:"checkbox",checked:me.on&&has,disabled:!has||!!w||!canPost(p.id),onchange:()=>{me.on=on.checked}});
-    const at=el("input",{type:"time",value:me.time,disabled:!!w,onchange:()=>{me.time=at.value;et.textContent=easternOf(at.value)}});at.setAttribute("aria-label",p.name+" time in Denver");
+    const on=el("input",{type:"checkbox",checked:me.on&&has,disabled:!has||locked(w)||!canPost(p.id),onchange:()=>{me.on=on.checked;reopen({plan:1})}});
+    const at=el("input",{type:"time",value:me.time,disabled:locked(w),onchange:()=>{me.time=at.value;et.textContent=easternOf(at.value);reopen({plan:1})}});at.setAttribute("aria-label",p.name+" time in Denver");
     const et=el("span",{className:"tag",textContent:easternOf(me.time)});
     const count=el("span",{className:"tag"}),full=el("pre"),bad=el("div",{className:"bad"});
     const show=c=>{count.textContent=`${c.length} of ${c.limit} characters`;full.textContent=(c.title?c.title+"\n\n":"")+c.caption;bad.textContent=c.problems.join(". ")};show(c);
     const words=el("details",{open:open.has(p.id),ontoggle:()=>words.open?open.add(p.id):open.delete(p.id)},el("summary",{textContent:"Words"}));
-    for(const f of p.fields){const one=f==="youtube_title";const t=el(one?"input":"textarea",{value:i.captions?.[f]||"",disabled:!!w});if(one)t.type="text";else t.rows=Math.min(9,2+(t.value.match(/\n/g)||[]).length+Math.ceil(t.value.length/90));
+    for(const f of p.fields){const one=f==="youtube_title";const t=el(one?"input":"textarea",{value:i.captions?.[f]||"",disabled:w?.status==="done"});if(one)t.type="text";else t.rows=Math.min(9,2+(t.value.match(/\n/g)||[]).length+Math.ceil(t.value.length/90));
       t.setAttribute("aria-label",`${p.name} ${one?"title":"caption"}`);
       t.onchange=async()=>{if(await save({captions:{[f]:t.value}})){const g=await api("/api/day",{slug:i.slug,day,store_state:st.production.store_state});show(g.captions[p.id])}};words.append(t)}
     words.append(el("div",{className:"tag",style:"margin-top:10px"},"The finished post · ",count),full);
     plats.append(el("div",{className:"plat"},el("div",{className:"row"},el("label",{className:"name"},on,p.name),at,et,el("span",{className:"tag",textContent:has?p.format==="video"?"video":"picture":"no "+(p.format==="video"?"video":"picture")+" yet"})),bad,words))}
-  if(i.image){const t=el("textarea",{id:"alt",rows:4,disabled:!!w,value:[i.alt?.title,...(i.alt?.paragraphs||[])].filter(Boolean).join("\n")});
+  if(i.image){const t=el("textarea",{id:"alt",rows:4,disabled:w?.status==="done",value:[i.alt?.title,...(i.alt?.paragraphs||[])].filter(Boolean).join("\n")});
     t.onchange=()=>save({alt:t.value});t.setAttribute("aria-label","Picture description");
     const box=el("details",{open:open.has("alt"),ontoggle:()=>box.open?open.add("alt"):open.delete("alt")},el("summary",{textContent:"Picture description"}),el("p",{className:"tag",textContent:"Posted with the picture for people who can't see it. If you change a number in the words, change it here too. First line: the question. Then 2 to 4 lines."}),t);
     plats.append(el("div",{className:"plat"},box))}
@@ -200,14 +208,20 @@ async function drawDetail(){const d=$("#detail"),i=st.items.find(x=>x.slug===cur
 function easternOf(t){if(!/^\d\d:\d\d$/.test(t))return"";const[h,m]=t.split(":").map(Number),e=(h+2)%24;return`Denver · ${(e%12)||12}:${String(m).padStart(2,"0")} ${e<12?"AM":"PM"} New York`}
 
 function bar(i,w){const b=el("div",{id:"bar"}),msg=el("div",{id:"say",role:"status"});
-  if(w){msg.className="good";msg.textContent=w.status==="done"?"This story was handed over to post.":`Set to post on ${dayName(w.run_date)}. To change its words, take it off first.`+(w.last_error?" Problem: "+w.last_error:"");
-    b.append(msg);if(canStop(w))b.append(el("button",{textContent:"Take off",onclick:()=>cancel(w)}));return b}
+  if(w){msg.className="good";msg.textContent=w.status==="done"?"This story was handed over to post.":w.changed?`Set for ${dayName(w.run_date)}, but you changed it since. Press Approve to post this new version, same day and times.`:`Approved for ${dayName(w.run_date)}. Change a word here and Approve comes back.`+(w.last_error?" Problem: "+w.last_error:"");
+    b.append(msg);if(!locked(w)){const ap=el("button",{id:"ap",className:w.changed?"main":"",textContent:w.changed?"Approve":"Approved ✓",disabled:!w.changed,onclick:async()=>{if(!await flush()){say("Your last change was not saved.","bad");return}ap.disabled=true;say("Checking…");
+      try{const r=await api("/api/approve_now",{slug:i.slug,rev:st.items.find(x=>x.slug===i.slug).rev,day:w.run_date.slice(0,10),posts:chosenPosts(i)});say(r.already?"Already approved: nothing changed since.":"Approved. The new version replaced the old one.","good");await load()}catch(e){ap.disabled=false;say(e.message,"bad")}}});
+      b.append(ap)}
+    if(canStop(w))b.append(el("button",{className:"plain",textContent:"Take off",onclick:()=>cancel(w)}));return b}
   const date=el("input",{type:"date",value:day,min:st.today,max:plus(st.today,21),onchange:()=>{if(date.value){day=date.value;plan={};drawDetail()}}});date.setAttribute("aria-label","Day to post");
   const ok=el("button",{className:"main",textContent:`Approve for ${fmt(day,{weekday:"short",month:"short",day:"numeric"})}`,onclick:()=>approve(i,ok)});
   b.append(msg,el("button",{textContent:"Skip it",onclick:()=>mark("skipped")}),date,ok);return b}
 
+const locked=w=>!!w&&(w.status!=="scheduled"||w.released.length>0);      // part of it went out: its plan is fixed
+const chosenPosts=i=>st.platforms.filter(p=>plan[p.id].on&&(p.format==="video"?i.video:i.image)).map(p=>({platform:p.id,time:plan[p.id].time}));
+function reopen(change){const ap=$("#ap");if(ap&&("captions"in change||"alt"in change||"plan"in change)){ap.disabled=false;ap.className="main";ap.textContent="Approve";say("Changed. Press Approve to post this new version.")}}
 let saving=Promise.resolve(true);
-function save(change){const slug=cur;saving=saving.then(async()=>{try{const k=st.items.findIndex(x=>x.slug===slug),n=await api("/api/item",{slug,rev:st.items[k].rev,...change});if(k>=0)st.items[k]=n;return true}catch(e){say("Not saved: "+e.message,"bad");return false}});return saving}
+function save(change){const slug=cur;saving=saving.then(async()=>{try{const k=st.items.findIndex(x=>x.slug===slug),n=await api("/api/item",{slug,rev:st.items[k].rev,...change});if(k>=0)st.items[k]=n;reopen(change);return true}catch(e){say("Not saved: "+e.message,"bad");return false}});return saving}
 async function flush(){document.activeElement?.blur?.();return saving}
 function noteLook(b,s,done){b.disabled=done;b.textContent=done?"Sent ✓":"Send note";s.className=done?"good":"tag";s.textContent=done?"Claude can see this note now. When your notes are done, write “fix my notes” in the chat.":"Press it when your note is ready."}
 async function sendNote(note,b,s){if(!note.value.trim()){s.className="bad";s.textContent="Write what should change first.";note.focus();return}

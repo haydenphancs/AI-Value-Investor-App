@@ -36,7 +36,67 @@
     "role": "follow",
     "text": "Follow for the next insider story."
    }
-  ]
+  ],
+  "frame": {
+   "tag": "INSIDERS",
+   "title": [
+    "FATHER AND SON,",
+    "ONE DAY, TWO PURCHASES"
+   ],
+   "sub": "Cleveland-Cliffs · Form 4 filings",
+   "badge": "logo",
+   "code": "CLF",
+   "cards": [
+    {
+     "kind": "bars",
+     "title": "Disclosed purchases, December 2026",
+     "scale": 3000000,
+     "rows": [
+      [
+       "Father · Dec 10",
+       null,
+       "100,000 shares",
+       100000,
+       "green"
+      ],
+      [
+       "Son · Dec 10 + 15",
+       null,
+       "150,000 shares",
+       150000,
+       "green"
+      ]
+     ]
+    },
+    {
+     "kind": "bars",
+     "title": "But earlier in 2026, both sold more",
+     "scale": 3000000,
+     "rows": [
+      [
+       "Father · February, held in a trust",
+       null,
+       "3,000,000",
+       3000000,
+       "red"
+      ],
+      [
+       "Son · June",
+       null,
+       "214,308",
+       214308,
+       "red"
+      ]
+     ]
+    }
+   ],
+   "callout": [
+    "Each disclosed a Dec 10 purchase:",
+    "100,000 shares, about $1.1M",
+    "green"
+   ],
+   "note": "Bars to scale, in shares"
+  }
  },
  {
   "version": "money-story/v1",
@@ -85,7 +145,103 @@
     "role": "follow",
     "text": "Follow for the next big fund."
    }
-  ]
+  ],
+  "frame": {
+   "tag": "BIG FUNDS",
+   "title": [
+    "$0 OF MICROSOFT",
+    "LEFT ON THE LIST"
+   ],
+   "sub": "Gates Foundation Trust · 13F filings",
+   "badge": "logo",
+   "code": "MSFT",
+   "cards": [
+    {
+     "kind": "columns",
+     "title": "Microsoft on the list",
+     "rows": [
+      [
+       "Jun 2025",
+       "$13.0B",
+       13.03,
+       "blue"
+      ],
+      [
+       "Sep 2025",
+       "$4.8B",
+       4.76,
+       "blue"
+      ],
+      [
+       "Dec 2025",
+       "$3.7B",
+       3.72,
+       "blue"
+      ],
+      [
+       "Mar 2026",
+       "$0",
+       0,
+       "red"
+      ]
+     ]
+    },
+    {
+     "kind": "list",
+     "title": "Now, every $100 on its list",
+     "rows": [
+      [
+       1,
+       "Berkshire Hathaway",
+       "BRK.B",
+       "",
+       "$21",
+       "ink"
+      ],
+      [
+       2,
+       "Canadian National Railway",
+       "CNI",
+       "",
+       "$21",
+       "ink"
+      ],
+      [
+       3,
+       "Caterpillar",
+       "CAT",
+       "",
+       "$17",
+       "ink"
+      ],
+      [
+       4,
+       "Waste Management",
+       "WM",
+       "",
+       "$14",
+       "ink"
+      ],
+      [
+       5,
+       "Deere",
+       "DE",
+       "",
+       "$8",
+       "ink"
+      ],
+      [
+       null,
+       "20 other holdings",
+       null,
+       "",
+       "$19",
+       "ink"
+      ]
+     ]
+    }
+   ]
+  }
  },
  {
   "version": "money-story/v1",
@@ -163,7 +319,83 @@
     "exact": ""
    }
   ],
-  "speed": 0.97
+  "frame": {
+   "tag": "CONGRESS",
+   "title": [
+    "5 MEMBERS,",
+    "ONE STOCK"
+   ],
+   "sub": "Purchases reported on disclosure forms",
+   "badge": "logo",
+   "code": "MSFT",
+   "cards": [
+    {
+     "kind": "list",
+     "title": "The most members",
+     "rows": [
+      [
+       0,
+       "Microsoft",
+       "MSFT",
+       "reported purchases",
+       "5 members",
+       "green"
+      ]
+     ]
+    },
+    {
+     "kind": "list",
+     "title": "No other company had more than 3. Among them:",
+     "rows": [
+      [
+       1,
+       "Nvidia",
+       "NVDA",
+       "",
+       "3 members",
+       "green"
+      ],
+      [
+       2,
+       "Alphabet",
+       "GOOGL",
+       "",
+       "3 members",
+       "green"
+      ],
+      [
+       3,
+       "Micron",
+       "MU",
+       "",
+       "3 members",
+       "green"
+      ],
+      [
+       4,
+       "Marvell",
+       "MRVL",
+       "",
+       "3 members",
+       "green"
+      ],
+      [
+       5,
+       "KLA",
+       "KLAC",
+       "",
+       "3 members",
+       "green"
+      ]
+     ]
+    }
+   ],
+   "callout": [
+    "The other side of Microsoft:",
+    "At least 3 also reported sales",
+    "red"
+   ]
+  }
  },
  {
   "version": "money-story/v1",
@@ -247,7 +479,70 @@
     "usd": "$6.0M",
     "exact": ""
    }
-  ]
+  ],
+  "frame": {
+   "tag": "INSIDERS",
+   "title": [
+    "5 CEOs PURCHASED",
+    "THEIR OWN STOCK"
+   ],
+   "sub": "December 2026 · Form 4 filings",
+   "badge": "logo",
+   "code": "BBW",
+   "cards": [
+    {
+     "kind": "list",
+     "title": "Disclosed purchases",
+     "rows": [
+      [
+       0,
+       "Build-A-Bear",
+       "BBW",
+       "CEO · Dec 8",
+       "$243K",
+       "green"
+      ],
+      [
+       1,
+       "Life360",
+       "LIF",
+       "CEO · Dec 16",
+       "$516K",
+       "green"
+      ],
+      [
+       2,
+       "Webull",
+       "BULL",
+       "CEO · Dec 9",
+       "$778K",
+       "green"
+      ],
+      [
+       3,
+       "Stifel",
+       "SF",
+       "CEO · Dec 11",
+       "$1.0M",
+       "green"
+      ],
+      [
+       4,
+       "Galaxy Digital",
+       "GLXY",
+       "CEO · Dec 7 and 8",
+       "$6.0M",
+       "green"
+      ]
+     ]
+    }
+   ],
+   "callout": [
+    "Build-A-Bear's CEO:",
+    "his first purchase on file",
+    "green"
+   ]
+  }
  },
  {
   "version": "money-story/v1",
@@ -332,6 +627,171 @@
     "role": "follow",
     "text": "Follow for the next company surprise."
    }
-  ]
+  ],
+  "frame": {
+   "tag": "COMPANY NEWS",
+   "title": [
+    "$187B TAKEN IN.",
+    "STILL A $8.2B LOSS."
+   ],
+   "sub": "Ford · 2025 annual report",
+   "badge": "logo",
+   "code": "F",
+   "cards": [
+    {
+     "kind": "bars",
+     "title": "How 2025 added up, before and after two hits",
+     "scale": 10.657,
+     "rows": [
+      [
+       "Before the two hits",
+       null,
+       "+$2.0B",
+       2.0,
+       "green"
+      ],
+      [
+       "Cancelled electric plans",
+       null,
+       "−$10.7B",
+       10.657,
+       "red"
+      ],
+      [
+       "Battery partnership",
+       null,
+       "−$3.2B",
+       3.173,
+       "red"
+      ],
+      [
+       "Tax benefit",
+       null,
+       "+$3.7B",
+       3.668,
+       "green"
+      ]
+     ],
+     "total": [
+      "Ford's 2025 loss",
+      "−$8.2B",
+      "red"
+     ]
+    }
+   ],
+   "callout": [
+    "Of the two hits,",
+    "only $1.2B is cash",
+    "gold"
+   ]
+  }
+ },
+ {
+  "version": "money-story/v1",
+  "slug": "2023-svb-profit-then-shut",
+  "template": "bank_run",
+  "symbols": [],
+  "foot": [
+   "SVB 10-K (2022): profit is the parent's; bonds, loans, cash at Dec 31",
+   "California order, March 10, 2023 · Fed statement, March 12, 2023 · rounded",
+   "Not investment advice · AI voice"
+  ],
+  "follow": "Follow for the next lesson",
+  "lines": [
+   {
+    "role": "hook",
+    "text": "This bank filed a one point five billion dollar profit. Two weeks later, it was shut. How?"
+   },
+   {
+    "role": "vault",
+    "text": "A bank doesn't keep your money in a vault."
+   },
+   {
+    "role": "bonds",
+    "text": "It put most of it into long-term bonds and loans. Only about fourteen billion was cash."
+   },
+   {
+    "role": "rush",
+    "text": "Then customers asked for forty-two billion back, in one day."
+   },
+   {
+    "role": "empty",
+    "text": "The cash ran out, and the bank was shut."
+   },
+   {
+    "role": "lesson",
+    "text": "Profit isn't cash you can hand back today."
+   },
+   {
+    "role": "follow",
+    "text": "Follow for the next lesson."
+   }
+  ],
+  "frame": {
+   "tag": "LEARN",
+   "title": [
+    "A $1.5B PROFIT.",
+    "SHUT 2 WEEKS LATER."
+   ],
+   "sub": "Silicon Valley Bank · how it happened",
+   "badge": "bank",
+   "code": null,
+   "cards": [
+    {
+     "kind": "bars",
+     "title": "Where its money was · end of 2022",
+     "scale": 117.4,
+     "rows": [
+      [
+       "Long-term bonds",
+       null,
+       "$117B",
+       117.4,
+       "violet"
+      ],
+      [
+       "Loans",
+       null,
+       "$74B",
+       73.6,
+       "blue"
+      ],
+      [
+       "Cash",
+       null,
+       "$14B",
+       13.8,
+       "green"
+      ]
+     ]
+    },
+    {
+     "kind": "bars",
+     "title": "Then, in one day",
+     "scale": 42,
+     "rows": [
+      [
+       "Asked back by customers",
+       null,
+       "$42B",
+       42,
+       "red"
+      ],
+      [
+       "Cash on hand",
+       null,
+       "$14B",
+       13.8,
+       "green"
+      ]
+     ]
+    }
+   ],
+   "callout": [
+    "The cash ran out, and the bank was shut.",
+    "Profit isn't cash for today",
+    "green"
+   ]
+  }
  }
 ]

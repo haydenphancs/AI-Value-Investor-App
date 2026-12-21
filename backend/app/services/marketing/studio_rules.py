@@ -55,7 +55,9 @@ DEFAULT_TIME_ET: Dict[str, str] = {
     "threads": "12:00", "x": "10:00", "bluesky": "18:00",
 }
 #: Days a platform is ticked by default (Monday 0); every other platform posts every day.
-DEFAULT_WEEKDAYS: Dict[str, Tuple[int, ...]] = {"linkedin": (1, 2, 3), "threads": (0, 1, 2, 3, 4)}
+#: LinkedIn: Tue-Thu only (more than ~3 a week lowers each post's reach). Threads: every day (owner 2026-12-20,
+#: "Yes, Threads daily").
+DEFAULT_WEEKDAYS: Dict[str, Tuple[int, ...]] = {"linkedin": (1, 2, 3)}
 
 #: A post this late (the web was down) is not sent: it is closed and the owner is told.
 LATE_LIMIT = timedelta(hours=6)

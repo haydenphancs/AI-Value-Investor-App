@@ -2389,8 +2389,11 @@ them all. all companies"; decision "10-K first, then AI") the rows come from the
 **competitor map** (`services/competitor_map_service.py`, `competitor_map_cache`, migration 223):
 the passages around every "compet…" word in its latest annual report on SEC EDGAR (10-K, 20-F or
 40-F, at most 40,000 characters) go to Gemini with no web search, which lists the listed companies
-they name as competitors (basis `filing`), most direct first, plus rivals from its own knowledge
-(basis `knowledge`) used only when fewer than three filing-named rivals check out. The filing text,
+they name as competitors (basis `filing`), most direct first, plus up to six rivals from its own
+knowledge (basis `knowledge`) used only when fewer than three filing-named rivals check out (six,
+not four, since `cmap-v2`: Walmart's and JPMorgan's 10-Ks name no rival, and four rows left the
+report's five-row table short with no spare). The prompt also states the 48-character label limit
+and leaves out companies the company owns a large stake in (Coca-Cola's 21% of Monster). The filing text,
 profile name and description are fenced as data (`neutralize_fences`), and every answer is checked
 by code:
 - a filing row must quote words found inside ONE passage (typographic quotes and dashes folded) that
@@ -2399,8 +2402,24 @@ by code:
   American Airlines), a brand that only lengthens a word of the name ("Alaska Airlines" for Alaska
   Air Group), or a capitalised brand ("Google") — and not the company itself, a generic or lone
   business word ("competition", "we", "Semiconductor"), another proposed row, or a name that adds
-  other words to one of its words ("Bank of America" for BNY Mellon); else it is a knowledge row
-  (`mention_names_rival`);
+  other words to one of its words ("Bank of America" for BNY Mellon; "United Parcel" for United
+  Airlines — a quote sharing only a place word is never read as a brand); else it is a knowledge
+  row (`mention_names_rival`). One exception, since `cmap-v2` (live check on Delta, 2026-12-21): a
+  quote written as a name in the filing that keeps the rival's distinctive name word and adds words
+  for its business or home country ("Frontier Airlines" for Frontier Group Holdings, "Allegiant Air"
+  for Allegiant Travel, "Lufthansa German Airlines" for Deutsche Lufthansa, "Regions Bank" for
+  Regions Financial) stays a filing row when the rival's own FMP profile explains it
+  (`mention_profile_words`, `profile_explains_mention`): every added word is a word of its INDUSTRY
+  (never its sector: "Financial Services" would explain "Prudential Financial" for Prudential plc)
+  or its country's nationality word; the shared word is not itself an industry word; and the quote
+  leaves out no business word of the name the industry does not cover ("Marathon Oil" is not
+  Marathon Petroleum, "Sumitomo Mitsui Banking" not Sumitomo Mitsui Trust) except a bank's holding
+  word swapped for another ("Bancorp" for "Bank"). A quote sharing only weak or place words ("First",
+  "United", "U.S.", a US state) must be exactly the rival's leading name with that swap ("U.S. Bank",
+  "East West Bank", "Ohio Valley Bank"; never "First Bank" for First Horizon or "California Bank", a
+  Zions brand, for Banc of California); a lowercase category ("dollar stores") never
+  qualifies. Otherwise the row joins the knowledge rows at its own place, its profile not read
+  again. "Frontier Airlines" quoted for Frontier Communications is therefore never filing-named;
 - each ticker (forms like `VOLV-B.ST`, `HDFCBANK.NS`; `BRK.B` becomes `BRK-B`) is joined to its FMP
   profile on the dash form, whose company name must be the same company — equal words, or extra
   words only listing words ("American Depositary Shares", "Class A") or business descriptors
@@ -11578,6 +11597,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-18 | Dollar holdings follow the price, and the portfolio cards refresh quietly (§7.1, migration 221 `portfolio_amount_basis`, switch `PORTFOLIO_LIVE_AMOUNTS_ENABLED`, on). Owner: "Build both parts". A typed amount is kept as implied shares on the server, with split correction; Edit holdings shows today's value and never re-sends it as typed. Diversification every 5 minutes, Snapshots hourly, old numbers kept until new ones land. No AI call; about 2 FMP calls per dollar holding after a 10-day absence or a split-sized jump, else none |
 | 2026-12-20 | AI features deep check (§9b.11b): a cut answer is continued with its tool data, index screens are described as the fund that serves them, the index economic card is code-written from dated official readings, and a failed news read is an error, never "no news" | Real answers quoted a fund price as an index level, invented a gold trend, and described Bitcoin as a stablecoin of the same name |
 | 2026-12-21 | The Assets feed answers within a time budget (§7.1, "The Assets feed's time budget"; `TRACKING_FEED_BUDGET_SECONDS` 0.8 s, 0 = off): quotes in full, per-ticker refreshes waited for until the deadline, a slow read left running with the old value kept only within its session and bounds (never a price chip past a failed read), `complete: false` + an app re-ask 2.5 s later | Owner: "it tooks 2-3 seconds to update … showing something out first". Production: 1.0–2.5 s per poll that re-read FMP, 11.97 s when one after-hours chart read hung | A hard `wait_for` timeout per read (a cancelled read is lost to every answer sharing it, and refetched next poll); serving the old value at once without waiting for its refresh (every night poll showed the previous overnight price, review 2026-12-21); serving another day's line or another session's chip (a move that is not today's); caching a partial answer for 30 s (the re-ask would get it back); a 30 s poll build outside price hours for a partial answer (the owner's cost rule of 2026-11-11) |
+| 2026-12-21 | Competitor map `cmap-v2` after a live check (Delta, JPMorgan, Walmart, Coca-Cola, each list reviewed against its 10-K): a quote naming the rival's operating company ("Frontier Airlines", "Allegiant Air", "Lufthansa German Airlines", "Regions Bank") stays filing-named when the rival's FMP industry (not sector) or country explains the added words and it leaves out no other business word of the name (an adversarial review found the first version let "Marathon Oil" pass for Marathon Petroleum and "dollar stores" for Dollar General); a quote sharing only a place word is no longer a brand ("United Parcel" for United Airlines); six knowledge rows; labels within 48 characters; no investees (§7.3 "Competitor selection") | Delta's list lost Frontier and Allegiant (named with American and United in its domestic-competition sentence) and showed Qantas; Walmart and JPMorgan, whose 10-Ks name no rival, had four rows for a five-row table | A list of airline/bank words accepted as extra words (rejected: "Frontier Airlines" would then name Frontier Communications; only the rival's own profile can tell); the FMP description as evidence (rejected: GM's description says "electric", so "General Electric" would name GM); the sector as well as the industry (rejected: it explains "Financial" and "Energy" for whole sectors) |
 | 2026-12-21 | The report's competitors come from a checked competitor map (§7.3 "Competitor selection", migration 223): the rivals the company's own latest annual report names, most direct first, plus rivals from Gemini's own knowledge when fewer than three check out; every ticker checked against its FMP profile; cached 90 days; the industry-peer list is the fallback. Owner: "10-K first, then AI" | Intel's list was Micron, NVIDIA, TSMC, Broadcom and SK hynix (the five largest semiconductor companies); AMD, its "primary competitor" by its own 10-K, was sixth by size and cut, and Intel left memory in 2025. Live reports showed Fortinet as CoreWeave's top threat, a lock maker as Joby's, and suppliers or customers as NVIDIA's and TSMC's rivals | Google Search grounding (banned by its terms, §2); the 10-K alone (about half of large companies name no rival: Apple, Microsoft, Walmart, Eli Lilly); the model's knowledge alone (no evidence to check); a hand-made list (does not cover every company) |
 
 ---

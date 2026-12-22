@@ -24,7 +24,13 @@ Every row is checked in code before it is kept (`parse_answer`, `_verify_rows`):
 * a "filing" row must quote words that really are in the passages (`filing_mention`) AND that
   name that rival (`mention_names_rival`: its own name words or ticker, or a capitalised brand
   that is not the company itself, a generic word or another row's name), else it is re-marked
-  "knowledge" — the model cannot claim the filing names a company it does not;
+  "knowledge" — the model cannot claim the filing names a company it does not. A quote with the
+  rival's distinctive name word plus words for its business or home country ("Frontier
+  Airlines" for Frontier Group Holdings, "Lufthansa German Airlines" for Deutsche Lufthansa) is
+  kept only when it is written as a name and the rival's own FMP profile explains every extra
+  word (`profile_explains_mention`): its industry (never its sector), or its country — and the
+  quote leaves out no business word of the name ("Marathon Oil" is not Marathon Petroleum)
+  except one of a bank's holding family ("Regions Bank" is Regions Financial);
 * the ticker's FMP profile must exist and carry the SAME company name the model gave
   (`names_match`): a ticker the model made up, or one that belongs to another company, is
   dropped;
@@ -72,7 +78,7 @@ logger = logging.getLogger(__name__)
 
 #: Bump with any change to the prompt, the checks or the row shape: a stored row of another
 #: version is a miss and is rebuilt.
-MAP_VERSION = "cmap-v1"
+MAP_VERSION = "cmap-v2"   # v2 (2026-12-21): profile check of a business-word quote; 6 knowledge rows; 48-char labels; no investees
 TABLE_NAME = "competitor_map_cache"
 
 STATUS_OK = "ok"
@@ -92,8 +98,10 @@ MAX_ROWS = 8
 MIN_FILING_ROWS = 3
 #: Rows read from one answer at all (the prompt asks for at most 12; more is garbage).
 _ROWS_READ = 16
-#: Knowledge rows the prompt asks for behind the filing rows.
-_KNOWLEDGE_ROWS_ASKED = 4
+#: Knowledge rows the prompt asks for behind the filing rows. Six (was 4 until 2026-12-21): a
+#: company whose annual report names no rival (Walmart) or cannot be read (JPMorgan's is over the
+#: size cap) otherwise had at most four rows, below the report's five, with no spare.
+_KNOWLEDGE_ROWS_ASKED = 6
 
 #: Each passage: this many characters before a "compet…" word and after it; overlapping
 #: windows merge. Item 1 (Business, where the "Competition" headings are) comes first in a 10-K,
@@ -340,6 +348,175 @@ def canonical_symbol(value: Any) -> str:
     return str(value or "").strip().upper().replace(".", "-")
 
 
+#: Nationality words a filing writes before a company's name ("Lufthansa German Airlines"),
+#: by the FMP profile's `country`. Only words that are not `_MENTION_STOPWORDS` ("American",
+#: "Japanese", "Korean" … never explain an extra word: they stand in too many other names).
+_DEMONYMS = {
+    "DE": "german", "GB": "british", "FR": "french", "CA": "canadian", "AU": "australian",
+    "IT": "italian", "ES": "spanish", "NL": "dutch", "CH": "swiss", "SE": "swedish",
+    "DK": "danish", "NO": "norwegian", "FI": "finnish", "IE": "irish", "IN": "indian",
+    "BR": "brazilian", "MX": "mexican", "TR": "turkish", "TW": "taiwanese", "SG": "singaporean",
+    "IL": "israeli", "BE": "belgian", "AT": "austrian", "PT": "portuguese", "CL": "chilean",
+    "CO": "colombian", "PA": "panamanian", "TH": "thai", "ID": "indonesian", "MY": "malaysian",
+    "PH": "philippine", "VN": "vietnamese", "AR": "argentine", "NZ": "zealand",
+}
+#: Words a mention may share with a name and still be a different company.
+_JOIN_WORDS = frozenset({"of", "a", "an", "and", "the"})
+
+
+def _stem(word: str) -> str:
+    """"airlines" → "airline", "banks" / "banking" → "bank": enough to line a word of a quote up
+    with a word of an FMP industry, never a dictionary stemmer."""
+    if word.endswith("ing") and len(word) > 5:
+        return word[:-3]
+    if word.endswith("s") and not word.endswith("ss") and len(word) > 3:
+        return word[:-1]
+    return word
+
+
+def _stems_meet(a: str, b: str) -> bool:
+    """The same stem, or one a start of the other (≥ 3 letters): "air" ↔ "airline"."""
+    if a == b:
+        return True
+    short, long_ = (a, b) if len(a) <= len(b) else (b, a)
+    return len(short) >= 3 and long_.startswith(short)
+
+
+#: Name words that do not tell one company from another on their own ("First Bank" is not First
+#: Horizon, "Citizens Bank" is not First Citizens BancShares, "California Bank" — a Zions brand —
+#: is not Banc of California): a quote sharing only these (and place words) with a legal name
+#: must carry its whole leading name (`mention_profile_words`). US state names are place words
+#: here: dozens of banks and utilities carry one.
+_US_STATE_WORDS = frozenset({
+    "alabama", "alaska", "arizona", "arkansas", "california", "colorado", "connecticut",
+    "delaware", "florida", "georgia", "hawaii", "idaho", "illinois", "indiana", "iowa", "kansas",
+    "kentucky", "louisiana", "maine", "maryland", "massachusetts", "michigan", "minnesota",
+    "mississippi", "missouri", "montana", "nebraska", "nevada", "hampshire", "jersey", "mexico",
+    "york", "carolina", "dakota", "ohio", "oklahoma", "oregon", "pennsylvania", "rhode",
+    "island", "tennessee", "texas", "utah", "vermont", "virginia", "washington", "wisconsin",
+    "wyoming",
+})
+_WEAK_NAME_WORDS = frozenset({
+    "first", "great", "new", "general", "royal", "central", "southern", "northern", "eastern",
+    "western", "pacific", "atlantic", "citizens", "peoples", "people", "community", "home",
+    "commerce", "commercial", "federal", "union", "standard", "city", "county", "state",
+    "metro", "heritage", "liberty", "valley", "summit", "premier", "security", "guaranty",
+    "farmers", "merchants", "mutual", "republic", "independent", "old", "alliance", "prime",
+}) | _US_STATE_WORDS
+#: Words naming a line of business. A legal-name word of this kind that the quote leaves out
+#: means the quote names ANOTHER business ("Marathon Oil" is not Marathon Petroleum,
+#: "Sumitomo Mitsui Banking" is not Sumitomo Mitsui Trust), unless the quote puts a word of the
+#: same holding family in its place (`_HOLDING_FAMILY`).
+_BUSINESS_NOUNS = frozenset({
+    "petroleum", "oil", "gas", "energy", "trust", "financial", "finance", "bancorp",
+    "bancorporation", "bancshares", "bankshares", "bank", "banking", "banc", "insurance",
+    "assurance", "life", "capital", "securities", "investment", "investments", "resources",
+    "mining", "chemical", "chemicals", "steel", "airlines", "airline", "airways", "foods", "food",
+    "beverage", "beverages", "pharma", "health", "healthcare", "realty", "properties", "power",
+    "utilities", "electric", "telecom", "media", "credit", "lending", "mortgage", "brewing",
+})
+#: A bank's holding company and its bank go by these words interchangeably ("Regions Bank" is
+#: Regions Financial, "East West Bank" is East West Bancorp, "United Bank" is United
+#: Bankshares).
+_HOLDING_FAMILY = frozenset({
+    "bank", "banking", "banc", "bancorp", "bancorporation", "bancshares", "bankshares",
+    "financial",
+})
+
+
+def _in_holding_family(word: str) -> bool:
+    return word in _HOLDING_FAMILY or _stem(word) in _HOLDING_FAMILY
+
+
+def _written_as_a_name(mention: Any, passages: str) -> bool:
+    """Whether the quote stands in the passages as a proper name somewhere: every word of three
+    or more letters capitalised ("Frontier Airlines", "U.S. Bank"), never a category ("dollar
+    stores", "pizza restaurants")."""
+    for hit in _mention_matches(mention, passages):
+        words = [w for w in re.findall(r"[A-Za-z]+", hit)
+                 if len(w) >= 3 and w.lower() not in _JOIN_WORDS]
+        if words and all(w[0].isupper() for w in words):
+            return True
+    return False
+
+
+def mention_profile_words(
+    mention: Any, legal_name: Any, passages: str,
+) -> Optional[Tuple[Tuple[str, ...], Tuple[str, ...], Tuple[str, ...]]]:
+    """For a quote `mention_names_rival` read as "names_someone_else": (the words it shares with
+    the rival's name, the words it adds, the name words it leaves out), when the rival's FMP
+    profile could settle it (`profile_explains_mention`); else None. None when:
+
+    * it shares nothing or adds nothing, or adds a word that stands in too many names
+      ("American", "Global") or a short one;
+    * it is not written as a name in the passages ("dollar stores");
+    * it shares only weak or place words ("First", "United", "U.S.") without being exactly the
+      rival's leading name with a bank's holding word swapped ("U.S. Bank" for U.S. Bancorp,
+      "East West Bank" for East West Bancorp are settled by the profile; "First Bank" for First
+      Horizon, "United Parcel" for United Airlines and "Great American Insurance" for American
+      Financial are not)."""
+    full = set(_name_tokens(mention))
+    name_order = _name_tokens(legal_name)
+    name_words = set(name_order)
+    shared = (full & name_words) - _JOIN_WORDS
+    extra = full - name_words - _DESCRIPTOR_WORDS - _JOIN_WORDS
+    missing = name_words - full - _DESCRIPTOR_WORDS - _JOIN_WORDS
+    if not shared or not extra:
+        return None
+    if any(w in _MENTION_STOPWORDS or len(w) < 3 or w.isdigit() for w in extra):
+        return None
+    strong = shared - _MENTION_STOPWORDS - _DESCRIPTOR_WORDS - _WEAK_NAME_WORDS
+    if not strong:
+        if set(name_order[:len(shared)]) != shared:
+            return None
+        if not all(_in_holding_family(w) for w in (*extra, *missing)):
+            return None
+    if not _written_as_a_name(mention, passages):
+        return None
+    return tuple(sorted(shared)), tuple(sorted(extra)), tuple(sorted(missing))
+
+
+def profile_explains_mention(
+    profile: Mapping[str, Any], shared: Sequence[str], extra: Sequence[str],
+    missing: Sequence[str] = (),
+) -> bool:
+    """Whether the rival's own FMP profile explains a quote that adds words to its name:
+
+    * each added word is a word of its INDUSTRY ("Airlines" for an airline, "Bank" for a bank —
+      never its sector: "Financial Services" would explain "Prudential Financial" for Prudential
+      plc) or its country's nationality word ("German" for a company in DE);
+    * at least one shared word is a real name word, not one of the industry's own words
+      ("American Airlines" shares only "airlines" with Southwest Airlines);
+    * every business word of its name the quote leaves out is a word of its industry too
+      ("JetBlue Airlines" for JetBlue Airways) or a bank's holding word the quote swaps for
+      another ("Regions Bank" for Regions Financial); any other one means another business
+      ("Marathon Oil" for Marathon Petroleum, "Sumitomo Mitsui Banking" for Sumitomo Mitsui
+      Trust)."""
+    industry = {_stem(w) for w in _words(profile.get("industry") or "")}
+    country = str(profile.get("country") or "").strip().upper()
+    demonym = _DEMONYMS.get(country)
+
+    def _explained(word: str) -> bool:
+        stem = _stem(word)
+        return any(_stems_meet(stem, b) for b in industry)
+
+    def _industry_word(word: str) -> bool:
+        stem = _stem(word)
+        return any(stem == b or (len(b) >= 3 and stem.startswith(b)) for b in industry)
+
+    if not shared or all(_industry_word(w) for w in shared):
+        return False
+    if not extra or not all(_explained(w) or w == demonym for w in extra):
+        return False
+    family_added = any(_in_holding_family(w) for w in extra)
+    for word in missing:
+        if not (word in _BUSINESS_NOUNS or _in_holding_family(word)) or _explained(word):
+            continue
+        if not (_in_holding_family(word) and family_added):
+            return False
+    return True
+
+
 def mention_names_rival(
     mention: Any, passages: str, *, ticker: str, legal_name: str,
     focal_ticker: str, focal_name: Optional[str],
@@ -361,8 +538,10 @@ def mention_names_rival(
       ("Semiconductor") never; else "generic";
     * another proposed rival's ticker or name → "names_another_row";
     * some words of the rival's name plus others ("Bank of America" for BNY Mellon, "General
-      Electric" for GM) → "names_someone_else" — unless each other word only lengthens a word
-      of the name ("Alaska Airlines" for Alaska Air Group);
+      Electric" for GM, "United Parcel" for United Airlines) → "names_someone_else" — unless
+      each other word only lengthens a word of the name ("Alaska Airlines" for Alaska Air
+      Group). Some of these are settled later by the rival's profile
+      (`mention_profile_words`);
     * the rival's ticker counts only written in capitals ("ON", never the word "on");
     * otherwise a BRAND with no word of the name ("Google" for Alphabet): kept when it stands
       capitalised in the passages with a word of three or more characters, or when it spells
@@ -405,11 +584,14 @@ def mention_names_rival(
         return False, "names_another_row"
     if not core:
         return False, "generic"
-    if core & name_words:
+    if (full & name_words) - _JOIN_WORDS:
         # "Alaska Airlines" for Alaska Air Group: an extra word that only lengthens a word of the
-        # name is the same company; "Bank of America" for BNY Mellon is not.
-        extra = full - name_words - _DESCRIPTOR_WORDS - {"of", "a", "an", "and"}
-        if all(any(len(n) >= 3 and w.startswith(n) for n in name_words) for w in extra):
+        # name is the same company; "Bank of America" for BNY Mellon is not. A quote sharing
+        # only a place word with the name ("United Parcel" for United Airlines) is never the
+        # brand case below.
+        extra = full - name_words - _DESCRIPTOR_WORDS - _JOIN_WORDS
+        if core & name_words and all(
+                any(len(n) >= 3 and w.startswith(n) for n in name_words) for w in extra):
             return True, ""
         return False, "names_someone_else"
     word = next(iter(full)) if len(full) == 1 else ""
@@ -469,6 +651,12 @@ class ProposedRival:
     legal_name: str
     segment: Optional[str]
     basis: str
+    #: The row's place in the model's answer (most direct first).
+    order: int = 0
+    #: A "filing" row whose quote adds words to the rival's name: (shared, extra, missing) words
+    #: its FMP profile must explain (`profile_explains_mention`), else it is re-marked
+    #: "knowledge".
+    profile_words: Optional[Tuple[Tuple[str, ...], Tuple[str, ...], Tuple[str, ...]]] = None
 
 
 def unwrap_answer(raw: Any) -> Any:
@@ -488,7 +676,10 @@ def parse_answer(
     not `{"competitors": [...]}`. Each row is checked alone: a bad row is dropped (counted by
     reason), never the answer. A "filing" row whose `filing_mention` does not name it in the
     passages (`mention_names_rival`) is re-marked "knowledge" (counted as
-    `filing_mention_<why>`). One row per ticker, the focal ticker never."""
+    `filing_mention_<why>`) — except a quote that adds business or country words to the
+    rival's distinctive name word (`mention_profile_words`): it stays "filing" with
+    `profile_words`, for `_verify_rows` to settle against the rival's profile. One row per
+    ticker, the focal ticker never."""
     if not isinstance(parsed, Mapping) or not isinstance(parsed.get("competitors"), list):
         return None
     focal = canonical_symbol(focal_ticker)
@@ -526,19 +717,22 @@ def parse_answer(
         seen.add(canonical_symbol(ticker))
         shaped.append((ticker, name, basis, row))
 
-    for ticker, name, basis, row in shaped:
+    for order, (ticker, name, basis, row) in enumerate(shaped):
+        profile_words = None
         if basis == BASIS_FILING:
             others = [(t, n) for t, n, _b, _r in shaped if t != ticker]
             ok, why = mention_names_rival(
                 row.get("filing_mention"), passages, ticker=ticker, legal_name=name,
                 focal_ticker=focal_ticker, focal_name=focal_name, other_rows=others,
             )
-            if not ok:
+            if not ok and why == "names_someone_else":
+                profile_words = mention_profile_words(row.get("filing_mention"), name, passages)
+            if not ok and profile_words is None:
                 _drop(f"filing_mention_{why}")    # counted, and the row is kept as knowledge
                 basis = BASIS_KNOWLEDGE
         rival = ProposedRival(
             ticker=ticker, legal_name=name, segment=clean_segment(row.get("competes_in")),
-            basis=basis,
+            basis=basis, order=order, profile_words=profile_words,
         )
         (filing if basis == BASIS_FILING else knowledge).append(rival)
     return filing, knowledge, dropped
@@ -733,8 +927,8 @@ def build_prompt(
         f"filing_mention \"\". After the filing rows, always add up to {_KNOWLEDGE_ROWS_ASKED} "
         "such rivals, most direct first.",
         f"3. Leave out: {name} itself, its other share classes and listings, its parent and its "
-        "subsidiaries; companies that are only its suppliers, customers, distributors or "
-        "partners; companies that compete only with products they make for their own use and "
+        "subsidiaries; companies it owns a large stake in; companies that are only its "
+        "suppliers, customers, distributors or partners; companies that compete only with products they make for their own use and "
         "do not sell; companies named only as suppliers or customers of other competitors; "
         "private companies, government bodies and anything with no stock listing.",
         "4. A rival that is a division or brand of a listed company (for example YouTube) is "
@@ -744,7 +938,8 @@ def build_prompt(
         "the home-market ticker with its exchange suffix (e.g. 005930.KS, 2454.TW, 7203.T). "
         "legal_name: its full registered company name.",
         "6. competes_in: the market where it competes with the company, at most 6 plain words "
-        "(e.g. \"PC and server processors\", \"Contract chip manufacturing\").",
+        f"and at most {SEGMENT_MAX_CHARS} characters (e.g. \"PC and server processors\", "
+        "\"Contract chip manufacturing\").",
         "7. At most 12 rows in all.",
     ]
     return "\n".join(lines)
@@ -803,6 +998,11 @@ class _Verified:
     #: against them.
     profiles: List[Mapping[str, Any]] = field(default_factory=list)
     transient: bool = False
+    #: "filing" rows whose quote the rival's profile did not explain, re-marked "knowledge"
+    #: (`profile_explains_mention`), for the knowledge pass — with the profiles already read
+    #: for them, by canonical ticker, so that pass never reads one twice.
+    demoted: List[ProposedRival] = field(default_factory=list)
+    demoted_profiles: Dict[str, Mapping[str, Any]] = field(default_factory=dict)
 
 
 class CompetitorMapService:
@@ -1058,19 +1258,23 @@ class CompetitorMapService:
         checked_filing = await self._verify_rows(key, profile, filing_rows, kept_profiles=())
         rows = list(checked_filing.rows)
         transient = read.transient or checked_filing.transient
+        # A filing row its profile did not explain joins the knowledge rows at its own place.
+        knowledge_rows = sorted([*checked_filing.demoted, *knowledge_rows], key=lambda r: r.order)
         if len(rows) < MIN_FILING_ROWS and knowledge_rows:
             checked_knowledge = await self._verify_rows(
                 key, profile, knowledge_rows, kept_profiles=checked_filing.profiles,
+                known=checked_filing.demoted_profiles,
             )
             rows += checked_knowledge.rows
             transient = transient or checked_knowledge.transient
         rows = rows[:MAX_ROWS]
 
         n_filing = sum(1 for r in rows if r["basis"] == BASIS_FILING)
+        form = (read.filing or {}).get("form")
         logger.info(
-            "[competitor-map] ticker=%s built %d rows (%d named in the %s, %d from knowledge)%s"
+            "[competitor-map] ticker=%s built %d rows (%d named %s, %d from knowledge)%s"
             "%s%s", key, len(rows), n_filing,
-            (read.filing or {}).get("form") or "no filing", len(rows) - n_filing,
+            f"in the {form}" if form else "(no filing read)", len(rows) - n_filing,
             f" dropped={dropped}" if dropped else "",
             f" filing_note={read.note}" if read.note else "",
             " TRANSIENT (not stored)" if transient else "",
@@ -1206,22 +1410,29 @@ class CompetitorMapService:
     async def _verify_rows(
         self, key: str, focal: Mapping[str, Any], rows: Sequence[ProposedRival],
         *, kept_profiles: Sequence[Mapping[str, Any]],
+        known: Optional[Mapping[str, Mapping[str, Any]]] = None,
     ) -> _Verified:
         """Rows whose ticker has an FMP profile with the same company name, still trading, not
         the focal company, one listing per company (also against `kept_profiles`, the rivals an
-        earlier pass kept)."""
+        earlier pass kept). A row with `profile_words` whose profile does not explain its quote
+        goes to `demoted` (as "knowledge"), never into `rows`. `known`: profiles an earlier
+        pass already read, by canonical ticker (never read again)."""
         if not rows:
             return _Verified()
+        known = known or {}
         failures: List[BaseException] = []
-        try:
-            profiles = await self._fmp_client().get_company_profiles_batch(
-                [r.ticker for r in rows], failed=failures,
-            )
-        except Exception as exc:  # noqa: BLE001 — the whole batch failed
-            logger.warning("[competitor-map] ticker=%s step=verify: profile batch %s: %s", key,
-                           type(exc).__name__, exc)
-            return _Verified(transient=_is_transient(exc))
-        by_symbol: Dict[str, Mapping[str, Any]] = {}
+        to_read = [r.ticker for r in rows if canonical_symbol(r.ticker) not in known]
+        profiles: Any = []
+        if to_read:
+            try:
+                profiles = await self._fmp_client().get_company_profiles_batch(
+                    to_read, failed=failures,
+                )
+            except Exception as exc:  # noqa: BLE001 — the whole batch failed
+                logger.warning("[competitor-map] ticker=%s step=verify: profile batch %s: %s",
+                               key, type(exc).__name__, exc)
+                return _Verified(transient=_is_transient(exc))
+        by_symbol: Dict[str, Mapping[str, Any]] = dict(known)
         for p in profiles or []:
             if isinstance(p, Mapping) and isinstance(p.get("symbol"), str):
                 by_symbol.setdefault(canonical_symbol(p["symbol"]), p)
@@ -1229,6 +1440,8 @@ class CompetitorMapService:
         earlier = list(kept_profiles)
         kept_here: List[Mapping[str, Any]] = []
         out: List[Dict[str, Any]] = []
+        demoted: List[ProposedRival] = []
+        demoted_profiles: Dict[str, Mapping[str, Any]] = {}
         for rival in rows:
             p = by_symbol.get(canonical_symbol(rival.ticker))
             reason = None
@@ -1242,6 +1455,21 @@ class CompetitorMapService:
                 reason = "same_company_as_focal"
             elif any(_same_company(p, other) for other in (*earlier, *kept_here)):
                 reason = "another_listing_of_a_kept_rival"
+            elif rival.profile_words is not None and not profile_explains_mention(
+                    p, *rival.profile_words):
+                # Not dropped: the filing does not name it, the model's knowledge still may.
+                logger.info(
+                    "[competitor-map] ticker=%s step=verify: %s not filing-named — quote adds "
+                    "%s and leaves out %s; industry %r, country %r", key, rival.ticker,
+                    list(rival.profile_words[1]), list(rival.profile_words[2]),
+                    p.get("industry"), p.get("country"),
+                )
+                demoted.append(ProposedRival(
+                    ticker=rival.ticker, legal_name=rival.legal_name, segment=rival.segment,
+                    basis=BASIS_KNOWLEDGE, order=rival.order,
+                ))
+                demoted_profiles[canonical_symbol(rival.ticker)] = p
+                continue
             if reason is not None:
                 logger.info("[competitor-map] ticker=%s step=verify: %s dropped — %s", key,
                             rival.ticker, reason)
@@ -1253,7 +1481,8 @@ class CompetitorMapService:
                 "segment": rival.segment,
                 "basis": rival.basis,
             })
-        return _Verified(rows=out, profiles=kept_here, transient=transient)
+        return _Verified(rows=out, profiles=kept_here, transient=transient, demoted=demoted,
+                         demoted_profiles=demoted_profiles)
 
 
 _service: Optional[CompetitorMapService] = None

@@ -1422,3 +1422,379 @@ def test_a_name_word_shared_by_two_proposed_rows_names_neither():
                                  focal_ticker="MU", focal_name="Micron Technology, Inc.",
                                  other_rows=[("006400.KS", "Samsung SDI Co., Ltd.")])
     assert both == (False, "names_another_row")
+
+
+# ── A quote that adds business or country words (live check 2026-12-21, Delta) ───────────
+#
+# Delta's 10-K names "Frontier Airlines", "Allegiant Air" and "Lufthansa German Airlines".
+# Their listed companies are Frontier Group Holdings, Allegiant Travel Company and Deutsche
+# Lufthansa AG, so each quote shares the distinctive name word and adds words for the business or
+# the home country. Until cmap-v2 all three were re-marked "knowledge" and, with eight checked
+# filing rows, never shown (Qantas was). The rival's own FMP profile now settles them.
+
+_AIRLINE = "Airlines, Airports & Air Services"
+_DAL_10K = """<html><body><p>Item 1. Business. Competition.</p>
+<p>Our domestic operations are subject to significant competition from traditional network
+carriers, including American Airlines and United Airlines, and other discount or ultra-low-cost
+carriers, including Allegiant Air, Frontier Airlines and Spirit Airlines. The Star Alliance
+(among United Airlines, Lufthansa German Airlines, Air Canada and others) has enhanced
+competition in international markets. United Parcel and Chase Bank are words for this test.</p>
+</body></html>"""
+_DAL_PROFILE = {"symbol": "DAL", "companyName": "Delta Air Lines, Inc.", "cik": "0000027904",
+                "sector": "Industrials", "industry": _AIRLINE, "country": "US"}
+_AIR_PROFILES: Dict[str, Dict[str, Any]] = {
+    "AAL": {"symbol": "AAL", "companyName": "American Airlines Group Inc.", "cik": "6201",
+            "industry": _AIRLINE, "sector": "Industrials", "country": "US",
+            "isActivelyTrading": True},
+    "UAL": {"symbol": "UAL", "companyName": "United Airlines Holdings, Inc.", "cik": "100517",
+            "industry": _AIRLINE, "sector": "Industrials", "country": "US",
+            "isActivelyTrading": True},
+    "ULCC": {"symbol": "ULCC", "companyName": "Frontier Group Holdings, Inc.", "cik": "1670076",
+             "industry": _AIRLINE, "sector": "Industrials", "country": "US",
+             "isActivelyTrading": True},
+    "ALGT": {"symbol": "ALGT", "companyName": "Allegiant Travel Company", "cik": "1362468",
+             "industry": _AIRLINE, "sector": "Industrials", "country": "US",
+             "isActivelyTrading": True},
+    "DLAKY": {"symbol": "DLAKY", "companyName": "Deutsche Lufthansa AG", "cik": "",
+              "industry": _AIRLINE, "sector": "Industrials", "country": "DE",
+              "isActivelyTrading": True},
+    "FYBR": {"symbol": "FYBR", "companyName": "Frontier Communications Parent, Inc.",
+             "cik": "20520", "industry": "Telecommunications Services",
+             "sector": "Communication Services", "country": "US", "isActivelyTrading": True},
+    "JBLU": {"symbol": "JBLU", "companyName": "JetBlue Airways Corporation", "cik": "1158463",
+             "industry": _AIRLINE, "sector": "Industrials", "country": "US",
+             "isActivelyTrading": True},
+}
+
+
+# Every quote below stands in these passages, so `mention_profile_words` reads them as written.
+_NAMES_10K = M.competition_passages(
+    "Competition. We compete with Frontier Airlines, Allegiant Air, Lufthansa German Airlines, "
+    "Chase Bank, Regions Bank, East West Bank, U.S. Bank, United Bank, Truist Bank, Fifth Third "
+    "Bank, Citizens Bank, First Bank, First Financial Bank, Marathon Oil, Prudential Financial, "
+    "Sumitomo Mitsui Banking, Great American Insurance, JetBlue Airlines, California Bank, "
+    "United Parcel, Bank of America, American Airlines, British Airways, Ohio Valley Bank, Texas "
+    "Bank and New York Community Bank. Dollar stores aside, we also compete with dollar stores, "
+    "pizza restaurants and sporting goods retailers.")
+
+
+@pytest.mark.parametrize("mention, name, want", [
+    ("Frontier Airlines", "Frontier Group Holdings, Inc.", (("frontier",), ("airlines",), ())),
+    ("Allegiant Air", "Allegiant Travel Company", (("allegiant",), ("air",), ("travel",))),
+    ("Lufthansa German Airlines", "Deutsche Lufthansa AG",
+     (("lufthansa",), ("airlines", "german"), ("deutsche",))),
+    ("Chase Bank", "JPMorgan Chase & Co.", (("chase",), ("bank",), ("jpmorgan",))),
+    ("Regions Bank", "Regions Financial Corporation",
+     (("regions",), ("bank",), ("financial",))),
+    # only place or weak words shared, but the rival's whole leading name plus its bank word:
+    # left to the profile
+    ("East West Bank", "East West Bancorp, Inc.", (("east", "west"), ("bank",), ("bancorp",))),
+    ("U.S. Bank", "U.S. Bancorp", (("us",), ("bank",), ("bancorp",))),
+    ("United Bank", "United Bankshares, Inc.", (("united",), ("bank",), ("bankshares",))),
+    ("Citizens Bank", "Citizens Financial Group, Inc.",
+     (("citizens",), ("bank",), ("financial",))),
+    # ... and never with another word added or left out, or when they do not lead the name
+    ("First Bank", "First Horizon Corporation", None),
+    ("First Financial Bank", "First Horizon Corporation", None),
+    ("Citizens Bank", "First Citizens BancShares, Inc.", None),
+    # "California Bank" (a Zions brand) leaves out only Banc of California's holding word, but
+    # "California" does not lead that name
+    ("California Bank", "Banc of California, Inc.", None),
+    # a US state is a place word: kept only as the rival's own leading name
+    ("Ohio Valley Bank", "Ohio Valley Banc Corp.", (("ohio", "valley"), ("bank",), ("banc",))),
+    ("New York Community Bank", "New York Community Bancorp, Inc.",
+     (("community", "new", "york"), ("bank",), ("bancorp",))),
+    ("Texas Bank", "Texas Capital Bancshares, Inc.", None),
+    ("United Parcel", "United Airlines Holdings, Inc.", None),
+    ("Great American Insurance", "American Financial Group, Inc.", None),
+    # settled by the profile, which refuses it (test_profile_explains_mention)
+    ("Bank of America", "The Bank of New York Mellon Corporation",
+     (("bank",), ("america",), ("mellon", "new", "york"))),
+    ("Marathon Oil", "Marathon Petroleum Corporation", (("marathon",), ("oil",), ("petroleum",))),
+    # adds a word that stands in too many names
+    ("American Airlines", "Southwest Airlines Co.", None),
+    # nothing added, or nothing shared
+    ("Frontier", "Frontier Group Holdings, Inc.", None),
+    ("British Airways", "International Consolidated Airlines Group S.A.", None),
+    # a category, never written as a name: "dollar stores" is not Dollar General
+    ("dollar stores", "Dollar General Corporation", None),
+    ("pizza restaurants", "Domino's Pizza, Inc.", None),
+    ("sporting goods retailers", "Dick's Sporting Goods, Inc.", None),
+    # not in the passages at all
+    ("Spirit Airlines", "Spirit Airlines, Inc.", None),
+    ("Frontier Air", "Frontier Group Holdings, Inc.", None),
+])
+def test_mention_profile_words(mention, name, want):
+    """Mutations: weak words counted as name words ("First Bank" for First Horizon); the
+    leading-name rule dropped ("California Bank" for Banc of California); any extra word allowed
+    on the weak path ("United Parcel"); no written-as-a-name check ("dollar stores")."""
+    assert M.mention_profile_words(mention, name, _NAMES_10K) == want
+
+
+def test_a_category_written_as_a_name_somewhere_still_counts():
+    """"Dollar stores" opens a sentence in `_NAMES_10K`, so a lowercase quote finds one
+    capitalised hit — every word of that hit must be capitalised, and "stores" is not."""
+    assert not M._written_as_a_name("dollar stores", _NAMES_10K)
+    assert M._written_as_a_name("Frontier Airlines", _NAMES_10K)
+    assert M._written_as_a_name("u.s. bank", _NAMES_10K)        # the passage writes "U.S. Bank"
+    assert not M._written_as_a_name("Spirit Airlines", _NAMES_10K)
+
+
+_BANK_REGIONAL = {"industry": "Banks - Regional", "sector": "Financial Services",
+                  "country": "US"}
+
+
+@pytest.mark.parametrize("profile, shared, extra, missing, want", [
+    (_AIR_PROFILES["ULCC"], ("frontier",), ("airlines",), (), True),
+    (_AIR_PROFILES["ALGT"], ("allegiant",), ("air",), ("travel",), True),
+    (_AIR_PROFILES["DLAKY"], ("lufthansa",), ("airlines", "german"), ("deutsche",), True),
+    # the quote's company is an airline, the ticker's a telecom: another company
+    (_AIR_PROFILES["FYBR"], ("frontier",), ("airlines",), ("communications", "parent"), False),
+    # "German" only for a company in Germany
+    (dict(_AIR_PROFILES["DLAKY"], country="US"), ("lufthansa",), ("airlines", "german"), (),
+     False),
+    (dict(_AIR_PROFILES["DLAKY"], country=None), ("lufthansa",), ("airlines", "german"), (),
+     False),
+    # the only shared word is the industry's own word: never a name, even when the extra word
+    # is the rival's nationality ("Canadian Airlines" for WestJet)
+    (_AIR_PROFILES["JBLU"], ("airways",), ("delta",), (), False),
+    ({"industry": _AIRLINE, "sector": "Industrials", "country": "CA"},
+     ("airlines",), ("canadian",), (), False),
+    # one- and two-letter industry words never explain anything ("E&P", "AI")
+    ({"industry": "Oil & Gas E&P", "sector": "Energy", "country": "US"},
+     ("frontier",), ("pharma",), (), False),
+    ({"industry": "AI Infrastructure", "country": "US"}, ("frontier",), ("aircraft",), (),
+     False),
+    ({"industry": "Oil & Gas E&P", "sector": "Energy", "country": "US"},
+     ("frontier",), ("oil",), (), True),
+    # the SECTOR never explains a word: "Financial Services" is every bank and insurer
+    ({"industry": "Oil & Gas E&P", "sector": "Energy", "country": "US"},
+     ("frontier",), ("energy",), (), False),
+    ({"industry": "Insurance - Life", "sector": "Financial Services", "country": "GB"},
+     ("prudential",), ("financial",), (), False),
+    ({"industry": "Auto - Manufacturers", "sector": "Consumer Cyclical", "country": "US"},
+     ("general",), ("electric",), ("motors",), False),
+    ({"industry": "Banks - Diversified", "sector": "Financial Services", "country": "US"},
+     ("chase",), ("bank",), ("jpmorgan",), True),
+    ({"industry": "Banks - Diversified", "sector": "Financial Services"},
+     ("wells", "fargo"), ("banking",), (), True),
+    # a bank's holding-company word may be swapped for its bank word...
+    (_BANK_REGIONAL, ("regions",), ("bank",), ("financial",), True),
+    (_BANK_REGIONAL, ("east", "west"), ("bank",), ("bancorp",), True),
+    (_BANK_REGIONAL, ("us",), ("bank",), ("bancorp",), True),
+    (_BANK_REGIONAL, ("united",), ("bank",), ("bankshares",), True),
+    # ... no other business word: "Marathon Oil" is not Marathon Petroleum, "Sumitomo Mitsui
+    # Banking" not Sumitomo Mitsui Trust
+    ({"industry": "Oil & Gas Refining & Marketing", "sector": "Energy", "country": "US"},
+     ("marathon",), ("oil",), ("petroleum",), False),
+    (dict(_BANK_REGIONAL, country="JP"), ("mitsui", "sumitomo"), ("banking",), ("trust",),
+     False),
+    # a business word left out that the industry names is a synonym ("JetBlue Airlines")
+    (_AIR_PROFILES["JBLU"], ("jetblue",), ("airlines",), ("airways",), True),
+    # a holding word left out needs a holding word put in ("Regions Air" is not Regions
+    # Financial, whatever FMP files it under)
+    (dict(_BANK_REGIONAL, industry="Banks - Regional & Air"), ("regions",), ("air",),
+     ("financial",), False),
+    # "regions" is a name word, though "Banks - Regional" starts with it
+    (_BANK_REGIONAL, ("regions",), ("bank",), (), True),
+    # no industry on file: nothing explains the extra word
+    ({"industry": None, "sector": "Airlines", "country": "US"}, ("frontier",), ("airlines",),
+     (), False),
+    ({}, ("frontier",), ("airlines",), (), False),
+    (_AIR_PROFILES["ULCC"], (), ("airlines",), (), False),
+    (_AIR_PROFILES["ULCC"], ("frontier",), (), (), False),
+    # "Bank of America" for BNY Mellon, whatever FMP calls BNY's industry
+    ({"industry": "Banks - Diversified", "sector": "Financial Services", "country": "US"},
+     ("bank",), ("america",), ("mellon", "new", "york"), False),
+    ({"industry": "Asset Management", "sector": "Financial Services", "country": "US"},
+     ("bank",), ("america",), ("mellon", "new", "york"), False),
+])
+def test_profile_explains_mention(profile, shared, extra, missing, want):
+    """Mutations: the shared-word test dropped (Southwest kept for "Delta Airways"); the
+    country ignored ("German" for a US company); a two-letter stem match ("ai" explaining
+    "aircraft"); the sector read again ("Prudential Financial" for Prudential plc); the
+    missing-word test dropped ("Marathon Oil" for Marathon Petroleum); the holding family
+    ignored ("Regions Bank" refused); the shared-word test by prefix ("regions" read as
+    "regional")."""
+    assert M.profile_explains_mention(profile, shared, extra, missing) is want
+
+
+@pytest.mark.parametrize("mention, ticker, name, profile, want", [
+    ("Frontier Airlines", "ULCC", "Frontier Group Holdings, Inc.", _AIR_PROFILES["ULCC"], True),
+    ("Regions Bank", "RF", "Regions Financial Corporation", _BANK_REGIONAL, True),
+    ("East West Bank", "EWBC", "East West Bancorp, Inc.", _BANK_REGIONAL, True),
+    ("U.S. Bank", "USB", "U.S. Bancorp", _BANK_REGIONAL, True),
+    ("United Bank", "UBSI", "United Bankshares, Inc.", _BANK_REGIONAL, True),
+    ("Truist Bank", "TFC", "Truist Financial Corporation", _BANK_REGIONAL, True),
+    ("Fifth Third Bank", "FITB", "Fifth Third Bancorp", _BANK_REGIONAL, True),
+    ("Citizens Bank", "CFG", "Citizens Financial Group, Inc.", _BANK_REGIONAL, True),
+    ("Citizens Bank", "FCNCA", "First Citizens BancShares, Inc.", _BANK_REGIONAL, False),
+    ("First Bank", "FHN", "First Horizon Corporation", _BANK_REGIONAL, False),
+    ("First Financial Bank", "FHN", "First Horizon Corporation", _BANK_REGIONAL, False),
+    ("Marathon Oil", "MPC", "Marathon Petroleum Corporation",
+     {"industry": "Oil & Gas Refining & Marketing", "sector": "Energy"}, False),
+    ("Prudential Financial", "PUK", "Prudential plc",
+     {"industry": "Insurance - Life", "sector": "Financial Services", "country": "GB"}, False),
+    ("Sumitomo Mitsui Banking", "8309.T", "Sumitomo Mitsui Trust Group, Inc.",
+     dict(_BANK_REGIONAL, country="JP"), False),
+    ("Great American Insurance", "AFG", "American Financial Group, Inc.",
+     {"industry": "Insurance - Property & Casualty"}, False),
+    ("JetBlue Airlines", "JBLU", "JetBlue Airways Corporation", _AIR_PROFILES["JBLU"], True),
+    ("dollar stores", "DG", "Dollar General Corporation", {"industry": "Discount Stores"}, False),
+    ("pizza restaurants", "DPZ", "Domino's Pizza, Inc.", {"industry": "Restaurants"}, False),
+])
+def test_a_quote_is_filing_named_only_when_the_rule_and_the_profile_agree(
+        mention, ticker, name, profile, want):
+    """The 2026-12-21 review's cases end to end through the three functions, as `parse_answer`
+    and `_verify_rows` chain them."""
+    ok, why = M.mention_names_rival(mention, _NAMES_10K, ticker=ticker, legal_name=name,
+                                    focal_ticker="ZZZ", focal_name="Zeta Corp")
+    assert not ok and why == "names_someone_else"
+    words = M.mention_profile_words(mention, name, _NAMES_10K)
+    assert (words is not None and M.profile_explains_mention(profile, *words)) is want
+
+
+@pytest.mark.parametrize("mention, ticker, name, want", [
+    # shared only a place word: no longer the brand case
+    ("United Parcel", "UAL", "United Airlines Holdings, Inc.", (False, "names_someone_else")),
+    ("American Airlines", "AXP", "American Express Company", (False, "names_someone_else")),
+    # the brand case itself still holds
+    ("British Airways", "ICAGY", "International Consolidated Airlines Group S.A.", (True, "")),
+    ("Chase Bank", "JPM", "JPMorgan Chase & Co.", (False, "names_someone_else")),
+    ("Frontier Airlines", "ULCC", "Frontier Group Holdings, Inc.",
+     (False, "names_someone_else")),
+])
+def test_a_quote_sharing_only_a_place_word_is_not_a_brand(mention, ticker, name, want):
+    """Mutation: back to `core & name_words` (UAL kept for "United Parcel" as a brand)."""
+    passages = M.competition_passages(
+        "Competition. We compete with United Parcel, American Airlines, British Airways, Chase "
+        "Bank and Frontier Airlines.")
+    got = M.mention_names_rival(mention, passages, ticker=ticker, legal_name=name,
+                                focal_ticker="DAL", focal_name="Delta Air Lines, Inc.")
+    assert got == want
+
+
+def test_parse_answer_keeps_a_business_word_quote_for_the_profile_check():
+    passages = M.competition_passages(_DAL_10K)
+    answer = {"competitors": [
+        _row("AAL", "American Airlines Group Inc.", mention="American Airlines"),
+        _row("ULCC", "Frontier Group Holdings, Inc.", mention="Frontier Airlines"),
+        _row("UAL", "United Airlines Holdings, Inc.", mention="United Parcel"),
+        _row("JBLU", "JetBlue Airways Corporation", basis="knowledge"),
+    ]}
+    filing, knowledge, dropped = M.parse_answer(answer, passages, "DAL", "Delta Air Lines, Inc.")
+    assert [(r.ticker, r.order, r.profile_words) for r in filing] == [
+        ("AAL", 0, None), ("ULCC", 1, (("frontier",), ("airlines",), ()))]
+    assert [(r.ticker, r.order) for r in knowledge] == [("UAL", 2), ("JBLU", 3)]
+    assert dropped == {"filing_mention_names_someone_else": 1}
+
+
+@pytest.mark.asyncio
+async def test_delta_keeps_frontier_allegiant_and_lufthansa_as_filing_rows():
+    """The live 2026-12-21 case. Mutation: the profile check skipped (all three re-marked
+    knowledge, the list one row long)."""
+    answer = {"competitors": [
+        _row("AAL", "American Airlines Group Inc.", mention="American Airlines"),
+        _row("ULCC", "Frontier Group Holdings, Inc.", mention="Frontier Airlines"),
+        _row("ALGT", "Allegiant Travel Company", mention="Allegiant Air"),
+        _row("DLAKY", "Deutsche Lufthansa AG", mention="Lufthansa German Airlines"),
+        _row("JBLU", "JetBlue Airways Corporation", basis="knowledge"),
+    ]}
+    svc, _db = _service(sec=FakeSEC(html=_DAL_10K), model=FakeModel(answer),
+                        fmp=FakeFMP(_AIR_PROFILES))
+    got = await svc.get_map("DAL", _DAL_PROFILE)
+    assert got.status == M.STATUS_OK
+    assert [(r["ticker"], r["basis"]) for r in got.rows] == [
+        ("AAL", "filing"), ("ULCC", "filing"), ("ALGT", "filing"), ("DLAKY", "filing")]
+
+
+@pytest.mark.asyncio
+async def test_a_quote_the_profile_does_not_explain_becomes_knowledge_at_its_place():
+    """"Frontier Airlines" given for Frontier Communications: the filing does not name a
+    telecom, so the row is knowledge, and with fewer than three filing rows it joins the
+    knowledge rows at its own place in the answer. Mutations: demoted rows appended after the
+    knowledge rows; demoted rows dropped."""
+    answer = {"competitors": [
+        _row("AAL", "American Airlines Group Inc.", mention="American Airlines"),
+        _row("JBLU", "JetBlue Airways Corporation", basis="knowledge"),
+        _row("FYBR", "Frontier Communications Parent, Inc.", mention="Frontier Airlines"),
+    ]}
+    fmp = FakeFMP(_AIR_PROFILES)
+    svc, _db = _service(sec=FakeSEC(html=_DAL_10K), model=FakeModel(answer), fmp=fmp)
+    got = await svc.get_map("DAL", _DAL_PROFILE)
+    assert [(r["ticker"], r["basis"]) for r in got.rows] == [
+        ("AAL", "filing"), ("JBLU", "knowledge"), ("FYBR", "knowledge")]
+    assert fmp.calls == [["AAL", "FYBR"], ["JBLU"]]     # FYBR's profile is read once
+
+
+@pytest.mark.asyncio
+async def test_a_demoted_quote_keeps_its_place_ahead_of_later_knowledge_rows():
+    """The model put Frontier Communications (a wrong ticker for "Frontier Airlines") second,
+    before its knowledge row: demoted, it stays second. Mutations: demoted rows appended after
+    the knowledge rows; a demoted row's order lost; its profile read a second time."""
+    answer = {"competitors": [
+        _row("AAL", "American Airlines Group Inc.", mention="American Airlines"),
+        _row("FYBR", "Frontier Communications Parent, Inc.", mention="Frontier Airlines"),
+        _row("JBLU", "JetBlue Airways Corporation", basis="knowledge"),
+    ]}
+    fmp = FakeFMP(_AIR_PROFILES)
+    svc, _db = _service(sec=FakeSEC(html=_DAL_10K), model=FakeModel(answer), fmp=fmp)
+    got = await svc.get_map("DAL", _DAL_PROFILE)
+    assert [(r["ticker"], r["basis"]) for r in got.rows] == [
+        ("AAL", "filing"), ("FYBR", "knowledge"), ("JBLU", "knowledge")]
+    assert fmp.calls == [["AAL", "FYBR"], ["JBLU"]]
+
+
+@pytest.mark.asyncio
+async def test_only_demoted_rows_left_need_no_second_profile_read():
+    answer = {"competitors": [
+        _row("AAL", "American Airlines Group Inc.", mention="American Airlines"),
+        _row("FYBR", "Frontier Communications Parent, Inc.", mention="Frontier Airlines"),
+    ]}
+    fmp = FakeFMP(_AIR_PROFILES)
+    svc, _db = _service(sec=FakeSEC(html=_DAL_10K), model=FakeModel(answer), fmp=fmp)
+    got = await svc.get_map("DAL", _DAL_PROFILE)
+    assert [(r["ticker"], r["basis"]) for r in got.rows] == [
+        ("AAL", "filing"), ("FYBR", "knowledge")]
+    assert fmp.calls == [["AAL", "FYBR"]]
+
+
+def test_only_a_quote_naming_someone_else_goes_to_the_profile_check():
+    """A quote that names ANOTHER proposed row ("Frontier Airlines" when the old Frontier
+    Airlines Holdings is also proposed) is that row's, never the profile check's. Mutation: the
+    `why == "names_someone_else"` gate dropped (ULCC kept as filing-named)."""
+    passages = M.competition_passages(_DAL_10K)
+    answer = {"competitors": [
+        _row("ULCC", "Frontier Group Holdings, Inc.", mention="Frontier Airlines"),
+        _row("FRNT", "Frontier Airlines Holdings, Inc.", mention="Frontier Airlines"),
+    ]}
+    filing, knowledge, dropped = M.parse_answer(answer, passages, "DAL", "Delta Air Lines, Inc.")
+    assert [(r.ticker, r.profile_words) for r in knowledge] == [("ULCC", None)]
+    assert [r.ticker for r in filing] == ["FRNT"]
+    assert dropped == {"filing_mention_names_another_row": 1}
+
+
+@pytest.mark.asyncio
+async def test_a_demoted_quote_is_never_shown_while_three_filing_rows_check_out():
+    answer = {"competitors": [
+        _row("AAL", "American Airlines Group Inc.", mention="American Airlines"),
+        _row("FYBR", "Frontier Communications Parent, Inc.", mention="Frontier Airlines"),
+        _row("UAL", "United Airlines Holdings, Inc.", mention="United Airlines"),
+        _row("ALGT", "Allegiant Travel Company", mention="Allegiant Air"),
+    ]}
+    svc, _db = _service(sec=FakeSEC(html=_DAL_10K), model=FakeModel(answer),
+                        fmp=FakeFMP(_AIR_PROFILES))
+    got = await svc.get_map("DAL", _DAL_PROFILE)
+    assert [(r["ticker"], r["basis"]) for r in got.rows] == [
+        ("AAL", "filing"), ("UAL", "filing"), ("ALGT", "filing")]
+
+
+def test_the_prompt_asks_for_six_knowledge_rows_labels_that_fit_and_no_investees():
+    """The live check 2026-12-21: Walmart and JPMorgan (no named rival) had four rows, under
+    the report's five; "Ready-to-drink alcohol and non-alcoholic" was a label cut at 48
+    characters; Monster (21% owned by Coca-Cola) was Coca-Cola's first knowledge row."""
+    text = M.build_prompt("WMT", {"companyName": "Walmart Inc."}, "", None)
+    assert M._KNOWLEDGE_ROWS_ASKED >= 5
+    assert f"add up to {M._KNOWLEDGE_ROWS_ASKED} such rivals" in text
+    assert f"at most {M.SEGMENT_MAX_CHARS} characters" in text
+    assert "companies it owns a large stake in" in text

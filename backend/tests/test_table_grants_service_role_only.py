@@ -193,6 +193,9 @@ _SERVICE_ROLE_ONLY: dict[str, tuple[str, ...]] = {
     # 222: marketing stories approved but not public yet, and the web's heartbeat. A client grant would let anyone
     # holding the public anon key read next week's posts, or write one that posts to the company's accounts.
     "222": ("marketing_studio_items", "marketing_studio_state"),
+    # 223: the report's competitor map — AI output and FMP-derived company names, read only by the
+    # backend (competitor_map_service).
+    "223": ("competitor_map_cache",),
 }
 
 # Tables that DO grant anon or authenticated on purpose. Each needs the reason; an entry

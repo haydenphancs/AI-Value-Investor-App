@@ -214,6 +214,29 @@ async def _collection_peers(sym: str) -> List[Dict[str, Any]]:
     collection = await asyncio.wait_for(get_cached_collection(sym), timeout=_COLLECTION_WAIT)
     if collection is None:
         return []
+    # The checked competitor map (2026-12-21) when the report used one: the rivals the report
+    # can show today, in the map's order (most direct first), under their CURRENT profile
+    # names — the same skips as the report (not trading, ticker now another company, no
+    # profile), at most as many as the report's table. FMP's `/stock-peers` otherwise.
+    mapped = getattr(collection, "competitor_map", None)
+    if isinstance(mapped, list) and mapped:
+        from app.services.agents.ticker_report_data_collector import (
+            _COMPETITOR_MAX_N,
+            _direct_index,
+            _select_direct_survivors,
+        )
+
+        profile = getattr(collection, "profile", None)
+        survivors = _select_direct_survivors(
+            sym, profile if isinstance(profile, dict) else {},
+            [p for p in (getattr(collection, "peer_profiles", None) or [])
+             if isinstance(p, dict)],
+            _direct_index(mapped), quiet=True,
+        )[:_COMPETITOR_MAX_N]
+        rows = _peer_rows([s["symbol"] for s in survivors],
+                          [s["profile"] for s in survivors], sym)
+        if rows:
+            return rows
     return _peer_rows(getattr(collection, "peer_tickers", None),
                       getattr(collection, "peer_profiles", None), sym)
 

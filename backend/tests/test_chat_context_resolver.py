@@ -1722,6 +1722,35 @@ async def test_an_old_report_still_explains_how_the_list_and_score_were_built(re
     assert "most direct" not in block.lower()
 
 
+def test_a_competitor_map_list_is_explained_from_the_annual_report():
+    """2026-12-21: a "direct" / "filing_map" list says most direct first, marks the rows the
+    company's own annual report names, and explains where the list came from — never as
+    web research, never naming a vendor or model."""
+    rows = [
+        {"name": "Advanced Micro Devices, Inc.", "ticker": "AMD", "segment": "PC processors",
+         "competitive_score": 8.0, "threat_level": "high", "score_basis": "relative",
+         "basis": "filing"},
+        {"name": "NVIDIA Corporation", "ticker": "NVDA", "segment": "Data center GPUs",
+         "competitive_score": 7.6, "threat_level": "high", "score_basis": "relative",
+         "basis": "knowledge"},
+    ]
+    lead = _ccr._competitor_lead({"moat_competition": {
+        "competitors": rows, "competitor_order": "direct", "competitor_source": "filing_map"}})
+    text = "\n".join(lead)
+    assert lead[0] == "Competitors on the report, most direct first:"
+    assert "1. Advanced Micro Devices, Inc. (AMD) — competes in: PC processors — named as a " \
+           "competitor in the company's annual report" in text
+    nvda = next(line for line in lead if "(NVDA)" in line)
+    assert "annual report" not in nvda, "a knowledge row is never claimed for the filing"
+    assert _ccr._SCORE_BASIS_TEXT[("relative", "filing_map")] in text
+    assert _ccr._COMPETITOR_SOURCE_TEXT["filing_map"] in text
+    assert _ccr._COMPETITOR_SOURCE_UNKNOWN_TEXT not in text
+    lowered = text.lower()
+    assert "web research" not in lowered
+    for banned in ("gemini", "google", "openai", "fmp", "financial modeling prep"):
+        assert banned not in lowered
+
+
 def test_the_either_or_sentences_appear_only_when_the_report_does_not_say():
     rows = [{"name": "Rival", "ticker": "RVL", "competitive_score": 7.5, "threat_level": "high",
              "score_basis": "relative"}]
@@ -1867,9 +1896,12 @@ def test_a_mixed_basis_names_the_rows_each_sentence_covers():
     lead = _ccr._competitor_lead({"moat_competition": {
         "competitors": rows, "competitor_order": "threat", "competitor_source": "industry_peers"}})
     assert lead[0] == "Competitors on the report, in the order shown, highest threat score first:"
+    # No report scales by moat since 2026-10-02 (every rival takes the neutral 1.0 factor), so a
+    # list that says it is industry peers never claims it; only a pre-marker report (no source) may.
     assert ("Threat score for AAA, CCC (0-10): blends the rival's place in the industry peer list "
-            "with its return on invested capital vs the company's, scaled by moat; 5 is a neutral "
+            "with its return on invested capital vs the company's; 5 is a neutral "
             "midpoint.") in lead
+    assert "scaled by moat" not in "\n".join(lead)
     assert ("Threat score for BBB (0-10): operating margin, ROE and revenue growth vs the rival's "
             "own sector median (5 = median).") in lead
     assert "How the list was built: same-industry peers." in lead
@@ -4052,3 +4084,24 @@ async def test_a_money_move_with_broken_parts_keeps_the_good_ones(resolver, monk
     for kept in ("desc only", "Rate: 8", "## Good", "- kept", "- 3", "said"):
         assert kept in block, kept
     assert "None" not in block and "nan" not in block.split("NaN")[-1]
+
+
+
+def test_a_knowledge_only_map_is_not_called_the_annual_report():
+    """2026-12-21: a direct list none of whose rows the annual report names. Mutation: the
+    knowledge_map entry removed (no 'How the list was built' line) or the filing text reused."""
+    rows = [{"ticker": "AMD", "name": "Advanced Micro Devices, Inc.", "threat_level": "high",
+             "competitive_score": 8.0, "score_basis": "relative", "basis": "knowledge",
+             "segment": "PC and server processors"}]
+    lead = _ccr._competitor_lead({"moat_competition": {
+        "competitors": rows, "competitor_order": "direct", "competitor_source": "knowledge_map"}})
+    text = "\n".join(lead)
+    assert lead[0] == "Competitors on the report, most direct first:"
+    assert "annual report" in text and "Cay's own knowledge" in text
+    assert "named as a competitor in the company's annual report" not in text
+    assert "competitors the company names in its own latest annual report" not in text
+    assert "blends how directly the rival competes (its place in the list, most direct first)" in text
+    assert "scaled by moat" not in text
+    # The label is also used when the report DID name rivals that cannot be shown today (not
+    # trading, no ratios): never claim no passage was available. Mutation: the old wording.
+    assert "no passage" not in text and "was available" not in text

@@ -532,11 +532,19 @@ class CollectedTickerData:
     # revenue_growth into `_build_competitors` per-peer scoring (replaces
     # the old proxy that scored every peer off intraday %-change).
     peer_ratios: Dict[str, Dict[str, Any]] = field(default_factory=dict)
-    # Peer ranks keyed by uppercased ticker (1 = first in the source's list):
-    # FMP `/stock-peers` list order + industry-universe augments — NOT a
-    # directness rank, only a scoring input; the rows display highest threat
-    # score first. Feeds `_relative_peer_score`'s directness blend.
+    # Peer ranks keyed by uppercased ticker (1 = first in the source's list). With a
+    # competitor map (`competitor_map` below) the map's order — a directness rank, and the
+    # order the rows display. Otherwise FMP `/stock-peers` list order + industry-universe
+    # augments — NOT a directness rank, only a scoring input; those rows display highest
+    # threat score first. Feeds `_relative_peer_score`'s directness blend.
     peer_ranks: Dict[str, int] = field(default_factory=dict)
+    # The company's checked competitors, most direct first (`competitor_map_service`, owner
+    # 2026-12-21 "10-K first, then AI"): `{"ticker", "name", "segment", "basis"}` dicts, basis
+    # "filing" (named in its annual report) or "knowledge" (the model's own). When present, the
+    # peers ARE these tickers in this order, `peer_ranks` is their position (a real directness
+    # rank) and the report's list is "direct". [] = the industry-peer fallback. Plain dicts, so
+    # the cache serializer needs no registry entry.
+    competitor_map: List[Dict[str, Any]] = field(default_factory=list)
     # The focal company's TTM ROIC (fraction) for the competitor scorer, so it
     # is compared with the peers' TTM ROIC rather than an annual figure up to
     # ~3 quarters old. Fetched in pass 2 only when peers exist; chain:
@@ -1329,6 +1337,16 @@ _SECTOR_HISTORY_DEGRADED = "sector_history:benchmarks"
 # sector medians (a failed read there scores those peers on the fixed fallback bands).
 _MOAT_BENCHMARKS_DEGRADED = "moat:benchmarks"
 _COMPETITOR_BENCHMARKS_DEGRADED = "competitors:benchmarks"
+# `moat_competition.competitor_source` of a list built from the checked competitor map
+# (`competitor_map_service`): chat explains the list from it (iOS reads only the order).
+COMPETITOR_SOURCE_FILING_MAP = "filing_map"
+# The same, when no row it shows is named in the company's annual report (no report on file, no
+# competition passage, or SEC down): the list is the model's own knowledge, each row checked.
+COMPETITOR_SOURCE_KNOWLEDGE_MAP = "knowledge_map"
+# Recorded on `out.degraded_sections` when the competitor map could not be built now (SEC, FMP
+# or the model down, or not ready in time): this report uses the industry-peer fallback, and
+# the collection and report stay out of the shared caches so the next one gets the real list.
+_COMPETITOR_MAP_DEGRADED = "competitor_map:transient"
 
 
 def _read_peer_line(
@@ -2329,51 +2347,14 @@ class TickerReportDataCollector:
         # first in the dedup'd list, universe peers are supplemental. The "don't
         # fabricate" guarantee is preserved by the max(focal × 5%, $5B) market-cap
         # floor + the 5-row (`_COMPETITOR_MAX_N`) cap in `_build_competitors()`.
-        peers: List[str] = (out.peer_tickers or [])[:8]
-        if industry:
-            # Off the event loop: a cold universe read is a sync Supabase Storage download
-            # (up to ~40 s with its retry) that would otherwise stall every request.
-            augment = await asyncio.to_thread(
-                _industry_universe_peers,
-                industry,
-                {ticker.upper(), *(p.upper() for p in peers)},
-            )
-            peers = list(dict.fromkeys(peers + augment))[:12]
-            _note_universe_hole(out, ticker, industry)
-
-        # Persist 1-based rank per peer ticker so downstream scoring
-        # (in a different method on the same class) can blend the list
-        # order into the threat score as directness. This order is FMP's list
-        # order + universe augments, not a directness ranking. Stored uppercased
-        # to match the casing convention `_build_competitors` uses to look
-        # up peer ratios + moats.
-        out.peer_ranks = {
-            p.upper(): i + 1 for i, p in enumerate(peers) if p
-        }
-
-        # The batch call answers with the survivors and names what it lost in `peer_failures`.
-        peer_failures: List[BaseException] = []
-        peer_profiles_task = (
-            self._fetch_peer_profiles(peers, peer_failures)
-            if peers else asyncio.sleep(0, result=[])
-        )
-        peer_ratios_task = (
-            self._fetch_peer_ratios(peers)
-            if peers else asyncio.sleep(0, result={})
-        )
-        # The focal's own TTM key metrics: its ROIC is the same period as the peers'
-        # (`_fetch_peer_ratios` reads /key-metrics-ttm), and its ROE and ROA the same period
-        # as the Profitability card. One call, only when there are peers to score (with none,
-        # ROE and ROA keep the annual figure) — and NEVER by adding the focal to `peers`,
-        # which would shift `n_total_peers` (the directness denominator) and fetch a profile
-        # the scorer then drops. Also for a filer whose statements are in another currency than
-        # its price: this row holds the only market cap in the statements' currency (2026-12-20).
-        focal_km_ttm_task = (
-            self.fmp.get_key_metrics_ttm(ticker)
-            if peers or currencies_differ(
-                profile_data, [*_dict_rows(out.balance)[:1], *_dict_rows(out.cash_flow)[:1]],
-            ) else asyncio.sleep(0, result=None)
-        )
+        #
+        # Since 2026-12-21 (owner, "10-K first, then AI") the checked competitor map comes
+        # FIRST: when it has rows, the peers are exactly its tickers, most direct first, and the
+        # industry list below is not read at all. It is only the fallback for a company the map
+        # could not be built for, or whose mapped rivals cannot be shown today.
+        #
+        # The reads that do not depend on the peer list start BEFORE the map is awaited, so a
+        # cold map (up to COMPETITOR_MAP_TIMEOUT_SECONDS) overlaps them instead of adding to them.
         # `_build_sections` values an open-market Form 4 row with no price at its close, which
         # is on the wrong share basis before a split. Read only for such a row.
         insider_splits_task = (
@@ -2439,20 +2420,126 @@ class TickerReportDataCollector:
         else:
             sector_bench_task = asyncio.sleep(0, result={})
 
-        (
-            peer_profiles, peer_ratios, sector_agg, industry_tam, sector_bench,
-            focal_km_ttm, insider_splits, split_rows,
-        ) = await asyncio.gather(
-            peer_profiles_task,
-            peer_ratios_task,
+        independent = asyncio.ensure_future(asyncio.gather(
             sector_agg_task,
             industry_tam_task,
             sector_bench_task,
-            focal_km_ttm_task,
             insider_splits_task,
             insider_split_rows_task,
             return_exceptions=True,
-        )
+        ))
+
+        async def _industry_peers(first: List[str]) -> List[str]:
+            """FMP's `/stock-peers` plus same-industry universe constituents (the fallback)."""
+            chosen = list(first)
+            if industry:
+                # Off the event loop: a cold universe read is a sync Supabase Storage download
+                # (up to ~40 s with its retry) that would otherwise stall every request.
+                augment = await asyncio.to_thread(
+                    _industry_universe_peers,
+                    industry,
+                    {ticker.upper(), *(p.upper() for p in chosen)},
+                )
+                chosen = list(dict.fromkeys(chosen + augment))[:12]
+                _note_universe_hole(out, ticker, industry)
+            return chosen
+
+        # The batch call answers with the survivors and names what it lost in `peer_failures`.
+        peer_failures: List[BaseException] = []
+
+        def _peer_reads(chosen: List[str]) -> Tuple[Any, Any]:
+            return (
+                self._fetch_peer_profiles(chosen, peer_failures)
+                if chosen else asyncio.sleep(0, result=[]),
+                self._fetch_peer_ratios(chosen) if chosen else asyncio.sleep(0, result={}),
+            )
+
+        try:
+            out.competitor_map = await self._resolve_competitor_map(out)
+            if out.competitor_map:
+                peers: List[str] = [row["ticker"] for row in out.competitor_map]
+            else:
+                peers = await _industry_peers((out.peer_tickers or [])[:8])
+
+            # Persist 1-based rank per peer ticker so downstream scoring
+            # (in a different method on the same class) can blend the list
+            # order into the threat score as directness. With a competitor map this IS a
+            # directness ranking (most direct first); on the fallback it is FMP's list
+            # order + universe augments, not one. Stored uppercased
+            # to match the casing convention `_build_competitors` uses to look
+            # up peer ratios + moats.
+            out.peer_ranks = {
+                p.upper(): i + 1 for i, p in enumerate(peers) if p
+            }
+
+            peer_profiles_task, peer_ratios_task = _peer_reads(peers)
+            # The focal's own TTM key metrics: its ROIC is the same period as the peers'
+            # (`_fetch_peer_ratios` reads /key-metrics-ttm), and its ROE and ROA the same period
+            # as the Profitability card. One call, only when there are peers to score (with
+            # none, ROE and ROA keep the annual figure) — and NEVER by adding the focal to
+            # `peers`, which would shift `n_total_peers` (the directness denominator) and fetch
+            # a profile the scorer then drops. Also for a filer whose statements are in another
+            # currency than its price: this row holds the only market cap in the statements'
+            # currency (2026-12-20).
+            focal_km_ttm_task = (
+                self.fmp.get_key_metrics_ttm(ticker)
+                if peers or currencies_differ(
+                    profile_data,
+                    [*_dict_rows(out.balance)[:1], *_dict_rows(out.cash_flow)[:1]],
+                ) else asyncio.sleep(0, result=None)
+            )
+            peer_profiles, peer_ratios, focal_km_ttm = await asyncio.gather(
+                peer_profiles_task, peer_ratios_task, focal_km_ttm_task,
+                return_exceptions=True,
+            )
+
+            if (
+                out.competitor_map
+                and not isinstance(peer_profiles, BaseException)
+                and not isinstance(peer_ratios, BaseException)
+                and not _direct_rows_usable(
+                    ticker, profile_data, peer_profiles or [], peer_ratios or {},
+                    out.competitor_map,
+                    roic_scorable=_focal_roic_scorable(out, focal_km_ttm),
+                )
+            ):
+                # Every mapped rival lost its profile, stopped trading or has no ratio to score
+                # today: an empty Competitors section would be shared until the close. This
+                # report takes the industry-peer list instead (and is labelled so).
+                lost_to_outage = [e for e in peer_failures if _is_transient_fetch_failure(e)]
+                logger.warning(
+                    "[report-competitors] ticker=%s: none of the %d mapped competitors can be "
+                    "shown today (no profile, not trading, another company, or no ratios; %d "
+                    "profile reads failed transiently) — industry peers for this report",
+                    ticker, len(out.competitor_map), len(lost_to_outage),
+                )
+                if lost_to_outage:
+                    # An FMP burst cost the mapped rivals, not the map: the industry-peer list
+                    # is shown to this reader only, never shared until the close, so the next
+                    # report reads the map again.
+                    logger.warning(
+                        "[report-degraded-section] %s: mapped competitors lost to %s — "
+                        "industry peers used for this report, kept out of every shared cache",
+                        ticker, type(lost_to_outage[0]).__name__,
+                    )
+                    out.degraded_sections.append(_COMPETITOR_MAP_DEGRADED)
+                out.competitor_map = []
+                peers = await _industry_peers((out.peer_tickers or [])[:8])
+                out.peer_ranks = {p.upper(): i + 1 for i, p in enumerate(peers) if p}
+                peer_failures.clear()
+                peer_profiles, peer_ratios = await asyncio.gather(
+                    *_peer_reads(peers), return_exceptions=True,
+                )
+
+            (
+                sector_agg, industry_tam, sector_bench, insider_splits, split_rows,
+            ) = await independent
+        finally:
+            if not independent.done():
+                independent.cancel()
+                # Nothing awaits it any more: retrieve its end so asyncio does not log
+                # "exception was never retrieved" (an ERROR, so a Sentry event) for it.
+                independent.add_done_callback(_retrieve_quietly)
 
         _settle_sector_history(out, sector_bench, ticker)
         # A listed non-lender member's peer lines are ALL withheld like its cards'
@@ -2690,6 +2777,55 @@ class TickerReportDataCollector:
             # The flag the caller reads (`lookup_failed`); still a plain mapping otherwise.
             return BenchmarkLookupFailed(history)
         return history
+
+    async def _resolve_competitor_map(self, out: CollectedTickerData) -> List[Dict[str, Any]]:
+        """The company's checked competitors, most direct first ([] = use the industry-peer
+        fallback). Never raises. Only a map that could not be built NOW and left this report on
+        the fallback (an outage, or not ready within `COMPETITOR_MAP_TIMEOUT_SECONDS`) marks the
+        collection degraded, so neither it nor the report is shared and the next one gets the
+        real list. Rows built while a source was down (SEC unreachable: from knowledge only) are
+        a real list and do NOT degrade it — degrading costs every later reader a whole report
+        pipeline; the service rebuilds such a map after 30 minutes. A company with no checked
+        rival ("empty") and the switch being off are answers, not holes."""
+        from app.services.competitor_map_service import (
+            STATUS_OK,
+            get_competitor_map_service,
+        )
+
+        ticker = out.ticker
+        try:
+            result = await get_competitor_map_service().get_map(
+                ticker, out.profile or {},
+                timeout=float(settings.COMPETITOR_MAP_TIMEOUT_SECONDS),
+            )
+        except Exception as exc:  # noqa: BLE001 — `get_map` never raises; a bug must not either
+            logger.exception(
+                "[report-competitors] ticker=%s step=competitor_map: %s: %s — industry peers",
+                ticker, type(exc).__name__, exc,
+            )
+            out.degraded_sections.append(_COMPETITOR_MAP_DEGRADED)
+            return []
+        if result.transient and result.status == STATUS_OK:
+            logger.warning(
+                "[report-competitors] ticker=%s step=competitor_map: built while a source was "
+                "down (%s) — using its %d rows; rebuilt later", ticker, result.reason,
+                len(result.rows),
+            )
+        elif result.transient:
+            logger.warning(
+                "[report-degraded-section] ticker=%s step=competitor_map: %s (%s) — using "
+                "industry peers; the collection and report will not be shared-cached",
+                ticker, result.status, result.reason,
+            )
+            out.degraded_sections.append(_COMPETITOR_MAP_DEGRADED)
+        if result.status != STATUS_OK:
+            if not result.transient:
+                logger.info(
+                    "[report-competitors] ticker=%s step=competitor_map: %s (%s) — industry "
+                    "peers", ticker, result.status, result.reason,
+                )
+            return []
+        return result.row_dicts()
 
     async def _fetch_peer_profiles(
         self, peers: List[str], failures: List[BaseException],
@@ -3831,6 +3967,17 @@ class TickerReportDataCollector:
             n_total_peers=len(out.peer_ranks),
             focal_roic_ttm=out.focal_roic_ttm,
             roic_comparable=not _score_excluded(out),
+            direct_rows=out.competitor_map or None,
+        )
+        competitors_direct = bool(out.competitor_map) and bool(deterministic_competitors)
+        # "filing_map" only when a row it SHOWS is named in the annual report; a list from the
+        # model's knowledge alone (no report on file, no competition passage, SEC down) must not
+        # be explained as coming from the annual report.
+        competitor_source = (
+            (COMPETITOR_SOURCE_FILING_MAP
+             if any(c.get("basis") == "filing" for c in deterministic_competitors)
+             else COMPETITOR_SOURCE_KNOWLEDGE_MAP)
+            if competitors_direct else "industry_peers"
         )
         # Coverage note: when one or more pillars fall flat because the industry's real moats
         # live outside the financial-statement lens (mining, banks, insurers, REITs,
@@ -3860,13 +4007,15 @@ class TickerReportDataCollector:
                 focal_industry,
             ),
             # The ORDER MARKER every "most direct first" claim depends on (chat,
-            # iOS caption, Stage-B prompts, PDF). Always "threat" / "industry_peers"
-            # now: the one directness-ranked list ("direct" / "research") came from
-            # the grounded competitor research retired 2026-10-02. Consumers still
-            # read "direct" on reports stored before that, and None (read as
+            # iOS caption, Stage-B prompts, PDF). "direct" / COMPETITOR_SOURCE_FILING_MAP
+            # when the rows are the checked competitor map in its order (2026-12-21: the
+            # rivals the annual report names, then the model's own knowledge), or "direct" /
+            # COMPETITOR_SOURCE_KNOWLEDGE_MAP when no row shown is named in it; "threat" /
+            # "industry_peers" for the industry-peer fallback. Reports stored 2026-10-01..02
+            # carry "direct" / "research" (the retired grounded research), and None (read as
             # "threat") on reports stored before 2026-10-01.
-            "competitor_order": "threat",
-            "competitor_source": "industry_peers",
+            "competitor_order": "direct" if competitors_direct else "threat",
+            "competitor_source": competitor_source,
             # The scorer vintage the pillars were built with. The paid reuse door
             # (`moat_scoring_service.report_moat_model_is_current`) never re-sells another one.
             "model_version": MOAT_SCORER_VERSION,
@@ -11515,7 +11664,9 @@ def _moat_multiplier(peer_moat_avg: Optional[float]) -> float:
 def _directness_from_rank(
     gemini_rank: Optional[int], n_peers: int,
 ) -> float:
-    """Convert a peer's Gemini grounding rank to a 0-10 directness score.
+    """Convert a peer's rank in its source list to a 0-10 directness score. Since 2026-12-21
+    the list is usually the checked competitor map, most direct first (a real directness
+    rank); the history below is the retired grounded list and the industry-peer fallback.
 
     Rank 1 (the most central revenue-mix competitor per Gemini's
     grounded research) → 10.0. Rank n → 10/n. The denominator stays at
@@ -11810,9 +11961,21 @@ def _build_competitors(
     focal_roic_ttm: Optional[float] = None,
     *,
     roic_comparable: bool = True,
+    direct_rows: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """Real competitor list from FMP peer profiles, each row scored by a
     blended directness × financial × moat threat score.
+
+    DIRECT mode (`direct_rows`, the checked competitor map, most direct first; 2026-12-21):
+    the rows keep THAT order, are never re-selected by market cap (Intel's AMD was sixth by
+    size and cut) and carry the map's `segment` and `basis`; a rival is skipped when it has no
+    profile today, stopped trading, reports no market cap at all, is now another company
+    behind its ticker, or is the focal's own listing or a second listing of a kept rival
+    (`_select_direct_survivors`). Every remaining rival is scored, and the first
+    `_COMPETITOR_MAX_N` that could be keep the map's order. `peer_ranks` is then the map
+    position, so the directness half of the score is a real rank. The caller marks the list
+    "direct".
+    Without `direct_rows`, the industry-peer fallback below.
 
     Scoring is a two-path hybrid:
       * Preferred — `_relative_peer_score`: blends the peer's rank in the
@@ -11872,10 +12035,14 @@ def _build_competitors(
         _COMPETITOR_MKT_CAP_FLOOR_ABS,
     )
 
-    # ── 1. Candidates (floor + top N by mktCap) ──────────────────────
+    direct = _direct_index(direct_rows)
+
+    # ── 1. Candidates ─────────────────────────────────────────────────
+    # Direct mode: the map's order, see `_select_direct_survivors`. Fallback: floor + top N
+    # by market cap.
     survivors: List[Dict[str, Any]] = []
     seen: Set[str] = set()
-    for p in peer_profiles:
+    for p in ([] if direct else peer_profiles):
         if not isinstance(p, dict):
             continue
         raw_sym = p.get("symbol")
@@ -11894,24 +12061,34 @@ def _build_competitors(
         seen.add(sym)
         survivors.append({"profile": p, "symbol": sym, "mkt_cap": mkt_cap})
 
-    if not survivors:
+    if direct:
+        survivors = _select_direct_survivors(my_ticker, my_profile, peer_profiles, direct)
+        if not survivors:
+            logger.warning(
+                "[report-competitors] ticker=%s: none of the %d mapped competitors had a usable "
+                "profile today (%d profiles loaded) — no competitor rows",
+                my_ticker, len(direct), len(peer_profiles),
+            )
+            return []
+    elif not survivors:
         logger.info(
             f"_build_competitors({my_ticker}): no peers passed mkt-cap "
             f"floor ${floor / 1e9:.1f}B (had {len(peer_profiles)} candidates)"
         )
         return []
 
-    survivors.sort(key=lambda s: s["mkt_cap"], reverse=True)
-    # One row per company: the larger listing of a dual-class or ADR pair (2026-12-20).
-    # `n_total_peers` and the ranks stay the original peer list's.
-    unique: List[Dict[str, Any]] = []
-    for s in survivors:
-        if not any(_same_issuer(s["profile"], kept["profile"]) for kept in unique):
-            unique.append(s)
-    survivors = unique[:_COMPETITOR_MAX_N]
+    if not direct:
+        survivors.sort(key=lambda s: s["mkt_cap"], reverse=True)
+        # One row per company: the larger listing of a dual-class or ADR pair (2026-12-20).
+        # `n_total_peers` and the ranks stay the original peer list's.
+        unique: List[Dict[str, Any]] = []
+        for s in survivors:
+            if not any(_same_issuer(s["profile"], kept["profile"]) for kept in unique):
+                unique.append(s)
+        survivors = unique[:_COMPETITOR_MAX_N]
 
-    total_peer_cap = sum(s["mkt_cap"] for s in survivors)
-    if total_peer_cap <= 0:
+    total_peer_cap = sum(s["mkt_cap"] or 0.0 for s in survivors)
+    if total_peer_cap <= 0 and not direct:
         # Defensive: should never hit because every survivor has mkt_cap > 0,
         # but logs surface a field-name regression in FMP profile responses.
         logger.warning(
@@ -12038,12 +12215,15 @@ def _build_competitors(
             scoring_path = "absolute"
 
         name = p.get("companyName")
+        mapped = direct.get(sym) or {}
         peer_data.append({
             "name": name if isinstance(name, str) and name.strip() else sym,
             "ticker": sym,
             "mkt_cap": s["mkt_cap"],
             "score": _finite_or_none(score),
             "scoring_path": scoring_path,
+            "segment": mapped.get("segment"),
+            "basis": mapped.get("basis"),
         })
 
     # ── 4. Drop peers we cannot score ────────────────────────────────
@@ -12057,6 +12237,10 @@ def _build_competitors(
             f"ratio data — returning empty list"
         )
         return []
+    if direct:
+        # Every mapped rival was scored; the first five that could be keep the map's order,
+        # so a spare covers a rival whose ratios did not load today.
+        peer_data = peer_data[:_COMPETITOR_MAX_N]
 
     # ── 5. Emit rows with threat thresholds on the score ─────────────
     # Relative-path scores are already focal-anchored at 5.0, so threat
@@ -12082,12 +12266,155 @@ def _build_competitors(
             "threat_level": threat,
             "score_basis": p["scoring_path"],
         }
+        if direct:
+            segment = p.get("segment")
+            if isinstance(segment, str) and segment.strip():
+                row["segment"] = segment.strip()[:_COMPETITOR_SEGMENT_MAX_CHARS]
+            if p.get("basis") in _COMPETITOR_BASES:
+                row["basis"] = p["basis"]
         out.append(row)
 
-    # Strongest threats first: the source list's order is not a most-direct-first
+    # Direct mode keeps the map's most-direct-first order (the caller marks it "direct").
+    # Otherwise strongest threats first: the source list's order is not a most-direct-first
     # ranking.
-    out.sort(key=lambda c: c["competitive_score"], reverse=True)
+    if not direct:
+        out.sort(key=lambda c: c["competitive_score"], reverse=True)
     return out
+
+
+#: The iOS row's "competes in" line, and `competitor_map_service.SEGMENT_MAX_CHARS`.
+_COMPETITOR_SEGMENT_MAX_CHARS = 48
+#: Where a direct row came from: "filing" (named in the annual report) or "knowledge".
+_COMPETITOR_BASES = ("filing", "knowledge")
+
+
+def _direct_index(direct_rows: Optional[List[Dict[str, Any]]]) -> Dict[str, Dict[str, Any]]:
+    """The map's rows by upper-case ticker, first occurrence kept, each with its `_order`."""
+    direct: Dict[str, Dict[str, Any]] = {}
+    for i, row in enumerate(direct_rows or []):
+        sym = row.get("ticker") if isinstance(row, dict) else None
+        if isinstance(sym, str) and sym.strip() and sym.strip().upper() not in direct:
+            direct[sym.strip().upper()] = {**row, "_order": i}
+    return direct
+
+
+def _join_symbol(value: Any) -> str:
+    """The join key for one ticker across FMP answers ("BRK.B" and "BRK-B" are one)."""
+    return str(value or "").strip().upper().replace(".", "-")
+
+
+def _select_direct_survivors(
+    my_ticker: str,
+    my_profile: Dict[str, Any],
+    peer_profiles: List[Dict[str, Any]],
+    direct: Dict[str, Dict[str, Any]],
+    *,
+    quiet: bool = False,
+) -> List[Dict[str, Any]]:
+    """The mapped competitors that can be shown, in the MAP's order (never by size), all of
+    them (the caller keeps the first `_COMPETITOR_MAX_N` it can score). Skipped, each logged
+    unless `quiet`: a rival with no profile today, one that stopped trading
+    (`isActivelyTrading` False: FMP keeps a delisted company's last cap for months), one whose
+    profile reports no market cap at all, one whose ticker now belongs to another company (its
+    profile name is not the name the map stored), the focal company's own listing, a second
+    listing of a rival already kept. A cap in a currency with no rate (None) is kept: the size
+    is not used to choose or order direct rows. Profiles are joined to the map on
+    `_join_symbol` (FMP echoes "BRK.B" for a "BRK-B" request on some days)."""
+    from app.services.competitor_map_service import names_match
+
+    by_symbol: Dict[str, Dict[str, Any]] = {}
+    for p in peer_profiles:
+        if isinstance(p, dict) and isinstance(p.get("symbol"), str):
+            by_symbol.setdefault(_join_symbol(p["symbol"]), p)
+    focal_sym = _join_symbol(my_ticker)
+    kept: List[Dict[str, Any]] = []
+    for sym, row in sorted(direct.items(), key=lambda kv: kv[1]["_order"]):
+        p = by_symbol.get(_join_symbol(sym))
+        stored_name = row.get("name")
+        reason = None
+        if p is None:
+            reason = "no profile today"
+        elif _join_symbol(sym) == focal_sym or _same_issuer(p, my_profile):
+            reason = "the same company"
+        elif p.get("isActivelyTrading") is False:
+            reason = "not trading"
+        elif (
+            isinstance(stored_name, str) and stored_name.strip()
+            and isinstance(p.get("companyName"), str) and p["companyName"].strip()
+            and not names_match(stored_name, p["companyName"])
+        ):
+            reason = f"now another company ({p['companyName']!r}, mapped as {stored_name!r})"
+        elif any(_same_issuer(p, k["profile"]) for k in kept):
+            reason = "another listing of a kept rival"
+        else:
+            cap = _cap_usd(p, ticker=my_ticker)
+            if cap is not None and cap <= 0:
+                reason = "no market cap"
+        if reason is not None:
+            if not quiet:
+                logger.info("[report-competitors] ticker=%s: mapped rival %s skipped — %s",
+                            my_ticker, sym, reason)
+            continue
+        kept.append({"profile": p, "symbol": sym, "mkt_cap": _cap_usd(p, ticker=my_ticker)})
+    return kept
+
+
+#: Any one of these lets `_build_competitors` score a rival on the absolute path.
+_ABSOLUTE_RATIO_KEYS = ("operatingProfitMargin", "returnOnEquity", "revenueGrowth")
+#: ...and ROIC on the relative path, which needs the focal company's ROIC too
+#: (`_focal_roic_scorable`).
+_RANKABLE_RATIO_KEYS = ("returnOnCapitalEmployed",) + _ABSOLUTE_RATIO_KEYS
+
+
+def _retrieve_quietly(fut: "asyncio.Future[Any]") -> None:
+    """Done callback for a future nobody awaits any more: reads its end, so asyncio does not log
+    an unretrieved exception."""
+    if not fut.cancelled():
+        fut.exception()
+
+
+def _focal_roic_scorable(out: Any, focal_km_ttm: Any) -> bool:
+    """Whether `_build_competitors` will have a focal ROIC to score rivals against: the company's
+    ROIC is comparable (not a bank's, `_score_excluded`) and one of its TTM or annual figures
+    resolves. False → a rival with ROIC alone cannot be scored."""
+    if _score_excluded(out):
+        return False
+    if _resolve_focal_roic_ttm(focal_km_ttm, getattr(out, "ratios_ttm", None)) is not None:
+        return True
+    km0 = _first_dict_row(getattr(out, "key_metrics", None))
+    r0 = _first_dict_row(getattr(out, "ratios", None))
+    return any(_finite_or_none(km0.get(k)) is not None for k in (
+        "returnOnInvestedCapitalTTM", "returnOnInvestedCapital",
+        "returnOnCapitalEmployedTTM", "returnOnCapitalEmployed",
+    )) or any(_finite_or_none(r0.get(k)) is not None for k in (
+        "returnOnCapitalEmployed", "returnOnInvestedCapital",
+    ))
+
+
+def _direct_rows_usable(
+    my_ticker: str,
+    my_profile: Dict[str, Any],
+    peer_profiles: List[Dict[str, Any]],
+    peer_ratios: Dict[str, Dict[str, Any]],
+    direct_rows: List[Dict[str, Any]],
+    *,
+    roic_scorable: bool = True,
+) -> bool:
+    """Whether at least one mapped rival can be shown today: it survives
+    `_select_direct_survivors` and has a ratio to score (ROIC only when `roic_scorable`, as
+    `_build_competitors` scores ROIC only against a focal ROIC). False → the caller falls back
+    to the industry-peer list rather than share an empty Competitors section."""
+    keys = _RANKABLE_RATIO_KEYS if roic_scorable else _ABSOLUTE_RATIO_KEYS
+    survivors = _select_direct_survivors(
+        my_ticker, my_profile, peer_profiles, _direct_index(direct_rows), quiet=True,
+    )
+    for s in survivors:
+        ratios = peer_ratios.get(s["symbol"]) if isinstance(peer_ratios, dict) else None
+        if isinstance(ratios, dict) and any(
+            _finite_or_none(ratios.get(k)) is not None for k in keys
+        ):
+            return True
+    return False
 
 
 def _derive_moat_vital(moat_dims: List[Dict[str, Any]]) -> Dict[str, Any]:

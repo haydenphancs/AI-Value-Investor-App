@@ -498,14 +498,20 @@ class CompetitorResponse(BaseModel):
     competitive_score: float
     market_share_percent: float
     threat_level: str  # "low" | "moderate" | "high"
-    # Short "competes in" label (≤ 48 chars) for a research-sourced peer. Present only on
-    # reports stored 2026-10-01..02: its source (grounded competitor research) was retired
-    # with Google Search grounding on 2026-10-02, so a new report never sets it. Declared so the direct door's re-dump keeps it (undeclared keys drop).
+    # Short "competes in" label (≤ 48 chars). Set on a "direct" list: the checked competitor
+    # map since 2026-12-21 (`competitor_map_service`), and the retired grounded research on
+    # reports stored 2026-10-01..02. None on an industry-peer row. Declared so the direct door's
+    # re-dump keeps it (undeclared keys drop).
     segment: Optional[str] = None
     # How `competitive_score` was computed: "relative" (0.6 × directness rank + 0.4 ×
     # ROIC vs the focal, × moat 0.7–1.3; 5 = neutral midpoint) or "absolute" (op margin /
     # ROE / revenue growth vs the peer's own sector median; 5 = median). None on old rows.
     score_basis: Optional[str] = None
+    # Where a "direct" row came from (2026-12-21): "filing" = the company's own latest annual
+    # report names it as a competitor; "knowledge" = Cay AI's own knowledge, added when the
+    # report names fewer than three checked rivals. None on industry-peer rows and old reports.
+    # iOS does not decode it (chat reads it).
+    basis: Optional[str] = None
 
 
 class MoatCompetitionResponse(BaseModel):
@@ -514,13 +520,15 @@ class MoatCompetitionResponse(BaseModel):
     durability_note: str
     competitors: List[CompetitorResponse]
     competitive_insight: str
-    # The ORDER MARKER for `competitors`: "direct" = the grounded-research list, rows most
-    # direct first; "threat" = the industry-peer fallback, rows highest threat score
+    # The ORDER MARKER for `competitors`: "direct" = rows most direct first (the checked
+    # competitor map since 2026-12-21; the retired grounded research on reports stored
+    # 2026-10-01..02); "threat" = the industry-peer fallback, rows highest threat score
     # first. None on every report stored before 2026-10-01 — those rows are threat
     # ordered, so a consumer treats None as "threat" and never says "most direct" unless
     # this is exactly "direct".
     competitor_order: Optional[str] = None
-    # "research" | "industry_peers"; None on old reports.
+    # "filing_map" | "knowledge_map" (since 2026-12-21; both with competitor_order "direct")
+    # | "research" (2026-10-01..02) | "industry_peers"; None on old reports.
     competitor_source: Optional[str] = None
     # The moat scorer vintage the pillars were built with (`moat_scoring_service.
     # SCORER_VERSION`); None on reports stored before 2026-10-28.

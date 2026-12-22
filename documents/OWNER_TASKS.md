@@ -117,6 +117,12 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 
 ### 2.1 Do now / verify once
 
+- [ ] **Report competitors from the annual report (2026-12-21; PUSHED to `main`, your "commit and push for me").** Your "10-K first, then AI". Switch `COMPETITOR_MAP_ENABLED` (on; off = the old industry list for NEW collections only: reports already saved keep their list until the next close).
+  1. ✅ Migration 223 applied (2026-12-21). Left: re-run `scripts/dump_schema.sh` and `scripts/generate_schema_doc.py`, then drop `public.competitor_map_cache` from `_PENDING_MIGRATION_TABLES` in `tests/test_schema_doc_generator.py`.
+  2. Cost: one AI call per company per 90 days (sometimes a second when the first answer is unusable; a company with no checked rival is asked again after 14 days), about 1.2-1.6 US cents each today and about 2.5-3 cents after the model's 2027-01-01 price change; two free SEC reads; one FMP profile read per proposed rival (11 for Intel). Needs `SEC_EDGAR_USER_AGENT` on Railway (blank = rivals from knowledge only, rebuilt daily).
+  3. Check one new report after the deploy. Live check 2026-12-21 (Intel's 10-K): AMD, TSMC, NVIDIA, Qualcomm, Samsung, Broadcom, MediaTek, GlobalFoundries; the report shows the first five FMP can score. Saved reports keep their old list until they are rebuilt after the next close.
+  4. Next app build: the "i" sheet's new "How they are found" text (the shipped text also names earnings calls and a year of coverage).
+
 - [ ] **AI features deep check: Cay AI on every screen, chat history, AI cards (2026-12-20; PUSHED to `main`, your "commit all the AI changes" and "push too").** No migration, no switch.
   1. The push deploys the backend. Older app versions keep working. The first index view after it makes one AI call for the new shared "Economic Outlook" card, then about one a week.
   2. Ship the next iOS build (answers with tables, live starter questions, history without empty chats, the fixed News retry).

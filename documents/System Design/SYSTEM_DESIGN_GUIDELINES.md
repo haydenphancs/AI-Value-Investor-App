@@ -2382,11 +2382,72 @@ pre-warmer skips it and every report re-collects cold. That happened from 2026-0
   User-history reports in `research_reports` are **not** invalidated by the floor; they are patched
   on read.
 
-#### Competitor selection (2026-10-01; research list retired 2026-10-02)
+#### Competitor selection (2026-10-01; research list retired 2026-10-02; competitor map 2026-12-21)
 
-The report's Competitors rows (`moat_competition.competitors`) come from FMP's stock-peers list
-plus same-industry universe constituents: market-cap floor, the 5 largest, rows ordered by threat
-score. That FMP order is not a directness rank.
+Since 2026-12-21 (owner, on Intel's list of Micron, NVIDIA, TSMC, Broadcom and SK hynix: "fix
+them all. all companies"; decision "10-K first, then AI") the rows come from the company's
+**competitor map** (`services/competitor_map_service.py`, `competitor_map_cache`, migration 223):
+the passages around every "compet…" word in its latest annual report on SEC EDGAR (10-K, 20-F or
+40-F, at most 40,000 characters) go to Gemini with no web search, which lists the listed companies
+they name as competitors (basis `filing`), most direct first, plus rivals from its own knowledge
+(basis `knowledge`) used only when fewer than three filing-named rivals check out. The filing text,
+profile name and description are fenced as data (`neutralize_fences`), and every answer is checked
+by code:
+- a filing row must quote words found inside ONE passage (typographic quotes and dashes folded) that
+  name THAT rival — its ticker written in capitals, words of its name read like a name ("Lowe's" is
+  "lowes", "Amazon.com" is "amazon"; "United Airlines" keeps its place word, so it is United and not
+  American Airlines), a brand that only lengthens a word of the name ("Alaska Airlines" for Alaska
+  Air Group), or a capitalised brand ("Google") — and not the company itself, a generic or lone
+  business word ("competition", "we", "Semiconductor"), another proposed row, or a name that adds
+  other words to one of its words ("Bank of America" for BNY Mellon); else it is a knowledge row
+  (`mention_names_rival`);
+- each ticker (forms like `VOLV-B.ST`, `HDFCBANK.NS`; `BRK.B` becomes `BRK-B`) is joined to its FMP
+  profile on the dash form, whose company name must be the same company — equal words, or extra
+  words only listing words ("American Depositary Shares", "Class A") or business descriptors
+  ("Technologies", "Motor"), so Coca-Cola is not Coca-Cola Consolidated and Merck KGaA is not
+  Merck & Co.; a corporate form spelled out is the short one ("Siemens Aktiengesellschaft" = "Siemens
+  AG", "A/S", "Public Limited Company") and "Ørsted" is "Orsted"; it must not be the company itself
+  or a second listing of a kept rival;
+- the segment is a short plain label (no link, no instruction words).
+
+The map is cached 90 days (14 for a company with no checked rival), with the company's name when it
+was built (`focal_name`: a ticker handed to a new issuer is rebuilt). A build that met an SEC, FMP or
+model outage is never stored: if it still has rows (SEC down: knowledge only) they are used and
+rebuilt after 30 minutes, without degrading the report (degrading would cost every later reader a
+whole report run); with no rows the report falls back to industry peers and carries
+`competitor_map:transient`, so neither it nor the collection is shared. A failure that would repeat
+(a refused request or a retired model name, two unusable answers, no company profile) is not an
+outage: the report takes industry peers and is shared, and the map is asked again after an hour (no
+profile: on the next report). Pass 2 starts the reads that do not need the peer list (sector
+aggregates, the industry dossier, sector history, insider splits) BEFORE it waits for the map, at
+most `COMPETITOR_MAP_TIMEOUT_SECONDS` (40, capped at 110); a build still running then is stored for
+the next report. At most two annual reports are read and parsed at once.
+
+When the map has rows, the peers are exactly its tickers (up to eight: the spares cover a rival with
+no profile or no ratio today) and `_build_competitors(direct_rows=)` keeps their order (no size
+floor, no size sort): a rival is skipped when it has no profile today, stopped trading
+(`isActivelyTrading` False), reports no market cap, or its profile now names another company; every
+other one is scored and the first five that could be are kept, each row carrying its `segment` and
+`basis`. If none can be shown (a rival with ROIC alone counts only when the company's own ROIC can
+score it — never for a bank), this report reads the industry-peer list instead (an empty
+Competitors section would be shared until the close); when FMP failures (429, 5xx, timeouts) cost
+the mapped rivals their profiles, that list is for this reader only (`competitor_map:transient`),
+so the next report reads the map again. The report is `competitor_order = direct`,
+`competitor_source = filing_map` when a row shown is named in the annual report, else
+`knowledge_map` (no annual report on file — usually the case for a 40-F filer, whose report sits in
+an exhibit — no competition passage, SEC down, or none of the rivals the report names can be shown
+today); chat explains each in its own words, without claiming why, and its peer lookup answers with
+the rivals the report can show (the same skips, at most five, under their current names).
+
+Cost: one model call per company per 90 days (a second when the first answer is cut or unusable; a
+company with no checked rival is asked again after 14 days), about 1.2-1.6¢ a company today and
+about 2.5-3¢ after the model's 2027-01-01 price change; two free SEC reads; one FMP profile per
+proposed rival. Without migration 223 applied the map lives only in memory, so it is rebuilt every
+6 hours and on every web restart.
+
+Without a map (the switch `COMPETITOR_MAP_ENABLED` off, no checked rival, or an outage) the rows come
+from FMP's stock-peers list plus same-industry universe constituents: market-cap floor, the 5 largest,
+rows ordered by threat score. That FMP order is not a directness rank.
 
 From 2026-10-01 to 2026-10-02 a Gemini grounded-research list came first — the rivals most direct
 first, each with a "competes in" segment, cached 100 days in `competitor_intel_cache` and
@@ -2394,8 +2455,9 @@ re-researched for the top 500 watchlisted tickers every quarter. It was retired 
 grounding (§2 "No Google Search grounding"): the terms forbid caching a grounded answer, parsing it into report fields and
 serving it to every user. Its branch in `_build_competitors` (rank selection, no size floor, rank
 display, segments) and the collection's `peer_source` / `peer_details` fields were removed, so
-every new report is `competitor_order = threat`, `competitor_source = industry_peers`, with no
-segments. Stored reports keep their fields, and the schema keeps them Optional.
+until 2026-12-21 every new report was `competitor_order = threat`, `competitor_source =
+industry_peers`, with no segments. Stored reports keep their fields, and the schema keeps them
+Optional.
 
 - **Every row keeps its threat badge and 0-10 score**, with unchanged math and thresholds (high at
   7.0 or above, low at 3.0 or below), and now names its `score_basis`: `relative` (0.6 × directness
@@ -2404,9 +2466,9 @@ segments. Stored reports keep their fields, and the schema keeps them Optional.
   company's own ROIC is now trailing-twelve-month like its peers'; the annual figure is a fallback
   that logs a WARNING (mixed periods).
 - **The order marker is the only licence to say "most direct first".**
-  `moat_competition.competitor_order` is `direct` only for a ranked research list — so only on
-  reports stored 2026-10-01..02 — and `threat` otherwise, with `competitor_source` `research` /
-  `industry_peers`. Every consumer — chat (§9.3), the iOS caption, the Stage-B moat prompts in
+  `moat_competition.competitor_order` is `direct` only for a directness-ranked list — the
+  competitor map since 2026-12-21 (`competitor_source` `filing_map` or `knowledge_map`) and the research list on reports
+  stored 2026-10-01..02 (`research`) — and `threat` otherwise (`industry_peers`). Every consumer — chat (§9.3), the iOS caption, the Stage-B moat prompts in
   `narrative_prompts.py` and the PDF — reads a missing marker as `threat`. The Stage-B prompts
   always name the biggest threat (the highest score over the full list, taken before any slice)
   and name a closest rival only under `direct`.
@@ -11516,6 +11578,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-18 | Dollar holdings follow the price, and the portfolio cards refresh quietly (§7.1, migration 221 `portfolio_amount_basis`, switch `PORTFOLIO_LIVE_AMOUNTS_ENABLED`, on). Owner: "Build both parts". A typed amount is kept as implied shares on the server, with split correction; Edit holdings shows today's value and never re-sends it as typed. Diversification every 5 minutes, Snapshots hourly, old numbers kept until new ones land. No AI call; about 2 FMP calls per dollar holding after a 10-day absence or a split-sized jump, else none |
 | 2026-12-20 | AI features deep check (§9b.11b): a cut answer is continued with its tool data, index screens are described as the fund that serves them, the index economic card is code-written from dated official readings, and a failed news read is an error, never "no news" | Real answers quoted a fund price as an index level, invented a gold trend, and described Bitcoin as a stablecoin of the same name |
 | 2026-12-21 | The Assets feed answers within a time budget (§7.1, "The Assets feed's time budget"; `TRACKING_FEED_BUDGET_SECONDS` 0.8 s, 0 = off): quotes in full, per-ticker refreshes waited for until the deadline, a slow read left running with the old value kept only within its session and bounds (never a price chip past a failed read), `complete: false` + an app re-ask 2.5 s later | Owner: "it tooks 2-3 seconds to update … showing something out first". Production: 1.0–2.5 s per poll that re-read FMP, 11.97 s when one after-hours chart read hung | A hard `wait_for` timeout per read (a cancelled read is lost to every answer sharing it, and refetched next poll); serving the old value at once without waiting for its refresh (every night poll showed the previous overnight price, review 2026-12-21); serving another day's line or another session's chip (a move that is not today's); caching a partial answer for 30 s (the re-ask would get it back); a 30 s poll build outside price hours for a partial answer (the owner's cost rule of 2026-11-11) |
+| 2026-12-21 | The report's competitors come from a checked competitor map (§7.3 "Competitor selection", migration 223): the rivals the company's own latest annual report names, most direct first, plus rivals from Gemini's own knowledge when fewer than three check out; every ticker checked against its FMP profile; cached 90 days; the industry-peer list is the fallback. Owner: "10-K first, then AI" | Intel's list was Micron, NVIDIA, TSMC, Broadcom and SK hynix (the five largest semiconductor companies); AMD, its "primary competitor" by its own 10-K, was sixth by size and cut, and Intel left memory in 2025. Live reports showed Fortinet as CoreWeave's top threat, a lock maker as Joby's, and suppliers or customers as NVIDIA's and TSMC's rivals | Google Search grounding (banned by its terms, §2); the 10-K alone (about half of large companies name no rival: Apple, Microsoft, Walmart, Eli Lilly); the model's knowledge alone (no evidence to check); a hand-made list (does not cover every company) |
 
 ---
 

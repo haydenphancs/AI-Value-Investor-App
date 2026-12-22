@@ -882,6 +882,19 @@ def _stub_pass_two_legs(monkeypatch) -> None:
     monkeypatch.setattr(ids, "get_industry_dossier_service", lambda: _NoDossier())
     monkeypatch.setattr(C, "get_sector_aggregates", _no_aggregates)
     monkeypatch.setattr(C, "_industry_universe_peers", lambda industry, exclude: [])
+    _no_competitor_map(monkeypatch)
+
+
+def _no_competitor_map(monkeypatch) -> None:
+    """Pass 2 asks the competitor map first (2026-12-21); stubbed to "empty" so the
+    industry-peer fallback runs, as before, with no SEC, model or Supabase call."""
+    import app.services.competitor_map_service as cms
+
+    class _NoMap:
+        async def get_map(self, ticker, profile, *, timeout=None):
+            return cms.CompetitorMap(status=cms.STATUS_EMPTY, reason="test")
+
+    monkeypatch.setattr(cms, "get_competitor_map_service", lambda: _NoMap())
 
 
 def _pass_two_out(ticker: str, income_q: Any, industry: Any, sector: Any):

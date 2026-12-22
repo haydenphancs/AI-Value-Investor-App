@@ -3942,17 +3942,17 @@ def test_selection_floor_market_cap_cap_and_score_order():
 
 
 def test_the_research_peer_path_is_gone():
-    """The grounded research list ("intel" / "intel_stale", its rank-order display and its
-    "competes in" segments) was retired 2026-10-02. Pinned so it cannot come back as a
-    dormant branch: a caller passing the old arguments fails loudly."""
+    """The grounded research list ("intel" / "intel_stale") was retired 2026-10-02. Pinned so
+    it cannot come back as a dormant branch: a caller passing the old arguments fails loudly.
+    (A most-direct-first list with "competes in" segments came back on 2026-12-21 from a
+    different source, the checked competitor map — `direct_rows`, no web search.)"""
     import inspect
 
     from app.services.agents import ticker_report_data_collector as C
 
     params = set(inspect.signature(C._build_competitors).parameters)
     assert not params & {"peer_source", "peer_details"}
-    for name in ("_INTEL_PEER_SOURCES", "_clean_competitor_segment",
-                 "_COMPETITOR_SEGMENT_MAX_CHARS"):
+    for name in ("_INTEL_PEER_SOURCES", "_clean_competitor_segment"):
         assert not hasattr(C, name), name
     with pytest.raises(TypeError):
         _build_competitors(my_ticker="X", my_profile={}, my_ratios=[], my_revenue_growth=None,
@@ -4081,7 +4081,17 @@ def _stub_pass_two(monkeypatch):
     async def _no_history(industry, sector):
         return {}
 
+    import app.services.competitor_map_service as cms
+
+    class _NoMap:
+        """The competitor map is off here: these tests pin the industry-peer path, and the
+        real service would reach SEC, the model and Supabase."""
+
+        async def get_map(self, ticker, profile, *, timeout=None):
+            return cms.CompetitorMap(status=cms.STATUS_UNAVAILABLE, reason="disabled")
+
     monkeypatch.setattr(ips, "get_ip_intel_service", lambda: _NoIp())
+    monkeypatch.setattr(cms, "get_competitor_map_service", lambda: _NoMap())
     coll = C.TickerReportDataCollector.__new__(C.TickerReportDataCollector)
     monkeypatch.setattr(coll, "_fetch_sector_benchmark_history", _no_history)
     return coll, C

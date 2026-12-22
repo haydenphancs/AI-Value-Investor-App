@@ -837,6 +837,14 @@ CURATION: dict[str, TableDoc] = {
     "public.moat_intel_audit": T("llm-intel",
         purpose="RETIRED 2026-10-02 (Google Search grounding terms; emptied by migration 188, no code reads it). Was: Every moat run, including which pillars were asked for versus resolved.",
         key=("run_id", "ticker", "status", "pillars_requested", "pillars_resolved", "rejected")),
+    "public.competitor_map_cache": T("llm-intel",
+        purpose="Who competes with a company, most direct first: rivals its latest annual report "
+                "names, plus model-knowledge rivals when fewer than three check out; each "
+                "checked against the ticker's FMP profile (migration 223).",
+        key=("ticker", "status", "competitors", "filing_accession", "focal_name",
+             "model_version", "expires_at"),
+        note="Read and written only by competitor_map_service.py; 90-day rebuild; a row whose "
+             "focal_name is another company is rebuilt."),
     "public.ip_intel_cache": T("llm-intel",
         purpose="Patent and FDA-pipeline intelligence for a company.",
         key=("ticker", "payload", "source_labels", "expires_at")),

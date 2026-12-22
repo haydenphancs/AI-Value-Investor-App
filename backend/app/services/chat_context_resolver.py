@@ -863,6 +863,19 @@ _AS_OF_PREFIX = re.compile(r"^as of(\s+|$)", re.IGNORECASE)
 # path blends a DIRECTNESS rank, which is Cay's research order on the research list and the
 # industry peer list's own order otherwise — the sentence says which, so it is true of both.
 _SCORE_BASIS_TEXT = {
+    ("relative", "filing_map"): (
+        "blends how directly the rival competes (its place in the list, most direct first) "
+        "with its return on invested capital vs the company's; 5 is a neutral midpoint"
+    ),
+    ("relative", "knowledge_map"): (
+        "blends how directly the rival competes (its place in the list, most direct first) "
+        "with its return on invested capital vs the company's; 5 is a neutral midpoint"
+    ),
+    # Since 2026-10-02 no report scales by moat (every rival takes the neutral 1.0 factor).
+    ("relative", "industry_peers"): (
+        "blends the rival's place in the industry peer list with its return on invested "
+        "capital vs the company's; 5 is a neutral midpoint"
+    ),
     ("relative", "research"): (
         "blends how directly the rival competes (Cay's research order) with its return on "
         "invested capital vs the company's, scaled by moat; 5 is a neutral midpoint"
@@ -876,6 +889,18 @@ _SCORE_BASIS_TEXT = {
     ),
 }
 _COMPETITOR_SOURCE_TEXT = {
+    "filing_map": (
+        "the competitors the company names in its own latest annual report (10-K, 20-F or "
+        "40-F), with Cay's own knowledge filling in when that report names fewer than three "
+        "listed rivals; each checked as a separately listed company"
+    ),
+    # True of every path to this label: no report or competition passage on file, the rivals
+    # the report names are not separately listed, or none of them could be shown today.
+    "knowledge_map": (
+        "Cay's own knowledge of the company's most direct listed rivals, each checked as a "
+        "separately listed company; none of the rivals shown is one the company's latest "
+        "annual report was found to name"
+    ),
     "research": "Cay's web research into filings and public coverage",
     "industry_peers": "same-industry peers",
 }
@@ -1086,6 +1111,8 @@ def _competitor_lead(report: Dict[str, Any]) -> List[str]:
         line = f"{name} ({ticker})" if name and name.upper() != ticker else ticker
         if segment:
             line += f" — competes in: {segment}"
+        if row.get("basis") == "filing":
+            line += " — named as a competitor in the company's annual report"
         line += f" — threat {_threat_label(row.get('threat_level'))}"
         if score is not None:
             line += f", {score:.1f}"

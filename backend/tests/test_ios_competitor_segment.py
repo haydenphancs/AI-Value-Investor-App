@@ -487,6 +487,38 @@ def test_info_sheet_previews_both_orders():
     assert "CompetitorsInfoSheet(order: .highestThreat)" in previews
 
 
+def test_info_sheet_describes_the_competitor_map_source():
+    """Since 2026-12-21 a most-direct list comes from the company's own annual report plus
+    rivals Cay adds from its own knowledge — no web search, no earnings calls. The sheet
+    says so, and mentions earnings calls / public coverage only as what EARLIER reports
+    used. Mutation: the 2026-10 research sentence restored."""
+    src = _code(_INFO_SHEET)
+    direct = _switch_arm(_decl_body(src, r"private var sourceText:\s*String\s*\{"),
+                         "mostDirect")
+    assert "annual report" in direct and "names as competitors" in direct
+    assert "fewer than three" in direct, "the knowledge fill-in must be disclosed"
+    assert "none is on file" in direct, "a company with no annual report on file is knowledge only"
+    assert "past year" not in direct
+    assert "earnings calls" in direct, "anti-vacuity: wrong arm"
+    assert direct.index("earlier reports") < direct.index("earnings calls"), (
+        "earnings calls / public coverage may be named only as what earlier reports used"
+    )
+
+
+def test_info_sheet_order_text_promises_no_revenue_measure():
+    """The map's order is the model's judgment, not a measured revenue share: the sheet must not
+    claim one. It says the annual report's rivals come first (the service orders them so) —
+    only for a list that comes from the annual report: the same arm shows the research lists
+    stored 2026-10-01..02. Mutation: the "largest share of this company's revenue" sentence
+    restored, or the unconditional "Rivals its annual report names come before"."""
+    src = _code(_INFO_SHEET)
+    direct = _switch_arm(_decl_body(src, r"private var orderText:\s*String\s*\{"), "mostDirect")
+    assert "largest share" not in direct and "share of this company's revenue" not in direct
+    assert "When the list comes from the company's annual report, rivals it names come before" in direct
+    assert "Rivals its annual report names come before" not in direct
+    assert "Most direct first" in direct, "anti-vacuity: wrong arm"
+
+
 def test_info_sheet_names_no_vendor_or_model():
     hits = _VENDOR_OR_MODEL.findall(_code(_INFO_SHEET))
     assert not hits, f"user-facing copy names a vendor/model: {hits}"

@@ -162,11 +162,23 @@ class Settings(BaseSettings):
     # 3 pieces (too short) and the peg copied bullet fragments; the label was valid at every level.
     LEARN_WRITER_THINKING_LEVEL: Optional[str] = None
     LEARN_TOPIC_THINKING_LEVEL: Optional[str] = None
+    # The report's competitor list (2026-12-21, owner "10-K first, then AI";
+    # services/competitor_map_service.py): Gemini reads the competition passages of the company's
+    # latest annual report and lists the rivals it names, adding rivals from its own knowledge when
+    # fewer than three check out. One call per company per 90 days (cached in
+    # competitor_map_cache, migration 223). ENABLED=False → the old industry-peer list.
+    COMPETITOR_MAP_ENABLED: bool = True
+    COMPETITOR_MAP_MODEL: str = "gemini-3.8-flash"
+    COMPETITOR_MAP_THINKING_LEVEL: Optional[str] = "low"
+    # How long ONE report collection waits for a map that is not cached yet; the build goes on and
+    # is stored for the next report. Capped well under the report's own deadline.
+    COMPETITOR_MAP_TIMEOUT_SECONDS: float = Field(default=40.0, gt=0.0, le=110.0)
 
     @field_validator(
         "CRYPTO_AI_THINKING_LEVEL", "REPORT_SYNTHESIS_THINKING_LEVEL", "CHAT_THINKING_LEVEL",
         "INSIGHT_WEB_ONLY_JUDGE_THINKING_LEVEL", "THEME_INSIGHTS_THINKING_LEVEL",
-        "LEARN_WRITER_THINKING_LEVEL", "LEARN_TOPIC_THINKING_LEVEL", mode="before",
+        "LEARN_WRITER_THINKING_LEVEL", "LEARN_TOPIC_THINKING_LEVEL",
+        "COMPETITOR_MAP_THINKING_LEVEL", mode="before",
     )
     @classmethod
     def _thinking_level(cls, value: object) -> Optional[str]:
@@ -196,6 +208,17 @@ class Settings(BaseSettings):
             return "gemini-2.5-flash"
         if isinstance(value, str):
             return value.strip() or "gemini-2.5-flash"
+        return value
+
+    @field_validator("COMPETITOR_MAP_MODEL", mode="before")
+    @classmethod
+    def _competitor_map_model(cls, value: object) -> object:
+        """Trimmed; unset or blank → "gemini-3.8-flash", this setting's own default (the model the
+        owner picked for Stage A, 2026-11-19), never GEMINI_MODEL by accident."""
+        if value is None:
+            return "gemini-3.8-flash"
+        if isinstance(value, str):
+            return value.strip() or "gemini-3.8-flash"
         return value
 
     @field_validator("EARNINGS_LIVE_EXTRACT_MODEL", mode="before")

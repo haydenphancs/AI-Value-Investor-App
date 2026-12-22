@@ -119,6 +119,11 @@ _INFLIGHT_MODULES = [
     # dashboard build behind a 6 s `wait_for`, so a joiner that gives up must not cancel the
     # shared read; a cancelled leader hands its joiners `TrillionClubBuildCancelled`.
     "trillion_club_service.py",
+    # Added 2026-12-21 with the report's competitor map ("10-K first, then AI"). Task-based:
+    # every report collection of one ticker joins one build behind COMPETITOR_MAP_TIMEOUT_SECONDS,
+    # and a caller that gives up (or is cancelled) must leave the build running, so it is
+    # stored for the next report; a task left by a closed event loop is dropped, never awaited.
+    "competitor_map_service.py",
     # The 2026-08-07 audit named only the six above. The anti-vacuity check at the bottom of
     # this file found sixteen more already using the same shared-future dedup, which is the
     # whole reason that check exists.

@@ -176,6 +176,64 @@ async def test_peers_prefer_the_cached_report_collection_and_are_memoised(stubs)
 
 
 @pytest.mark.asyncio
+async def test_peers_are_the_reports_competitor_map_when_it_used_one(stubs):
+    """2026-12-21: chat names the rivals the report can show, in the map's order, under their
+    current names. Mutation: the map ignored (FMP's peer tickers answered)."""
+    def _prof(sym, name, **extra):
+        return {"symbol": sym, "companyName": name, "mktCap": 1e11, **extra}
+
+    stubs.collection = SimpleNamespace(
+        profile=_prof("AAPL", "Apple Inc."),
+        competitor_map=[{"ticker": "AMD", "name": "Advanced Micro Devices, Inc."},
+                        {"ticker": "TSM", "name": "Taiwan Semiconductor Manufacturing"},
+                        {"ticker": "AAPL", "name": "Apple Inc."},   # the company itself
+                        None, {"ticker": "bad ticker!"}],
+        peer_tickers=["MU", "NVDA"],
+        peer_profiles=[_prof("AMD", "Advanced Micro Devices, Inc."),
+                       _prof("TSM", "Taiwan Semiconductor Manufacturing Company Limited"),
+                       _prof("AAPL", "Apple Inc.")])
+    out = await cpt.fetch_asset_profile("AAPL")
+    assert out["peers"] == [
+        {"symbol": "AMD", "name": "Advanced Micro Devices, Inc."},
+        {"symbol": "TSM", "name": "Taiwan Semiconductor Manufacturing Company Limited"}]
+
+
+@pytest.mark.asyncio
+async def test_chat_peers_skip_the_mapped_rivals_the_report_skips(stubs):
+    """A 90-day-old map: a rival that stopped trading, a ticker now another company's, one with
+    no profile today are not named to chat as peers (the report does not show them), and chat
+    names no more rivals than the report's table. Mutation: the raw map answered (QCOM under
+    its old name, a delisted company, eight rows)."""
+    def _prof(sym, name, **extra):
+        return {"symbol": sym, "companyName": name, "mktCap": 1e11, **extra}
+
+    mapped = [{"ticker": t, "name": n} for t, n in [
+        ("QCOM", "QUALCOMM Incorporated"), ("DEAD", "Dead Chips Inc."), ("GONE", "Gone Corp."),
+        ("AMD", "Advanced Micro Devices, Inc."), ("NVDA", "NVIDIA Corporation"),
+        ("ARM", "Arm Holdings plc"), ("MRVL", "Marvell Technology, Inc."),
+        ("AVGO", "Broadcom Inc."), ("TXN", "Texas Instruments Incorporated")]]
+    stubs.collection = SimpleNamespace(
+        profile=_prof("AAPL", "Apple Inc."), competitor_map=mapped, peer_tickers=["MU"],
+        peer_profiles=[_prof("QCOM", "Quantum Computing Inc."),
+                       _prof("DEAD", "Dead Chips Inc.", isActivelyTrading=False),
+                       *[_prof(r["ticker"], r["name"]) for r in mapped[3:]]])
+    out = await cpt.fetch_asset_profile("AAPL")
+    assert [p["symbol"] for p in out["peers"]] == ["AMD", "NVDA", "ARM", "MRVL", "AVGO"]
+
+
+@pytest.mark.asyncio
+async def test_an_empty_or_unusable_map_falls_back_to_the_collection_peers(stubs):
+    stubs.collection = SimpleNamespace(competitor_map=[None, {"ticker": 5}],
+                                       peer_tickers=["MU"], peer_profiles=[])
+    out = await cpt.fetch_asset_profile("AAPL")
+    assert out["peers"] == [{"symbol": "MU"}]
+    stubs.collection = SimpleNamespace(competitor_map=[{"ticker": "AMD", "name": "AMD"}],
+                                       peer_tickers=["MU"], peer_profiles=[])
+    out = await cpt.fetch_asset_profile("AAPL")
+    assert out["peers"] == [{"symbol": "MU"}], "no mapped rival has a profile today"
+
+
+@pytest.mark.asyncio
 async def test_no_peers_is_said_and_not_memoised(stubs):
     stubs.stock_peers = []
     out = await cpt.fetch_asset_profile("AAPL")

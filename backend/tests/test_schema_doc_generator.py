@@ -676,6 +676,7 @@ def test_every_public_table_is_curated():
 _PENDING_MIGRATION_TABLES: set[str] = {
     "public.marketing_studio_items",    # 222 (2026-12-19): the weekend review's approved stories
     "public.marketing_studio_state",    # 222
+    "public.competitor_map_cache",      # 223 (2026-12-21): the report's checked competitor map
 }
 # 2026-12-18: 219's portfolio_digest_cache / portfolio_digest_attempts (the weekly AI portfolio
 # digest), 220's portfolio_digest_schedule (the Saturday summary's record) and 221's

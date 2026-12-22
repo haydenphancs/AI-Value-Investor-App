@@ -479,6 +479,13 @@ async def test_pass_two_records_a_failed_sector_history_and_skips_the_cache(
 
     monkeypatch.setattr(ips, "get_ip_intel_service", lambda: _NoIp())
     monkeypatch.setattr(C, "get_sector_aggregates", _no_aggregates)
+    import app.services.competitor_map_service as cms
+
+    class _NoMap:
+        async def get_map(self, ticker, profile, *, timeout=None):
+            return cms.CompetitorMap(status=cms.STATUS_EMPTY, reason="test")
+
+    monkeypatch.setattr(cms, "get_competitor_map_service", lambda: _NoMap())
 
     history = {"annual": {"pe": {"2024": 20.0}}, "quarterly": {}}
 

@@ -46,8 +46,9 @@ only — every fact comes from the documents themselves, never from a search hit
     (``EFTS_CIRCUIT_SECONDS``, ``SECEdgarFullTextThrottled``) and never the shared one, so a
     throttled search does not stop the Learn reads or the buyback check — while the shared
     circuit, when open, refuses searches too. The query text is logged at DEBUG only.
-  - ``get_filing_document(..., max_bytes=)``: the finder reads prospectuses and S-1s up to
-    ``MAX_DISCOVERY_DOCUMENT_BYTES``; without ``max_bytes`` the cap stays
+  - ``get_filing_document(..., max_bytes=)``: the finder reads prospectuses and S-1s, and the
+    report's competitor map (``services/competitor_map_service.py``) reads whole annual reports,
+    up to ``MAX_DISCOVERY_DOCUMENT_BYTES``; without ``max_bytes`` the cap stays
     ``MAX_DOCUMENT_BYTES``.
 
 Behaviour:
@@ -229,8 +230,9 @@ SEC_ARCHIVES_BASE_URL = "https://www.sec.gov"
 #: primary document can pass 10 MB, which the Learn peg reader never needs and must not hold.
 MAX_DOCUMENT_BYTES = 3 * 1024 * 1024
 #: The highest cap a caller may ask ``get_filing_document(max_bytes=)`` for, in DECODED bytes.
-#: The stake finder reads whole prospectuses and S-1s (a few MB of HTML); a 10-K with every
-#: table inlined can still pass it, and is refused rather than held in memory.
+#: The stake finder reads whole prospectuses and S-1s (a few MB of HTML), the competitor map
+#: whole annual reports; a 10-K with every table inlined can still pass it, and is refused rather
+#: than held in memory.
 MAX_DISCOVERY_DOCUMENT_BYTES = 12 * 1024 * 1024
 
 #: SEC's ticker → CIK table (one JSON object, ~10k listings). Served from www.sec.gov like the
@@ -898,8 +900,8 @@ class SECEdgarClient:
         The body is STREAMED and abandoned once it passes the cap in decoded bytes (or a
         declared Content-Length says it will), so an oversized 10-K or a gzip bomb is never
         held in memory. The cap is ``MAX_DOCUMENT_BYTES`` unless ``max_bytes`` (keyword-only,
-        an int in [1, ``MAX_DISCOVERY_DOCUMENT_BYTES``]) says otherwise — only the stake
-        finder raises it, to read whole prospectuses.
+        an int in [1, ``MAX_DISCOVERY_DOCUMENT_BYTES``]) says otherwise — the stake finder
+        raises it to read whole prospectuses, the competitor map to read whole annual reports.
 
         Returns the text on 200, None on 404 (no such filing or document).
 

@@ -15,10 +15,13 @@
 //  and the customer/partner exclusion is claimed only for the list that applied it.
 //  The scoring paragraph follows it too: only a most-direct list scores on directness.
 //
-//  Web research for rivals was retired on 2026-10-02: every new report is threat-ordered,
-//  built from the industry peer list, and scores each rival with a neutral moat factor.
-//  Stored reports keep the research list and the moat scaling they were built with, so
-//  the copy covers both and never says the moat scaling always applies.
+//  Web research for rivals was retired on 2026-10-02. Since 2026-12-21 a new report's list
+//  is most-direct-first again, from a different source: the competitors the company's own
+//  latest annual report names, plus well-known rivals Cay adds when it names fewer than
+//  three (backend `competitor_map_service`, no web search); the industry peer list is the
+//  threat-ordered fallback. Stored reports keep the list and the moat scaling they were
+//  built with, so the copy covers every source and never says the moat scaling always
+//  applies.
 //
 
 import SwiftUI
@@ -87,7 +90,7 @@ struct CompetitorsInfoSheet: View {
     private var sourceText: String {
         switch order {
         case .mostDirect:
-            return "Cay researches the company's latest annual report, its recent earnings calls and the past year of public coverage to find the companies that sell competing products. Companies that are mainly customers, suppliers or partners are left out."
+            return "Cay reads what the company's latest annual report says about competition and lists the public companies it names as competitors. When the report names fewer than three, or none is on file, Cay adds well-known rivals it knows of. Each one is checked against its stock listing, and companies that are mainly customers, suppliers or partners are left out. A few earlier reports also drew on earnings calls and public coverage."
         case .highestThreat:
             return "The list comes from public companies in the same industry. Some earlier reports used Cay's research into company filings and public coverage instead."
         }
@@ -110,7 +113,7 @@ struct CompetitorsInfoSheet: View {
     private var orderText: String {
         switch order {
         case .mostDirect:
-            return "Most direct first: the first row is the rival that competes for the largest share of this company's revenue. The order shows how directly each rival competes, not how big or how threatening it is — the badge and score show that, so a rival further down can carry a higher score."
+            return "Most direct first: the first row is the rival that competes most directly with this company's business. When the list comes from the company's annual report, rivals it names come before ones Cay adds. The order shows how directly each rival competes, not how big or how threatening it is — the badge and score show that, so a rival further down can carry a higher score."
         case .highestThreat:
             return "Highest threat first: rows are sorted by their threat score, so the first row is the strongest competitive threat. It is not necessarily the company's closest or most direct rival."
         }

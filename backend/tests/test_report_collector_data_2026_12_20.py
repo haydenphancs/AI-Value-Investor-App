@@ -19,6 +19,7 @@ from app.integrations.fmp import (
 from app.schemas.stock_overview import SnapshotItemResponse, SnapshotMetricResponse
 from app.schemas.ticker_report import CapitalAllocationResponse
 from app.services.agents import ticker_report_data_collector as C
+import test_card_networks_vs_lenders_2026_10_08 as nv  # noqa: E402
 from app.services.agents.narrative_prompts import stage_a_fallback
 from tests.test_ticker_data_cache import _sample
 from tests.test_ticker_report_schema_parity import _make_collected_data, _no_live_benchmark_lookup  # noqa: F401
@@ -458,6 +459,7 @@ def _pass_two(monkeypatch, fmp=None, peers=8, split_rows=None, restate=None, **o
         return si
 
     monkeypatch.setattr(ips, "get_ip_intel_service", lambda: _NoIp())
+    nv._no_competitor_map(monkeypatch)
     monkeypatch.setattr(C, "insider_split_rows", split_rows or _no_rows)
     monkeypatch.setattr(C, "restate_short_interest_for_splits", restate or _same)
     coll = C.TickerReportDataCollector.__new__(C.TickerReportDataCollector)

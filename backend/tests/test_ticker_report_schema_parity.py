@@ -2269,10 +2269,12 @@ def test_capital_allocation_block_flags_an_unmeasured_share_change_and_still_val
 # no peers, so these tests populate them — otherwise `competitors` is [] and every field
 # assertion is vacuous.
 #
-# Since 2026-10-02 a new report is always "threat" / "industry_peers" with no segment: the
+# 2026-10-02..12-20 a new report was always "threat" / "industry_peers" with no segment: the
 # directness-ranked research list ("direct" / "research", per-row "competes in" segment)
 # came from Google Search grounding, retired that day. Reports stored before then still
-# carry it and must keep validating.
+# carry it and must keep validating. Since 2026-12-21 a report whose competitor map was
+# built is "direct" / "filing_map" again, with a segment and a basis per row; the
+# industry-peer list is its fallback.
 # ═══════════════════════════════════════════════════════════════════════════
 
 _PEER_SYMS = ["MRVL", "QCOM", "INTC", "NVDA", "MSFT", "IBM", "GOOGL"]
@@ -2340,6 +2342,128 @@ def test_a_stored_direct_report_with_segments_still_validates(persona_key):
         "Custom AI accelerators & networking"
     )
     json.dumps(dumped)
+
+
+_MAP = [
+    {"ticker": "QCOM", "name": "QUALCOMM Incorporated", "segment": "Arm PC processors",
+     "basis": "filing"},
+    {"ticker": "MRVL", "name": "Marvell Technology, Inc.", "segment": "Custom data center chips",
+     "basis": "filing"},
+    {"ticker": "GOOGL", "name": "Alphabet Inc.", "segment": "Cloud AI accelerators",
+     "basis": "knowledge"},
+    {"ticker": "INTC", "name": "Intel Corporation", "segment": None, "basis": "knowledge"},
+    {"ticker": "NVDA", "name": "NVIDIA Corporation", "segment": "Data center GPUs",
+     "basis": "knowledge"},
+    {"ticker": "MSFT", "name": "Microsoft Corporation", "segment": "Cloud", "basis": "knowledge"},
+]
+
+
+def _with_mapped_names(out: CollectedTickerData) -> CollectedTickerData:
+    """Today's profile of each mapped rival carries the company the map stored (the collector
+    skips a ticker whose profile now names another company)."""
+    names = {r["ticker"]: r["name"] for r in _MAP}
+    for p in out.peer_profiles:
+        if p["symbol"] in names:
+            p["companyName"] = names[p["symbol"]]
+    return out
+
+
+@pytest.mark.parametrize("persona_key", sorted(PERSONA_KEYS))
+def test_a_competitor_map_report_is_direct_for_every_persona(persona_key):
+    """A report whose competitor map was built (2026-12-21): the map's order, not the five
+    largest, marked "direct" / "filing_map", each row's segment and basis kept through the
+    assembler, the Pydantic re-dump and the JSONB round trip."""
+    coll = TickerReportDataCollector()
+    out = _with_mapped_names(_with_peers(_make_collected_data(persona=persona_key)))
+    out.competitor_map = [dict(r) for r in _MAP]
+    out.peer_ranks = {r["ticker"]: i + 1 for i, r in enumerate(_MAP)}
+    report = coll.assemble_report(out, stage_a_fallback())
+    stored = json.loads(json.dumps(report))
+    model = TickerReportResponse.model_validate(stored)  # must not raise
+
+    mc = model.moat_competition
+    assert mc.competitor_order == "direct" and mc.competitor_source == "filing_map"
+    # QCOM and MRVL are the two SMALLEST peers: size did not choose or order the rows
+    assert [c.ticker for c in mc.competitors] == ["QCOM", "MRVL", "GOOGL", "INTC", "NVDA"]
+    assert [c.segment for c in mc.competitors] == [
+        "Arm PC processors", "Custom data center chips", "Cloud AI accelerators", None,
+        "Data center GPUs"]
+    assert [c.basis for c in mc.competitors] == [
+        "filing", "filing", "knowledge", "knowledge", "knowledge"]
+    dumped = model.model_dump()
+    row = dumped["moat_competition"]["competitors"][0]
+    assert row["segment"] == "Arm PC processors" and row["basis"] == "filing"
+    json.dumps(dumped)
+
+
+def test_a_mapped_ticker_whose_profile_names_another_company_is_skipped():
+    """A ticker reused by a new issuer since the map was built (90 days). Mutation: the
+    name check in `_select_direct_survivors` removed (QCOM's row would lead)."""
+    coll = TickerReportDataCollector()
+    out = _with_mapped_names(_with_peers(_make_collected_data()))
+    for p in out.peer_profiles:
+        if p["symbol"] == "QCOM":
+            p["companyName"] = "Quantum Computing Inc."
+    out.competitor_map = [dict(r) for r in _MAP]
+    out.peer_ranks = {r["ticker"]: i + 1 for i, r in enumerate(_MAP)}
+    mc = TickerReportResponse.model_validate(
+        coll.assemble_report(out, stage_a_fallback())).moat_competition
+    assert [c.ticker for c in mc.competitors] == ["MRVL", "GOOGL", "INTC", "NVDA", "MSFT"]
+    assert mc.competitor_source == "filing_map"
+
+
+def test_a_spare_fills_in_for_a_rival_with_no_ratios():
+    """MAX_ROWS keeps spares: a rival with no ratio today is passed over and the SIXTH mapped
+    rival fills the table. Mutation: the cut to five before scoring (four rows, no MSFT)."""
+    coll = TickerReportDataCollector()
+    out = _with_mapped_names(_with_peers(_make_collected_data()))
+    out.peer_ratios.pop("MRVL", None)
+    out.competitor_map = [dict(r) for r in _MAP]
+    out.peer_ranks = {r["ticker"]: i + 1 for i, r in enumerate(_MAP)}
+    mc = TickerReportResponse.model_validate(
+        coll.assemble_report(out, stage_a_fallback())).moat_competition
+    assert [c.ticker for c in mc.competitors] == ["QCOM", "GOOGL", "INTC", "NVDA", "MSFT"]
+
+
+def test_a_mapped_rival_that_stopped_trading_is_not_shown():
+    coll = TickerReportDataCollector()
+    out = _with_mapped_names(_with_peers(_make_collected_data()))
+    for p in out.peer_profiles:
+        if p["symbol"] == "GOOGL":
+            p["isActivelyTrading"] = False
+    out.competitor_map = [dict(r) for r in _MAP]
+    out.peer_ranks = {r["ticker"]: i + 1 for i, r in enumerate(_MAP)}
+    mc = TickerReportResponse.model_validate(
+        coll.assemble_report(out, stage_a_fallback())).moat_competition
+    assert [c.ticker for c in mc.competitors] == ["QCOM", "MRVL", "INTC", "NVDA", "MSFT"]
+
+
+def test_a_knowledge_only_map_is_labelled_knowledge_map():
+    """No row shown is named in the annual report: never explained as the annual report's list.
+    Mutation: the source fixed to filing_map."""
+    coll = TickerReportDataCollector()
+    out = _with_mapped_names(_with_peers(_make_collected_data()))
+    out.competitor_map = [{**r, "basis": "knowledge"} for r in _MAP]
+    out.peer_ranks = {r["ticker"]: i + 1 for i, r in enumerate(_MAP)}
+    mc = TickerReportResponse.model_validate(
+        coll.assemble_report(out, stage_a_fallback())).moat_competition
+    assert mc.competitor_order == "direct" and mc.competitor_source == "knowledge_map"
+    # Only the filing rows: the first is QCOM, so filing_map
+    out.competitor_map = [dict(r) for r in _MAP]
+    mc = TickerReportResponse.model_validate(
+        coll.assemble_report(out, stage_a_fallback())).moat_competition
+    assert mc.competitor_source == "filing_map"
+
+
+def test_a_map_with_no_usable_rival_is_not_called_direct():
+    coll = TickerReportDataCollector()
+    out = _with_peers(_make_collected_data())
+    out.competitor_map = [{"ticker": "GONE", "name": "Gone Inc.", "segment": None,
+                           "basis": "filing"}]
+    report = coll.assemble_report(out, stage_a_fallback())
+    mc = TickerReportResponse.model_validate(report).moat_competition
+    assert mc.competitors == []
+    assert mc.competitor_order == "threat" and mc.competitor_source == "industry_peers"
 
 
 def test_reports_without_the_competitor_fields_still_validate():

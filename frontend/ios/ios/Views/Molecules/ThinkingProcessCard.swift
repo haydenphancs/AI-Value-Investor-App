@@ -2,20 +2,25 @@
 //  ThinkingProcessCard.swift
 //  ios
 //
-//  Molecule: the collapsible "thinking" card shown at the top of a Cay AI answer. While the
-//  answer is generating it shows the live progress stage ("Reading AAPL's data") and auto-
-//  expands to reveal the steps + sources; once done it collapses to a compact
-//  "Done in Xs · N sources ▾" the user can re-expand. Modeled on SignalDisclosureRow's
-//  header + rotating-chevron + move/opacity reveal pattern.
+//  Molecule: the "thinking" card shown at the top of a Cay AI answer.
 //
-//  Report chat's live web search adds three things here: a "Searching the web…" header while
-//  the search runs, a small "Web search" badge on the finished header, and web source pills
-//  that open the article. The card never presents anything itself — a tap hands the URL to
-//  `onOpenSource`, and the chat screen shows it in an in-app browser sheet.
+//  ONE LINE, ONE HEIGHT (owner, 2026-12-21: "only show out the title ... when it's thinking,
+//  keep the height of the card, just change the title only, so, title 1 to title 2 to title n
+//  ... no need to show all the title out after all."). While the answer is being made the card
+//  is a single row — a spinner and the step that runs NOW — and that line crossfades from one
+//  step to the next in place. The model's reasoning text is never drawn: only its step TITLES
+//  ("Analyzing Salesforce's margins"), and only the latest complete one. When the answer is
+//  done the same row reads "Done in Xs · N sources"; it opens to the source pills (and only
+//  to them) when there are any. No list of titles, before or after.
 //
-//  Live steps (2026-12-10): while active, the header names what runs now — "Checking company
-//  financials…", "Reading 3 sources…", "Writing the answer…" (`ChatThinking.liveStatus`, from
-//  the `status` SSE frame) — so the user knows to wait. Only "Searching the web…" outranks it.
+//  What the line says while active, ranked: "Searching the web…", then the live step from the
+//  `status` frame ("Checking company financials…", "Reading 3 sources…", "Writing the
+//  answer…"), then the latest reasoning title, then the last stage, then "Thinking…".
+//
+//  Report chat's live web search adds a "Searching the web…" header while the search runs, a
+//  small "Web search" badge on the finished header, and web source pills that open the
+//  article. The card never presents anything itself — a tap hands the URL to `onOpenSource`,
+//  and the chat screen shows it in an in-app browser sheet.
 //
 
 import SwiftUI
@@ -27,11 +32,13 @@ struct ThinkingProcessCard: View {
     /// as plain labels, never as a button that does nothing.
     var onOpenSource: ((URL) -> Void)? = nil
 
+    /// Only the FINISHED card opens, and only to its source pills.
     @State private var isExpanded = false
-    /// Once the user taps the header we stop auto-collapsing so we don't fight them.
-    @State private var didUserToggle = false
     /// The header's crossfade between steps becomes an instant swap.
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The row's height, the same while thinking and once done, so the card never jumps when a
+    /// longer or shorter step replaces the one before it. Scales with the text size.
+    @ScaledMetric(relativeTo: .caption) private var rowHeight: CGFloat = 20
 
     /// The web search is running right now. Takes priority over "Thinking…" in the header.
     private var isSearchingWeb: Bool {
@@ -54,13 +61,25 @@ struct ThinkingProcessCard: View {
         return n > 0 ? "\(n) source\(n == 1 ? "" : "s")" : nil
     }
 
-    /// While active, ranked: the web search, then the live step (streaming reasoning text must
-    /// not hide it), then today's reasoning / stage fallback.
+    /// The finished card opens to its pills; the working card is one line and never opens.
+    private var canExpand: Bool {
+        !thinking.isActive && !sources.isEmpty
+    }
+
+    /// The step the model is on, from its reasoning: the latest COMPLETE "**title**" line. A
+    /// title still arriving never flashes half-written; the text under a title is never shown.
+    private var currentTitle: String? {
+        ReasoningMarkup.latestTitle(thinking.reasoning)
+    }
+
+    /// While active, ranked: the web search, then the live step, then the model's latest step
+    /// title, then the last stage, then "Thinking…". Done: "Done in Xs · N sources".
     private var headerText: String {
         if thinking.isActive {
             if isSearchingWeb { return "Searching the web…" }
             if let step = thinking.liveStatus { return step.headerText }
-            return thinking.reasoningText != nil ? "Thinking…" : (thinking.stages.last ?? "Thinking…")
+            if let title = currentTitle { return title.hasSuffix("…") ? title : "\(title)…" }
+            return thinking.stages.last ?? "Thinking…"
         }
         let done = "Done in \(thinking.elapsedSeconds)s"
         // With the badge, the source count is drawn after it instead (see `header`).
@@ -86,16 +105,25 @@ struct ThinkingProcessCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button {
-                didUserToggle = true
-                withAnimation(.easeInOut(duration: 0.22)) { isExpanded.toggle() }
-            } label: {
+            if canExpand {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.22)) { isExpanded.toggle() }
+                } label: {
+                    header
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(headerAccessibilityLabel)
+                .accessibilityHint(isExpanded ? "Hides the sources" : "Shows the sources")
+            } else {
                 header
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(headerAccessibilityLabel)
+                    // The working line changes every few seconds; VoiceOver reads the newest
+                    // step when focused instead of a stale one.
+                    .accessibilityAddTraits(thinking.isActive ? .updatesFrequently : [])
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(headerAccessibilityLabel)
 
-            if isExpanded {
+            if canExpand && isExpanded {
                 expandedBody
                     // ⚠️ `.opacity` ALONE — do not put `.move(edge: .top)` back.
                     // This content is revealed at the BOTTOM of a clipped container, so a top-edge move
@@ -116,18 +144,11 @@ struct ThinkingProcessCard: View {
                 .stroke(AppColors.primaryBlue.opacity(thinking.isActive ? 0.28 : 0.10), lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        // Auto-expanded while thinking (so the user sees the steps), auto-collapsed when done.
         .onAppear {
-            isExpanded = thinking.isActive
             // A bubble whose first frame was the search's start appears already searching, and
             // `onChange` never sees that transition.
             if isSearchingWeb {
                 AccessibilityNotification.Announcement("Searching the web").post()
-            }
-        }
-        .onChange(of: thinking.elapsedMs) { _, elapsed in
-            if elapsed != nil && !didUserToggle {
-                withAnimation(.easeInOut(duration: 0.22)) { isExpanded = false }
             }
         }
         // VoiceOver hears the web search start and finish — and nothing else: a spoken line
@@ -176,7 +197,10 @@ struct ThinkingProcessCard: View {
             Text(headerText)
                 .font(AppTypography.captionEmphasis)
                 .foregroundColor(thinking.isActive ? AppColors.textSecondary : AppColors.textMuted)
+                // ONE line, always: a long step title is cut with "…" rather than wrapping,
+                // which is what keeps the card's height fixed while the titles change.
                 .lineLimit(1)
+                .truncationMode(.tail)
                 .layoutPriority(1)
                 .contentTransition(headerTransition)
                 .animation(headerAnimation, value: headerText)
@@ -184,11 +208,16 @@ struct ThinkingProcessCard: View {
                 webSearchBadge
             }
             Spacer(minLength: 6)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(AppColors.textMuted)
-                .rotationEffect(.degrees(isExpanded ? 180 : 0))
+            if canExpand {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(AppColors.textMuted)
+                    .rotationEffect(.degrees(isExpanded ? 180 : 0))
+            }
         }
+        // The same height working and done: the spinner is a little taller than the check
+        // mark, so the row is pinned to the taller of the two.
+        .frame(minHeight: rowHeight)
         .contentShape(Rectangle())
     }
 
@@ -215,35 +244,10 @@ struct ThinkingProcessCard: View {
         }
     }
 
+    /// The finished card, opened: its source pills — grounding pills first, then web pills
+    /// (the server's order). Never the reasoning, never a list of step titles.
     private var expandedBody: some View {
         VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            if let reasoning = thinking.reasoningText {
-                // The model's streamed reasoning (grows sentence-by-sentence while active); its
-                // "**step title**" lines render bold, never as raw asterisks.
-                Text(ReasoningMarkup.attributed(reasoning))
-                    .font(AppTypography.captionSmall)
-                    .foregroundColor(AppColors.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                // Legacy discrete stages (older messages, or the non-reasoning fallback path).
-                VStack(alignment: .leading, spacing: 5) {
-                    ForEach(Array(thinking.stages.enumerated()), id: \.offset) { idx, stage in
-                        let isCurrent = thinking.isActive && idx == thinking.stages.count - 1
-                        HStack(spacing: AppSpacing.xs) {
-                            Image(systemName: isCurrent ? "circle.dashed" : "checkmark")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundColor(isCurrent ? AppColors.primaryBlue : AppColors.textMuted)
-                                .frame(width: 12)
-                            Text(stage)
-                                .font(AppTypography.captionSmall)
-                                .foregroundColor(AppColors.textSecondary)
-                        }
-                    }
-                }
-            }
-
-            // Sources: grounding pills first, then web pills (the server's order).
             if !sources.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: AppSpacing.xs) {
@@ -331,11 +335,17 @@ struct ThinkingProcessCard: View {
 #Preview {
     ScrollView {
         VStack(alignment: .leading, spacing: 20) {
-            // Live step, a Caydex data tool running: "Checking company financials…" — the
-            // streaming reasoning below no longer hides it behind "Thinking…".
+            // Thinking: the latest complete step title, one line — "Weighing growth against
+            // the balance sheet…". The half-arrived title after it is not shown yet.
             ThinkingProcessCard(
                 thinking: ChatThinking(stages: [], sourceCount: 0, elapsedMs: nil,
-                                       reasoning: "Looking at the balance sheet and cash runway.",
+                                       reasoning: "**Reviewing recent revenue growth**\n\n**Weighing growth against the balance sheet**\n\n**Checking the cash")
+            )
+            // Live step, a Caydex data tool running: "Checking company financials…" — it
+            // outranks the step title while the tool runs.
+            ThinkingProcessCard(
+                thinking: ChatThinking(stages: [], sourceCount: 0, elapsedMs: nil,
+                                       reasoning: "**Looking at the balance sheet**\n\n",
                                        liveStatus: .caydexData(label: "Checking company financials"))
             )
             // Live step, a tool this build has no label for: "Reading Caydex data…".
@@ -372,11 +382,11 @@ struct ThinkingProcessCard: View {
                                        elapsedMs: nil, webSearchState: .searching),
                 sources: [ChatSource(label: "Cay research report", detail: "AAPL")]
             )
-            // Active with web pills (the done card collapses on appear, so they show here).
+            // Done with web pills: "Done in 7s · Web search · 4 sources", tap to open the pills.
             // Sample sources only: reserved example.com hosts, no figures in any title.
             ThinkingProcessCard(
                 thinking: ChatThinking(stages: ["Consulting the report", "Searching the web"],
-                                       sourceCount: 4, elapsedMs: nil, webSearchState: .done),
+                                       sourceCount: 4, elapsedMs: 7100, webSearchState: .done),
                 sources: [
                     ChatSource(label: "Cay research report", detail: "AAPL"),
                     // Tappable: publisher, date and an https link.

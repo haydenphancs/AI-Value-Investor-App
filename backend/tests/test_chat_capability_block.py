@@ -698,10 +698,16 @@ def test_the_vix_and_dxy_line_lives_once_in_the_macro_readings_paragraph():
 # dataset; the bans merged and widened; no deflecting opener): issuer OFF, estimates dataset ON
 # (the longest variant) STOCK 16,584, NORMAL 16,514, ETF 14,288, CRYPTO 14,390, INDEX 12,201,
 # COMMODITY 12,278 — each + 50 still rounds up to the same ceiling, so none moved.
+# Raised 2026-12-21 after grading 79 live answers: the background tier's hedge is never for a
+# figure, a fund / coin build names a reported figure as data-only (an ETF screen recalled
+# Apple's revenue), a missing number asked for is said first and the recap bans a softened or
+# negated valuation verdict. Re-measured issuer OFF, estimates dataset ON (the longest variant):
+# STOCK 16,921, NORMAL 16,851, ETF 14,840, CRYPTO 14,942, INDEX 12,753, COMMODITY 12,830 — each
+# + 50, rounded up to the next 100.
 _PROMPT_CEILINGS = {
     # asset_type: (system instruction chars, declaration description chars)
-    "STOCK": (16_700, 6_400), "NORMAL": (16_600, 6_400), "ETF": (14_400, 4_000),
-    "CRYPTO": (14_500, 4_000), "INDEX": (12_300, 1_200), "COMMODITY": (12_400, 1_500),
+    "STOCK": (17_000, 6_400), "NORMAL": (17_000, 6_400), "ETF": (14_900, 4_000),
+    "CRYPTO": (15_000, 4_000), "INDEX": (12_900, 1_200), "COMMODITY": (12_900, 1_500),
 }
 
 

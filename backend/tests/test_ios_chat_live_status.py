@@ -272,12 +272,17 @@ def test_only_the_status_arm_and_the_token_arm_name_a_step():
 # ── 3. the card ──────────────────────────────────────────────────────────────
 
 def test_the_header_ranks_search_then_step_then_reasoning():
+    """Owner 2026-12-21 ("just change the title only, so, title 1 to title 2 to title n"): after
+    the search and the live step, the header names the model's LATEST reasoning title — never
+    the reasoning itself — and only then the last stage / "Thinking…"."""
     header = _decl_block(_card(), "private var headerText: String")
     active = _norm(_decl_block(header, "if thinking.isActive"))
     search = active.index('if isSearchingWeb { return "Searching the web…" }')
     step = active.index("if let step = thinking.liveStatus { return step.headerText }")
-    fallback = active.index('return thinking.reasoningText != nil ? "Thinking…" : (thinking.stages.last ?? "Thinking…")')
-    assert search < step < fallback, "search, then the live step, then reasoning / stages"
+    title = active.index('if let title = currentTitle { return title.hasSuffix("…") ? title : "\\(title)…" }')
+    fallback = active.index('return thinking.stages.last ?? "Thinking…"')
+    assert search < step < title < fallback, "search, then the live step, then the title, then stages"
+    assert "reasoningText" not in active, "the header reads the reasoning body again"
 
     active_block = _decl_block(header, "if thinking.isActive")
     finished = _norm(header[header.index(active_block) + len(active_block):])
@@ -308,7 +313,8 @@ def test_voiceover_hears_the_web_search_start_and_finish_only():
         ".onChange(of: thinking.webSearchState) { old, new in if let line = "
         "Self.webSearchAnnouncement(from: old, to: new) { AccessibilityNotification.Announcement(line).post() } }"
     )
-    appear = _norm(card[card.index(".onAppear {"):card.index(".onChange(of: thinking.elapsedMs)")])
+    appear = _norm(card[card.index(".onAppear {"):card.index(".onChange(of: thinking.webSearchState)")])
+    assert ".onChange(of: thinking.elapsedMs)" not in card, "the card re-opens / re-closes on finish again"
     assert 'if isSearchingWeb { AccessibilityNotification.Announcement("Searching the web").post() }' in appear
 
 

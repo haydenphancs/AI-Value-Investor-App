@@ -1851,6 +1851,12 @@ final class AppState {
         // The stock detail snapshots: per ticker, the ended account's last overview,
         // Financials, plan-shaped Holders and Analysis. Same rule: unbind and delete.
         TickerDetailSnapshotStore.shared.clearForEndedSession()
+        // The URL cache (Library/Caches/Cache.db): builds before 2026-12-21 sent every API call
+        // through `URLSession.shared`, whose disk cache kept sign-in passwords (the stored
+        // request), tokens, chat transcripts and holdings (security audit IOS-SEC-1/2).
+        // `APIClient` no longer caches; this drops whatever an older build left, and the ended
+        // session's images with it.
+        URLCache.shared.removeAllCachedResponses()
         // Sign in with Apple's pending name and account link (SOC-04/05) are device-global too —
         // Keychain items with no Caydex user in their key. Left behind, a person's name and Apple
         // user id would stay on this phone after their session ended (auth.md §7).

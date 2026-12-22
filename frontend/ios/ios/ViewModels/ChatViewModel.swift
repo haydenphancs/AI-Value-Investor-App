@@ -1123,7 +1123,8 @@ class ChatViewModel: ObservableObject {
     /// Send a message to an existing session and handle the AI response.
     private func sendMessageToSession(sessionId: String, message: String) async {
         let startTime = CFAbsoluteTimeGetCurrent()
-        print("📡 [ChatVM] Sending message to session \(sessionId): \"\(message.prefix(50))...\"")
+        // The question itself never goes to the console: a user's words are theirs (2026-12-21).
+        print("📡 [ChatVM] Sending message to session \(sessionId) (\(message.count) chars)")
 
         do {
             let response = try await APIClient.shared.request(

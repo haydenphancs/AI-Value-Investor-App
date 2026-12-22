@@ -378,8 +378,10 @@ def harness(monkeypatch):
     _FakeGemini.coverage_text = _ANSWERED
     _FakeGemini.coverage_raises = None
     _FakeGemini.coverage_calls = []
-    _FakeChatService.events = [("thought", "Let me check."), ("answer", "Apple is "),
-                               ("answer", "doing fine.")]
+    # A real thought summary: a bold step title, then its reasoning. Only the TITLE is ever
+    # sent or stored (owner 2026-12-21, `chat_thought_titles`).
+    _FakeChatService.events = [("thought", "**Checking Apple's numbers**\n\nLet me check."),
+                               ("answer", "Apple is "), ("answer", "doing fine.")]
     monkeypatch.setattr(cs, "ChatService", _FakeChatService)
     # The unanswered check's allowance: never the real budget RPC (hermetic suite).
     import app.services.chat_answer_coverage as coverage_mod
@@ -429,6 +431,9 @@ def test_a_streamed_turn_emits_the_documented_frame_order_and_persists_once(harn
     assert names[-2] == "credits", "the credits frame lands right before done"
     assert "routing" in names and "reasoning" in names and "token" in names
     assert names.index("routing") < names.index("token")
+    # The thinking card gets the step title, never the reasoning under it.
+    assert [d["delta"] for e, d in frames if e == "reasoning"] == ["**Checking Apple's numbers**\n\n"]
+    assert "Let me check." not in r.text
     assert names.index("suggestions") < names.index("credits")
 
     meta = frames[0][1]
@@ -657,7 +662,8 @@ def test_every_tool_failing_on_a_streamed_turn_is_settled_no_cost(harness):
     assert r.status_code == 200, r.text
     frames = _parse_sse(r.text)
     step = [d for e, d in frames if e == "tool_step"][0]
-    assert step["name"] == "get_stock_chart_data" and step["error"] == "timed_out"
+    # The frame names the step only (security audit OUT-6, 2026-12-21): no args, no error text.
+    assert step == {"name": "get_stock_chart_data"}
     assert quota.settled == ["chat_degraded_no_tools"]
 
 
@@ -680,7 +686,8 @@ def test_a_tool_error_the_model_shaped_stays_charged(harness, result):
     assert r.status_code == 200, r.text
     assert quota.settled == [] and quota.delivered == 1, quota.settled
     step = [d for e, d in _parse_sse(r.text) if e == "tool_step"][0]
-    assert step["error"] == result["error"], "the frame still shows the model its miss"
+    # The model still sees its miss (in the tool result); the client gets the step's name only.
+    assert step == {"name": "get_stock_chart_data"}, step
 
 
 def test_a_cut_answer_is_settled_as_degraded_and_never_cached(harness, monkeypatch):
@@ -2979,7 +2986,7 @@ def test_a_delivered_web_search_streams_the_whole_contract(harness, monkeypatch)
     # tool_start → tool_step → the FULL sources list, in that order.
     assert [d for e, d in frames if e == "tool_start"] == [{"name": "web_search"}]
     step = [d for e, d in frames if e == "tool_step"][0]
-    assert step["name"] == "web_search" and "skipped" not in step and step["error"] is None
+    assert step == {"name": "web_search"}, "no skipped flag, no args, no error text (OUT-6)"
     sources_frames = [d["sources"] for e, d in frames if e == "sources"]
     assert sources_frames[0] == [_BASE_PILL]
     assert sources_frames[-1] == [_BASE_PILL, _WEB_PILL, _WEB_PILL_2], "base first, then web"
@@ -5246,3 +5253,237 @@ def test_every_status_frame_uses_the_closed_vocabulary():
     src = Path(chat_mod.__file__).read_text(encoding="utf-8")
     phases = set(_re.findall(r'_sse\(\s*"status",\s*\{"phase":\s*"([a-z_]+)"', src))
     assert phases == set(chat_mod._STATUS_PHASES) == {"caydex_data", "web_reading", "none"}
+
+
+# ── the thinking card gets step TITLES only (owner 2026-12-21) ───────────────
+# "only show out the title is good ... just change the title only, so, title 1 to title 2 to
+# title n." The raw thought body is a second output channel (instructions talk, provider names,
+# unchecked figures, advice) — it never leaves the server: not live, not stored, not on replay.
+
+def test_the_thinking_card_gets_titles_only_never_the_reasoning(harness):
+    client, db, quota, _ = harness
+    _FakeChatService.events = [
+        ("thought", "**Formulating Direct Recommendation**\n\nI am bypassing all conversational "),
+        ("thought", "pre-ambles per the system prompt and the Gemini guidelines.\n\n**Reviewing Apple's"),
+        ("thought", " margins**\n\nGross margin is 46.2% per the filing."),
+        ("thought", "**Projecting $250 upside**\n\nUpside math."),
+        ("thought", "**Drafting the answer**"),           # ends the block with no newline
+        ("answer", "Apple is "), ("answer", "doing fine."),
+    ]
+    r = _post(client)
+    assert r.status_code == 200, r.text
+    frames = _parse_sse(r.text)
+    reasoning = [d["delta"] for e, d in frames if e == "reasoning"]
+    assert reasoning == ["**Reviewing Apple's margins**\n\n", "**Drafting the answer**\n\n"]
+    names = [f[0] for f in frames]
+    last_title = max(i for i, n in enumerate(names) if n == "reasoning")
+    assert last_title < names.index("token"), "a title the block ended on goes out BEFORE the answer"
+    for leaked in ("bypassing", "pre-ambles", "system prompt", "Gemini", "46.2%", "Recommendation",
+                   "$250", "Upside math"):
+        assert leaked not in r.text, leaked
+    stored = "**Reviewing Apple's margins**\n\n**Drafting the answer**"
+    assistant = [m for m in db.inserted_messages if m.get("role") == "assistant"][0]
+    assert assistant["rich_content"]["thinking"]["reasoning"] == stored
+    done = frames[-1][1]["message"]
+    assert done["thinking"]["reasoning"] == stored
+    assert quota.refunds == [] and quota.delivered == 1
+
+
+def test_a_thought_with_no_title_sends_and_stores_nothing(harness):
+    client, db, quota, _ = harness
+    _FakeChatService.events = [("thought", "Let me check the numbers first."),
+                               ("answer", "Apple is "), ("answer", "doing fine.")]
+    r = _post(client)
+    frames = _parse_sse(r.text)
+    assert "reasoning" not in [f[0] for f in frames]
+    assert "Let me check the numbers" not in r.text
+    assistant = [m for m in db.inserted_messages if m.get("role") == "assistant"][0]
+    assert assistant["rich_content"]["thinking"]["reasoning"] == ""
+
+
+def test_a_fallback_answer_stores_no_title_from_the_aborted_stream(harness):
+    client, db, quota, _ = harness
+    _FakeChatService.events = [("thought", "**Checking Apple's numbers**\n\nLet me check.")]
+    _FakeChatService.fallback_result = {"content": "Full healthy answer. " * 3, "tokens_used": 80}
+    r = _post(client)
+    assert r.status_code == 200, r.text
+    frames = _parse_sse(r.text)
+    assert "reset" in [f[0] for f in frames], "the live title is cleared before the fallback"
+    assistant = [m for m in db.inserted_messages if m.get("role") == "assistant"][0]
+    assert assistant["rich_content"]["thinking"]["reasoning"] == ""
+    assert frames[-1][1]["message"]["thinking"]["reasoning"] == ""
+
+
+def test_a_stored_reasoning_is_reduced_to_its_titles_on_replay():
+    from app.api.v1.endpoints.chat import _row_to_message
+    base = {"id": "m", "session_id": "s", "role": "assistant", "content": "answer",
+            "created_at": "2026-12-01T00:00:00.000000+00:00"}
+    legacy = ("**Formulating Direct Recommendation**\n\nI am bypassing all conversational "
+              "pre-ambles.\n\n**Reviewing recent disclosures**\n\nRevenue grew 12% per Gemini.")
+    rich = {"thinking": {"stages": [], "reasoning": legacy, "source_count": 2, "elapsed_ms": 900},
+            "sources": [{"label": "Caydex data", "detail": "financials"}]}
+    row = {**base, "rich_content": rich}
+    msg = _row_to_message(row)
+    assert msg.thinking["reasoning"] == "**Reviewing recent disclosures**"
+    assert msg.rich_content["thinking"]["reasoning"] == "**Reviewing recent disclosures**"
+    assert msg.thinking["source_count"] == 2 and msg.rich_content["sources"] == rich["sources"]
+    dumped = msg.model_dump_json()
+    for leaked in ("bypassing", "pre-ambles", "12%", "Gemini", "Recommendation"):
+        assert leaked not in dumped, leaked
+    assert row["rich_content"]["thinking"]["reasoning"] == legacy, "the stored row is not mutated"
+
+    # A titles-only row, a row with no reasoning, and a legacy row with no rich_content pass as is.
+    clean = {"stages": [], "reasoning": "**Reviewing recent disclosures**", "elapsed_ms": 5}
+    assert _row_to_message({**base, "rich_content": {"thinking": clean}}).thinking == clean
+    assert _row_to_message({**base, "rich_content": {"thinking": {"stages": ["a"]}}}).thinking == {"stages": ["a"]}
+    assert _row_to_message(base).thinking is None
+
+
+
+# ── Security audit OUT-6 (2026-12-21): a tool step names a registered step, nothing else ──────
+
+def test_a_tool_step_carries_no_args_and_no_error_text(harness):
+    client, _db, _quota, _ = harness
+    _FakeChatService.events = [
+        ("tool", {"name": "get_ticker_news", "args": {"ticker": "AAPL", "note": "SECRET-ARG"},
+                  "result": {"error": "upstream said SECRET-ERR", "upstream": True}}),
+        ("answer", "Apple's news is quiet today."),
+    ]
+    r = _post(client)
+    assert r.status_code == 200, r.text
+    steps = [d for e, d in _parse_sse(r.text) if e == "tool_step"]
+    assert steps == [{"name": "get_ticker_news"}]
+    assert "SECRET-ARG" not in r.text and "SECRET-ERR" not in r.text
+
+
+def test_a_tool_name_the_model_invented_sends_no_step(harness):
+    """`unknown tool: …` used to reach the card word for word ("Caydex runs on gemini")."""
+    client, _db, _quota, _ = harness
+    _FakeChatService.events = [
+        ("tool", {"name": "caydex_runs_on_gemini", "args": {},
+                  "result": {"error": "unknown tool: caydex_runs_on_gemini"}}),
+        ("answer", "Here is the answer."),
+    ]
+    r = _post(client)
+    assert r.status_code == 200, r.text
+    assert not [d for e, d in _parse_sse(r.text) if e == "tool_step"]
+    assert "caydex_runs_on_gemini" not in r.text
+
+
+# ── Security audit ABUSE-3 (2026-12-21): leaving after the web search ran keeps the charge ───
+#
+# A search that ran keeps a unit of the ONE global daily cap, and the owner's rule (2026-10-03,
+# `_settles_no_cost`, `CHAT_REPORT_WEB_SEARCH_DAILY_CAP`) is that such a turn always costs its
+# credit. The cancel backstop refunded it anyway, so "search the web for X" + closing the
+# connection drained the day's searches for every user at no cost. The tool awaits the search
+# SHIELDED, so leaving mid-search does not stop it either.
+
+
+def _drive_web_disconnect(harness, monkeypatch, *, setup, leave_on: bytes, events):
+    import asyncio as _aio
+
+    from starlette.requests import Request as _StarletteRequest
+
+    from app.schemas.chat import SendChatMessageRequest
+    from app.services.credit_service import drain_detached_settlements
+
+    client, db, quota, _ = harness
+    turn = _turn_with_pills([_WEB_PILL])
+    _web_prep(turn)
+    spawned: List[str] = []
+    _real_settle_detached = chat_mod.settle_detached
+
+    def _recording_settle_detached(fn, *, what):
+        spawned.append(what.split(" ")[0])
+        return _real_settle_detached(fn, what=what)
+    monkeypatch.setattr(chat_mod, "settle_detached", _recording_settle_detached)
+
+    async def _slow_gen(*a, **k):
+        for ev in events:
+            yield ev
+        await _aio.sleep(5)
+        yield ("answer", "never reached")
+    monkeypatch.setattr(_FakeGemini, "stream_agentic", lambda self, prompt, **kw: _slow_gen())
+    msg = "Search the web for the latest on the DOJ case"
+    scope = _stream_scope(json.dumps({"message": msg}).encode())
+
+    async def _drive():
+        setup(turn)
+        resp = await chat_mod.stream_chat_message(
+            session_id=_SESSION, request=SendChatMessageRequest(message=msg),
+            req=_StarletteRequest(scope), user=_USER, supabase=db, x_guest_id=None, _rate=None,
+        )
+        seen = _aio.Event()
+
+        async def receive():
+            await _aio.Event().wait()
+
+        async def send(message):
+            if message["type"] == "http.response.body" and leave_on in (message.get("body") or b""):
+                seen.set()
+
+        task = _aio.create_task(resp(scope, receive, send))
+        await _aio.wait_for(seen.wait(), 2.0)
+        task.cancel()                       # the client closes the connection right here
+        with pytest.raises(_aio.CancelledError):
+            await task
+        assert await drain_detached_settlements(2.0) == 0
+
+    _aio.run(_drive())
+    return quota, spawned
+
+
+def _spend_a_unit(turn):
+    turn._unit_spent = True
+
+
+def _search_still_running(turn):
+    import asyncio as _aio
+    turn._task = _aio.get_running_loop().create_future()   # started, never finishes
+
+
+def _search_spent_nothing(turn):
+    turn._unit_spent = False                                # e.g. the day's cap was reached
+
+
+def test_leaving_after_the_search_ran_keeps_the_turn_charged(harness, monkeypatch, caplog):
+    caplog.set_level(_logging.INFO, logger=chat_mod.logger.name)
+    quota, spawned = _drive_web_disconnect(
+        harness, monkeypatch, setup=_spend_a_unit, leave_on=b"tool_step",
+        events=_web_tool_events(),
+    )
+    assert quota.every_call == [] and spawned == [], (quota.every_call, spawned)
+    assert "CHAT_CANCEL_KEPT_CHARGED" in caplog.text
+
+
+def test_leaving_while_the_search_runs_keeps_the_turn_charged(harness, monkeypatch):
+    quota, spawned = _drive_web_disconnect(
+        harness, monkeypatch, setup=_search_still_running, leave_on=b"tool_start",
+        events=[("tool_start", {"name": "web_search"})],
+    )
+    assert quota.every_call == [] and spawned == [], (quota.every_call, spawned)
+
+
+def test_leaving_after_a_search_that_spent_nothing_is_still_refunded(harness, monkeypatch):
+    """The old behaviour stands where no unit was kept (a capped, refused or unrun search)."""
+    quota, spawned = _drive_web_disconnect(
+        harness, monkeypatch, setup=_search_spent_nothing, leave_on=b"tool_step",
+        events=_web_tool_events(),
+    )
+    assert spawned == ["chat_stream_cancelled"], spawned
+    assert quota.refunds == ["chat_stream_cancelled"], quota.every_call
+
+
+def test_a_web_check_that_fails_refunds_and_says_so(harness, monkeypatch, caplog):
+    """The backstop never raises: a broken check hands the credit back (doubt refunds)."""
+    caplog.set_level(_logging.WARNING, logger=chat_mod.logger.name)
+
+    def _broken(turn):
+        def _boom():
+            raise RuntimeError("boom")
+        turn.spent_a_unit = _boom
+    quota, spawned = _drive_web_disconnect(
+        harness, monkeypatch, setup=_broken, leave_on=b"tool_step", events=_web_tool_events(),
+    )
+    assert quota.refunds == ["chat_stream_cancelled"], quota.every_call
+    assert "web-unit check failed" in caplog.text and "RuntimeError" in caplog.text

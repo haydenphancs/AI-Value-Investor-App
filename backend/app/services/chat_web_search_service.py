@@ -970,6 +970,19 @@ class WebSearchTurn:
         free until the day's cap was gone."""
         return self._unit_spent
 
+    def search_in_flight(self) -> bool:
+        """True while this turn's one search has started and not finished. The tool awaits it
+        SHIELDED, so a client that leaves mid-search does not stop it: it runs on and keeps its
+        unit unless it never ran. The stream door's cancel backstop reads this beside
+        `spent_a_unit()` (security audit ABUSE-3, 2026-12-21): leaving on "Searching the web…"
+        costs what leaving after the results costs. Never raises (False on a failure)."""
+        try:
+            task = self._task
+            return task is not None and not task.done()
+        except Exception as e:  # noqa: BLE001 — a predicate must never break a turn
+            logger.warning("web search: in-flight check failed (%s)", type(e).__name__)
+            return False
+
     def note_unrun(self, reason: str) -> None:
         """Record why a `web_search` call did not elect the turn's search (`run_web_search`).
         Never raises."""

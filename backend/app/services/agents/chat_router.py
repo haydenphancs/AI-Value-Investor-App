@@ -87,6 +87,7 @@ async def route_question(gemini: Any, user_message: str) -> Dict[str, Any]:
             f"- Pick {_multi_lens_phrase()} ONLY if the question genuinely spans multiple domains "
             "(e.g. 'is X a good long-term buy?' → valuation + fundamentals; "
             "'why is the market shaky and should I worry about my tech stocks?' → macro + sentiment).\n"
+            "- What analysts think, expect or estimate → 'valuation' (never 'sentiment').\n"
             "- 'education' for concept explanations; 'general' if nothing else fits.\n"
             'Return ONLY JSON: {"specialists": ["lens", ...], "cross_domain": true|false}'
         )

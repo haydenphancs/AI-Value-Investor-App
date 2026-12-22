@@ -2605,12 +2605,19 @@ async def _security_headers(request: Request, call_next):
     `--proxy-headers` turns into `request.url.scheme`.
     """
     response = await call_next(request)
-    _apply_security_headers(response, https=request.url.scheme == "https")
+    _apply_security_headers(response, https=request.url.scheme == "https", path=request.url.path)
     return response
 
 
-def _apply_security_headers(response, *, https: bool) -> None:
+def _apply_security_headers(response, *, https: bool, path: str = "") -> None:
     """The baseline headers, in ONE place so every writer shares them.
+
+    `path` is the request path. An `/api/` response gets `Cache-Control: no-store` unless the
+    route set its own: security audit IOS-SEC-1 (2026-12-21) found the app's URL cache had
+    written sign-in passwords (the stored request), refresh and access tokens, chat transcripts
+    and holdings into the phone's Cache.db, because no API response said not to keep it. The
+    app no longer caches API calls at all; this is the server half, for installed builds and
+    any cache in between.
 
     ⚠️ Two response paths never reach the middleware and therefore have to call this
     directly (found 2026-09-12, after the middleware shipped):
@@ -2625,6 +2632,8 @@ def _apply_security_headers(response, *, https: bool) -> None:
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    if path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
     if https:
         response.headers.setdefault(
             "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
@@ -2720,7 +2729,7 @@ async def cap_json_body(request: Request, call_next):
             # This middleware sits ABOVE `_security_headers` and returns without calling
             # `call_next`, so nothing downstream ever sees this response.
             _apply_security_headers(
-                capped, https=request.url.scheme == "https"
+                capped, https=request.url.scheme == "https", path=request.url.path
             )
             return capped
     return await call_next(request)
@@ -2847,7 +2856,7 @@ async def general_handler(request: Request, exc: Exception):
         status_code=500,
         content={"detail": "An internal server error occurred"},
     )
-    _apply_security_headers(response, https=request.url.scheme == "https")
+    _apply_security_headers(response, https=request.url.scheme == "https", path=request.url.path)
     return response
 
 

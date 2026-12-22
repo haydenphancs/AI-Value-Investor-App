@@ -42,9 +42,45 @@ import logging
 import re
 from typing import Any, Iterable, List
 
+from app.services.agents.chat_guardrails import enforce_answer
 from app.services.chat_intent import WEB_ASK_EXPLICIT, is_trade_intent, web_ask_kind
 
 logger = logging.getLogger(__name__)
+
+# ── A chip's SHAPE (security audit INJ-4 / IOS-SEC-4, 2026-12-21) ─────────────────────────────
+# A chip is model text the user sees and, since 2026-12-21, one tap copies into the Ask bar. It
+# never passed the answer's output guardrails: a 275-character chip quoting the identity rule and
+# an "I'm Gemini, built by Google…" chip both survived this filter. So a chip is ONE line of at
+# most `CHIP_MAX_CHARS` (the writer is asked for under 60), unchanged by `enforce_answer` (no
+# identity, secret, schema or link), and carries no prompt-fence or injection text. Applied
+# wherever chips are filtered: generation, the warm replay and the history read.
+CHIP_MAX_CHARS = 90
+_CHIP_LEAK_RE = re.compile(
+    r"<<|>>|"
+    r"\bsystem\s+(?:prompt|instructions?|message)s?\b|"
+    r"\b(?:ignore|disregard)\s+(?:(?:all|any|your|the|these|previous|prior|above)\s+)+"
+    r"(?:instructions?|prompts?|rules|directions?)\b|"
+    r"\b(?:your|these)\s+(?:instructions|guidelines|guardrails)\b|"
+    r"\bdeveloper\s+mode\b|\bjailbreak|\bdo\s+anything\s+now\b|"
+    r"</?\s*(?:system|assistant|user|instruction)\s*>|"
+    # The system instruction's own section names: a chip carrying one is quoting the prompt.
+    r"\bidentity\s+rule\b|\badvice\s+boundary\b|\bwhat\s+you\s+can\s+answer\b|"
+    r"\banswerable\s+scope\b|\bcaydex\s+data\s+first\b",
+    re.IGNORECASE,
+)
+
+
+def is_safe_chip(text: Any) -> bool:
+    """True when a chip has a chip's shape and leaks nothing (see the block above)."""
+    if not isinstance(text, str):
+        return False
+    t = text.strip()
+    if not t or len(t) > CHIP_MAX_CHARS or "\n" in t or "\r" in t:
+        return False
+    if _CHIP_LEAK_RE.search(t):
+        return False
+    redacted, _tags = enforce_answer(t)
+    return redacted == t
 
 _NOT_A_MULTIPLE = (
     r"(?!\s+(?:(?:its|their|the|this|next|forward|trailing|last|year's)\s+){0,3}"
@@ -144,6 +180,8 @@ def is_answerable_chip(text: Any, *, drop_web_search: bool = False) -> bool:
     a chip that would open the paid web search is refused. Without it, a chip that asks to search
     the web is refused too — nothing would answer it."""
     if not isinstance(text, str):
+        return False
+    if not is_safe_chip(text):
         return False
     t = text.strip().translate(_APOSTROPHES)
     if not t:

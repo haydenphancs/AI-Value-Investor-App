@@ -233,3 +233,55 @@ def test_the_startup_message_names_the_json_form_and_does_not_demand_a_change():
         "WARNING trains everyone to ignore the log"
     )
 
+
+
+def test_an_api_response_is_never_stored_by_a_cache():
+    """Security audit IOS-SEC-1 (2026-12-21): with no Cache-Control, the app's URL cache wrote
+    sign-in passwords, refresh tokens, chat transcripts and holdings into the phone's Cache.db.
+    Every `/api/` response now says `no-store`, unless the route chose its own header."""
+    import app.main as main_mod
+
+    class _R:
+        def __init__(self, headers=None): self.headers = dict(headers or {})
+
+    api = _R()
+    main_mod._apply_security_headers(api, https=True, path="/api/v1/auth/login")
+    assert api.headers["Cache-Control"] == "no-store"
+
+    own = _R({"Cache-Control": "public, max-age=60"})
+    main_mod._apply_security_headers(own, https=True, path="/api/v1/widget/x")
+    assert own.headers["Cache-Control"] == "public, max-age=60", "a route's own header wins"
+
+    page = _R()
+    main_mod._apply_security_headers(page, https=True, path="/privacy")
+    assert "Cache-Control" not in page.headers, "the public site keeps its own caching"
+
+
+def test_every_writer_passes_the_request_path():
+    """Anti-vacuity for the test above: the three writers must hand the helper the path, or
+    the `/api/` branch never runs in production."""
+    import ast
+    import inspect
+    import re
+
+    import app.main as main_mod
+
+    src = inspect.getsource(main_mod)
+    tree = ast.parse(src)
+    for name in ("_security_headers", "cap_json_body", "general_handler"):
+        fn = next(n for n in ast.walk(tree)
+                  if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name)
+        body = "\n".join(re.sub(r"#.*$", "", line)
+                         for line in ast.get_source_segment(src, fn).splitlines())
+        call = body[body.index("_apply_security_headers("):]
+        call = call[:call.index(")") + 1]
+        assert "path=request.url.path" in call, f"{name} does not pass the request path"
+
+
+def test_the_chat_stream_says_no_store():
+    import re
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "app" / "api" / "v1" / "endpoints" / "chat.py").read_text()
+    code = "\n".join(re.sub(r"#.*$", "", line) for line in src.splitlines())
+    assert re.search(r'"Cache-Control":\s*"no-cache, no-store"', code)

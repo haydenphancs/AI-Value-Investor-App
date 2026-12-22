@@ -552,8 +552,11 @@ def test_the_module_is_read_from_the_path_when_sentry_gives_none():
         abs_path="/app/backend/app/services/jump_web_search_service.py", function="digest",
         vars={"title": _PAGE_TITLE}))
     assert _PAGE_TITLE not in str(out)
+    # The control is a module whose frames keep their locals (a chat frame keeps none since
+    # 2026-12-21 — see `test_a_chat_frame_keeps_no_locals`).
     other = scrub_sentry_event(_frame_event(
-        abs_path="/app/backend/app/services/chat_service.py", function="x", vars={"pages": "3"}))
+        abs_path="/app/backend/app/services/stock_overview_service.py", function="x",
+        vars={"pages": "3"}))
     assert _vars(other) == {"pages": "3"}
 
 
@@ -578,11 +581,40 @@ def test_a_frame_holding_a_web_source_under_any_name_keeps_no_locals():
         vars={"ai_msg": "{'rich_content': {'sources': [{'kind': 'web', 'title': '"
                         + _PAGE_TITLE + "'}]}}"}))
     assert _PAGE_TITLE not in str(persist)
-    # A frame with no web value keeps its locals for triage.
+    assert list(_vars(persist)) == ["web_search"], "the web marker wins over the chat one"
+    # A frame with no web value keeps its locals for triage (outside the chat modules, which
+    # keep none since 2026-12-21).
     plain = scrub_sentry_event(_frame_event(
-        module="app.api.v1.endpoints.chat", function="_persist_turn",
-        vars={"ai_msg": "{'rich_content': {'sources': [{'kind': 'news', 'title': 'x'}]}}"}))
+        module="app.services.news_insight_service", function="_store",
+        vars={"sources": "[{'kind': 'news', 'title': 'x'}]", "scope": "'ORCL'"}))
     assert "news" in str(_vars(plain))
+
+
+# ── The user's conversation never reaches Sentry through frame locals (OUT-4, 2026-12-21) ────
+
+_QUESTION = "I hold 40 shares of NVDA in my IRA — should I sell before earnings?"
+
+
+@pytest.mark.parametrize("module", [
+    "app.api.v1.endpoints.chat", "app.services.chat_service",
+    "app.services.chat_context_resolver", "app.services.portfolio_chat_context",
+    "app.services.agents.chat_router", "app.integrations.gemini",
+])
+def test_a_chat_frame_keeps_no_locals(module):
+    out = scrub_sentry_event(_frame_event(
+        module=module, function="generate", vars={"user_message": f"'{_QUESTION}'",
+                                                  "prompt": f"'PORTFOLIO: NVDA 40 sh … {_QUESTION}'"}))
+    assert _QUESTION not in str(out) and "NVDA 40" not in str(out), module
+    assert list(_vars(out)) == ["chat"]
+    frame = out["exception"]["values"][0]["stacktrace"]["frames"][0]
+    assert frame["function"] == "generate", "the frame keeps its function and line"
+
+
+def test_a_chat_frame_found_by_path_keeps_no_locals():
+    out = scrub_sentry_event(_frame_event(
+        abs_path="/app/backend/app/services/chat_service.py", function="x",
+        vars={"user_message": f"'{_QUESTION}'"}))
+    assert _QUESTION not in str(out) and list(_vars(out)) == ["chat"]
 
 
 # The jump search's fallback lookup (2026-11-27): its module keeps no locals, and in the provider's

@@ -354,7 +354,7 @@ _MUTATIONS = [
      "                            showsRetry: audioManager.playbackErrorMessage != nil)\n",
      "            Circle().fill(AppColors.primaryFill).frame(width: 44, height: 44)\n"),
     ("chat-bar-keeps-square", "chat-pill-in-top-bar", "chat",
-     "                showsAudioControl: false\n", ""),
+     "                showsAudioControl: false,\n", ""),
     ("chat-pill-gone", "chat-pill-in-top-bar", "chat",
      "            AudioStatusIsland()\n", "            EmptyView()\n"),
     ("island-floats-again", "nothing-floats-at-the-top", "overlay",

@@ -150,6 +150,12 @@ struct BookLibraryView: View {
             selectedBook = nil
             showBookChat = false
         }
+        // The book chat belongs to the account that opened it (auth.md §7, security audit
+        // ISO-1): a sign-out or an account switch closes it and drops its thread and history.
+        .reloadOnIdentityChange { _ in
+            showBookChat = false
+            bookChatViewModel.resetForIdentityChange()
+        }
         // NO `.learnAudioPaywall()`: this is a PUSH in Learn's NavigationStack, and
         // LearnContentView's presenter (outside that stack) already covers it. A second one here
         // would answer the same refusal — two plan sheets for one tap.
@@ -449,4 +455,5 @@ private struct ProgressCardGrainyOverlay: View {
 #Preview {
     BookLibraryView()
         .environmentObject(AudioManager.shared)
+        .environment(AppState())   // `.reloadOnIdentityChange` reads @Environment(AppState.self)
 }

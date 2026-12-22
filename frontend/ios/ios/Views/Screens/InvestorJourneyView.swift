@@ -167,6 +167,12 @@ struct InvestorJourneyView: View {
             nextLessonTitle = nil   // the tap asked for another screen, not for a lesson
             viewModel.showLessonStory = false
         }
+        // The lesson chat belongs to the account that opened it (auth.md §7, security audit
+        // ISO-1): a sign-out or an account switch closes it and drops its thread and history.
+        .reloadOnIdentityChange { _ in
+            showChat = false
+            chatViewModel.resetForIdentityChange()
+        }
         .fullScreenCover(isPresented: $viewModel.showLessonStory, onDismiss: {
             viewModel.lessonStoryDidClose()
             lessonFinished = false
@@ -318,4 +324,5 @@ struct InvestorJourneyView: View {
 
 #Preview {
     InvestorJourneyView()
+        .environment(AppState())   // `.reloadOnIdentityChange` reads @Environment(AppState.self)
 }

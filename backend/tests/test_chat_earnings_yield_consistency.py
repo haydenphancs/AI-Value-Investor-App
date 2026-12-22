@@ -481,7 +481,7 @@ async def test_the_enrichment_shows_the_card_yield_as_the_inverse_of_the_card_pe
     assert "Earnings Yield (1.33x industry avg 3.00%): 4.00%" in out
     assert "4.50%" not in out
     assert ("(Basis: trailing-twelve-month multiples, priced when the card was built, not the "
-            "live price; its Earnings Yield is 1 / its own P/E; as of Oct 1, 2026.)") in out
+            "live price; its Earnings Yield is 1 / its own P/E; card computed Oct 1, 2026, not a statement date.)") in out
     # The wire object (what iOS shows) is untouched.
     assert card.metrics[1].value == "4.50%"
 

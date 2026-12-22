@@ -60,6 +60,7 @@ struct iosApp: App {
         // the obvious candidate) would permanently bind the tiny default cache and silently
         // undo this.
         configureImageCache()
+        purgeLegacyAPICacheOnce()
 
         #if DEBUG
         // App Store screenshot captures only (`CAYDEX_STORE_SHOT=1`): labelled sample market
@@ -340,6 +341,18 @@ struct iosApp: App {
         let memory = 32 * 1024 * 1024      // 32 MB
         let disk = 128 * 1024 * 1024       // 128 MB
         URLCache.shared = URLCache(memoryCapacity: memory, diskCapacity: disk)
+    }
+
+    /// Security audit IOS-SEC-1 (2026-12-21): builds before this one sent every API call through
+    /// `URLSession.shared`, whose disk cache kept sign-in passwords (the stored request), refresh
+    /// and access tokens, chat transcripts and holdings in Library/Caches/Cache.db. `APIClient`
+    /// no longer caches; this purges what an older build left, once per install. The images in
+    /// the same cache simply download again. Runs after `configureImageCache()`: the same store.
+    private func purgeLegacyAPICacheOnce() {
+        let key = "caydex.urlCache.legacyAPIPurge.v1"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        URLCache.shared.removeAllCachedResponses()
+        UserDefaults.standard.set(true, forKey: key)
     }
 
     private func configureAppearance() {

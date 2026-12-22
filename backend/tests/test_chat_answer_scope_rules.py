@@ -542,9 +542,17 @@ def test_the_rule_without_a_data_tool_is_the_2026_09_16_text_byte_for_byte():
     # The switch-off twin is the 2026-09-16 text; ANSWER FIRST changes exactly one clause (the
     # recall ban moved into the ANSWER FIRST rule, which every non-deep build carries).
     assert ChatService._KNOWLEDGE_RULE_PRE_ANSWER_FIRST == _KNOWLEDGE_RULE_2026_09_16
+    # Live grading 2026-12-21: with no company tier the hedge covered a recalled FIGURE (an ETF
+    # screen gave Apple's revenue "as of my latest knowledge"). Two more edits, both answer-first
+    # only: reported figures are data-only, and the hedge is never on a figure.
     assert ChatService._KNOWLEDGE_RULE == _KNOWLEDGE_RULE_2026_09_16.replace(
         "missing data is a reason to decline a specific number, never the whole question.",
-        "missing data never leaves a question unanswered.")
+        "missing data never leaves a question unanswered.").replace(
+        "hedge where it could have changed. Never",
+        "hedge where it could have changed (never on a figure). Never").replace(
+        "never recall or estimate them. ",
+        "never recall or estimate them. " + ChatService._KNOWLEDGE_REPORTED_FIGURES_TIER)
+    assert "never from memory, not even hedged" in ChatService._KNOWLEDGE_REPORTED_FIGURES_TIER
 
 
 @pytest.mark.parametrize("asset_type", _ASSET_TYPES)
@@ -991,7 +999,10 @@ def test_an_announced_plan_is_a_dated_event_not_a_restated_figure(body):
 # Re-measured 2026-12-10 after the final review (future-figure sentence, merged bans): issuer OFF
 # 24,901 on the automatic tier (estimates dataset ON, the longer variant) — + 50 still rounds up
 # to 25,000, so the ceiling did not move.
-_REPORT_BUILD_CEILING = 25_000
+# Raised 2026-12-21 after grading 79 live answers (a missing number asked for is said first, the
+# recap bans a softened or negated valuation verdict, the hedge is never for a figure): issuer
+# OFF, estimates dataset ON, automatic tier 25,240 + 50 → 25,300.
+_REPORT_BUILD_CEILING = 25_300
 
 
 @pytest.mark.parametrize("kw", [

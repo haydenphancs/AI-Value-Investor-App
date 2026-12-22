@@ -5,6 +5,14 @@
 //  Molecule: Shared bottom AI chat bar used across all detail screens.
 //  Supports optional suggestion pills above the input field.
 //
+//  A suggestion pill FILLS the field and puts the cursor in it; it never sends (owner,
+//  2026-12-21: "if users hit on a question, it will fill out the Cay AI bar, then user can
+//  hit enter or send icon to ask"). The question is a paid turn, so the send is always the
+//  user's own tap on return or the arrow — and a chip that only fills can never cost a
+//  credit by accident. The bar does the fill itself, so no call site can bring the
+//  auto-send back; `onSuggestionTap` is an after-fill hook only
+//  (`test_ios_cay_ai_chips_fill_never_send.py`).
+//
 
 import SwiftUI
 
@@ -19,6 +27,8 @@ struct CaydexAIChatBar: View {
     /// Declared next to `suggestions` because Swift's memberwise init is positional:
     /// the call-site order has to mirror this one.
     var marquee: Bool = false
+    /// Called AFTER the bar has put the chip's question in the field and focused it. Never a
+    /// send: the user sends with return or the arrow.
     var onSuggestionTap: ((String) -> Void)?
     var onSend: (() -> Void)?
     /// When true (e.g. AIChatScreen while the AI is replying), the send button is disabled so the
@@ -29,12 +39,26 @@ struct CaydexAIChatBar: View {
     /// off, because its player sits in its top bar. Declared LAST: the memberwise init is
     /// positional, and every existing call site must keep compiling unchanged.
     var showsAudioControl: Bool = true
+    /// Bump it to put the cursor in the field from OUTSIDE the bar — the chat screen's
+    /// follow-up questions under an answer fill this field too. Declared LAST (positional
+    /// memberwise init): every existing call site compiles unchanged.
+    var focusRequest: Int = 0
 
     /// The input card's height, measured, so the audio square matches it.
     @State private var inputHeight: CGFloat = 0
+    /// The field's focus. Set by a chip tap (and `focusRequest`) so the keyboard opens with the
+    /// question in place and its return key ("send") one tap away.
+    @FocusState private var isInputFocused: Bool
 
     private var canSend: Bool {
         !isBusy && !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// A chip tap: the question goes into the field, the cursor follows it. NO send.
+    private func fill(with question: String) {
+        inputText = question
+        isInputFocused = true
+        onSuggestionTap?(question)
     }
 
     var body: some View {
@@ -49,7 +73,7 @@ struct CaydexAIChatBar: View {
                 MarqueeChipRow(
                     chips: suggestions,
                     drifts: marquee,
-                    onTap: { onSuggestionTap?($0) }
+                    onTap: { fill(with: $0) }
                 )
                 .padding(.horizontal, AppSpacing.lg)
             }
@@ -73,6 +97,7 @@ struct CaydexAIChatBar: View {
                     TextField(placeholder, text: $inputText)
                         .font(AppTypography.body)
                         .foregroundColor(AppColors.textPrimary)
+                        .focused($isInputFocused)
                         // Tapping the bar just focuses the field (keyboard opens inline, the
                         // full chat cover stays closed) so the user can keep reading while typing.
                         // Hitting return fires the same send path as the button → opens the chat.
@@ -109,6 +134,9 @@ struct CaydexAIChatBar: View {
             .padding(.horizontal, AppSpacing.lg)
         }
         .padding(.bottom, AppSpacing.md)
+        .onChange(of: focusRequest) { _, _ in
+            isInputFocused = true
+        }
         .background(
             LinearGradient(
                 colors: [

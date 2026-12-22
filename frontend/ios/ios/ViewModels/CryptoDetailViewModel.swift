@@ -734,13 +734,11 @@ class CryptoDetailViewModel: ObservableObject {
         pendingTickerNavigation = SearchSelection(symbol: ticker, type: "stock")
     }
 
+    /// A suggestion chip FILLS the Ask bar and never sends (owner 2026-12-21); see
+    /// `TickerDetailViewModel.handleSuggestionTap`. It is no longer a dead control: the bar
+    /// focuses its field, so the keyboard opens with the question ready to send.
     func handleSuggestionTap(_ suggestion: CryptoAISuggestion) {
         aiInputText = suggestion.text
-        // …and SEND it. Without this the chip was a dead control: the text
-        // appeared in the input box and nothing happened, while the same tap on
-        // the Ticker / ETF / Index screens opens the chat. Matches
-        // TickerDetailViewModel.handleSuggestionTap.
-        handleAISend()
     }
 
     func handleAISend() {

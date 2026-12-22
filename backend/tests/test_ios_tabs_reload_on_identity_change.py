@@ -422,3 +422,78 @@ def test_the_wiser_screen_no_longer_owns_a_general_chat_view_model():
         "LearnView re-declared a general chat view model; the global one lives in ContentView "
         "and this one would never be reset on an identity change"
     )
+
+
+# ── The Learn chats (security audit ISO-1, 2026-12-21) ─────────────────────────
+#
+# Three Learn screens own a ChatViewModel of their own (so a book- or lesson-grounded thread
+# never clobbers the global one): the Wiser tab root's "Ask the Agent" book chat, the Book
+# Library's and the Investor Journey's. None was reset on an identity change, so after an
+# account switch the cover could reopen on the previous account's thread and history titles.
+# Each now closes its cover and calls `resetForIdentityChange()` inside `.reloadOnIdentityChange`,
+# and the tab root does it BEFORE its active-tab gate (a hidden Learn tab is still mounted).
+
+_LEARN_CHAT_OWNERS = {
+    # file, owning struct, the cover flag, the chat view model
+    "learn": ("frontend/ios/ios/Views/Screens/LearnView.swift", "struct LearnContentView: View",
+              "showBookChat", "bookChatViewModel"),
+    "library": ("frontend/ios/ios/Views/Screens/BookLibraryView.swift",
+                "struct BookLibraryView: View", "showBookChat", "bookChatViewModel"),
+    "journey": ("frontend/ios/ios/Views/Screens/InvestorJourneyView.swift",
+                "struct InvestorJourneyView: View", "showChat", "chatViewModel"),
+}
+
+
+def _identity_handlers(block: str) -> list:
+    """The brace-balanced closure bodies of every `.reloadOnIdentityChange { … }` in `block`
+    (already comment-stripped by `_decl_block`)."""
+    bodies = []
+    for m in re.finditer(r"\.reloadOnIdentityChange\s*\{", block):
+        depth = 0
+        for i in range(m.end() - 1, len(block)):
+            if block[i] == "{":
+                depth += 1
+            elif block[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    bodies.append(block[m.end():i])
+                    break
+    return bodies
+
+
+@pytest.mark.parametrize("owner", sorted(_LEARN_CHAT_OWNERS))
+def test_every_learn_chat_is_reset_and_closed_on_an_identity_change(owner):
+    path, header, flag, vm = _LEARN_CHAT_OWNERS[owner]
+    block = _decl_block(_read(_REPO / path), header)
+    assert re.search(rf"@StateObject\s+private\s+var\s+{vm}\s*=\s*ChatViewModel\(\)", block), (
+        f"{owner}: `{vm}` is no longer this view's own ChatViewModel — this scan has drifted"
+    )
+    handlers = _identity_handlers(block)
+    assert any(f"{vm}.resetForIdentityChange()" in h and re.search(rf"\b{flag}\s*=\s*false", h)
+               for h in handlers), (
+        f"{owner}: no `.reloadOnIdentityChange` that closes `{flag}` and calls "
+        f"`{vm}.resetForIdentityChange()` — the next account to sign in on this device could "
+        "reopen the previous account's chat (auth.md §7, security audit ISO-1)"
+    )
+
+
+def test_the_learn_tab_clears_its_book_chat_before_its_active_tab_gate():
+    """The Learn tab is opacity-mounted: a gate that runs first would leave the previous
+    account's book chat in a hidden tab, to be reopened the moment someone taps it."""
+    path, header, flag, vm = _LEARN_CHAT_OWNERS["learn"]
+    block = _decl_block(_read(_REPO / path), header)
+    handler = next(h for h in _identity_handlers(block) if f"{vm}.resetForIdentityChange()" in h)
+    gate = re.search(r"guard\s+isActive\s+else\s*\{\s*return\s*\}", handler)
+    assert gate, "the Learn tab's identity handler lost its active-tab gate — this scan drifted"
+    assert handler.index(f"{vm}.resetForIdentityChange()") < gate.start()
+    assert re.search(rf"\b{flag}\s*=\s*false", handler).start() < gate.start()
+
+
+@pytest.mark.parametrize("owner", ["library", "journey"])
+def test_the_pushed_learn_screens_previews_carry_an_app_state(owner):
+    """`.reloadOnIdentityChange` reads `@Environment(AppState.self)` (not optional): a preview
+    without one crashes on render. The app injects it on RootView and a push inherits it."""
+    path, header, _flag, _vm = _LEARN_CHAT_OWNERS[owner]
+    src = _strip_comments(_read(_REPO / path))
+    preview = src[src.index("#Preview"):]
+    assert ".environment(AppState())" in preview, owner

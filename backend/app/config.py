@@ -1288,12 +1288,15 @@ class Settings(BaseSettings):
     # Per-user (per-install for guests) request rate limit on the send + stream
     # endpoints, sharing one bucket so switching endpoints can't dodge it.
     CHAT_RATE_LIMIT_PER_MINUTE: int = 15
-    # Durable per-user daily budget (Supabase chat_usage_budget, migration 096).
-    # A turn is claimed atomically BEFORE the Gemini call; over the cap → 409
-    # CHAT_DAILY_LIMIT_REACHED. The token count recorded beside it is observability
-    # only — nothing enforces a token ceiling (a `CHAT_DAILY_TOKEN_LIMIT` used to be
-    # declared here and read by nothing; removed 2026-09-11). Set the turn limit to 0
-    # to disable chat generation entirely.
+    # Durable daily turn budget (Supabase chat_usage_budget, migration 096) — GUESTS ONLY.
+    # A guest's turn is claimed atomically BEFORE the Gemini call; over the cap → 409
+    # CHAT_DAILY_LIMIT_REACHED. `_claim_chat_turn_or_error` runs only for a guest caller, and
+    # since the account wall (2026-09-07) no chat caller is a guest, so this cap cannot fire
+    # today: a signed-in account's ceiling is its credits (one per turn) and
+    # CHAT_RATE_LIMIT_PER_MINUTE. Owner 2026-12-21: "Keep as is" (no signed-in daily cap).
+    # ⚠️ Setting this to 0 does NOT switch chat off for anyone signed in. The token count
+    # recorded beside it is observability only — nothing enforces a token ceiling (a
+    # `CHAT_DAILY_TOKEN_LIMIT` used to be declared here and read by nothing; removed 2026-09-11).
     CHAT_DAILY_TURN_LIMIT: int = 60
     # Anti-rotation ceiling for GUESTS only, keyed on `trusted_client_ip` rather than the
     # client-chosen `X-Guest-Id`. The per-install budget above is the fair-use limit; this is

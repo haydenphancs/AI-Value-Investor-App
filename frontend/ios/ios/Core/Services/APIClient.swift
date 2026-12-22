@@ -70,7 +70,28 @@ actor APIClient {
 
     // MARK: - Initialization
 
-    init(session: URLSession = .shared) {
+    /// The session every API call goes through: NO URL cache (security audit IOS-SEC-1,
+    /// 2026-12-21). On `URLSession.shared`, CFNetwork wrote each request (the sign-in password
+    /// included) and its response (refresh and access tokens, chat transcripts, holdings) into
+    /// Library/Caches/Cache.db, where they outlived sign-out and account deletion. The server sends
+    /// `Cache-Control: no-store` on `/api/` too. `URLSession.shared` keeps its cache for images.
+    /// `.default`, not `.ephemeral`: the same connection and cookie behaviour as before.
+    nonisolated static func makeSession() -> URLSession {
+        let config = URLSessionConfiguration.default
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        #if DEBUG
+        // App Store screenshot captures only: `URLProtocol.registerClass` reaches
+        // `URLSession.shared` alone, so this session carries the fixture protocol itself.
+        if StoreScreenshotMode.isOn {
+            let fixtures: [AnyClass] = [StoreShotURLProtocol.self]
+            config.protocolClasses = fixtures + (config.protocolClasses ?? [])
+        }
+        #endif
+        return URLSession(configuration: config)
+    }
+
+    init(session: URLSession = APIClient.makeSession()) {
         self.session = session
 
         // Configure decoder
@@ -662,13 +683,15 @@ actor APIClient {
             let task = Task {
                 do {
                     let bytes = try await self.openStream(endpoint: endpoint)
+                    // Bounded (security audit IOS-SEC-5): a line or frame past the parser's cap
+                    // throws `SSEParserError`, which ends this stream as a transport failure.
                     var parser = SSEFrameParser()
                     for try await byte in bytes {
-                        if let frame = parser.feed(byte) {
+                        if let frame = try parser.feed(byte) {
                             continuation.yield(frame)   // the moment its blank line arrives
                         }
                     }
-                    if let frame = parser.finish() {     // a frame without a trailing blank line
+                    if let frame = try parser.finish() {     // a frame without a trailing blank line
                         continuation.yield(frame)
                     }
                     continuation.finish()
@@ -773,6 +796,17 @@ actor APIClient {
                 throw APIError.rateLimited(retryAfter: retryAfter)
             default: throw APIError.serverError(statusCode: http.statusCode)
             }
+        }
+        // The chat door answers a 2xx only as `text/event-stream`. Anything else came from
+        // something between it and the app (a TLS-inspecting proxy, a misconfigured edge): read
+        // as SSE it holds no frame, yet the whole body would be read before the turn gave up.
+        // Refused at once as a TRANSPORT failure, so the caller reconciles from history and
+        // never re-sends: the POST may still have reached the server (security audit IOS-SEC-5).
+        guard http.mimeType?.lowercased() == "text/event-stream" else {
+            if isDebugLoggingEnabled {
+                print("❌ SSE stream \(http.statusCode) as \(http.mimeType ?? "no content type") from \(http.url?.path ?? "")")
+            }
+            throw APIError.networkError(URLError(.badServerResponse))
         }
         return bytes
     }

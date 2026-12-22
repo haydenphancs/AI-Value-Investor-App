@@ -294,7 +294,8 @@ def test_message_surfaces_thinking_sources_suggestions_from_rich_content():
             "suggestions": ["What's the valuation?", "How wide is the moat?"],
             "thinking": {
                 "stages": [],
-                "reasoning": "ROE can exceed margins when equity is small; check the equity base.",
+                "reasoning": ("**Checking the equity base**\n\nROE can exceed margins when equity "
+                              "is small; check the equity base."),
                 "source_count": 2, "elapsed_ms": 4200,
             },
         },
@@ -309,7 +310,9 @@ def test_message_surfaces_thinking_sources_suggestions_from_rich_content():
     assert dumped["suggestions"] == ["What's the valuation?", "How wide is the moat?"]
     assert dumped["thinking"]["source_count"] == 2
     assert dumped["thinking"]["elapsed_ms"] == 4200
-    assert dumped["thinking"]["reasoning"].startswith("ROE can exceed")
+    # Still a String on the wire, but the card's step TITLES only (owner 2026-12-21): a row
+    # stored with the model's whole reasoning is reduced on read.
+    assert dumped["thinking"]["reasoning"] == "**Checking the equity base**"
 
 
 def test_message_citations_are_objects_not_scalars():

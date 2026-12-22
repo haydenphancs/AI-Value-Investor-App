@@ -294,7 +294,6 @@ struct IndexDetailView: View {
         .inAppBrowser(link: $viewModel.browserLink)
         .onChange(of: viewModel.pendingAIQuery) { oldValue, newValue in
             if let query = newValue {
-                print("🤖 IndexDetailView: Opening AI chat for \(indexSymbol) with query: \(query)")
                 // Only present the cover if the conversation was actually SEEDED.
                 // `startNewConversation` returns false when a previous turn is still
                 // streaming (`guard !isAITyping`), and the result was discarded — so the

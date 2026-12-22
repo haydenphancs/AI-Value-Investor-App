@@ -40,6 +40,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.config import settings
 from app.database import get_supabase
+from app.services.agents.chat_guardrails import enforce_answer
 from app.utils.market_hours import (
     SESSION_AFTERHOURS,
     SESSION_REGULAR,
@@ -520,7 +521,9 @@ async def _warm_one(question: str, day: str) -> bool:
             "for today, it will answer live", question[:60],
         )
         return False
-    answer = (result.get("content") or "").strip()
+    # Stored as a reader sees it (security audit OUT-2, 2026-12-21): `generate_response` hands
+    # back the text from before output enforcement, and this row is replayed to every user.
+    answer = enforce_answer((result.get("content") or "").strip())[0].strip()
     if not (_MIN_ANSWER_CHARS <= len(answer) <= _MAX_ANSWER_CHARS):
         logger.warning(
             "starter warm: refusing to store a %d-char answer for %r — a refusal or a "

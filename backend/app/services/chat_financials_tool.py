@@ -162,7 +162,9 @@ _KEY_STATS_EARNINGS_YIELD = (" earnings_yield is 1 / the P/E (TTM) shown here, o
                              "multiple's own basis.")
 _GROWTH_BASIS = (
     "Fiscal years and fiscal quarters as filed, newest first. EPS is GAAP diluted EPS from the "
-    "income statement. Free cash flow is operating cash flow minus capital expenditure. Capital "
+    "income statement, restated for any later stock split (a period before a split differs "
+    "from the EPS first reported), so call an older figure split-adjusted. Free cash flow is "
+    "operating cash flow minus capital expenditure. Capital "
     "expenditure is the cash spent, shown as a positive amount (the cash-flow statement files "
     "it as a negative), so its YoY is the change in that spending. YoY compares with the same "
     "period a year earlier; the peer median, where shown, is the named peer group's median YoY "
@@ -182,8 +184,10 @@ _MARGINS_BASIS = (
     "peer median is the named peer group's median for the same period."
 )
 _HEALTH_BASIS = (
-    "Ratios from the latest reported financial statements (as_of is when they were computed); "
-    "the balance-sheet totals are from the latest annual balance sheet (period_end)."
+    "Ratios from the latest reported financial statements - the latest quarterly balance sheet "
+    "and trailing-twelve-month income - so call them latest reported, never by the annual "
+    "balance sheet's fiscal year; as_of is when they were computed, not a statement date. The "
+    "balance-sheet totals are from the latest annual balance sheet (period_end)."
 )
 _BALANCE_BASIS = (
     "Latest annual balance sheet, as reported (period_end); net debt = total debt minus cash and "
@@ -760,7 +764,7 @@ _RUNWAY_BASIS_TAIL = (
     " divided by that same fiscal year's cash burn (negative free cash flow / 12): how many "
     "months that cash would last at that year's burn. A historical measure from the last annual "
     "statement, not a forecast: the burn changes, and nothing after period_end "
-    "(months_since_period_end) is in it."
+    "(months_since_period_end) is in it - name how many of those months have already gone by."
 )
 _RUNWAY_BASIS = "Fiscal-year-end cash and short-term investments" + _RUNWAY_BASIS_TAIL
 _RUNWAY_BASIS_CASH_EQUIVALENTS = "Fiscal-year-end cash and cash equivalents" + _RUNWAY_BASIS_TAIL

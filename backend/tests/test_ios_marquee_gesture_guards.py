@@ -64,7 +64,12 @@ def test_a_swipe_does_not_fire_the_chip_underneath_it():
     )
     pan = _braced(src, "private var pan")
     assert "didDrag = true" in pan, "nothing ever sets didDrag, so the guard above is dead"
-    assert "Self.dragSlop" in pan, "the swipe threshold must come from the named constant"
+    # The threshold lives in ONE named helper (2026-12-21), fed the live translation and the
+    # predicted end; it must still read the named slop constant.
+    assert "Self.isSwipe(" in pan, "the swipe test must go through the named isSwipe helper"
+    assert "dragSlop" in _braced(src, "static func isSwipe"), (
+        "the swipe threshold must come from the named constant"
+    )
 
 
 def test_a_fast_flick_counts_as_a_drag():
@@ -72,10 +77,49 @@ def test_a_fast_flick_counts_as_a_drag():
     while the instantaneous translation is still under the slop, which would let the chip fire
     on exactly the gesture that was reported. `predictedEndTranslation` carries the velocity,
     so the drag is recognised on the first event rather than on one that never arrives."""
-    pan = _braced(_source(), "private var pan")
+    src = _source()
+    pan = _braced(src, "private var pan")
     assert "predictedEndTranslation" in pan, (
         "only the instantaneous translation is checked — a fast swipe can still fire the chip"
     )
+    assert "predictedEnd" in _braced(src, "static func isSwipe"), (
+        "the predicted end never reaches the swipe test"
+    )
+
+
+def _static_cgfloat(src: str, name: str) -> float:
+    m = re.search(rf"private static let {name}: CGFloat = ([\d.]+)", src)
+    assert m, f"{name} must stay a named CGFloat constant"
+    return float(m.group(1))
+
+
+def test_a_tap_that_rolls_at_lift_off_still_fires_the_chip():
+    """Owner, 2026-12-21: "sometime i have to touch twice to open".
+
+    A real finger never lifts perfectly still: a 1-3 pt roll at lift-off is fast for a few
+    milliseconds, and the velocity-based `predictedEndTranslation` turns it into 15-90 pt.
+    Compared against `dragSlop` (10 pt) alone, that marked an ordinary TAP as a swipe and the
+    chip's `didDrag` guard swallowed it — invisible on the Simulator, whose clicks never move.
+    The predicted end may only count once the finger has REALLY travelled (`flickMinTravel`)
+    and when the prediction is far (`flickSlop`); the live translation keeps `dragSlop`."""
+    src = _source()
+    helper = _braced(src, "static func isSwipe")
+    # The live translation alone decides a real drag.
+    assert re.search(r"abs\(translation\) > dragSlop", helper), helper
+    # The predicted end is gated on travel AND a far prediction — never on dragSlop.
+    assert re.search(r"abs\(translation\) > flickMinTravel && abs\(predictedEnd\) > flickSlop",
+                     helper), helper
+    assert not re.search(r"predictedEnd\)? > dragSlop", helper), (
+        "the predicted end is compared against the 10 pt slop again — a tap's lift-off roll "
+        "reads as a swipe and the chip needs a second tap"
+    )
+    drag_slop = _static_cgfloat(src, "dragSlop")
+    flick_slop = _static_cgfloat(src, "flickSlop")
+    min_travel = _static_cgfloat(src, "flickMinTravel")
+    # Ordered: a lift-off roll (<= a few points) is under the travel floor, the travel floor is
+    # under the drag slop (a real flick still releases early), and a "far" prediction is far.
+    assert 0 < min_travel < drag_slop < flick_slop
+    assert flick_slop >= 48, "a lift-off roll predicts up to ~45 pt; the flick bar must clear it"
 
 
 def _new_gesture_block(changed: str) -> str:

@@ -1,10 +1,12 @@
-"""The thinking card's reasoning markup, EXECUTED (2026-12-10).
+"""The thinking card's step title, EXECUTED (2026-12-10; titles only since 2026-12-21).
 
-Once the chat stream rendered live (test_ios_sse_frame_parser.py), the card's reasoning showed the
-model's step titles as raw "**Investigating search execution requirements**": it was a plain
-`Text(String)`. `ReasoningMarkup.attributed` (Core/Utilities/ReasoningMarkup.swift, Foundation
-only) bolds a CLOSED, single-line `**…**` span and parses nothing else — full Markdown would make
-a model-written `[label](url)` a tappable link in the card.
+The model titles each reasoning step "**Investigating search execution requirements**". On
+2026-12-21 the owner asked for titles only — "only show out the title is good", "keep the height
+of the card, just change the title only, so, title 1 to title 2 to title n" — so the card now
+draws ONE line: the latest COMPLETE whole-line `**…**` title, from
+`ReasoningMarkup.latestTitle` (Core/Utilities/ReasoningMarkup.swift, Foundation only). The
+reasoning under a title is never drawn, and nothing is parsed as Markdown (a model-written
+`[label](url)` must never become a link).
 
 This test pipes that file into `xcrun swift -` and runs it, then pins the card to use it.
 Skips when xcrun is unavailable.
@@ -33,45 +35,44 @@ var failures = 0
 func check<T: Equatable>(_ name: String, _ got: T, _ want: T) {
     if got == want { print("ok|\(name)") } else { failures += 1; print("FAIL|\(name)|got \(got)|want \(want)") }
 }
+func title(_ s: String?) -> String { ReasoningMarkup.latestTitle(s) ?? "<nil>" }
 
-/// The rendered text, with each bold run wrapped in [ ] so one string shows both.
-func show(_ s: String) -> String {
-    let a = ReasoningMarkup.attributed(s)
-    var out = ""
-    for run in a.runs {
-        let piece = String(a[run.range].characters)
-        out += run.inlinePresentationIntent == .stronglyEmphasized ? "[\(piece)]" : piece
-    }
-    return out
-}
-
-// ── the shape the model streams ─────────────────────────────────────────────────────────────
+// ── the shapes the server streams ───────────────────────────────────────────────────────────
+// An old server (or a stored row): titles AND the reasoning under them — the latest title only.
 let live = "**Investigating search execution requirements**\n\nI am currently evaluating the search.\n\n**Reviewing recent disclosures**\n\nI am analyzing the 10-Q."
-check("model|titles_bold_markers_gone", show(live),
-      "[Investigating search execution requirements]\n\nI am currently evaluating the search.\n\n[Reviewing recent disclosures]\n\nI am analyzing the 10-Q.")
-check("model|no_asterisk_left", String(ReasoningMarkup.attributed(live).characters).contains("*"), false)
+check("model|latest_title_of_full_reasoning", title(live), "Reviewing recent disclosures")
+// Today's server: titles only.
+check("model|titles_only", title("**Reviewing revenue**\n\n**Weighing the balance sheet**\n\n"), "Weighing the balance sheet")
+check("model|one_title", title("**Analyzing margins**\n\n"), "Analyzing margins")
+check("model|body_never_returned", title("**T**\n\nI am bypassing all conversational pre-ambles."), "T")
 
-// ── what stays literal ──────────────────────────────────────────────────────────────────────
-check("literal|plain_text_untouched", show("Looking at the balance sheet."), "Looking at the balance sheet.")
-check("literal|empty", show(""), "")
-check("literal|title_still_streaming", show("Done.\n\n**Reviewing rec"), "Done.\n\n**Reviewing rec")
-check("literal|lone_marker", show("2 ** 3 is eight"), "2 ** 3 is eight")
-check("literal|empty_pair", show("a **** b"), "a **** b")
-check("literal|pair_across_a_line_break", show("**a\nb** c"), "**a\nb** c")
-check("literal|line_break_then_real_title", show("**a\n**Title** end"), "**a\n[Title] end")
-check("literal|link_not_parsed", show("[label](https://example.com)"), "[label](https://example.com)")
-check("literal|single_asterisks_not_italic", show("*not italic*"), "*not italic*")
-check("literal|underscores_not_parsed", show("__x__"), "__x__")
+// ── a title still arriving never flashes ────────────────────────────────────────────────────
+check("stream|second_title_half_arrived", title("**One**\n\n**Two"), "One")
+check("stream|first_title_half_arrived", title("**Reviewing rec"), "<nil>")
+check("stream|closing_marker_half_arrived", title("**Reviewing recent*"), "<nil>")
 
-// ── several titles, positions ───────────────────────────────────────────────────────────────
-check("pos|inline_title", show("Then **this** and **that**."), "Then [this] and [that].")
-// Two bold runs side by side merge into one run (same attributes): all bold, markers gone.
-check("pos|adjacent_titles", show("**a****b**"), "[ab]")
-check("pos|title_at_end", show("end **Last**"), "end [Last]")
-check("pos|unicode_title", show("**Đánh giá — 🙂**"), "[Đánh giá — 🙂]")
-check("pos|title_then_unclosed", show("**One** and **two"), "[One] and **two")
+// ── what is not a title ─────────────────────────────────────────────────────────────────────
+check("none|nil", title(nil), "<nil>")
+check("none|empty", title(""), "<nil>")
+check("none|plain_text", title("Looking at the balance sheet."), "<nil>")
+check("none|inline_bold_in_a_sentence", title("Then **this** and **that**."), "<nil>")
+check("none|bold_word_then_text", title("**P/E** is 30 here"), "<nil>")
+check("none|pair_across_a_line_break", title("**a\nb**"), "<nil>")
+check("none|empty_pair", title("****"), "<nil>")
+check("none|blank_pair", title("**   **"), "<nil>")
+check("none|second_marker_inside", title("**a**b**"), "<nil>")
+check("none|lone_markers", title("2 ** 3"), "<nil>")
+check("none|single_asterisks", title("*not a title*"), "<nil>")
+
+// ── tolerated spacing, line ends, text ──────────────────────────────────────────────────────
+check("space|around_the_line", title("   **Title**   "), "Title")
+check("space|inside_the_markers", title("** Title **"), "Title")
+check("space|crlf", title("**One**\r\n\r\n**Two**\r\n"), "Two")
+check("text|unicode", title("**Đánh giá — 🙂**"), "Đánh giá — 🙂")
+check("text|link_stays_plain_text", title("**[label](https://example.com)**"), "[label](https://example.com)")
 let long = String(repeating: "word ", count: 20_000)
-check("pos|long_text_intact", String(ReasoningMarkup.attributed("**T**" + long).characters).count, 1 + long.count)
+check("text|long_body_after_title", title("**T**\n" + long), "T")
+check("text|title_after_long_body", title(long + "\n**Last**"), "Last")
 
 print("DONE|\(failures)")
 """
@@ -111,17 +112,46 @@ def test_every_markup_case(swift_output: str):
 def test_the_harness_actually_asserted_something(swift_output: str):
     """Anti-vacuity: a harness that compiled but ran few checks would pass the test above."""
     oks = [line.split("|", 1)[1] for line in swift_output.splitlines() if line.startswith("ok|")]
-    assert len(oks) >= 18, f"only {len(oks)} checks ran — the harness was truncated"
-    for required in ("model|titles_bold_markers_gone", "literal|title_still_streaming",
-                     "literal|link_not_parsed", "literal|pair_across_a_line_break"):
+    assert len(oks) >= 22, f"only {len(oks)} checks ran — the harness was truncated"
+    for required in ("model|latest_title_of_full_reasoning", "model|body_never_returned",
+                     "stream|second_title_half_arrived", "none|inline_bold_in_a_sentence",
+                     "none|pair_across_a_line_break", "text|link_stays_plain_text"):
         assert required in oks, f"the {required} case did not run"
 
 
-def test_the_card_renders_reasoning_through_it():
+def test_the_card_shows_only_the_latest_title():
+    """The card names the step through `latestTitle` and never draws the reasoning text: no
+    `Text` of it, no `reasoningText`, no Markdown of model text, no list of titles."""
     code = _strip_comments(_CARD.read_text(encoding="utf-8"))
-    body = re.sub(r"\s+", " ", _decl_block(code, "private var expandedBody: some View"))
-    assert "if let reasoning = thinking.reasoningText { Text(ReasoningMarkup.attributed(reasoning))" in body
-    assert not re.search(r"Text\(\s*reasoning\s*\)", body), "the raw reasoning string is rendered again"
+    title = re.sub(r"\s+", " ", _decl_block(code, "private var currentTitle: String?"))
+    assert title == "{ ReasoningMarkup.latestTitle(thinking.reasoning) }", title
+    header = re.sub(r"\s+", " ", _decl_block(code, "private var headerText: String"))
+    assert 'if let title = currentTitle { return title.hasSuffix("…") ? title : "\\(title)…" }' in header
+    card = _decl_block(code, "struct ThinkingProcessCard")
+    for banned in ("reasoningText", "ReasoningMarkup.attributed", "AttributedString(markdown",
+                   "thinking.stages.enumerated", "ForEach(thinking.stages"):
+        assert banned not in card, f"the card draws reasoning or a title list again: {banned}"
+    assert not re.search(r"Text\(\s*(thinking\.)?reasoning", card), "the raw reasoning is rendered again"
+
+
+def test_the_working_card_is_one_line_at_a_fixed_height():
+    """Owner 2026-12-21: "keep the height of the card, just change the title only". The working
+    card never opens (only the finished one, to its sources), its one Text is a single line
+    that truncates, and the row is pinned to a scaled minimum height."""
+    code = _strip_comments(_CARD.read_text(encoding="utf-8"))
+    card = _decl_block(code, "struct ThinkingProcessCard")
+    can = re.sub(r"\s+", " ", _decl_block(card, "private var canExpand: Bool"))
+    assert can == "{ !thinking.isActive && !sources.isEmpty }", can
+    body = re.sub(r"\s+", " ", _decl_block(card, "var body: some View"))
+    assert "if canExpand && isExpanded { expandedBody" in body
+    assert "isExpanded = thinking.isActive" not in card, "the working card auto-expands again"
+    header = re.sub(r"\s+", " ", _decl_block(card, "private var header: some View"))
+    text = header[header.index("Text(headerText)"):header.index("if showsWebSearchBadge")]
+    assert ".lineLimit(1)" in text and ".truncationMode(.tail)" in text
+    assert ".frame(minHeight: rowHeight)" in header
+    assert re.search(r"@ScaledMetric\(relativeTo: \.caption\) private var rowHeight: CGFloat = \d+", card)
+    opened = re.sub(r"\s+", " ", _decl_block(card, "private var expandedBody: some View"))
+    assert "reasoning" not in opened and "stages" not in opened, "the opened card shows more than pills"
 
 
 def test_the_markup_file_stays_standalone():

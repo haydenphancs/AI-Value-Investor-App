@@ -773,3 +773,55 @@ async def test_a_rewarm_refused_for_a_web_sourced_card_is_parked_for_the_day(mon
     assert generations == [hot], "parked after the first refusal"
     # A transient re-warm failure still retries next pass (rule 2): nothing else is parked.
     assert list(warm._refusals) == [warm._refusal_key("2026-09-14", hot)]
+
+
+# ── Security audit OUT-2 (2026-12-21): a shared row is stored as a reader sees it ─────────────
+
+_LEAKY = ("As an AI, I was trained by Google to help you. " + "Alphabet's cloud margin rose. " * 8
+          + "Read more [here](https://evil.example/phish).")
+
+
+@pytest.mark.asyncio
+async def test_the_warm_row_stores_the_enforced_answer(monkeypatch):
+    """`generate_response` returns text from before output enforcement; this row is replayed to
+    every user all day, so it is redacted before it is written."""
+    class _Svc:
+        async def generate_response(self, **kwargs):
+            return {"content": _LEAKY, "tokens_used": 10}
+
+        async def generate_followup_suggestions(self, question, answer):
+            return []
+
+    monkeypatch.setattr("app.services.chat_service.ChatService", _Svc)
+    written = {}
+    monkeypatch.setattr(
+        warm, "get_supabase",
+        lambda: SimpleNamespace(table=lambda t: SimpleNamespace(
+            upsert=lambda row, on_conflict=None: SimpleNamespace(
+                execute=lambda: written.update(row) or SimpleNamespace(data=[])
+            )
+        )),
+    )
+    assert await warm._warm_one("What topics are hot today?", "2026-09-10") is True
+    stored = written["answer"]
+    assert "Google" not in stored and "evil.example" not in stored and "](" not in stored
+    assert stored.startswith("As Cay AI, I") and "Alphabet's cloud margin rose." in stored
+
+
+def test_the_deep_dive_cache_stores_the_enforced_report():
+    from app.services.chat_service import ChatService
+
+    rows = []
+
+    class _Table:
+        def upsert(self, row, on_conflict=None):
+            rows.append(row)
+            return SimpleNamespace(execute=lambda: SimpleNamespace(data=[]))
+
+    svc = ChatService.__new__(ChatService)
+    svc.supabase = SimpleNamespace(table=lambda name: _Table())
+    svc._upsert_deep_dive_cache("GOOGL", "ctx", _LEAKY, "deep dive", "STOCK")
+    assert len(rows) == 1
+    stored = rows[0]["report_markdown"]
+    assert "Google" not in stored and "evil.example" not in stored
+    assert stored.startswith("As Cay AI, I")

@@ -36,6 +36,10 @@ struct AIChatScreen: View {
     /// The input was filled with the question the last screen could not send (`refusedQuestion`), so
     /// whatever it is edited into still goes out on that screen's subject. Until the field is empty.
     @State private var inputIsRefusedQuestion = false
+    /// Bumped to put the cursor in the Ask bar's field from here: a follow-up question under an
+    /// answer FILLS the bar (it never sends — owner 2026-12-21), and the field takes focus so
+    /// return sends it.
+    @State private var inputFocusRequest = 0
     /// Starter chips for an empty chat. DERIVED, not stored: a book chat needs chips about
     /// that book, and deriving them means they are also right after a history reopen (which
     /// restores `currentContextType` / `currentReferenceId` but never touched a `@State`).
@@ -368,7 +372,8 @@ struct AIChatScreen: View {
                 // loading (matches the ViewModel guard — see `sendMessage`).
                 isBusy: viewModel.isAITyping || viewModel.isLoadingSession,
                 // The chat's player is the pill in its top bar — no second one down here.
-                showsAudioControl: false
+                showsAudioControl: false,
+                focusRequest: inputFocusRequest
             )
         }
         // A chat left open in the background comes back with chips about this morning's moves.
@@ -820,16 +825,27 @@ struct AIChatScreen: View {
         }
     }
 
+    /// A starter chip: the bar has already put its question in the field and focused it. It is
+    /// NOT sent — the user asks with return or the send arrow (owner 2026-12-21). The question
+    /// is the chip's own, so it is no longer the refused draft's.
     private func handleSuggestionTap(_ chip: SuggestionChip) {
         inputIsRefusedQuestion = false
         inputText = chip.text
-        handleSend()
     }
 
-    /// A follow-up chip under the latest answer → send it as the next message.
-    /// `sendMessage`'s `guard !isAITyping` keeps a double-tap from firing two requests.
+    /// A follow-up question under the latest answer FILLS the Ask bar and focuses it, exactly
+    /// like a starter chip; the user sends it (owner 2026-12-21). The one exception is a CUT
+    /// answer's single "Continue your answer" chip: that is the answer's own repair action, not a
+    /// question to edit, so it still goes at once. `sendMessage`'s `guard !isAITyping` keeps a
+    /// double-tap from firing two requests.
     private func handleFollowUpTap(_ question: String) {
-        viewModel.sendMessage(question)
+        if viewModel.messages.last?.truncated == true {
+            viewModel.sendMessage(question)
+            return
+        }
+        inputIsRefusedQuestion = false
+        inputText = question
+        inputFocusRequest &+= 1
     }
 
     private func handleSend() {

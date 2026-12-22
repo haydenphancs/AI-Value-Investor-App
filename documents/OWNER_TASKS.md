@@ -117,6 +117,12 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 
 ### 2.1 Do now / verify once
 
+- [ ] **Cay AI: question chips fill the Ask bar, one-line thinking card, checked answers, security pass (2026-12-21; PUSHED to `main`, your "commit and push for me").** No migration, no switch.
+  1. The push deploys the backend: chat streams and saves only the step titles of the AI's thinking (never its reasoning text), and no `/api/` answer is cached on a phone. Older app versions keep working; their thinking card shows the titles where the reasoning was.
+  2. Ship the next iOS build: a suggested question fills the Ask bar and waits for return or the send arrow (one tap, never an accidental credit), the one-line thinking card, the old on-phone API cache deleted once, the Learn chats cleared on sign-out.
+  3. Not yet seen on a phone (it needs a signed-in session): on a stock screen, tap a suggested question (it should fill the bar, not send), send it, and watch the card change title by title.
+  4. Kept by your decision ("Keep as is"): signed-in chat has no daily cap (credits and 15 a minute are the limit). Setting `CHAT_DAILY_TURN_LIMIT` to 0 does NOT turn chat off.
+
 - [ ] **Report competitors from the annual report (2026-12-21; PUSHED to `main`, your "commit and push for me").** Your "10-K first, then AI". Switch `COMPETITOR_MAP_ENABLED` (on; off = the old industry list for NEW collections only: reports already saved keep their list until the next close).
   1. ✅ Migration 223 applied (2026-12-21). Left: re-run `scripts/dump_schema.sh` and `scripts/generate_schema_doc.py`, then drop `public.competitor_map_cache` from `_PENDING_MIGRATION_TABLES` in `tests/test_schema_doc_generator.py`.
   2. Cost: one AI call per company per 90 days (sometimes a second when the first answer is unusable; a company with no checked rival is asked again after 14 days), about 1.2-1.6 US cents each today and about 2.5-3 cents after the model's 2027-01-01 price change; two free SEC reads; one FMP profile read per proposed rival (11 for Intel). Needs `SEC_EDGAR_USER_AGENT` on Railway (blank = rivals from knowledge only, rebuilt daily).

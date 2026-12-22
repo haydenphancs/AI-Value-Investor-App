@@ -2385,16 +2385,19 @@ class TickerDetailViewModel: ObservableObject {
         pendingTickerNavigation = ticker
     }
 
+    /// A suggestion chip FILLS the Ask bar (the bar already did, and focused it) and never sends:
+    /// the user asks with return or the send arrow (owner 2026-12-21). An accidental tap on a
+    /// chip therefore never costs a credit.
     func handleSuggestionTap(_ suggestion: TickerAISuggestion) {
         aiInputText = suggestion.text
-        handleAISend()
     }
 
     func handleAISend() {
         guard !aiInputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let query = aiInputText
         aiInputText = ""
-        print("🤖 AI Query for \(tickerSymbol): \(query)")
+        // No console line with the question: what a user asks is theirs, and a release build's
+        // `print` lands in the device log.
         pendingAIQuery = query
     }
 

@@ -1000,16 +1000,16 @@ class ETFDetailViewModel: ObservableObject {
         return f.date(from: dateString)
     }
 
+    /// A suggestion chip FILLS the Ask bar and never sends (owner 2026-12-21); see
+    /// `TickerDetailViewModel.handleSuggestionTap`.
     func handleSuggestionTap(_ suggestion: ETFAISuggestion) {
         aiInputText = suggestion.text
-        handleAISend()
     }
 
     func handleAISend() {
         guard !aiInputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let query = aiInputText
         aiInputText = ""
-        print("[ETFDetailVM] AI Query for \(etfSymbol): \(query)")
         pendingAIQuery = query
     }
 

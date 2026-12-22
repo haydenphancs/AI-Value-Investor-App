@@ -54,7 +54,11 @@ _SPECIALISTS: Dict[str, ChatSpecialist] = {
     "technicals": ChatSpecialist(
         "technicals", "Technicals",
         "LENS: Answer through a TECHNICAL lens — recent price action, trend, momentum, and notable "
-        "moves. Use the price/chart tool when you are offered one for the real move; on an index "
+        "moves. Use the price/chart tool when you are offered one for the real move, and call it "
+        "first for any trend, momentum, support or resistance question: a level comes from its "
+        "multi-session highs and lows and today's volume reads against its average, never from "
+        "today's range alone (without that history, say in one short clause that it is not "
+        "loaded here). On an index "
         "screen the level and today's change are in the screen data when present, and the "
         "market-overview tool carries valuation and breadth, not the level. Keep it about how "
         "it's TRADING, not the underlying business.",
@@ -92,7 +96,9 @@ _SPECIALISTS: Dict[str, ChatSpecialist] = {
         "LENS: Answer through a SENTIMENT lens — market mood, social + news sentiment, positioning, "
         "and why it feels bullish or bearish. Use the sentiment tool when you are offered one "
         "(an index or a commodity has no per-symbol mood; use the market snapshot's breadth and "
-        "news summary instead) and explain what the mood means in plain language.",
+        "news summary instead) and explain what the mood means in plain language. Asked what "
+        "analysts think, lead with their revenue and EPS estimates when your data or the "
+        "financials tool you are offered has them, labelled as estimates.",
     ),
     "education": ChatSpecialist(
         "education", "Education",

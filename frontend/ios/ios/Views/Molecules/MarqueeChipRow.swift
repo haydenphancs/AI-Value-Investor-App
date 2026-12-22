@@ -102,6 +102,19 @@ struct MarqueeChipRow: View {
     /// Movement past which a touch is a swipe, matching UIKit's own pan slop. Below it a
     /// finger that wobbled a point or two on a small target still counts as a tap.
     private static let dragSlop: CGFloat = 10
+    /// A FLICK is recognised early from its predicted end — but only once the finger has really
+    /// travelled (`flickMinTravel`) and only when that prediction is far (`flickSlop`).
+    ///
+    /// ⚠️ REPORTED 2026-12-21 (owner): *"sometime i have to touch twice to open."* The predicted
+    /// end used to be compared against `dragSlop` (10 pt) alone. A real finger tap is never
+    /// perfectly still: a 1-3 pt roll at lift-off is fast for a few milliseconds, and the
+    /// velocity-based prediction turns that into 15-90 pt — so an ordinary tap was marked a
+    /// swipe and the chip's guard swallowed it. The Simulator never shows it (a mouse click
+    /// does not move), which is how it shipped. A real swipe or flick passes `dragSlop` on its
+    /// live translation within a frame or two; the predicted test now only catches the short,
+    /// fast flick that releases under the slop.
+    private static let flickSlop: CGFloat = 72
+    private static let flickMinTravel: CGFloat = 4
 
     /// How long after letting go before the row drifts again — long enough to read the
     /// chip you stopped on.
@@ -343,12 +356,14 @@ struct MarqueeChipRow: View {
                 // `onChanged` events and can release while the instantaneous translation is
                 // still under the slop — and a flick is exactly what "sweep right" is. The
                 // predicted value carries the velocity, so a fast gesture is recognised as a
-                // drag on the first event rather than the last one that never arrives.
+                // drag on the first event rather than the last one that never arrives — but
+                // only with real travel and a far prediction (`isSwipe`): a still finger's
+                // lift-off roll predicts far too, and that read as "tap twice" (2026-12-21).
                 //
                 // Checked here and never in `onEnded`: that fires on release alongside the
                 // Button's own action, with no defined order between them.
-                if abs(value.translation.width) > Self.dragSlop
-                    || abs(value.predictedEndTranslation.width) > Self.dragSlop {
+                if Self.isSwipe(translation: value.translation.width,
+                                predictedEnd: value.predictedEndTranslation.width) {
                     didDrag = true
                 }
             }
@@ -363,6 +378,14 @@ struct MarqueeChipRow: View {
                 // immediately pull it away.
                 scheduleResume(after: Self.resumeDelay)
             }
+    }
+
+    /// Swipe or tap, from one drag event. A tap that rolled a few points at lift-off stays a tap
+    /// (see `flickSlop`); a real drag passes `dragSlop`; a short fast flick passes the travel
+    /// floor AND a far predicted end.
+    static func isSwipe(translation: CGFloat, predictedEnd: CGFloat) -> Bool {
+        if abs(translation) > dragSlop { return true }
+        return abs(translation) > flickMinTravel && abs(predictedEnd) > flickSlop
     }
 
     /// Release the `isTouching` latch after `delay`, replacing any pending release.

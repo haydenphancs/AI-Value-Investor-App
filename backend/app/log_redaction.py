@@ -325,6 +325,38 @@ _WEB_VALUE_MODULES = _WEB_PAGE_MODULES | frozenset({
 _WEB_VALUE_REPRS = ("WebPage(", "'origin': 'web'", '"origin": "web"', "'kind': 'web'", '"kind": "web"')
 
 
+# THE USER'S CONVERSATION never reaches Sentry through a frame's locals either (security audit
+# OUT-4, 2026-12-21). An Ask Cay AI frame holds the user's question, the answer, the assembled
+# prompt (the investor profile, the portfolio lines, the history) — and Sentry keeps an event
+# past an account deletion as "diagnostic data and a pseudonymous account identifier"
+# (documents/legal/app-privacy-answers.md), which a chat transcript is not. These frames keep
+# function and line; the exception value and the log line carry the diagnosis. The model client
+# is listed because its frames hold the same prompts. A frame that also holds web results keeps
+# the web marker (checked first).
+_CONVERSATION_FRAME_MODULES = frozenset({
+    "app.api.v1.endpoints.chat",
+    "app.services.chat_service",
+    "app.services.chat_context_resolver",
+    "app.services.portfolio_chat_context",
+    "app.services.user_investor_profile_service",
+    "app.services.user_memory_facts_service",
+    "app.services.chat_intent",
+    "app.services.chat_security",
+    "app.services.chat_chip_filter",
+    "app.services.chat_thought_titles",
+    "app.services.chat_answer_coverage",
+    "app.services.chat_answer_shape",
+    "app.services.chat_numeric_grounding",
+    "app.services.agents.chat_guardrails",
+    "app.services.agents.chat_router",
+    "app.services.agents.chat_specialists",
+    "app.integrations.gemini",
+})
+_CONVERSATION_VARS_DROPPED = {
+    "chat": "[locals dropped: chat frames hold the user's questions, answers and portfolio]",
+}
+
+
 # CREDENTIALS never reach Sentry through an auth handler's locals (SEC-1, 2026-11-26). Every
 # handler frame in this module holds its request model — `request=SignUpRequest(email=…,
 # password='…')` — and sentry-sdk serialises a model it does not know as its REPR STRING under
@@ -495,6 +527,9 @@ def _scrub_frames(stacktrace: Any) -> None:
             continue
         if _holds_web_results(frame):
             frame["vars"] = dict(_WEB_VARS_DROPPED)
+            continue
+        if _frame_module(frame) in _CONVERSATION_FRAME_MODULES:
+            frame["vars"] = dict(_CONVERSATION_VARS_DROPPED)
             continue
         _redact_strings_in_place(frame["vars"])
         _redact_secret_fields_in_place(frame["vars"])

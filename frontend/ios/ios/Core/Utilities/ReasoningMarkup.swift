@@ -2,14 +2,14 @@
 //  ReasoningMarkup.swift
 //  ios
 //
-//  The thinking card's reasoning text, as displayed.
+//  The step title the working thinking card shows.
 //
-//  The model titles each reasoning step "**Investigating the filing**". Shown through a plain
-//  `Text(String)` those markers read as raw asterisks, which nobody saw while the chat stream
-//  only rendered at the end (SSEFrameParser.swift); once the card streamed live, every step
-//  title showed them. This renders a CLOSED, single-line `**…**` span bold and drops its
-//  markers. Nothing else is parsed on purpose: full Markdown would turn a model-written
-//  `[label](url)` into a tappable link inside the card.
+//  The model titles each reasoning step "**Investigating the filing**". Since 2026-12-21 the
+//  card draws ONLY the latest complete title, on one line, and never the reasoning under it
+//  (owner: "i don't think we need to show out details the reason, only show out the title is
+//  good"). The server sends titles only too (`chat_thought_titles.py`), so an older build that
+//  still renders the whole text shows titles and nothing else. Nothing else is parsed on
+//  purpose: full Markdown would turn a model-written `[label](url)` into a tappable link.
 //
 //  Foundation-only: `backend/tests/test_ios_reasoning_markup.py` pipes this file into
 //  `xcrun swift -` and runs it.
@@ -20,29 +20,26 @@ import Foundation
 nonisolated enum ReasoningMarkup {
     private static let marker = "**"
 
-    /// `text` with each `**title**` span bold (`.stronglyEmphasized`, which SwiftUI `Text`
-    /// draws in the bold face of its font) and its markers removed. An unclosed marker (a title
-    /// still streaming in), an empty pair, or a pair spanning a line break stays literal.
-    static func attributed(_ text: String) -> AttributedString {
-        var result = AttributedString()
-        var rest = text[...]
-        while let open = rest.range(of: marker) {
-            let afterOpen = rest[open.upperBound...]
-            guard let close = afterOpen.range(of: marker) else { break }
-            let inner = afterOpen[..<close.lowerBound]
-            if inner.isEmpty || inner.contains(where: \.isNewline) {
-                // Not a title: keep the opening marker and look again right after it.
-                result += AttributedString(String(rest[..<open.upperBound]))
-                rest = afterOpen
+    /// The latest COMPLETE step title in streamed reasoning — the one line the working thinking
+    /// card shows (owner 2026-12-21: titles only, one at a time, at a fixed height).
+    ///
+    /// A title is a WHOLE line `**…**` with something non-blank inside. Not a title: a line still
+    /// streaming in (`**Reviewing rec`), a bold word inside a sentence, a pair spanning a line
+    /// break, an empty pair, a line with a second marker inside. The text under a title is never
+    /// returned. nil when no complete title has arrived (the card then says "Thinking…").
+    static func latestTitle(_ text: String?) -> String? {
+        guard let text, !text.isEmpty else { return nil }
+        var latest: String?
+        for raw in text.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard line.count > 2 * marker.count, line.hasPrefix(marker), line.hasSuffix(marker) else {
                 continue
             }
-            result += AttributedString(String(rest[..<open.lowerBound]))
-            var title = AttributedString(String(inner))
-            title.inlinePresentationIntent = .stronglyEmphasized
-            result += title
-            rest = afterOpen[close.upperBound...]
+            let inner = line.dropFirst(marker.count).dropLast(marker.count)
+                .trimmingCharacters(in: .whitespaces)
+            guard !inner.isEmpty, !inner.contains(marker) else { continue }
+            latest = inner
         }
-        result += AttributedString(String(rest))
-        return result
+        return latest
     }
 }

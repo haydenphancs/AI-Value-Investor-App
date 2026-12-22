@@ -398,16 +398,16 @@ class IndexDetailViewModel: ObservableObject {
         pendingTickerNavigation = ticker
     }
 
+    /// A suggestion chip FILLS the Ask bar and never sends (owner 2026-12-21); see
+    /// `TickerDetailViewModel.handleSuggestionTap`.
     func handleSuggestionTap(_ suggestion: IndexAISuggestion) {
         aiInputText = suggestion.text
-        handleAISend()
     }
 
     func handleAISend() {
         guard !aiInputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let query = aiInputText
         aiInputText = ""
-        print("🤖 [IndexDetailVM] AI Query for \(indexSymbol): \(query)")
         pendingAIQuery = query
     }
 

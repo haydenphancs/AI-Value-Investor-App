@@ -701,8 +701,9 @@ final class StoreShotHomeRepository: HomeRepositoryProtocol {
 // MARK: - Network fixtures
 
 /// Answers the Tracking and Updates reads with fixtures and swallows the writes they can
-/// trigger. Registered on `URLSession.shared` (which `APIClient` uses) only while
-/// `StoreScreenshotMode.isOn`; every other request passes through untouched.
+/// trigger. Carried by `APIClient`'s own session (`APIClient.makeSession()`) and registered on
+/// `URLSession.shared`, only while `StoreScreenshotMode.isOn`; every other request passes
+/// through untouched.
 nonisolated final class StoreShotURLProtocol: URLProtocol {
     private enum Route {
         case trackingFeed, portfolios, portfolioInsights, portfolioQuality, portfolioDigest, updatesTabs, portfolioWrite, swallowedWrite

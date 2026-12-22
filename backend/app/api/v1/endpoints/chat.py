@@ -76,6 +76,7 @@ from app.services.chat_numeric_grounding import (
 from app.services.chat_intent import is_trade_intent
 # Log-only answer shape (`CHAT_ANSWER_SHAPE`): labels only, never changes an answer.
 from app.services.chat_answer_shape import log_answer_shape
+from app.services.chat_thought_titles import ThoughtTitles, thinking_titles_only, title_delta
 from app.services.chat_chip_filter import filter_answerable_chips
 # The unanswered-turn refund (2026-10-09): gates → a cheap judge → a per-account daily allowance →
 # `settle_no_cost("chat_unanswered")`, one decision for both doors. Silent in chat (no label).
@@ -1925,7 +1926,12 @@ def _row_to_message(
     suggestions = (
         filter_answerable_chips(stored_chips, drop_web_search=drop_web_search_chips) or None
     ) if stored_chips else None
-    thinking = rc.get("thinking") if rc else None
+    # The thinking card's reasoning is its step TITLES only (2026-12-21). A row stored before
+    # that holds the model's whole reasoning: it is reduced on READ — in `thinking` and in the
+    # raw `rich_content` echo — and the durable row is left as written.
+    thinking = thinking_titles_only(rc.get("thinking")) if rc else None
+    if rc and thinking is not rc.get("thinking") and isinstance(raw_rich, dict):
+        raw_rich = {**raw_rich, "thinking": thinking}
     # Present only on a turn that was free or refunded, so a history reload re-shows the
     # chip. Absent on every legacy row and every normally-charged turn → None → no chip.
     credit = rc.get("credit") if rc else None
@@ -2051,7 +2057,10 @@ async def list_chat_sessions(
             logger.error("chat_sessions list failed (%s: %s)", type(e).__name__, e, exc_info=True)
         return make_error_response(
             ErrorCode.SYSTEM_BUSY,
-            message=f"chat_sessions list failed: {type(e).__name__}: {e}"[:300],
+            # Redacted like every client-facing error field (security audit OUT-7,
+            # 2026-12-21): the raw datastore text used to go out as-is.
+            message="chat_sessions list failed: "
+                    + client_error_text(e, ErrorCode.SYSTEM_BUSY, limit=270),
             user_message="Cay AI can't reach your chats right now. Please try again in a moment.",
             details={"step": "chat_session_list"},
         )
@@ -2129,7 +2138,8 @@ async def create_chat_session(
         return make_error_response(
             ErrorCode.SYSTEM_BUSY,
             status_code=409,
-            message=f"chat_sessions insert failed: {type(e).__name__}: {str(e)[:200]}",
+            message="chat_sessions insert failed: "
+                    + client_error_text(e, ErrorCode.SYSTEM_BUSY, limit=230),
             details={"step": "create_session"},
         )
 
@@ -2763,6 +2773,27 @@ async def stream_chat_message(
     # turn's free-follow-up grant is held by the decision until its settlement is final.
     unanswered_task: Optional["asyncio.Future"] = None
     unanswered_judged = False
+    # The turn's web search, as the cancel backstop sees it (security audit ABUSE-3, 2026-12-21).
+    # A search that ran keeps a unit of the ONE global daily cap, and the owner's rule is that
+    # such a turn always costs its credit (`CHAT_REPORT_WEB_SEARCH_DAILY_CAP`, `_settles_no_cost`,
+    # 2026-10-03). The disconnect refund never looked, so "search the web for X" and closing the
+    # connection on the first `tool_step` drained the day's searches for everyone at no cost.
+    web_spend: dict = {"turn": None, "fallback": False}
+
+    def _web_unit_spent() -> bool:
+        turn = web_spend["turn"]
+        try:
+            if web_spend["fallback"] is True:
+                return True
+            if turn is None:
+                return False
+            # A search still in flight is never stopped by a disconnect (the tool awaits it
+            # shielded): it runs on and keeps its unit, so leaving mid-search counts as spent.
+            return turn.spent_a_unit() is True or turn.search_in_flight() is True
+        except Exception as e:  # noqa: BLE001 — the backstop never raises; doubt refunds
+            logger.warning("Chat stream: web-unit check failed for session %s (%s: %s) — "
+                           "refunding", session_id, type(e).__name__, e)
+            return False
 
     async def event_gen():
         nonlocal delivered, unanswered_task, unanswered_judged
@@ -2820,6 +2851,10 @@ async def stream_chat_message(
         reasoning_text = ""
         answer_parts: list = []
         reasoning_parts: list = []
+        # What the CLIENT sees of the thoughts: their step titles only (owner 2026-12-21, "only
+        # show out the title"). `reasoning_parts` keeps the raw text for the guardrail monitor
+        # below; it never leaves the process — not in a frame, not in the stored turn.
+        thought_titles = ThoughtTitles()
         # For a continuation round: the Caydex tool results the model saw on this turn.
         tool_data: List[dict] = []
         # A tool ran and no answer text has followed it yet: the text so far may be a lead-in.
@@ -3047,6 +3082,9 @@ async def stream_chat_message(
                     "system_instruction_no_tools": prep.get("system_instruction_no_tools_no_web")
                     or prep.get("system_instruction_no_tools"),
                 }
+            # The turn's search as it stands after the single-lens / drop decision above — what
+            # the cancel backstop reads (`web_spend`, security audit ABUSE-3).
+            web_spend["turn"] = web_turn
             report_as_of = prep.get("report_as_of")
             web_card_used = prep.get("web_assisted_card") is True
             # The grounding audit's starting evidence (never raises; a missing seed → empty).
@@ -3275,13 +3313,20 @@ async def stream_chat_message(
                 streamed_any = True
                 if kind == "thought":
                     reasoning_parts.append(payload)
-                    yield _sse("reasoning", {"delta": payload})
+                    # A `reasoning` frame per COMPLETE, sanitized title — never the body.
+                    for _title in thought_titles.feed(payload):
+                        yield _sse("reasoning", {"delta": title_delta(_title)})
                 elif kind == "answer":
+                    # The thought block is over: a heading still on its last line counts now.
+                    for _title in thought_titles.end_block():
+                        yield _sse("reasoning", {"delta": title_delta(_title)})
                     answer_parts.append(payload)
                     if payload and payload.strip():
                         tool_awaits_answer = False
                     yield _sse("token", {"delta": payload})
                 elif kind == "tool":
+                    for _title in thought_titles.end_block():
+                        yield _sse("reasoning", {"delta": title_delta(_title)})
                     tool_awaits_answer = True
                     # Real progress into the thinking card + collect any renderable widget.
                     # `_run_tool_handler` never raises: a failed / timed-out tool arrives as
@@ -3356,10 +3401,14 @@ async def stream_chat_message(
                         # search never counts) — the caveat and the source pills key off it.
                         web_search_used = True
                         web_search_automatic = getattr(web_turn, "automatic", False) is True
-                    _step = {
-                        "name": payload.get("name"), "args": payload.get("args"),
-                        "error": str(_err)[:200] if _err else None,
-                    }
+                    # The client is told WHICH registered step finished and whether it was
+                    # skipped — nothing else (security audit OUT-6, 2026-12-21). The model's
+                    # raw arguments (a web query the server keeps out of its own logs) and the
+                    # error text are never read by the app, and a name the model invented
+                    # ("unknown tool: …") was shown word for word as a thinking step.
+                    _step_name = payload.get("name")
+                    _registered = _is_web or _status_tool_name(_step_name) is not None
+                    _step = {"name": _step_name}
                     if _is_web and _web_step_skipped(_res):
                         # Capped / switched off / unavailable / refused / deferred: no search the
                         # user can be told about, so the client claims no "Searching the web"
@@ -3371,7 +3420,8 @@ async def stream_chat_message(
                             # round's own start is no longer forwarded — `would_defer()` above —
                             # so this is a belt-and-braces reset.)
                             web_start_sent = False
-                    yield _sse("tool_step", _step)
+                    if _registered:
+                        yield _sse("tool_step", _step)
                     if _web_delivered and web_turn is not None:
                         # The turn's web pills (built by the service from the URLs the model
                         # never saw) join the base pills, and the FULL list is re-sent — iOS
@@ -3620,6 +3670,7 @@ async def stream_chat_message(
                 # The aborted stream's thoughts don't correspond to this fallback answer — drop them
                 # so the persisted thinking card matches (the `reset` frame clears the live display).
                 reasoning_text = ""
+                thought_titles = ThoughtTitles()
                 # Likewise its degraded SIGNAL: `stream_synthesis` sets `no_specialists` BEFORE
                 # its rescue run, so a rescue that then raises would leave a stale marker that
                 # refunded a perfectly healthy fallback answer. The fallback's OWN marker
@@ -3645,6 +3696,7 @@ async def stream_chat_message(
                 web_search_used = bool(ai_result.get("web_search_used"))
                 web_search_automatic = ai_result.get("web_search_automatic") is True
                 fallback_web_unit_spent = ai_result.get("web_search_spent") is True
+                web_spend["fallback"] = fallback_web_unit_spent
                 # OR, never replaced: either answer may have read a web-sourced card.
                 web_card_used = web_card_used or ai_result.get("web_assisted_card") is True
                 report_as_of = ai_result.get("report_as_of") or report_as_of
@@ -3765,6 +3817,14 @@ async def stream_chat_message(
                     session_id, report_voice_key, reasoning_enforced, reasoning_flags,
                     reasoning_text[:200],
                 )
+        # A heading the thoughts ended on is kept for the stored card (never streamed this
+        # late: the answer is already on screen). Refused headings are counted, log-only.
+        thought_titles.end_block()
+        if thought_titles.refused:
+            sec_logger.info(
+                "Chat thought titles session=%s refused=%d kept=%d",
+                session_id, thought_titles.refused, len(thought_titles.titles),
+            )
 
         # Disclaimer policy in code, gated on trade-action intent — same two signals and
         # the same helper as the non-streaming path, so the two cannot drift. The helper
@@ -3810,7 +3870,8 @@ async def stream_chat_message(
         elapsed_ms = int((_time.monotonic() - started) * 1000)
         thinking_payload = {
             "stages": [],                    # canned steps replaced by the streamed reasoning below
-            "reasoning": reasoning_text,
+            # The step TITLES the client saw, one bold line each — never the reasoning body.
+            "reasoning": thought_titles.stored_text() if reasoning_text else "",
             "source_count": len(stored_sources) if stored_sources else 0,
             "elapsed_ms": elapsed_ms,
         }
@@ -4007,8 +4068,14 @@ async def stream_chat_message(
             elif warm_suggestions:
                 # The warm job generates and stores the chips with the answer; paying a
                 # live suggestions call on a replay was the one Gemini call the warm path
-                # could have saved for free and did not.
-                suggestions = warm_suggestions[:2]
+                # could have saved for free and did not. Filtered again on the way out, like
+                # the history read: a stored chip gets today's shape and leak checks
+                # (security audit INJ-4, 2026-12-21) — the warm job's own filter is the
+                # one that knew this caller's web-search scope.
+                suggestions = filter_answerable_chips(
+                    warm_suggestions,
+                    drop_web_search=web_chips_dropped(session_type, ctx_type, user["id"]),
+                ) or None
             else:
                 # HEARTBEAT this call like the answer pump and the fallback arm. It is one
                 # awaited Gemini call — `generate_json` under a 2-attempt retry with a 90 s
@@ -4181,8 +4248,15 @@ async def stream_chat_message(
             # and the lifespan drains it. `refund_once` claims the settlement inside its own
             # thread body, so a turn an error site already settled stays a no-op.
             if not delivered and not quota.is_settled:
-                settle_detached(lambda: quota.refund_once("chat_stream_cancelled"),
-                                what=f"chat_stream_cancelled {session_id}")
+                if _web_unit_spent():
+                    # The search ran and kept its unit: the turn stays charged (see `web_spend`).
+                    logger.info(
+                        "CHAT_CANCEL_KEPT_CHARGED session=%s — the client left after the turn's "
+                        "web search ran (a unit of the global daily cap was spent)", session_id,
+                    )
+                else:
+                    settle_detached(lambda: quota.refund_once("chat_stream_cancelled"),
+                                    what=f"chat_stream_cancelled {session_id}")
             # A disconnect while the unanswered check runs: stop it — the turn stays charged
             # unless its money section had started, which completes as a unit in its worker
             # thread and logs itself. The held free-follow-up grant is released by the decision
@@ -4205,7 +4279,9 @@ async def stream_chat_message(
         if_never_streamed=_refund_if_never_streamed,
         media_type="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            # `no-store` too (security audit IOS-SEC-1, 2026-12-21): `no-cache` alone still let
+            # the app's URL cache write the typed question and the whole answer to disk.
+            "Cache-Control": "no-cache, no-store",
             "X-Accel-Buffering": "no",   # defeat proxy buffering (Railway/nginx)
             "Connection": "keep-alive",
             # Defeat OUR OWN buffering. `GZipMiddleware` (main.py) compresses any response whose
@@ -4318,6 +4394,10 @@ async def get_chat_history(
     )
 
 
+# A renamed chat's title is one line of at most this many characters (ISO-2, 2026-12-21).
+_MAX_SESSION_TITLE_CHARS = 200
+
+
 @router.patch("/sessions/{session_id}", response_model=ChatSessionResponse)
 async def update_chat_session(
     session_id: str,
@@ -4335,9 +4415,12 @@ async def update_chat_session(
     # persistence oracle in `reconcileAfterStreamFailure`, and a 500 there is indistinguishable
     # from "server broken", so it retries generation — re-charging a credit and duplicating a
     # turn that was already saved. The two message routes already wrap the identical call.
+    # Off the event loop (invariant #6), and every write scoped to the caller as well as the id
+    # (security audit ISO-2, 2026-12-21): the ownership check above it is the gate, the
+    # `user_id` filter on the write is the belt if that check is ever moved or loosened.
     try:
-        session = (
-            supabase.table("chat_sessions")
+        session = await asyncio.to_thread(
+            lambda: supabase.table("chat_sessions")
             .select("id")
             .eq("id", session_id)
             .eq("user_id", user["id"])
@@ -4351,17 +4434,19 @@ async def update_chat_session(
 
     update_data = {}
     if request.title is not None:
-        update_data["title"] = request.title
+        # One line, bounded: the title is shown and searched in the history list.
+        update_data["title"] = " ".join(request.title.split())[:_MAX_SESSION_TITLE_CHARS]
     if request.is_saved is not None:
         update_data["is_saved"] = request.is_saved
 
     if not update_data:
         raise HTTPException(status_code=400, detail="No fields to update")
 
-    result = (
-        supabase.table("chat_sessions")
+    result = await asyncio.to_thread(
+        lambda: supabase.table("chat_sessions")
         .update(update_data)
         .eq("id", session_id)
+        .eq("user_id", user["id"])
         .execute()
     )
 
@@ -4387,9 +4472,10 @@ async def delete_chat_session(
     # persistence oracle in `reconcileAfterStreamFailure`, and a 500 there is indistinguishable
     # from "server broken", so it retries generation — re-charging a credit and duplicating a
     # turn that was already saved. The two message routes already wrap the identical call.
+    # Off the event loop and scoped to the caller on the write too (ISO-2, see the PATCH above).
     try:
-        session = (
-            supabase.table("chat_sessions")
+        session = await asyncio.to_thread(
+            lambda: supabase.table("chat_sessions")
             .select("id")
             .eq("id", session_id)
             .eq("user_id", user["id"])
@@ -4401,12 +4487,16 @@ async def delete_chat_session(
     if not session.data:
         raise HTTPException(status_code=404, detail="Chat session not found")
 
-    # Delete messages first (child records)
-    supabase.table("chat_messages").delete().eq(
-        "session_id", session_id
-    ).execute()
+    def _delete() -> None:
+        # Delete messages first (child records)
+        supabase.table("chat_messages").delete().eq(
+            "session_id", session_id
+        ).execute()
+        # Delete session
+        supabase.table("chat_sessions").delete().eq("id", session_id).eq(
+            "user_id", user["id"]
+        ).execute()
 
-    # Delete session
-    supabase.table("chat_sessions").delete().eq("id", session_id).execute()
+    await asyncio.to_thread(_delete)
 
     return {"status": "deleted", "session_id": session_id}

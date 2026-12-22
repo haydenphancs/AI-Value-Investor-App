@@ -135,9 +135,14 @@ struct LearnContentView: View {
         // an emptied set of completions until the app was killed, and signing IN never pulled
         // the new account's progress at all.
         //
-        // Clearing is already owned by `AppState.discardDataForEndedSession()`; this only has
-        // to re-fetch, so it gates the whole body on the active tab.
+        // Clearing the stores is owned by `AppState.discardDataForEndedSession()`, so the
+        // re-fetch is gated on the active tab. The book chat is not one of those stores: a
+        // `@StateObject` here, it kept the previous account's thread and history titles after
+        // an account switch (security audit ISO-1, 2026-12-21) — so it is closed and cleared
+        // FIRST, unconditionally, before the gate.
         .reloadOnIdentityChange { isActive in
+            showBookChat = false
+            bookChatViewModel.resetForIdentityChange()
             guard isActive else { return }
             await viewModel.prefetchMoneyMoves()
             await JourneyProgressStore.shared.hydrate()

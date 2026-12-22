@@ -43,6 +43,7 @@ def _clean_caches():
     ts._extended_cache.clear()
     ts._feed_cache.clear()
     ts._feed_inflight.clear()
+    ts.reset_feed_budget_state()
     yield
     ts._extended_cache.clear()
     ts._feed_cache.clear()

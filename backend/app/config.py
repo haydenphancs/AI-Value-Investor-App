@@ -477,6 +477,16 @@ class Settings(BaseSettings):
     # alert. Bounds rows already in production, which a write cap alone cannot. <= 0
     # disables.
     TRACKING_FEED_MAX_TICKERS: int = 500
+    # How long the Assets feed (`GET /tracking/assets`) waits for its slow parts — the
+    # per-ticker sparkline / extended-hours / insider reads and the alert sections — before
+    # it answers with what it has (owner 2026-12-21: "showing something out first"). Prices
+    # never wait on this: the quotes are always awaited in full. A read still running at the
+    # deadline keeps going in the background, the answer says `complete: false` (and is not
+    # cached), and the app re-asks a few seconds later. A value past its refresh time is
+    # re-read and waited for until the deadline; only a read still running then lets the row
+    # keep its old value, within that value's session and bounds (tracking_service.py). 0 =
+    # off: the feed waits for everything, exactly as before (the rollback switch).
+    TRACKING_FEED_BUDGET_SECONDS: float = Field(default=0.8, ge=0.0, le=30.0)
     # Per-user watchlist row cap, enforced on BOTH insert paths (`POST /watchlist` and
     # `POST /tracking/holdings`, which upserts the same table). Generous on purpose: the
     # paged reads support far larger lists, and the read-side cap above is the

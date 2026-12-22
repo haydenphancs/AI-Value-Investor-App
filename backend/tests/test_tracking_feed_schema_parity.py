@@ -164,7 +164,12 @@ def _assert_required(obj: dict, required: set, where: str):
 def test_tracking_feed_schema_parity():
     payload = _worst_case_feed().model_dump()
 
-    assert set(payload.keys()) == {"assets", "alerts", "recent_earnings_alerts", "overnight_enabled"}
+    assert set(payload.keys()) == {
+        "assets", "alerts", "recent_earnings_alerts", "overnight_enabled", "complete",
+    }
+    # `complete` (2026-12-21, the feed's time budget) is a plain bool, True by default: a
+    # shipped build ignores the key, a newer one re-asks early only on an explicit False.
+    assert payload["complete"] is True
 
     # Assets
     assert payload["assets"], "expected at least one asset"

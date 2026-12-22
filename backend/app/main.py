@@ -747,6 +747,19 @@ async def lifespan(app: FastAPI):
             type(e).__name__, e, exc_info=True,
         )
 
+    # The Assets feed's reads left running at its time budget (`_shared_reads`: sparkline,
+    # extended-hours, insider and whale-row reads, and alert sections detached at the
+    # deadline) are loose tasks too: cancel them BEFORE `close_fmp_client()` below. Bounded.
+    try:
+        from app.services._shared_reads import shutdown_shared_reads
+
+        await shutdown_shared_reads(timeout=2.0)
+    except Exception as e:  # best effort: a stray read dies with the process anyway
+        logger.warning(
+            "Tracking feed shared-read shutdown failed: %s: %s",
+            type(e).__name__, e, exc_info=True,
+        )
+
     # Weekly AI portfolio digest generations (`portfolio_digest_service`) run as one loose
     # Task per (user, portfolio, week, holdings hash), not in `background_tasks`: cancel them
     # here, before the FMP and Gemini clients close below. Bounded.

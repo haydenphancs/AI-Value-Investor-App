@@ -235,7 +235,9 @@ def test_identity_change_and_deinit_cancel_the_pending_reconcile():
     # Cleared before the activation gate, like everything else identity-scoped there.
     assert identity.index("recentlyAddedTickers.removeAll()") < identity.index("guard isActiveTab")
 
-    deinit = _decl_block(src, "deinit")
+    # The declaration, not the word: a doc comment that mentions `deinit` earlier in the
+    # file captured the next `{` (an `#if DEBUG` getter) and failed this on prose (2026-12-21).
+    deinit = _decl_block(_strip_comments(src), "deinit {")
     assert "watchlistReloadTask?.cancel()" in deinit
 
 

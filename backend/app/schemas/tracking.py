@@ -233,6 +233,12 @@ class TrackingFeedResponse(BaseModel):
     # The server's night-session switch: whether an open tab may rebuild the feed overnight
     # for the "Overnight" chips (every 5 minutes). Off, the app makes no night build.
     overnight_enabled: bool = False
+    # False when the feed answered at its time budget (`TRACKING_FEED_BUDGET_SECONDS`) with
+    # something still loading behind it: a row's sparkline, extended-hours chip or an alert
+    # section, or a value kept while its refresh is still running. Prices are never part of that:
+    # the quotes are always complete. The app re-asks a few seconds later; such an answer is
+    # never cached. A shipped build ignores the key and simply waits for its next poll.
+    complete: bool = True
 
 
 # ── Live earnings results (GET /tracking/earnings/{ticker}/live) ────

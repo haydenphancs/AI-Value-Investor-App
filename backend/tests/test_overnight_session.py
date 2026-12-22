@@ -92,6 +92,7 @@ class _FMP:
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
     ehs._cache.clear(); ehs._inflight.clear(); ts._extended_cache.clear()
+    ts.reset_feed_budget_state()
     monkeypatch.setattr(settings, "OVERNIGHT_SESSION_ENABLED", True)
     yield
     ehs._cache.clear(); ehs._inflight.clear(); ts._extended_cache.clear()

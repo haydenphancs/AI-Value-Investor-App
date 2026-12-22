@@ -1035,6 +1035,7 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 
 ### 2.4 When something happens
 
+- **Assets list wrong or empty after a deploy** (the feed's time budget, 2026-12-21): set `TRACKING_FEED_BUDGET_SECONDS=0` on the Railway web service — the feed then waits for every read, as before. Logs: `[Tracking] feed for user … answered at its … budget` (a partial answer, normal now and then) and `[shared_reads:…]` (a read that failed after the answer).
 - **New migration:**
   - Studio apply + `scripts/schema_curation.py` entry: CLAUDE.md invariant 2.
   - After changing functions, run `scripts/check_function_grants.py` (read-only).

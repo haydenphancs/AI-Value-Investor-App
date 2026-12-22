@@ -20,6 +20,24 @@ class TrackingViewModel: ObservableObject {
     /// Assigned once, in `init`, from the shared instance — memory-only in DEBUG screenshot mode.
     private let snapshotStore: TrackingSnapshotStore
     private var priceRefreshTask: Task<Void, Never>?
+    /// The early re-ask after a feed the server answered at its time budget (`complete` false):
+    /// `scheduleFeedCatchUp`. Cancelled with the poll, on an identity change and when this
+    /// view model is released.
+    private var feedCatchUpTask: Task<Void, Never>?
+    /// Re-asks that actually RAN in a row for partial answers; a complete answer, a stopped
+    /// poll (the tab went away) and an identity change reset it.
+    private var feedCatchUpsInARow = 0
+    /// Whether the last feed that landed was whole. While it is not, coming back to the tab
+    /// re-asks (the tab-away dropped the pending re-ask). The 30-second poll does NOT build
+    /// the feed outside price hours for it: the owner's cost rule of 2026-11-11 stands, so a
+    /// weekend answer still partial after its re-asks fills on the next visit or a pull.
+    private var lastFeedComplete = true
+    /// Long enough for the reads the server left running to land (its budget is under a
+    /// second), short enough that the chart and chips fill in while the user is still looking.
+    private static let feedCatchUpDelayNanos: UInt64 = 2_500_000_000
+    /// A server that keeps answering partial costs at most this many extra builds before the
+    /// ordinary 30-second poll takes over again.
+    private static let maxFeedCatchUpsInARow = 2
 
     nonisolated private static let log = Logger(subsystem: "com.phan.caydex", category: "tracking")
 
@@ -565,6 +583,11 @@ class TrackingViewModel: ObservableObject {
             // process, silently. Restarting here is safe — the timer cancels any prior
             // task before arming a new one.
             startPriceRefreshTimer()
+            // The last answer was partial and the tab-away dropped its re-ask: ask again once
+            // its reads have had time to land (the stop reset the count).
+            if !lastFeedComplete {
+                scheduleFeedCatchUp(complete: false)
+            }
             // A first load that FAILED (feed or /portfolios) is retried once per activation —
             // never from the timer, never while the session is unarmed.
             retryFailedLoadIfNeeded()
@@ -584,6 +607,11 @@ class TrackingViewModel: ObservableObject {
         // teardown has already stopped it, and nothing would stop it again.
         guard !Task.isCancelled else { return }
         startPriceRefreshTimer()
+        // The tab went away and came back while this first load ran: the stop dropped the
+        // re-ask a partial answer had scheduled. One already waiting is left as it is.
+        if !lastFeedComplete && feedCatchUpTask == nil {
+            scheduleFeedCatchUp(complete: false)
+        }
     }
 
     /// Re-run a first load that failed, on a later activation. Keyed on what the screen is
@@ -676,6 +704,7 @@ class TrackingViewModel: ObservableObject {
 
     deinit {
         priceRefreshTask?.cancel()
+        feedCatchUpTask?.cancel()
         activityReloadTask?.cancel()
         watchlistReloadTask?.cancel()
         membershipInsightsTask?.cancel()
@@ -1769,6 +1798,7 @@ class TrackingViewModel: ObservableObject {
             self.assetsRequiresSignIn = false
             self.assetsIsReconnecting = false
             print("[TrackingVM] ✅ Loaded \(feed.assets.count) assets, \(feed.alerts.count) alerts from API")
+            self.scheduleFeedCatchUp(complete: feed.complete ?? true)
             return true
         } catch {
             guard generation == loadGeneration else { return false }
@@ -1814,6 +1844,42 @@ class TrackingViewModel: ObservableObject {
             // failure); the 30s timer and pull-to-refresh retry. `sampleData`
             // stays preview-only.
             return false
+        }
+    }
+
+    /// After a feed the server answered at its time budget (`complete == false`: a sparkline,
+    /// an extended-hours chip or an alert section was still loading; prices never are), ask
+    /// again `feedCatchUpDelayNanos` later instead of waiting for the 30-second poll. The
+    /// server leaves those reads running, so the re-ask finds them done.
+    ///
+    /// The re-ask is dropped when anything moved meanwhile: another identity
+    /// (`loadGeneration`), another load already replaced the cards (`alertsRevision` — read
+    /// here, never bumped), or the Tracking tab is no longer on screen. At most
+    /// `maxFeedCatchUpsInARow` in a row; a complete answer resets the count and cancels any
+    /// re-ask still waiting.
+    private func scheduleFeedCatchUp(complete: Bool) {
+        feedCatchUpTask?.cancel()
+        feedCatchUpTask = nil
+        lastFeedComplete = complete
+        if complete {
+            feedCatchUpsInARow = 0
+            return
+        }
+        guard feedCatchUpsInARow < Self.maxFeedCatchUpsInARow else {
+            Self.log.info("Tracking feed still partial after \(self.feedCatchUpsInARow) re-asks; the 30 s poll takes over")
+            return
+        }
+        let generation = loadGeneration
+        let revision = alertsRevision
+        feedCatchUpTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: Self.feedCatchUpDelayNanos)
+            guard !Task.isCancelled, let self else { return }
+            guard generation == self.loadGeneration,
+                  revision == self.alertsRevision,
+                  self.isTrackingTabActive else { return }
+            // Counted only when it runs: a re-ask dropped by a guard above spends nothing.
+            self.feedCatchUpsInARow += 1
+            _ = await self.loadTrackingFeed()
         }
     }
 
@@ -2223,6 +2289,10 @@ class TrackingViewModel: ObservableObject {
         let generation = loadGeneration
         loadTask?.cancel()
         loadTask = nil
+        feedCatchUpTask?.cancel()
+        feedCatchUpTask = nil
+        feedCatchUpsInARow = 0
+        lastFeedComplete = true
         isLoading = false
         // CLEAR FIRST, UNCONDITIONALLY — before the `isActiveTab` gate below. The reload is
         // deferred for a hidden tab, but the previous account's data must not survive in this
@@ -2390,6 +2460,10 @@ class TrackingViewModel: ObservableObject {
     func stopPriceRefreshTimer() {
         priceRefreshTask?.cancel()
         priceRefreshTask = nil
+        feedCatchUpTask?.cancel()
+        feedCatchUpTask = nil
+        // A later visit starts with its full allowance of re-asks.
+        feedCatchUpsInARow = 0
     }
 
     // MARK: - LIVE earnings cards

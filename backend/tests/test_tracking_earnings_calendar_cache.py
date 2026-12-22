@@ -57,6 +57,7 @@ def _reset_state() -> None:
     ts._feed_inflight.clear()
     ts._feed_generation.clear()
     ts._feed_inflight_generation.clear()
+    ts.reset_feed_budget_state()
 
 
 @pytest.fixture(autouse=True)

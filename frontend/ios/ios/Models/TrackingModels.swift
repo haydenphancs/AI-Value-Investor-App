@@ -1084,11 +1084,17 @@ struct TrackingFeedResponse: nonisolated Codable {
     let recentEarningsAlerts: [AlertDTO]?
     /// The server's night-session switch. Optional: an older backend does not send it.
     let overnightEnabled: Bool?
+    /// False when the server answered at its time budget with part of the feed still loading
+    /// (a sparkline, an extended-hours chip or an alert section); the prices are always
+    /// complete. The view model then re-asks a few seconds later (`scheduleFeedCatchUp`).
+    /// Optional: an older backend does not send it, and nil means complete.
+    let complete: Bool?
 
     enum CodingKeys: String, CodingKey {
         case assets, alerts
         case recentEarningsAlerts = "recent_earnings_alerts"
         case overnightEnabled = "overnight_enabled"
+        case complete
     }
 }
 

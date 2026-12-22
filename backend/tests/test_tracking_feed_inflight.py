@@ -40,6 +40,7 @@ def _clean_caches():
     ts._insider_cache.clear()
     ts._extended_cache.clear()
     ts.reset_earnings_calendar_cache()
+    ts.reset_feed_budget_state()
     yield
     ts._feed_cache.clear()
     ts._feed_inflight.clear()

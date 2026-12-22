@@ -298,7 +298,8 @@ _ADDED_TO_SHIPPED_RESPONSES = {
     # The LIVE label (2026-11-20) and the guide table (2026-12-03): the sheet's route shipped
     # without either, so iOS keeps both optional.
     "EarningsLiveResponse": ("live_label", "outlook"),
-    "TrackingFeedResponse": ("recent_earnings_alerts",),
+    # `complete` (2026-12-21): the feed's time budget, after every shipped build.
+    "TrackingFeedResponse": ("recent_earnings_alerts", "complete"),
     "NotificationEventDTO": ("sent_at",),
 }
 

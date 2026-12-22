@@ -10,10 +10,13 @@ Design:
 """
 
 import asyncio
+import contextvars
+import hashlib
 import math
 import time as _time
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from typing import Optional, List, Dict, Any, Tuple
+from typing import Optional, List, Dict, Any, Set, Tuple
 import logging
 
 from app.integrations.fmp import get_fmp_client, FMPClient, FMPUnavailableException
@@ -96,6 +99,7 @@ from app.config import settings
 from app.services.asset_class import uses_coingecko_price
 from app.services.price_service import price_source
 from app.services.listing_status_service import get_delisted_many
+from app.services._shared_reads import SharedReadPool, detach, wait_until
 from app.utils.market_hours import (
     ET,
     SESSION_REGULAR,
@@ -300,6 +304,213 @@ def _extended_cache_set(ticker: str, tag: str, value: Optional[Dict[str, Any]]) 
     _extended_cache[ticker] = (_time.monotonic(), tag, value)
 
 
+# ── Time budget for one feed build (2026-12-21) ─────────────────────
+#
+# Measured in production, 2026-12-21: the Assets feed took 1.0-2.5 s whenever a poll had to
+# re-read per-ticker FMP data (the sparkline cache lives 120 s, the extended-hours print 60 s
+# after the bell), and 11.97 s when ONE after-hours chart read for JOBY hung — every row
+# waited for the slowest of 20-60 calls. Owner: "showing something out first", with the rest
+# loading behind it.
+#
+# With `TRACKING_FEED_BUDGET_SECONDS` > 0 a build therefore:
+#   * always waits for the QUOTES in full (prices and day % are never left out), and for
+#     any section that keeps no cache of its own (`_CUTTABLE_SECTIONS`);
+#   * refreshes a per-ticker value past its refresh time through ONE shared read per key
+#     (`SharedReadPool`) and waits for it at most until the deadline. Only a read still
+#     running then is answered from the value it is refreshing — within the same session
+#     day for a line, never past a bounded age, and never a print whose refresh FAILED;
+#   * a value it does not have at all goes out empty at the deadline while its read keeps
+#     going and fills the cache;
+#   * gives an alert section that is still running at the deadline its last good answer for
+#     this user (`_alert_sections_memo`), else nothing;
+#   * says `complete: false` when anything was left out or served from a value whose
+#     refresh had not landed, and is then NOT cached, so the app's re-ask a few seconds
+#     later builds again (and joins the reads still running).
+# 0 turns all of it off: the gather below waits for everything, as before.
+#
+# The budget reaches the section methods through a ContextVar so their signatures (pinned by
+# the tests' stubs) stay as they are; a section called with no budget set behaves exactly as
+# before, which is also what every caller other than the feed build gets.
+
+
+@dataclass
+class _FeedBudget:
+    """One feed build's deadline (event-loop time) and what it had to leave out."""
+
+    deadline: float
+    # Parts left out at the deadline (a section, or some rows of one) — the answer is partial.
+    cut: Set[str] = field(default_factory=set)
+    # Parts served from a value past its refresh time because its refresh had not landed.
+    behind: Set[str] = field(default_factory=set)
+    # Which rows, for the log line ("sparklines:JOBY"), capped at `_FEED_BUDGET_LOG_KEYS`:
+    # the slow symbol must be greppable from the logs alone.
+    keys: List[str] = field(default_factory=list)
+
+    def remaining(self) -> float:
+        return self.deadline - asyncio.get_running_loop().time()
+
+    def mark_cut(self, section: str, key: Optional[str] = None) -> None:
+        self.cut.add(section)
+        self._note(section, key)
+
+    def mark_behind(self, section: str, key: Optional[str] = None) -> None:
+        self.behind.add(section)
+        self._note(section, key)
+
+    def _note(self, section: str, key: Optional[str]) -> None:
+        if key is not None and len(self.keys) < _FEED_BUDGET_LOG_KEYS:
+            self.keys.append(f"{section}:{key}")
+
+    @property
+    def complete(self) -> bool:
+        return not self.cut and not self.behind
+
+
+_feed_budget: "contextvars.ContextVar[Optional[_FeedBudget]]" = contextvars.ContextVar(
+    "tracking_feed_budget", default=None
+)
+
+_FEED_BUDGET_LOG_KEYS = 12
+# How old a per-ticker value may be and still be served while its refresh — waited for until
+# the deadline first — is still running. Every such answer is `complete: false`.
+#   * A sparkline: only a line whose OWN last bar is the session day a fresh read would draw
+#     (`_sparkline_tags`), so yesterday's line never sits beside today's day %.
+_SPARKLINE_STALE_MAX_SECONDS = 900
+#   * An extended-hours print (a price): only for the same session tag, at most this much past
+#     its own refresh time (one 5-minute bar after the 60 s pre-market / after-hours TTL),
+#     and never once its refresh has FAILED — that row then has no chip, as before.
+_EXTENDED_STALE_EXTRA_SECONDS = 240
+#   * Form 4 data moves daily; an hour-old roll-up is still today's.
+_INSIDER_STALE_MAX_SECONDS = 3600
+# The whale_trades rows a watchlist reads (one Supabase query per build before this). They
+# move when a hydration job runs (daily, six-hourly), so a minute is fresh and ten minutes is
+# still serveable while the refresh runs. Keyed by the sorted ticker set; failures never kept.
+_WHALE_ROWS_TTL_SECONDS = 60
+_WHALE_ROWS_STALE_MAX_SECONDS = 600
+_WHALE_ROWS_MAX_ENTRIES = 500
+_whale_rows_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+# Whole sections still running at the deadline get this much longer before they are left
+# out: the per-ticker sections end AT the deadline on their own and only need to assemble.
+_SECTION_GRACE_SECONDS = 0.25
+# The last good alert sections per user (`_alerts_with_memo`): served for a section still
+# running at the deadline, only within the same watchlist generation and this age.
+_ALERT_MEMO_MAX_AGE_SECONDS = 900
+_ALERT_MEMO_MAX_ENTRIES = 500
+# user → (generation, {section: (monotonic ts it was measured, alerts)}).
+_alert_sections_memo: Dict[str, Tuple[int, Dict[str, Tuple[float, List[AlertResponse]]]]] = {}
+# The session day a cached sparkline DRAWS — the date of its own last bar — key → (cache
+# entry ts, "YYYY-MM-DD"). Written with the line by every read that stored one, so an entry
+# without it (an empty line) is never served stale. Bounded with the cache.
+_sparkline_tags: Dict[str, Tuple[float, str]] = {}
+_SPARKLINE_CACHE_SWEEP_AT = 5000
+
+_SPARKLINE_READS = SharedReadPool("tracking-sparkline", concurrency=_PER_TICKER_FANOUT_CONCURRENCY)
+_EXTENDED_READS = SharedReadPool("tracking-extended", concurrency=_PER_TICKER_FANOUT_CONCURRENCY)
+_INSIDER_READS = SharedReadPool("tracking-insider", concurrency=_PER_TICKER_FANOUT_CONCURRENCY)
+# Keyed by a whole watchlist: its logs name the size and a hash, never the holdings.
+_WHALE_READS = SharedReadPool(
+    "tracking-whale-rows", concurrency=4,
+    describe=lambda key: (
+        f"{len(key.split(','))} tickers #{hashlib.sha256(key.encode()).hexdigest()[:10]}"
+    ),
+)
+
+
+# What a budgeted refresh came to by the deadline (`_refresh_within_budget`).
+_READ_RUNNING = "running"   # still running (or not started: the pool was at its cap)
+_READ_FAILED = "failed"     # raised or was cancelled — its pool logged it
+_READ_DONE = "done"
+
+
+async def _refresh_within_budget(
+    pool: SharedReadPool, key: str, factory: Any, budget: _FeedBudget,
+) -> Tuple[str, Any]:
+    """Start (or join) the ONE shared read for ``key`` and wait for it at most until the
+    deadline. Never cancels it: a read still running fills its cache for the next answer."""
+    task = pool.start(key, factory)
+    if task is None:
+        return _READ_RUNNING, None
+    if not task.done():
+        await wait_until([task], budget.remaining())
+    if not task.done():
+        return _READ_RUNNING, None
+    if task.cancelled() or task.exception() is not None:
+        return _READ_FAILED, None
+    return _READ_DONE, task.result()
+
+
+def _sparkline_tag_set(key: str, entry_ts: float, tag: str) -> None:
+    if len(_sparkline_tags) >= _SPARKLINE_CACHE_SWEEP_AT:
+        for k in [k for k in _sparkline_tags if k not in _sparkline_cache]:
+            _sparkline_tags.pop(k, None)
+        if len(_sparkline_tags) >= _SPARKLINE_CACHE_SWEEP_AT:
+            overflow = len(_sparkline_tags) - _SPARKLINE_CACHE_SWEEP_AT + 1
+            for k in list(_sparkline_tags.keys())[:overflow]:
+                _sparkline_tags.pop(k, None)
+    _sparkline_tags.pop(key, None)
+    _sparkline_tags[key] = (entry_ts, tag)
+
+
+def _whale_rows_cache_set(key: str, rows: List[Dict[str, Any]]) -> None:
+    _whale_rows_cache.pop(key, None)
+    _whale_rows_cache[key] = (_time.monotonic(), rows)
+    if len(_whale_rows_cache) > _WHALE_ROWS_MAX_ENTRIES:
+        overflow = len(_whale_rows_cache) - _WHALE_ROWS_MAX_ENTRIES
+        for k in list(_whale_rows_cache.keys())[:overflow]:
+            _whale_rows_cache.pop(k, None)
+
+
+def _alerts_with_memo(
+    user_id: str,
+    generation: int,
+    budget: _FeedBudget,
+    sections: Dict[str, List[AlertResponse]],
+    failed: Set[str],
+) -> Dict[str, List[AlertResponse]]:
+    """This build's alert sections, a cut one replaced by the user's last good answer.
+
+    A section that ended normally is the new last good answer. One left out at the deadline
+    (`budget.cut`) takes the memo's when it is younger than `_ALERT_MEMO_MAX_AGE_SECONDS` and
+    from the same watchlist generation — an empty list would read as "Nothing scheduled" and
+    clear the user's alert cards for one poll. A section that RAISED keeps today's degraded
+    answer (empty) and does not touch the memo."""
+    now = _time.monotonic()
+    entry = _alert_sections_memo.get(user_id)
+    held: Dict[str, Tuple[float, List[AlertResponse]]] = {}
+    if entry is not None and entry[0] == generation:
+        # Each section keeps the time IT was measured: a section cut build after build must
+        # not keep an old answer alive by riding on the others' fresh stamps.
+        held = {
+            name: (ts, value) for name, (ts, value) in entry[1].items()
+            if now - ts <= _ALERT_MEMO_MAX_AGE_SECONDS
+        }
+    out: Dict[str, List[AlertResponse]] = {}
+    for name, value in sections.items():
+        if name in budget.cut:
+            kept = held.get(name)
+            out[name] = kept[1] if kept is not None else value
+        else:
+            out[name] = value
+            if name not in failed:
+                held[name] = (now, value)
+    _alert_sections_memo.pop(user_id, None)
+    _alert_sections_memo[user_id] = (generation, held)
+    if len(_alert_sections_memo) > _ALERT_MEMO_MAX_ENTRIES:
+        overflow = len(_alert_sections_memo) - _ALERT_MEMO_MAX_ENTRIES
+        for k in list(_alert_sections_memo.keys())[:overflow]:
+            _alert_sections_memo.pop(k, None)
+    return out
+
+
+def reset_feed_budget_state() -> None:
+    """Forget every budget-mode cache and pool entry (tests' reset fixtures)."""
+    _whale_rows_cache.clear()
+    _alert_sections_memo.clear()
+    _sparkline_tags.clear()
+    for pool in (_SPARKLINE_READS, _EXTENDED_READS, _INSIDER_READS, _WHALE_READS):
+        pool.clear()
+
+
 def _has_extended_session(ticker: str, stored_type: Optional[str]) -> bool:
     """Whether a row can carry a pre-market / after-hours print at all.
 
@@ -488,9 +699,23 @@ def _sparkline_cache_set(
     extended_hours: bool = False,
     span: Tuple[float, float] = FULL_SPAN,
 ) -> None:
-    _sparkline_cache[_sparkline_cache_key(ticker, extended_hours)] = (
-        _time.monotonic(), (value, span[0], span[1])
-    )
+    # Bounded like the insider and extended caches: the key space is every user's watchlist,
+    # and since the time budget (2026-12-21) an expired entry is kept to be served stale, so
+    # the read-side delete in `_sparkline_cache_get` no longer frees it.
+    if len(_sparkline_cache) >= _SPARKLINE_CACHE_SWEEP_AT:
+        now = _time.monotonic()
+        keep_for = max(SPARKLINE_CACHE_TTL, _SPARKLINE_STALE_MAX_SECONDS)
+        for key in [k for k, (ts, _v) in _sparkline_cache.items() if now - ts > keep_for]:
+            _sparkline_cache.pop(key, None)
+            _sparkline_tags.pop(key, None)
+        if len(_sparkline_cache) >= _SPARKLINE_CACHE_SWEEP_AT:
+            overflow = len(_sparkline_cache) - _SPARKLINE_CACHE_SWEEP_AT + 1
+            for key in list(_sparkline_cache.keys())[:overflow]:
+                _sparkline_cache.pop(key, None)
+                _sparkline_tags.pop(key, None)
+    key = _sparkline_cache_key(ticker, extended_hours)
+    _sparkline_cache.pop(key, None)   # move-to-end: the dict head is the oldest write
+    _sparkline_cache[key] = (_time.monotonic(), (value, span[0], span[1]))
 
 
 # Re-exported under the module-private name the sparkline builder uses, so both
@@ -578,6 +803,7 @@ async def get_extended_prints(
     asset_types: Optional[Dict[str, str]] = None,
     *,
     now: Optional[datetime] = None,
+    budget: Optional[_FeedBudget] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """The newest pre-market / after-hours print per ticker: ``{ticker: {price, session}}``.
 
@@ -604,6 +830,14 @@ async def get_extended_prints(
 
     Module-level (not a method) so Home's Market Pulse (`home_dashboard_service`) reads the
     SAME cache with its own client: one FMP read per (ticker, session) serves both.
+
+    ``budget`` (the Assets feed build only; Home passes none and is unchanged): a print past
+    its TTL is re-read through one shared read per (ticker, session tag), waited for at most
+    until the deadline. What that read answers is the row's chip — a FAILED read costs the
+    row its chip, as without a budget. Only a read still running at the deadline lets the
+    row keep the print it is refreshing: the same session tag, at most
+    `_EXTENDED_STALE_EXTRA_SECONDS` past its TTL, and the answer is then `complete: false`.
+    With nothing to keep, the row goes out without a chip while the read finishes.
     """
     asset_types = asset_types or {}
     if now is None:
@@ -621,22 +855,61 @@ async def get_extended_prints(
         hit, held = _extended_cache_get(ticker, tag, ttl)
         if hit:
             return ticker, held
+        if budget is not None:
+            return await _within_budget(ticker, budget)
         async with gate:
-            try:
-                if night_on:
-                    trade_date = latest_night_trade_date(now)
-                    bars, night = split_night_bars(
-                        await fetch_all_session_bars(fmp, ticker, now=now),
-                        trade_date, since=last_regular_session(now),
-                    )
-                else:
-                    bars = await fetch_extended_bars(fmp, ticker, now=now)
-            except Exception as exc:
-                logger.warning(
-                    "Extended-hours print for %s failed: %s: %s",
-                    ticker, type(exc).__name__, exc,
+            return await _read(ticker)
+
+    async def _within_budget(
+        ticker: str, budget: _FeedBudget
+    ) -> Tuple[str, Optional[Dict[str, Any]]]:
+        # Read BEFORE the refresh can replace it: the print this row may keep.
+        entry = _extended_cache.get(ticker)
+        keep: Optional[Tuple[Optional[Dict[str, Any]]]] = None
+        if (
+            entry is not None and entry[1] == tag
+            and _time.monotonic() - entry[0] <= ttl + _EXTENDED_STALE_EXTRA_SECONDS
+        ):
+            keep = (entry[2],)
+        state, got = await _refresh_within_budget(
+            _EXTENDED_READS, f"{ticker}|{tag}", lambda: _read(ticker), budget,
+        )
+        if state == _READ_DONE:
+            # The read's own answer — `(ticker, None)` when it FAILED (logged by `_read`):
+            # a price chip is never kept past a refresh that could not confirm it.
+            return got
+        if state == _READ_FAILED:
+            return ticker, None
+        if keep is not None:
+            budget.mark_behind("extended_prints", ticker)
+            return ticker, keep[0]
+        budget.mark_cut("extended_prints", ticker)
+        return ticker, None
+
+    async def _read(ticker: str) -> Tuple[str, Optional[Dict[str, Any]]]:
+        # The print this read was sent to confirm. A FAILED read withdraws it, so no later
+        # answer keeps it while the next read is still running — a price nobody could
+        # confirm (review 2026-12-21). Only that very entry, and only while it is stale: a
+        # fresh one (written by another reader while this one waited for the gate) stays.
+        before = _extended_cache.get(ticker)
+        try:
+            if night_on:
+                trade_date = latest_night_trade_date(now)
+                bars, night = split_night_bars(
+                    await fetch_all_session_bars(fmp, ticker, now=now),
+                    trade_date, since=last_regular_session(now),
                 )
-                return ticker, None
+            else:
+                bars = await fetch_extended_bars(fmp, ticker, now=now)
+        except Exception as exc:
+            logger.warning(
+                "Extended-hours print for %s failed: %s: %s",
+                ticker, type(exc).__name__, exc,
+            )
+            if (before is not None and _extended_cache.get(ticker) is before
+                    and (before[1] != tag or _time.monotonic() - before[0] > ttl)):
+                _extended_cache.pop(ticker, None)
+            return ticker, None
         found = latest_extended_print(bars)
         # The same bars also hold the session's after-hours trading: the Holdings
         # sparkline's gray tail (`chart_helper.after_hours_series`), at no extra call.
@@ -1222,6 +1495,40 @@ def _thirteen_f_floor(today: date) -> str:
     return date(year, prev * 3 + 1, 1).isoformat()
 
 
+# One name per feed-gather member, in gather order (`_build_tracking_feed`): the error log
+# and the time budget's `cut` set name a section by it.
+_SECTION_NAMES: Tuple[str, ...] = (
+    "batch_quotes",
+    "sparklines",
+    "earnings_alerts",
+    "whale_trade_alerts",
+    "analyst_rating_alerts",
+    "insider_transaction_alerts",
+    # results[6]: its value is ignored (it heals the watchlist dicts in place);
+    # the name is what keeps a raise from turning into an IndexError in the log loop.
+    "sector_backfill",
+    # results[7]: a raise only costs the rows their extended-hours print.
+    "extended_prints",
+    # results[8]: a raise only costs the previous day's earnings cards.
+    "recent_earnings_alerts",
+)
+
+# The sections a time-budgeted build may leave out at its deadline: each one's run, left
+# going in the background, fills something the NEXT build reads (a per-ticker cache, the
+# shared earnings calendar, the stored sectors), so the app's re-ask gets it. Any other
+# section (the quotes; the analyst cards, which keep no cache) is waited for in full, as
+# before — cutting it would lose its work and start it from scratch on every re-ask.
+_CUTTABLE_SECTIONS: frozenset = frozenset({
+    "sparklines",
+    "earnings_alerts",
+    "whale_trade_alerts",
+    "insider_transaction_alerts",
+    "sector_backfill",
+    "extended_prints",
+    "recent_earnings_alerts",
+})
+
+
 class TrackingService:
     """Builds the enriched tracking feed from Supabase watchlist + FMP data."""
 
@@ -1402,33 +1709,52 @@ class TrackingService:
         # take the capped subset (`TRACKING_FEED_MAX_TICKERS`). Every row is still in the
         # feed either way — see `_fanout_tickers`.
         fanout = _fanout_tickers(tickers, user_id)
-        quotes_task = self._get_batch_quotes(tickers)
-        sparklines_task = self._get_all_sparklines(fanout, asset_types)
-        earnings_task = self._get_earnings_alerts(tickers)
-        whale_task = self._get_whale_trade_alerts(tickers)
-        analyst_task = self._get_analyst_rating_alerts(tickers)
-        insider_task = self._get_insider_transaction_alerts(fanout, asset_types)
-        backfill_task = self._backfill_classification(user_id, watchlist)
-        # The pre-market / after-hours print, also one FMP call per ticker (outside the
-        # regular session only), so it takes the capped subset like the sparklines.
-        extended_task = self._get_extended_prints(fanout, asset_types)
-        recent_earnings_task = self._get_recent_earnings_alerts(tickers)
+        budget_seconds = float(settings.TRACKING_FEED_BUDGET_SECONDS or 0)
+        budget: Optional[_FeedBudget] = None
+        listing_task: Optional["asyncio.Task[Any]"] = None
+        if budget_seconds > 0:
+            # Set BEFORE the section coroutines become tasks: each task copies the context
+            # at creation, which is how the budget reaches the sections (`_feed_budget`).
+            budget = _FeedBudget(
+                deadline=asyncio.get_running_loop().time() + budget_seconds,
+            )
+            budget_token = _feed_budget.set(budget)
+        try:
+            quotes_task = self._get_batch_quotes(tickers)
+            sparklines_task = self._get_all_sparklines(fanout, asset_types)
+            earnings_task = self._get_earnings_alerts(tickers)
+            whale_task = self._get_whale_trade_alerts(tickers)
+            analyst_task = self._get_analyst_rating_alerts(tickers)
+            insider_task = self._get_insider_transaction_alerts(fanout, asset_types)
+            backfill_task = self._backfill_classification(user_id, watchlist)
+            # The pre-market / after-hours print, also one FMP call per ticker (outside the
+            # regular session only), so it takes the capped subset like the sparklines.
+            extended_task = self._get_extended_prints(fanout, asset_types)
+            recent_earnings_task = self._get_recent_earnings_alerts(tickers)
 
-        # ⚠️ Positions are load-bearing: results[0..5], [7] and [8] are unpacked by index below and
-        # `section_names` is indexed by position. A new member goes LAST, with its name
-        # appended to `section_names`.
-        results = await asyncio.gather(
-            quotes_task,
-            sparklines_task,
-            earnings_task,
-            whale_task,
-            analyst_task,
-            insider_task,
-            backfill_task,
-            extended_task,
-            recent_earnings_task,
-            return_exceptions=True,
-        )
+            # ⚠️ Positions are load-bearing: results[0..5], [7] and [8] are unpacked by index below and
+            # `section_names` is indexed by position. A new member goes LAST, with its name
+            # appended to `section_names`.
+            members = [
+                quotes_task,
+                sparklines_task,
+                earnings_task,
+                whale_task,
+                analyst_task,
+                insider_task,
+                backfill_task,
+                extended_task,
+                recent_earnings_task,
+            ]
+            if budget is None:
+                results = await asyncio.gather(*members, return_exceptions=True)
+            else:
+                results, listing_task = await self._gather_within_budget(
+                    members, budget, user_id,
+                )
+        finally:
+            if budget is not None:
+                _feed_budget.reset(budget_token)
 
         quotes_map: Dict[str, Dict] = (
             results[0] if not isinstance(results[0], BaseException) else {}
@@ -1455,21 +1781,7 @@ class TrackingService:
             results[8] if not isinstance(results[8], BaseException) else []
         )
 
-        section_names = [
-            "batch_quotes",
-            "sparklines",
-            "earnings_alerts",
-            "whale_trade_alerts",
-            "analyst_rating_alerts",
-            "insider_transaction_alerts",
-            # results[6]: its value is ignored (it heals the watchlist dicts in place);
-            # the name is what keeps a raise from turning into an IndexError here.
-            "sector_backfill",
-            # results[7]: a raise only costs the rows their extended-hours print.
-            "extended_prints",
-            # results[8]: a raise only costs the previous day's earnings cards.
-            "recent_earnings_alerts",
-        ]
+        section_names = _SECTION_NAMES
         for idx, res in enumerate(results):
             if isinstance(res, BaseException):
                 # exc_info=res: the gather result keeps its __traceback__, so the
@@ -1480,14 +1792,40 @@ class TrackingService:
                     exc_info=res,
                 )
 
+        if budget is not None:
+            # A section left out at the deadline takes this user's last good answer (an
+            # empty list would clear their alert cards for one poll); see `_alerts_with_memo`.
+            kept = _alerts_with_memo(
+                user_id,
+                generation if generation is not None else _feed_generation.get(user_id, 0),
+                budget,
+                {
+                    "earnings_alerts": earnings_alerts,
+                    "whale_trade_alerts": whale_alerts,
+                    "analyst_rating_alerts": analyst_alerts,
+                    "insider_transaction_alerts": insider_alerts,
+                    "recent_earnings_alerts": recent_earnings_alerts,
+                },
+                {section_names[i] for i, r in enumerate(results) if isinstance(r, BaseException)},
+            )
+            earnings_alerts = kept["earnings_alerts"]
+            whale_alerts = kept["whale_trade_alerts"]
+            analyst_alerts = kept["analyst_rating_alerts"]
+            insider_alerts = kept["insider_transaction_alerts"]
+            recent_earnings_alerts = kept["recent_earnings_alerts"]
+
         alerts: List[AlertResponse] = (
             earnings_alerts + whale_alerts + analyst_alerts + insider_alerts
         )
 
         # The "Delisted" label, from the quotes already in hand: zero I/O unless a quote
         # carries FMP's inactive flag AND the symbol did not trade in the latest session;
-        # one shared bounded wait otherwise. Never raises. Keys are UPPERCASE.
-        listing_map = await get_delisted_many(quotes_map)
+        # one shared bounded wait otherwise. Never raises. Keys are UPPERCASE. Under a time
+        # budget it was started as soon as the quotes landed, beside the other sections.
+        if listing_task is not None:
+            listing_map = await listing_task
+        else:
+            listing_map = await get_delisted_many(quotes_map)
 
         # 3. Merge watchlist + quotes + sparklines into TrackedAssetResponse
         assets: List[TrackedAssetResponse] = []
@@ -1630,17 +1968,29 @@ class TrackingService:
                     )
                 )
 
+        complete = budget is None or budget.complete
         feed = TrackingFeedResponse(
             assets=assets, alerts=alerts, recent_earnings_alerts=recent_earnings_alerts,
             overnight_enabled=settings.OVERNIGHT_SESSION_ENABLED,
+            complete=complete,
         )
+        if not complete:
+            # Never cached: the app's re-ask (and the next poll) must build again, by which
+            # time the reads left running have filled their caches.
+            logger.info(
+                "[Tracking] feed for user %s answered at its %.2fs budget — still loading: "
+                "%s; served while refreshing: %s; rows: %s (not cached)",
+                user_id, budget_seconds, sorted(budget.cut) or "-",
+                sorted(budget.behind) or "-", ", ".join(budget.keys) or "-",
+            )
         # Don't PIN a fully-degraded feed. If the quote fan-out resolved nothing at
         # all, every row carries a placeholder price; caching that for the full TTL
         # makes one transient FMP blip look like a 30-second outage on the tab and
         # suppresses the retry the 30s client timer would otherwise perform.
         # Mirrors get_scanners' "empty, uncached → retries" posture.
         if quotes_map or not tickers:
-            _feed_cache_set(user_id, feed, generation=generation)
+            if complete:
+                _feed_cache_set(user_id, feed, generation=generation)
         else:
             logger.warning(
                 "[Tracking] all %d quotes unresolved for user %s — serving degraded "
@@ -1648,6 +1998,76 @@ class TrackingService:
                 len(tickers), user_id,
             )
         return feed
+
+    async def _gather_within_budget(
+        self, members: List[Any], budget: _FeedBudget, user_id: str,
+    ) -> Tuple[List[Any], "asyncio.Task[Any]"]:
+        """The sections of one feed build, `gather`-shaped, within ``budget``.
+
+        Same result list as ``asyncio.gather(*members, return_exceptions=True)``, except:
+          * the QUOTES (member 0) and every section not in `_CUTTABLE_SECTIONS` are
+            awaited in full — never cut;
+          * the "Delisted" check starts as soon as the quotes land (returned task);
+          * a cuttable member still running `_SECTION_GRACE_SECONDS` after the deadline is
+            left running (`detach`: it fills its caches and logs how it ends), its slot
+            holds its empty default, and its name goes into ``budget.cut``.
+        Cancelled before that (the client went away), it cancels every member still
+        running, exactly as the gather did — a section can lead a shared round (the
+        earnings calendar), and a cancelled leader is what lets a joiner take over — and
+        logs a member that had already RAISED, which the gather would have retrieved.
+        """
+        loop = asyncio.get_running_loop()
+        tasks = [loop.create_task(m) for m in members]
+        listing_task: Optional["asyncio.Task[Any]"] = None
+        try:
+            await asyncio.wait([tasks[0]])
+            quotes = tasks[0].result() if (
+                not tasks[0].cancelled() and tasks[0].exception() is None
+            ) else {}
+            listing_task = loop.create_task(
+                get_delisted_many(quotes if isinstance(quotes, dict) else {})
+            )
+            rest = [
+                t for i, t in enumerate(tasks)
+                if i > 0 and _SECTION_NAMES[i] in _CUTTABLE_SECTIONS and not t.done()
+            ]
+            if rest:
+                await wait_until(rest, budget.remaining() + _SECTION_GRACE_SECONDS)
+            must = [
+                t for i, t in enumerate(tasks)
+                if i > 0 and _SECTION_NAMES[i] not in _CUTTABLE_SECTIONS and not t.done()
+            ]
+            if must:
+                await asyncio.wait(must)
+        except asyncio.CancelledError:
+            for idx, t in enumerate(tasks):
+                if not t.done():
+                    t.cancel()
+                elif not t.cancelled() and t.exception() is not None:
+                    err = t.exception()
+                    logger.error(
+                        "[Tracking] %s failed for user %s (build cancelled): %s: %s",
+                        _SECTION_NAMES[idx], user_id, type(err).__name__, err,
+                        exc_info=err,
+                    )
+            if listing_task is not None and not listing_task.done():
+                listing_task.cancel()
+            raise
+        defaults: List[Any] = [{}, {}, [], [], [], [], None, {}, []]
+        results: List[Any] = []
+        for idx, task in enumerate(tasks):
+            if not task.done():
+                name = _SECTION_NAMES[idx]
+                budget.mark_cut(name)
+                detach(task, f"tracking section {name} (user {user_id})")
+                results.append(defaults[idx])
+            elif task.cancelled():
+                results.append(asyncio.CancelledError())
+            elif task.exception() is not None:
+                results.append(task.exception())
+            else:
+                results.append(task.result())
+        return results, listing_task
 
     # ── Classification backfill ─────────────────────────────────────
 
@@ -1801,6 +2221,16 @@ class TrackingService:
         # Bounded fan-out: the cache check stays outside the gate (free), only the
         # upstream fetch takes a slot.
         gate = asyncio.Semaphore(_PER_TICKER_FANOUT_CONCURRENCY)
+        # Inside a feed build with a time budget (`_feed_budget`): a line past its TTL is
+        # re-read through one shared read and waited for until the deadline; only a read
+        # still running then (or failed) lets the row keep a line that draws the SAME
+        # session day a fresh read would. A missing line waits only until the deadline.
+        budget = _feed_budget.get()
+        now_et = datetime.now(ET)
+        # The day a fresh line draws: the latest regular session for an equity (its bars
+        # are regular-session only), today's New York date for a 24/7 asset.
+        regular_day = last_regular_session(now_et).isoformat() if budget is not None else ""
+        calendar_day = now_et.date().isoformat()
 
         async def _fetch_one(ticker: str) -> Tuple[str, List[float], float, float]:
             # Resolve the session window FIRST — it is part of the cache identity
@@ -1808,6 +2238,8 @@ class TrackingService:
             extended_hours = symbol_trades_extended_hours(
                 ticker, asset_types.get(ticker)
             )
+            if budget is not None:
+                return await _within_budget(ticker, extended_hours, budget)
 
             cached = _sparkline_cache_get(ticker, extended_hours)
             if cached is not None:
@@ -1815,6 +2247,43 @@ class TrackingService:
 
             async with gate:
                 return await _fetch_uncached(ticker, extended_hours)
+
+        async def _within_budget(
+            ticker: str, extended_hours: bool, budget: _FeedBudget
+        ) -> Tuple[str, List[float], float, float]:
+            key = _sparkline_cache_key(ticker, extended_hours)
+            entry = _sparkline_cache.get(key)
+            keep: Optional[Tuple[float, Tuple[List[float], float, float]]] = None
+            if entry is not None:
+                age = _time.monotonic() - entry[0]
+                if age <= SPARKLINE_CACHE_TTL:
+                    return (ticker, *entry[1])
+                # Never a line from another session day: yesterday's line beside today's
+                # day % would draw a move that is not today's. The tag is the line's OWN
+                # last bar date, so a Friday line read at Monday 09:31 never qualifies.
+                fresh_day = calendar_day if extended_hours else regular_day
+                if (
+                    age <= _SPARKLINE_STALE_MAX_SECONDS
+                    and _sparkline_tags.get(key) == (entry[0], fresh_day)
+                ):
+                    keep = entry
+            state, got = await _refresh_within_budget(
+                _SPARKLINE_READS, key, lambda: _fetch_uncached(ticker, extended_hours), budget,
+            )
+            if state == _READ_DONE:
+                latest = _sparkline_cache.get(key)
+                if keep is None or (latest is not None and latest is not keep):
+                    # The read stored a line (an honest empty one included): that is the row's.
+                    return got
+                # The read FAILED and stored nothing: keep the same-day line below.
+            if keep is None:
+                if state == _READ_RUNNING:
+                    # Still loading: no line this answer (iOS draws nothing for an empty
+                    # series), never a guessed one. The read fills the cache for the re-ask.
+                    budget.mark_cut("sparklines", ticker)
+                return (ticker, [], *FULL_SPAN)
+            budget.mark_behind("sparklines", ticker)
+            return (ticker, *keep[1])
 
         async def _fetch_uncached(
             ticker: str, extended_hours: bool
@@ -1904,6 +2373,10 @@ class TrackingService:
                 digits = _sparkline_precision(sampled)
                 sparkline = [round(c, digits) for c in sampled]
                 _sparkline_cache_set(ticker, sparkline, extended_hours, span)
+                # The day this line DRAWS, stamped with the entry it describes (no await in
+                # between): what a budgeted build checks before keeping it past its TTL.
+                key = _sparkline_cache_key(ticker, extended_hours)
+                _sparkline_tag_set(key, _sparkline_cache[key][0], last_day)
                 return (ticker, sparkline, *span)
             except Exception as exc:
                 logger.warning(
@@ -1926,8 +2399,14 @@ class TrackingService:
     ) -> Dict[str, Dict[str, Any]]:
         """The newest pre-market / after-hours print per ticker — `get_extended_prints`
         with this service's FMP client (the Assets feed's leg; Home's Market Pulse calls
-        the module function directly, sharing the one `_extended_cache`)."""
-        return await get_extended_prints(self.fmp, tickers, asset_types, now=now)
+        the module function directly, sharing the one `_extended_cache`). Inside a feed
+        build with a time budget the reads respect it (`_feed_budget`)."""
+        budget = _feed_budget.get()
+        if budget is None:
+            return await get_extended_prints(self.fmp, tickers, asset_types, now=now)
+        return await get_extended_prints(
+            self.fmp, tickers, asset_types, now=now, budget=budget,
+        )
 
     # ── Earnings Alerts ─────────────────────────────────────────────
 
@@ -2213,6 +2692,43 @@ class TrackingService:
 
     # ── Whale Trade Alerts ──────────────────────────────────────────
 
+    @staticmethod
+    async def _whale_rows_within_budget(
+        ticker_list: List[str],
+        read_stored: Any,
+        budget: _FeedBudget,
+    ) -> Optional[List[Dict[str, Any]]]:
+        """The watchlist's stored whale rows inside a budgeted feed build: fresh for
+        `_WHALE_ROWS_TTL_SECONDS`; past that, ONE shared read refreshes them and is waited
+        for until the deadline. Rows up to `_WHALE_ROWS_STALE_MAX_SECONDS` old are kept only
+        when that read is still running or failed (the answer is then `complete: false`); a
+        missing set is marked cut. None = no rows to show (a failed read is never kept)."""
+        key = ",".join(sorted(set(ticker_list)))
+        entry = _whale_rows_cache.get(key)
+        keep: Optional[List[Dict[str, Any]]] = None
+        if entry is not None:
+            age = _time.monotonic() - entry[0]
+            if age <= _WHALE_ROWS_TTL_SECONDS:
+                return entry[1]
+            if age <= _WHALE_ROWS_STALE_MAX_SECONDS:
+                keep = entry[1]
+
+        async def _read_and_keep() -> Optional[List[Dict[str, Any]]]:
+            rows = await read_stored()
+            if rows is not None:
+                _whale_rows_cache_set(key, rows)
+            return rows
+
+        state, got = await _refresh_within_budget(_WHALE_READS, key, _read_and_keep, budget)
+        if state == _READ_DONE and got is not None:
+            return got
+        if keep is not None:
+            budget.mark_behind("whale_trade_alerts", f"{len(ticker_list)} tickers")
+            return keep
+        if state == _READ_RUNNING:
+            budget.mark_cut("whale_trade_alerts", f"{len(ticker_list)} tickers")
+        return None
+
     async def _get_whale_trade_alerts(
         self, watchlist_tickers: List[str]
     ) -> List[AlertResponse]:
@@ -2233,33 +2749,45 @@ class TrackingService:
         read_from = (now - timedelta(days=_WHALE_TWIN_READ_DAYS)).isoformat()
 
         sb = get_supabase()
-        try:
-            # OFF THE LOOP. This sits inside the tracking feed's `asyncio.gather`, so a
-            # blocking PostgREST round trip here does not just stall this coroutine — it
-            # stalls every sibling in the fan-out AND every other request on the single
-            # uvicorn worker, which is the opposite of what gathering them is for.
-            # PAGED: the 500 newest rows were an arbitrary cut on a filing day, when one
-            # bulk upsert gives hundreds of rows the same `created_at`.
-            stored = await asyncio.to_thread(
-                lambda: fetch_all_rows(
-                    lambda: sb.table("whale_trades")
-                    .select(
-                        "id, ticker, company_name, action, amount, amount_range, date, "
-                        "disclosure_date, created_at, whale_id, trade_group_id, "
-                        "whales(name, avatar_url, firm_name), whale_trade_groups(created_at)"
+
+        async def _read_stored() -> Optional[List[Dict[str, Any]]]:
+            """The stored rows, or None when the read failed (logged)."""
+            try:
+                # OFF THE LOOP. This sits inside the tracking feed's fan-out, so a
+                # blocking PostgREST round trip here does not just stall this coroutine —
+                # it stalls every sibling in the fan-out AND every other request on the
+                # single uvicorn worker, which is the opposite of what gathering them is for.
+                # PAGED: the 500 newest rows were an arbitrary cut on a filing day, when one
+                # bulk upsert gives hundreds of rows the same `created_at`.
+                return await asyncio.to_thread(
+                    lambda: fetch_all_rows(
+                        lambda: sb.table("whale_trades")
+                        .select(
+                            "id, ticker, company_name, action, amount, amount_range, date, "
+                            "disclosure_date, created_at, whale_id, trade_group_id, "
+                            "whales(name, avatar_url, firm_name), "
+                            "whale_trade_groups(created_at)"
+                        )
+                        .in_("ticker", ticker_list)
+                        .gte("created_at", read_from),
+                        order_by="created_at",
+                        then_by="id",
+                        desc=True,
+                        what="whale trades on watched tickers",
                     )
-                    .in_("ticker", ticker_list)
-                    .gte("created_at", read_from),
-                    order_by="created_at",
-                    then_by="id",
-                    desc=True,
-                    what="whale trades on watched tickers",
                 )
-            )
-        except Exception as exc:
-            logger.warning(
-                "[Tracking] whale_trades query failed: %s: %s", type(exc).__name__, exc,
-            )
+            except Exception as exc:
+                logger.warning(
+                    "[Tracking] whale_trades query failed: %s: %s", type(exc).__name__, exc,
+                )
+                return None
+
+        budget = _feed_budget.get()
+        if budget is None:
+            stored = await _read_stored()
+        else:
+            stored = await self._whale_rows_within_budget(ticker_list, _read_stored, budget)
+        if stored is None:
             return []
         rows = _whale_rows_in_the_news(
             stored, now=now, thirteen_f_floor=thirteen_f_floor,
@@ -2565,6 +3093,11 @@ class TrackingService:
         cutoff = datetime.now() - timedelta(days=14)
         MIN_AMOUNT = 100_000  # $100K threshold to reduce noise
         gate = asyncio.Semaphore(_PER_TICKER_FANOUT_CONCURRENCY)
+        # Inside a feed build with a time budget (`_feed_budget`): a roll-up past its TTL is
+        # served while a background read refreshes it; a missing one waits only until the
+        # deadline, and the section is then marked cut (the build serves the user's last
+        # good insider cards instead of a partial list).
+        budget = _feed_budget.get()
 
         async def _fetch_one(
             ticker: str,
@@ -2578,6 +3111,8 @@ class TrackingService:
                 return None
             if resolve_asset_class(key, asset_types.get(ticker)).lower() not in _CLASSIFIABLE_ASSET_TYPES:
                 return None
+            if budget is not None:
+                return await _within_budget(ticker, key, budget)
             hit, cached = _insider_cache_get(key)
             if hit:
                 return cached
@@ -2591,6 +3126,40 @@ class TrackingService:
             if measured:
                 _insider_cache_set(key, result)
             return result
+
+        async def _within_budget(
+            ticker: str, key: str, budget: _FeedBudget
+        ) -> Optional[Tuple[str, InsiderTransactionItemResponse, float]]:
+            entry = _insider_cache.get(key)
+            keep: Optional[Tuple[Optional[Tuple[str, InsiderTransactionItemResponse, float]]]] = None
+            if entry is not None:
+                age = _time.monotonic() - entry[0]
+                if age <= INSIDER_CACHE_TTL:
+                    return entry[1]
+                if age <= _INSIDER_STALE_MAX_SECONDS:
+                    keep = (entry[1],)
+            state, got = await _refresh_within_budget(
+                _INSIDER_READS, key, lambda: _read_and_store(ticker, key), budget,
+            )
+            if state == _READ_DONE and got[1]:
+                return got[0]
+            # Still running, or the read FAILED (never kept as "no activity"): the roll-up
+            # it was refreshing, else nothing for this ticker.
+            if keep is not None:
+                budget.mark_behind("insider_transaction_alerts", key)
+                return keep[0]
+            if state == _READ_RUNNING:
+                budget.mark_cut("insider_transaction_alerts", key)
+            return None
+
+        async def _read_and_store(
+            ticker: str, key: str
+        ) -> Tuple[Optional[Tuple[str, InsiderTransactionItemResponse, float]], bool]:
+            result, measured = await _fetch_uncached(ticker)
+            # Same rule as the unbudgeted path: only a MEASURED answer is cached.
+            if measured:
+                _insider_cache_set(key, result)
+            return result, measured
 
         async def _fetch_uncached(
             ticker: str,

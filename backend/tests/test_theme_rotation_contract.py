@@ -597,6 +597,21 @@ def test_new_pydantic_fields_are_defaulted_and_empty(model):
         assert field.default in (None, []), f"{model.__name__}.{name} default {field.default!r}"
 
 
+def test_card_subtitle_is_optional_on_both_sides():
+    """2026-12-22: the card carries its theme's subtitle (the detail hero's line), so a tap
+    paints the hero at once. An older backend omits it and an older app ignores it: Optional
+    on BOTH sides, null by default, decoded under its own snake_case key."""
+    swift = _struct("HomeDashboardModels.swift", "TrendingThemeDTO")
+    assert swift.wire_keys().get("subtitle") == "subtitle", "TrendingThemeDTO.subtitle not decoded"
+    assert swift.props["subtitle"].type.replace(" ", "") == "String?", (
+        "TrendingThemeDTO.subtitle must be `String?` — a non-Optional one fails the WHOLE "
+        "Home decode against an older backend")
+    field = TrendingThemeResponse.model_fields["subtitle"]
+    assert not field.is_required() and field.default is None
+    card = TrendingThemeResponse(slug="s", title="T", accent_hex="22D3EE", ticker_count=3)
+    assert card.model_dump()["subtitle"] is None
+
+
 def test_responses_build_without_any_174_field():
     """The pre-174 construction paths (an un-migrated DB, an old code path) still validate,
     and every new field lands as null / [] — which the Optional Swift side reads as absent."""

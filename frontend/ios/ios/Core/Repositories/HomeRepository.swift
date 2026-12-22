@@ -557,12 +557,16 @@ final class HomeRepository: HomeRepositoryProtocol {
             TrendingTheme(
                 slug: t.slug,
                 title: t.title,
+                subtitle: t.subtitle,
                 count: "\(t.tickerCount) \(t.tickerCount == 1 ? "stock" : "stocks")",
                 changeText: ThemeDayChange.text(t.changePercent),
                 changeDay: t.changeDate,
                 isPositive: ThemeDayChange.readsNonNegative(t.changePercent),
                 imageUrl: t.imageUrl,
                 accent: Color(themedHex: t.accentHex, role: .graphic, fallback: AppColors.primaryBlue),
+                // The page's hero colour, clamped exactly as `ThemeDetailDTO.toDisplay()` clamps
+                // it, so the hero painted from the card is the one the page lands with.
+                heroAccent: Color(themedHex: t.accentHex, role: .fill, fallback: AppColors.primaryFill),
                 reviewedOn: ThemeReviewDate.parse(t.updatedOn)
             )
         }

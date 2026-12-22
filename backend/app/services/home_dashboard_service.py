@@ -43,7 +43,7 @@ import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
 from app.config import Settings, settings
 from app.database import get_supabase
@@ -323,10 +323,15 @@ _THEMES_BUILD_TIMEOUT_SECONDS = 8           # never let a cold themes build bloc
 _THEMES_TABLE = "trending_themes"
 _THEMES_MAX_ROWS = 50                        # sane ceiling on active theme cards
 # Per-theme drill-down (GET /home/themes/{slug}) — its own 10-min cache, keyed by
-# slug. Separate from the dashboard themes cache (different shape + lazy on tap).
+# slug. Separate from the dashboard themes cache (different shape). Kept hot for every theme
+# on the cards by the `theme_details` warm section (`_warm_theme_details`); before it, a page
+# was built only on tap and nearly every open paid ~1 s of server time (production, 2026-12-22).
 _THEME_DETAIL_CACHE_TTL_SECONDS = 600
 _THEME_DETAIL_DEGRADED_TTL_SECONDS = 60      # built on a failed read — retry soon
 _THEMES_DEGRADED_TTL_SECONDS = 60            # the same for the cards
+# A change row's stock that came back with NO name (`HomeDashboardService._review_names`): asked
+# again after this long. A name that resolved is kept for the whole review month instead.
+_REVIEW_NAME_MISS_TTL_SECONDS = 6 * 3600
 # How long a detail build waits for its news once everything else is ready. The FMP news call
 # has a 30 s timeout and two retries, and the app gives up on the whole screen at 30 s.
 _THEME_NEWS_WAIT_SECONDS = 4.0
@@ -399,6 +404,23 @@ _UNIVERSE_REFRESH_AHEAD_SECONDS = 45       # price_service._UNIVERSE_TTL 60; swe
 # cache).
 _UNIVERSE_CLOSED_REFRESH_AHEAD_MARGIN_SECONDS = 60
 _THEMES_REFRESH_AHEAD_SECONDS = 480        # TTL 600 (the old 900 s warm left it cold 1/3)
+# Theme detail pages (`theme_details`): TTL 600, like the cards. The section's age is its OLDEST
+# page's; a pass rebuilds every page within `_THEME_DETAIL_WARM_GROUP_SECONDS` of that age too,
+# so the pages stay in step (one pass every ~8 min, not one per page).
+_THEME_DETAIL_REFRESH_AHEAD_SECONDS = 480
+_THEME_DETAIL_WARM_GROUP_SECONDS = 60
+# Pages built at once in a pass. Each build is a handful of Supabase reads off the event loop
+# (row, news cache, closes) plus a cached price read: 4 keeps the thread pool free for requests.
+# FMP cost: a MEMBER off the screener universe (an OTC or foreign listing, a stock delisted
+# mid-month) still costs one profile call per build — the 30 s quote cache does not span the
+# ~8 min between passes, and the cards' warm pays the same — while the REMOVED stocks' names
+# are kept for the review month (`_review_names`), not asked again on every pass.
+_THEME_DETAIL_WARM_CONCURRENCY = 4
+# A pass's worst case: the card list's own guard (8 s; normally a cache hit) plus ceil(N / 4)
+# rounds of one page each (~1 s, at most ~6 s when its news read runs to the 4 s wait). Today's
+# 8 themes take 2 rounds (~20 s worst case); 60 s covers up to ~32 themes and keeps
+# 480 + 10 + 60 = 550 < 600 (`warm_ordering_violations`).
+_THEME_DETAIL_WARM_BUILD_BUDGET_SECONDS = 60
 # Signals are rebuilt about twice a day (owner decision 2026-10-15): memory TTL 12 h of CONTENT
 # age, refreshed 20 min before it. Hard-coded (signals_service imports THIS module at load);
 # the order `_SIGNALS_TIER2_REUSE_SECONDS` (11.5 h) < this < `_SIGNALS_MEM_TTL_SECONDS` is
@@ -416,9 +438,10 @@ _UNIVERSE_BUILD_BUDGET_SECONDS = 3
 # hold 300 s, a rebuild being ~21 FMP calls). Without it a 10 s tick would retry an outage
 # six times a minute.
 _WARM_FAILURE_COOLDOWN_SECONDS = 45
-#: Every section the warmer keeps hot, in kick order.
+#: Every section the warmer keeps hot, in kick order. `theme_details` (every theme's detail
+#: page) comes after `themes`: it reads its slugs from the card list.
 WARM_SECTIONS: Tuple[str, ...] = (
-    "pulse", "universe", "scanners", "themes", "signals", "trillion",
+    "pulse", "universe", "scanners", "themes", "theme_details", "signals", "trillion",
 )
 
 _SHORT_UNIVERSE_PATH = (
@@ -940,6 +963,25 @@ def _degraded_themes_stamp(started: float) -> float:
     )
 
 
+def _theme_detail_servable(entry: Tuple[float, Any], now: float) -> bool:
+    """May a cached detail entry answer a request at ``now``? Under its TTL, and built for the
+    session the clock describes: the rows carry the DAY's move, so a copy built before the
+    09:30 open is not served after it, however young it is."""
+    return (
+        (now - entry[0]) < _THEME_DETAIL_CACHE_TTL_SECONDS
+        and _same_numbers_session(getattr(entry[1], "_built_at", None) or entry[0], now)
+    )
+
+
+def _theme_subtitle(raw: Any) -> Optional[str]:
+    """A theme row's ``subtitle`` for the Home card: stripped text, or None when it is absent,
+    blank or not text (the iOS hero then draws the title alone until the detail arrives)."""
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    return text or None
+
+
 def _canonical_symbol(symbol: Any) -> str:
     """Canonical join key for a ticker across FMP endpoints.
 
@@ -1232,9 +1274,30 @@ class HomeDashboardService:
     # re-reading + re-quoting on every dashboard request).
     _themes_cache: Dict[str, Tuple[float, ThemesGroupResponse]] = {}
     _themes_inflight: Dict[str, asyncio.Future] = {}
-    # Per-theme drill-down cache, keyed by slug (lazy, on tap).
+    # Per-theme drill-down cache, keyed by slug (kept hot by the `theme_details` warm).
     _theme_detail_cache: Dict[str, Tuple[float, ThemeDetailResponse]] = {}
     _theme_detail_inflight: Dict[str, asyncio.Future] = {}
+    # The detail entries written from a DEGRADED build, keyed by slug and holding the very
+    # entry tuple that was cached: an entry is degraded only while `_theme_detail_cache` still
+    # holds that same object (a later good write, a clear or a test's fresh dict all end it).
+    # The degraded stamp alone (back-dated to live a minute) could not tell the warmer.
+    _theme_detail_degraded: Dict[str, Tuple[float, ThemeDetailResponse]] = {}
+    # Slugs the detail warm found NOT active (the read answered "no such theme") although the
+    # card group listed them, with the card group they were listed in. Skipped until the card
+    # group changes, so a theme switched off in Studio does not keep the section due.
+    _theme_detail_warm_gone: Tuple[Optional[ThemesGroupResponse], FrozenSet[str]] = (
+        None, frozenset(),
+    )
+    # Company names for the "What changed" rows whose stock the list does not carry (every
+    # removal; an addition edited out in Studio), for ONE review month:
+    # `(run_month, {SYMBOL: (name, expires_at)})`. Every detail build needs them — the warm's,
+    # every ~8 min around the clock, included — and a removed stock is often off the screener
+    # universe (a delisted one always is), so each lookup was one FMP profile call per build.
+    # A name is kept for the month (expires at +inf), a definite "no name" for
+    # `_REVIEW_NAME_MISS_TTL_SECONDS`, a failed read never. Held per INSTANCE (production has
+    # one, the singleton; a fresh service starts empty): this class-level None is only the
+    # default, never mutated. Dropped by `refresh_theme_caches`.
+    _review_names: Optional[Tuple[str, Dict[str, Tuple[str, float]]]] = None
     # Bumped when a monthly review publishes (`refresh_theme_caches`). A card or detail build
     # that began before the bump read the OLD lists, so it may answer its own callers but
     # must not write the cache.
@@ -1412,6 +1475,28 @@ class HomeDashboardService:
                 busy=lambda: _THEMES_CACHE_KEY in self._themes_inflight,
                 build=lambda: self.get_themes(force=True),
             )
+        if name == "theme_details":
+            # Every theme's detail page (GET /home/themes/{slug}), the slugs read from the
+            # cached card group. See `_theme_details_stamp` / `_warm_theme_details`.
+            return _WarmSpec(
+                name=name,
+                ttl_seconds=_THEME_DETAIL_CACHE_TTL_SECONDS,
+                refresh_ahead_seconds=_THEME_DETAIL_REFRESH_AHEAD_SECONDS,
+                build_budget_seconds=_THEME_DETAIL_WARM_BUILD_BUDGET_SECONDS,
+                # A page built on a failed read lives `_THEME_DETAIL_DEGRADED_TTL_SECONDS`;
+                # retrying sooner would only rebuild it against the same outage.
+                cooldown_seconds=max(
+                    _WARM_FAILURE_COOLDOWN_SECONDS, _THEME_DETAIL_DEGRADED_TTL_SECONDS,
+                ),
+                # The rows carry the DAY's move, like the cards.
+                session_bound=True,
+                # No active theme → nothing to warm (never "due" or "failed" every cooldown).
+                enabled=lambda: self._theme_detail_warm_slugs() != [],
+                stamp=self._theme_details_stamp,
+                degraded=self._theme_details_degraded,
+                busy=self._theme_details_busy,
+                build=self._warm_theme_details,
+            )
         if name == "signals":
             from app.services import signals_service as sig
 
@@ -1533,8 +1618,8 @@ class HomeDashboardService:
         section is due when its entry is missing, degraded, at least its refresh-ahead age
         old (the `_*_REFRESH_AHEAD_SECONDS` constants; the screener universe's is 840 s
         inside one closed window, where its TTL is 900 s), stamped in the future, or — for
-        scanners and themes, whose rows carry the DAY's move — built for an earlier
-        trading session. A section that just failed is skipped until its cooldown ends.
+        scanners, themes and theme details, whose rows carry the DAY's move — built for an
+        earlier trading session. A section that just failed is skipped until its cooldown ends.
 
         Never two builds of one section: a section is skipped while its `_inflight` holds
         the key (a request is building it) or while this method's previous task for it is
@@ -1659,9 +1744,9 @@ class HomeDashboardService:
     async def warm_all(self) -> Dict[str, bool]:
         """Force-rebuild every shared Home section, and the screener universe, concurrently.
 
-        The boot warm: pulse, scanners, themes, signals (its Supabase row reused while its
-        content is under 11.5 h old, else rebuilt), the
-        Trillion group and `PriceService.refresh_universe()`. Each forced build leads or
+        The boot warm: pulse, scanners, themes, every theme's detail page (joining the card
+        build for its slugs), signals (its Supabase row reused while its content is under
+        11.5 h old, else rebuilt), the Trillion group and `PriceService.refresh_universe()`. Each forced build leads or
         joins its section's `_inflight` future, so a request or warmer tick racing this
         never doubles a build. Returns ``{section: ok}`` — ok means the section now holds
         a NEW, good entry; a disabled section (the Trillion flag off) is left out.
@@ -2883,6 +2968,9 @@ class HomeDashboardService:
                 TrendingThemeResponse(
                     slug=slug,
                     title=title,
+                    # Same column the detail's hero reads (`select("*")` above), so the app
+                    # can paint the hero from the tapped card before the detail arrives.
+                    subtitle=_theme_subtitle(row.get("subtitle")),
                     image_url=(row.get("image_url") or None),
                     accent_hex=accent_hex,
                     ticker_count=len(tickers),
@@ -2910,10 +2998,18 @@ class HomeDashboardService:
 
     # ── Emerging Frontiers theme DETAIL (per-slug drill-down) ─────────
 
-    async def get_theme_detail(self, slug: str) -> Optional[ThemeDetailResponse]:
+    async def get_theme_detail(
+        self, slug: str, *, force: bool = False
+    ) -> Optional[ThemeDetailResponse]:
         """Per-theme drill-down: the theme's hero (title/subtitle/image) + its live
         constituent companies. Cache-aside (10 min) + in-flight dedup, keyed by
         slug.
+
+        ``force`` (the `theme_details` warm) skips ONLY the cache read: a build already in
+        flight is still joined, a build begun before a review was published is still not
+        cached, and a page built on a failed read is still kept for a minute only. A degraded
+        build never replaces a still-servable GOOD page (`_settle_theme_detail`), so a
+        refresh-ahead that meets an outage is no worse than no refresh.
 
         Returns ``None`` when no ACTIVE theme matches the slug (→ the endpoint
         404s). A transient FMP quote failure degrades to the header with an EMPTY
@@ -2930,14 +3026,8 @@ class HomeDashboardService:
         if not key:
             return None
 
-        cached = self._theme_detail_cache.get(key)
-        # The rows carry the DAY's move, so a copy built before the 09:30 open is not served
-        # after it, however young it is.
-        if (
-            cached is not None
-            and (time.time() - cached[0]) < _THEME_DETAIL_CACHE_TTL_SECONDS
-            and _same_numbers_session(cached[1]._built_at or cached[0], time.time())
-        ):
+        cached = None if force else self._theme_detail_cache.get(key)
+        if cached is not None and _theme_detail_servable(cached, time.time()):
             logger.debug("Theme detail %s served from in-memory cache", key)
             return cached[1]
 
@@ -2956,17 +3046,12 @@ class HomeDashboardService:
             result = await self._build_theme_detail(key, flags=flags)
             # Cache a FOUND theme (even with empty constituents on a transient quote
             # failure). None (slug not found) is NOT cached, so a just-created theme
-            # surfaces on the next request. Built on a FAILED read (prices, review, insights,
-            # news) it is kept for a minute only (stamped as if nearly expired). Stamped with
-            # the build's START, the age of its prices. A build that began before a monthly
-            # review was published read the old list and is never cached.
+            # surfaces on the next request. A build that began before a monthly review was
+            # published read the old list and is never cached.
             if result is not None and generation == HomeDashboardService._themes_generation:
-                result._built_at = started
-                stamp = started
-                if flags.get("degraded"):
-                    stamp = min(started, time.time() - (
-                        _THEME_DETAIL_CACHE_TTL_SECONDS - _THEME_DETAIL_DEGRADED_TTL_SECONDS))
-                self._theme_detail_cache[key] = (stamp, result)
+                result = self._settle_theme_detail(
+                    key, result, started, degraded=bool(flags.get("degraded")),
+                )
             if not fut.done():
                 fut.set_result(result)
             return result
@@ -2976,6 +3061,213 @@ class HomeDashboardService:
         finally:
             if self._theme_detail_inflight.get(key) is fut:
                 self._theme_detail_inflight.pop(key, None)
+
+    def _settle_theme_detail(
+        self, key: str, result: ThemeDetailResponse, started: float, *, degraded: bool,
+    ) -> ThemeDetailResponse:
+        """Cache a finished detail build (of the current generation), or refuse to; return what
+        its callers get.
+
+        Stamped with the build's START, the age of its prices. Built on a FAILED read (prices,
+        review, insights, news) it is kept for a minute only — stamped as if nearly expired —
+        and recorded in `_theme_detail_degraded` so the warmer can tell. But a degraded build
+        never replaces a GOOD page that is still servable: the refresh-ahead warm rebuilds a
+        page two minutes before it expires, and swapping a full page for one without its news
+        or prices would make the warm worse than none. The good page stays (and is what the
+        callers get) until it expires; the warmer, finding its entry unchanged, backs off and
+        tries again.
+        """
+        result._built_at = started
+        now = time.time()
+        current = self._theme_detail_cache.get(key)
+        if (
+            degraded
+            and current is not None
+            and not self._theme_detail_is_degraded(key)
+            and _theme_detail_servable(current, now)
+        ):
+            logger.warning(
+                "Theme detail %s rebuilt on a failed read — keeping the good page (%.0fs old) "
+                "until it expires",
+                key, now - current[0],
+            )
+            return current[1]
+        stamp = started
+        if degraded:
+            stamp = min(started, now - (
+                _THEME_DETAIL_CACHE_TTL_SECONDS - _THEME_DETAIL_DEGRADED_TTL_SECONDS))
+        entry = (stamp, result)
+        self._theme_detail_cache[key] = entry
+        if degraded:
+            self._theme_detail_degraded[key] = entry
+        else:
+            self._theme_detail_degraded.pop(key, None)
+        return result
+
+    # ── Theme detail warm (the `theme_details` section of `WARM_SECTIONS`) ──
+    #
+    # Every theme on the Home cards gets its detail page built BEFORE anyone taps it: a page
+    # built on tap cost ~1 s of server time on every open (production 2026-12-22: the theme
+    # row, the news cache, its FMP fetch and two serial upserts on a miss). The slugs come from
+    # the CACHED card group — the themes section owns that build and its retries — so a theme
+    # the monthly rotation (or Studio) switches off stops being warmed when the cards change.
+
+    def _theme_detail_is_degraded(self, slug: str) -> bool:
+        """Is the cached page for ``slug`` the one a degraded build wrote?"""
+        entry = self._theme_detail_cache.get(slug)
+        return entry is not None and self._theme_detail_degraded.get(slug) is entry
+
+    def _theme_detail_warm_slugs(self) -> Optional[List[str]]:
+        """The slugs the detail warm keeps hot, in card order, or None while no card group is
+        cached (cold, or every card build so far failed).
+
+        [] means nothing to warm: no active theme, or every listed one was found switched off
+        (`_theme_detail_warm_gone`, for this same card group only).
+        """
+        entry = self._themes_cache.get(_THEMES_CACHE_KEY)
+        if entry is None:
+            return None
+        group = entry[1]
+        gone_group, gone = HomeDashboardService._theme_detail_warm_gone
+        skip = gone if gone_group is group else frozenset()
+        out: List[str] = []
+        seen: set = set()
+        for theme in getattr(group, "themes", None) or ():
+            slug = str(getattr(theme, "slug", "") or "").strip()
+            if slug and slug not in seen and slug not in skip:
+                seen.add(slug)
+                out.append(slug)
+        return out
+
+    def _theme_details_stamp(self) -> Optional[float]:
+        """The section's stamp: its OLDEST page's, or None while any listed theme has none (or
+        no card group is cached) — a missing page makes the section due.
+
+        With nothing to warm it is the card group's own stamp, so a pass that finds the list
+        empty is judged a success (the section is then disabled, never "failed" each cooldown).
+        """
+        slugs = self._theme_detail_warm_slugs()
+        if slugs is None:
+            return None
+        if not slugs:
+            return _entry_stamp(self._themes_cache, _THEMES_CACHE_KEY)
+        oldest: Optional[float] = None
+        for slug in slugs:
+            entry = self._theme_detail_cache.get(slug)
+            if entry is None:
+                return None
+            stamp = float(entry[0])
+            oldest = stamp if oldest is None else min(oldest, stamp)
+        return oldest
+
+    def _theme_details_degraded(self) -> bool:
+        """True while any listed theme's page is one a degraded build wrote."""
+        return any(self._theme_detail_is_degraded(s) for s in self._theme_detail_warm_slugs() or ())
+
+    def _theme_details_busy(self) -> bool:
+        """Skip this tick when a listed page is being built (a request leads it; the warm
+        would only join), or while no card group is cached: the slugs come from it, and the
+        themes section owns that build and its retries. The boot warm does not ask: there its
+        pass joins the card build it runs beside."""
+        slugs = self._theme_detail_warm_slugs()
+        if slugs is None:
+            return True
+        return any(s in self._theme_detail_inflight for s in slugs)
+
+    def _theme_detail_warm_reason(self, slug: str, now: float) -> Optional[str]:
+        """Why a pass rebuilds this slug's page, or None. Every reason that makes the SECTION
+        due (`_warm_due_reason` over the oldest page) makes that page due here too, so a due
+        section never runs a pass that rebuilds nothing. A page within
+        `_THEME_DETAIL_WARM_GROUP_SECONDS` of its refresh-ahead age is taken along."""
+        entry = self._theme_detail_cache.get(slug)
+        if entry is None:
+            return "missing"
+        if self._theme_detail_is_degraded(slug):
+            return "degraded"
+        age = now - float(entry[0])
+        if age < -_FUTURE_STAMP_TOLERANCE_SECONDS:
+            return f"stamped {-age:.0f}s in the future"
+        if age >= _THEME_DETAIL_REFRESH_AHEAD_SECONDS - _THEME_DETAIL_WARM_GROUP_SECONDS:
+            return f"{age:.0f}s old"
+        if not _same_numbers_session(float(entry[0]), now):
+            return "a new trading session"
+        return None
+
+    async def _warm_theme_details(self) -> Dict[str, str]:
+        """The `theme_details` section's build: force-rebuild every listed theme's page that
+        is due (on a cold process — the boot warm — that is every one), at most
+        `_THEME_DETAIL_WARM_CONCURRENCY` at a time. Returns ``{slug: outcome}``.
+
+        The slugs are the cached card group's. Only with none cached (the boot warm) is the
+        card list read through `get_themes()`, which joins the themes section's build — never
+        a second `trending_themes` scan beside a cached list, nor a retry of a failing card
+        build behind the themes section's cooldown.
+
+        One page failing never stops the others: each is logged with its slug, type and
+        message, and `_warm_one` then judges the section by its stamp and `degraded`. A slug
+        the detail read answers "not an active theme" for is set aside until the card group
+        changes. Cancellation propagates (the lifespan's teardown).
+        """
+        if self._themes_cache.get(_THEMES_CACHE_KEY) is None:
+            await self.get_themes()
+        slugs = self._theme_detail_warm_slugs()
+        if not slugs:
+            return {}
+        group_entry = self._themes_cache.get(_THEMES_CACHE_KEY)
+        group = group_entry[1] if group_entry is not None else None
+        now = time.time()
+        due = [s for s in slugs if self._theme_detail_warm_reason(s, now) is not None]
+        if not due:
+            return {}
+        before = {s: self._theme_detail_cache.get(s) for s in due}
+        gate = asyncio.Semaphore(_THEME_DETAIL_WARM_CONCURRENCY)
+
+        async def _one(slug: str) -> Optional[ThemeDetailResponse]:
+            async with gate:
+                return await self.get_theme_detail(slug, force=True)
+
+        results = await asyncio.gather(*(_one(s) for s in due), return_exceptions=True)
+        outcome: Dict[str, str] = {}
+        gone: List[str] = []
+        stack_logged = False
+        for slug, res in zip(due, results):
+            if isinstance(res, BaseException):
+                # The theme-row read raised (Supabase), or a build this pass joined was
+                # cancelled. One stack per pass: a Supabase outage fails every page alike.
+                outcome[slug] = "failed"
+                logger.warning(
+                    "Home warm: theme detail %s not rebuilt: %s: %s",
+                    slug, type(res).__name__, res,
+                    exc_info=None if stack_logged else res,
+                )
+                stack_logged = True
+            elif res is None:
+                outcome[slug] = "gone"
+                gone.append(slug)
+            elif self._theme_detail_cache.get(slug) is before[slug]:
+                # Kept the good page over a degraded build, or a review was published
+                # mid-build (that build is never cached).
+                outcome[slug] = "unchanged"
+            elif self._theme_detail_is_degraded(slug):
+                outcome[slug] = "degraded"
+            else:
+                outcome[slug] = "ok"
+        if gone:
+            gone_group, known = HomeDashboardService._theme_detail_warm_gone
+            known = known if gone_group is group else frozenset()
+            HomeDashboardService._theme_detail_warm_gone = (group, known | frozenset(gone))
+            logger.info(
+                "Home warm: theme(s) %s are on the cards but no longer active — not warmed "
+                "until the card list changes",
+                ", ".join(gone),
+            )
+        problems = {s: o for s, o in outcome.items() if o != "ok"}
+        (logger.info if problems else logger.debug)(
+            "Home warm: theme details rebuilt %d of %d%s",
+            len(outcome) - len(problems), len(outcome),
+            (" (" + ", ".join(f"{s}={o}" for s, o in problems.items()) + ")") if problems else "",
+        )
+        return outcome
 
     async def _build_theme_detail(
         self, slug: str, *, flags: Optional[Dict[str, Any]] = None
@@ -3014,11 +3306,12 @@ class HomeDashboardService:
             ]
             names = {c.ticker: c.company_name for c in constituents}
             # Removed stocks are no longer in the list, so their names are looked up; so is
-            # any added one the list does not carry (a Studio edit after the review).
+            # any added one the list does not carry (a Studio edit after the review). Kept for
+            # the review month, so the warm does not pay a profile call per build for them.
             unnamed = [ch.ticker for ch in review.changes
                        if not names.get(_canonical_symbol(ch.ticker))]
             if unnamed:
-                names.update(await self._company_names(unnamed))
+                names.update(await self._company_names(unnamed, run_month=review.run_month))
             changes = [ThemeChangeResponse(ticker=_canonical_symbol(ch.ticker),
                                            company_name=names.get(_canonical_symbol(ch.ticker), ""),
                                            action=ch.action, reason=ch.reason)
@@ -3062,16 +3355,62 @@ class HomeDashboardService:
         detail._news_pool = list(news_pool)
         return detail
 
-    async def _company_names(self, tickers: List[str]) -> Dict[str, str]:
-        """Names for stocks no longer in the list (a removal's row). Best effort."""
+    async def _company_names(self, tickers: List[str], *, run_month: str) -> Dict[str, str]:
+        """Names for stocks no longer in the list (a removal's row), keyed by CANONICAL symbol.
+        Best effort: a stock without one is simply absent (the row shows its ticker).
+
+        Memoised for `run_month`'s review in `_review_names`: only the symbols it does not hold
+        (or holds as an expired "no name") are asked, through `get_quotes_checked` so a FAILED
+        read (kept for nobody) is told from a definite "no name" (kept for
+        `_REVIEW_NAME_MISS_TTL_SECONDS`)."""
+        wanted = sorted({_canonical_symbol(t) for t in tickers if _canonical_symbol(t)})
+        now = time.time()
+        memo_month, memo = self._review_names or (None, {})
+        if memo_month != run_month:
+            memo = {}
+        names: Dict[str, str] = {}
+        ask: List[str] = []
+        for sym in wanted:
+            hit = memo.get(sym)
+            if hit is not None and hit[1] > now:
+                if hit[0]:
+                    names[sym] = hit[0]
+            else:
+                ask.append(sym)
+        if not ask:
+            return names
         try:
-            quotes = await price_source(self).get_quotes_list(
-                sorted({_canonical_symbol(t) for t in tickers if _canonical_symbol(t)}))
+            quote_map, failed = await price_source(self).get_quotes_checked(ask)
         except Exception as exc:  # noqa: BLE001 — a missing name shows the ticker instead
-            logger.warning("Theme change names unavailable: %s: %s", type(exc).__name__, exc)
-            return {}
-        return {_canonical_symbol(q.get("symbol")): str(q.get("name") or "").strip()
-                for q in quotes if isinstance(q, dict) and _canonical_symbol(q.get("symbol"))}
+            logger.warning("Theme change names unavailable for %s: %s: %s",
+                           ", ".join(ask[:8]), type(exc).__name__, exc)
+            return names
+        fetched: Dict[str, str] = {}
+        for key, q in (quote_map or {}).items():
+            if not isinstance(q, dict):
+                continue
+            sym = _canonical_symbol(q.get("symbol") or key)
+            name = str(q.get("name") or "").strip()
+            if sym and name:
+                fetched[sym] = name
+        failed_syms = {_canonical_symbol(s) for s in (failed or ())}
+        learned: Dict[str, Tuple[str, float]] = {}
+        for sym in ask:
+            if sym in fetched:
+                learned[sym] = (fetched[sym], math.inf)
+            elif sym not in failed_syms:
+                learned[sym] = ("", now + _REVIEW_NAME_MISS_TTL_SECONDS)
+        if failed_syms & set(ask):
+            logger.warning("Theme change names: the price feed failed for %s — asked again "
+                           "on the next build", ", ".join(sorted(failed_syms & set(ask))[:8]))
+        if learned:
+            # Re-read after the await: another build may have stored names meanwhile (merge,
+            # never overwrite them). Expired misses are pruned; a newer month replaces the memo.
+            cur_month, cur = self._review_names or (None, {})
+            kept = {s: v for s, v in cur.items() if v[1] > now} if cur_month == run_month else {}
+            self._review_names = (run_month, {**kept, **learned})
+        names.update(fetched)
+        return names
 
     async def _build_constituents(
         self, tickers: List[str], *, flags: Optional[Dict[str, Any]] = None
@@ -3761,7 +4100,8 @@ def _detail_insight_fields(row: Optional[Dict[str, Any]],
 async def refresh_theme_caches() -> None:
     """After a rotation publishes: rebuild the theme cards and SWAP them in (never clear
     first — a cold build can come back empty and Home would hide the section), then drop
-    the lazily rebuilt detail pages. Other instances catch up within one TTL (10 min)."""
+    the detail pages (the `theme_details` warm rebuilds them on its next tick). Other
+    instances catch up within one TTL (10 min)."""
     from app.services.theme_rotation import read_model
 
     # First, before any await: a build already running read the old lists. It still answers
@@ -3770,6 +4110,10 @@ async def refresh_theme_caches() -> None:
     HomeDashboardService._themes_inflight.clear()
     HomeDashboardService._theme_detail_inflight.clear()
     HomeDashboardService._theme_detail_cache.clear()
+    HomeDashboardService._theme_detail_degraded.clear()
+    HomeDashboardService._theme_detail_warm_gone = (None, frozenset())
+    service = get_home_dashboard_service()
+    service._review_names = None      # the new review's change rows are named afresh
     read_model.invalidate()
     try:
         from app.services.theme_insights_service import invalidate_cache
@@ -3777,7 +4121,6 @@ async def refresh_theme_caches() -> None:
         invalidate_cache()
     except Exception as exc:  # noqa: BLE001
         logger.warning("Theme insights cache not invalidated: %s: %s", type(exc).__name__, exc)
-    service = get_home_dashboard_service()
     try:
         started = time.time()
         fresh = await service._build_themes()
@@ -3789,7 +4132,10 @@ async def refresh_theme_caches() -> None:
             HomeDashboardService._themes_cache[_THEMES_CACHE_KEY] = (stamp, fresh)
     except Exception as exc:  # noqa: BLE001 — the old cache stays; it expires in 10 min
         logger.warning("Theme cards not refreshed after rotation: %s: %s", type(exc).__name__, exc)
+    # The `theme_details` warm finds every page missing on its next tick and rebuilds them on
+    # the new lists (until then a tap builds its own page, as before the warm existed).
     HomeDashboardService._theme_detail_cache.clear()
+    HomeDashboardService._theme_detail_degraded.clear()
 
 
 _service: Optional[HomeDashboardService] = None

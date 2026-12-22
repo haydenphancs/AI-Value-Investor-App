@@ -57,6 +57,7 @@ from app.schemas.home_dashboard import (
     ThemesGroupResponse,
     TrendingThemeResponse,
 )
+from app.schemas.themes_detail import ThemeDetailResponse
 from app.schemas.trillion_club import TrillionClubGroupResponse
 from app.services.home_dashboard_service import HomeDashboardService
 from app.services.market_movers_service import MarketMoversService
@@ -76,8 +77,10 @@ async def _isolated_state(monkeypatch):
     for name in (
         "_cache", "_inflight", "_scanner_cache", "_scanner_inflight",
         "_themes_cache", "_themes_inflight", "_warm_tasks", "_warm_cooldown_until",
+        "_theme_detail_cache", "_theme_detail_inflight", "_theme_detail_degraded",
     ):
         monkeypatch.setattr(HomeDashboardService, name, {})
+    monkeypatch.setattr(HomeDashboardService, "_theme_detail_warm_gone", (None, frozenset()))
     monkeypatch.setattr(prices, "_cache", {})
     monkeypatch.setattr(prices, "_inflight", {})
     monkeypatch.setattr(sig.SignalsService, "_cache", {})
@@ -170,7 +173,10 @@ class _Sections:
     Scanners stay REAL (`get_scanners`, with its `_inflight` lead/join and cancellation
     arm); only `_build_scanner_groups` is faked, and it reads the close map through
     `_all_closes()` the way the real build does — so a test can hold it on an Event, or
-    count close-map sweeps. ``raise_all`` makes every builder (and the sweep) raise.
+    count close-map sweeps. The theme detail pages stay REAL too (`_warm_theme_details` →
+    `get_theme_detail(force=True)`); only the per-page `_build_theme_detail` is faked, and
+    ``detail_builds`` records the slugs it built. ``raise_all`` makes every builder (and the
+    sweep) raise.
     """
 
     def __init__(self, monkeypatch, *, raise_all: bool = False):
@@ -179,6 +185,7 @@ class _Sections:
         self.scanner_started = asyncio.Event()
         self.scanner_cancelled = False
         self.sweeps = 0
+        self.detail_builds: list = []
         fakes = self
 
         def _maybe_raise(name):
@@ -216,6 +223,11 @@ class _Sections:
             HomeDashboardService._themes_cache[hds._THEMES_CACHE_KEY] = (time.time(), result)
             return result
 
+        async def build_theme_detail(self_, slug, *, flags=None):
+            _maybe_raise("theme_details")
+            fakes.detail_builds.append(slug)
+            return ThemeDetailResponse(slug=slug, title=slug.upper(), accent_hex="22D3EE")
+
         async def signals(self_, *, force=False):
             _maybe_raise("signals")
             result = SignalsGroupResponse(congress=SignalGroupResponse(
@@ -242,6 +254,7 @@ class _Sections:
         monkeypatch.setattr(prices.PriceService, "refresh_universe", universe)
         monkeypatch.setattr(HomeDashboardService, "_build_scanner_groups", build_scanners)
         monkeypatch.setattr(HomeDashboardService, "get_themes", themes)
+        monkeypatch.setattr(HomeDashboardService, "_build_theme_detail", build_theme_detail)
         monkeypatch.setattr(sig.SignalsService, "get_signals", signals)
         monkeypatch.setattr(tcs.TrillionClubService, "get_group", trillion)
         monkeypatch.setattr(MarketMoversService, "_select_all_closes", staticmethod(select_all_closes))
@@ -358,6 +371,11 @@ async def test_a_fast_warm_opens_the_gate_and_logs_ready(monkeypatch, caplog):
     assert "close_map=ok" in ready[0] and "NOT warm" not in ready[0], ready[0]
     for name in hds.WARM_SECTIONS:
         assert f"{name}=ok" in ready[0], ready[0]
+    # Every theme on the cards has its detail page built at boot (the first tap is a hit).
+    assert "theme_details=ok" in ready[0], ready[0]
+    assert fakes.detail_builds == ["s"]
+    assert set(HomeDashboardService._theme_detail_cache) == {"s"}
+    assert not HomeDashboardService._theme_detail_inflight
     # The scanners joined the boot warm's close-map build: ONE sweep, not two.
     assert fakes.sweeps == 1
     assert HomeDashboardService._scanner_cache and not HomeDashboardService._scanner_inflight

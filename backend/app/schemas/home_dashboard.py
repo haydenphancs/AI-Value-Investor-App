@@ -217,6 +217,10 @@ class TrendingThemeResponse(BaseModel):
 
     slug: str                               # stable id, e.g. "silicon-rush"
     title: str                              # the "Next-Wave" name shown on the card
+    # The row's `subtitle` (the detail hero's line), stripped; null when absent or blank. Sent
+    # with the card so the detail screen can paint its hero at once from the tapped card.
+    # Optional + defaulted: an older app ignores it, an older backend omits it.
+    subtitle: Optional[str] = None
     image_url: Optional[str] = None         # public Supabase Storage URL; null → iOS accent-gradient fallback
     accent_hex: str                         # card accent (e.g. "22D3EE"); editable in the DB
     ticker_count: int                       # len(configured tickers) — stable, editorial

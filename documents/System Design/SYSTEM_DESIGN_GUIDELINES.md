@@ -516,7 +516,14 @@ Three pieces keep every shared section warm:
   earlier trading session. Each age sits below its TTL by more than one tick plus a worst-case
   build: pulse 40 s (TTL 60), the screener universe 45 s (60), scanners
   `SCANNER_PREWARM_INTERVAL_SECONDS` = 900 s, clamped to 60–1080 (1200), themes 480 s (600), signals
-  2400 s (2700), Trillion 480 s (600). Inside a closed window (`session_phase` CLOSED at both the
+  2400 s (2700), Trillion 480 s (600). Every theme's detail page (`GET /home/themes/{slug}`,
+  section `theme_details`, 2026-12-21) is kept hot too, 480 s (600): its slugs come from the
+  cached card group, a pass force-rebuilds the due pages (and any within 60 s of due, so they stay
+  in step) at most 4 at a time, the section's age is its oldest page's, a degraded rebuild never
+  replaces a still-servable good page, and a slug the read finds inactive is set aside until the
+  cards change. Before it every open built its page cold (0.87–1.1 s in production, 2026-12-22).
+  Cost: ~3-4k Supabase reads a day for 8 themes; FMP only for each theme's 6 h news refresh. The
+  "What changed" rows' removed-stock names are kept for the review month. Inside a closed window (`session_phase` CLOSED at both the
   sweep and the read: 20:00–04:00 ET, weekends, holidays) equity prices cannot move, so the
   screener universe — the one large FMP response: two one-page calls, companies at every cap and
   ETFs above $50M, ~8,400 rows (`price_service._UNIVERSE_SLICES`; the $50M company floor is
@@ -534,7 +541,7 @@ Three pieces keep every shared section warm:
   after its close (13:00 on a half-day), and never a failed, empty or 24/7 one
   (`tests/test_home_pulse_sparkline_memo.py`). The warmer logs `warm_ordering_violations()` at
   start, and `tests/test_home_dashboard_warmer.py` pins the ordering. A forced build (`force=True` on the
-  pulse, scanner, theme, signals and Trillion getters) skips only the freshness check and still
+  pulse, scanner, theme, theme detail, signals and Trillion getters) skips only the freshness check and still
   leads or joins the section's `_inflight` future, so a request and the warmer never build one
   section twice; forced signals still read their Supabase tier first. A forced pulse, scanner, theme or
   signals build that comes back degraded or empty never replaces a still-valid good entry, and a
@@ -2623,7 +2630,7 @@ whether any of it runs:
 | Home boot warm (one-shot, the first spawn): the movers close map + `warm_all()`, holding the deploy gate (§3.4) | once at boot; `GET /health/pdf` answers 503 until it ends or `HOME_BOOT_WARM_MAX_WAIT_SECONDS` (45 s) passes | — (0 = no gate; the warm still runs) |
 | close snapshot (it also publishes the in-memory `session_pricing` registry: symbols that TRADED in the latest US session, with their closes. It overrules FMP's "inactive" flag for search liveness, and for the profile day change only when the registry holds the current session or the price has moved off its stored close), then the movers close-map rebuild and swap (§7.1), then the read-only unpriced-holdings report (once per new session: an ERROR naming held symbols FMP stopped pricing) | hourly, all day | — |
 | social snapshot | one per UTC day, hourly retry | — |
-| Home dashboard warmer: pulse, screener universe, scanners, themes, signals, Trillion, each rebuilt before its TTL (§3.4). FMP cost: in the regular session ~6 small sparkline calls a minute plus the universe sweeps (~1 a minute, 2 calls each); outside it a pulse rebuild costs ~0 FMP chart calls (a finished session's bars are memoized), and in a closed window the universe lives 15 min | a tick every `HOME_WARM_TICK_SECONDS` (10 s), all hours; due at 40 s / 45 s (840 s in a closed window: overnight, weekends, holidays) / 900 s / 480 s / 2400 s / 480 s; starts once the boot warm opens the gate | `SCANNER_PREWARM_ENABLED` (on; off = it idles) |
+| Home dashboard warmer: pulse, screener universe, scanners, themes, every theme's detail page, signals, Trillion, each rebuilt before its TTL (§3.4). FMP cost: in the regular session ~6 small sparkline calls a minute plus the universe sweeps (~1 a minute, 2 calls each); outside it a pulse rebuild costs ~0 FMP chart calls (a finished session's bars are memoized), and in a closed window the universe lives 15 min | a tick every `HOME_WARM_TICK_SECONDS` (10 s), all hours; due at 40 s / 45 s (840 s in a closed window: overnight, weekends, holidays) / 900 s / 480 s / 480 s / 2400 s / 480 s; starts once the boot warm opens the gate | `SCANNER_PREWARM_ENABLED` (on; off = it idles) |
 | news / report / index pre-warmers | 2 h / 1 h / 30 min | `*_PREWARM_ENABLED` (on) |
 | quarterly chain: dossier → IP → industry benchmarks → moat (competitor retired 2026-10-02; medians before moat since 2026-10-21) | first Sunday of Jan/Apr/Jul/Oct, 02:00 UTC; IP +60, medians +90, moat +120 min | per-phase claim |
 | TTM benchmarks | Sunday 06:00 UTC | claim |

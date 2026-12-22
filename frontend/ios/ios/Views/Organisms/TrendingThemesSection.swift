@@ -18,7 +18,9 @@ import SwiftUI
 
 struct TrendingThemesSection: View {
     let themes: [TrendingTheme]
-    var onThemeTap: ((TrendingTheme) -> Void)? = nil
+    /// The tapped theme and its card's decoded hero (nil while it loads or after a failure), so
+    /// the theme's page paints that same photo at once instead of fetching it again.
+    var onThemeTap: ((TrendingTheme, UIImage?) -> Void)? = nil
 
     /// Decoded hero bitmaps keyed by URL.
     @State private var heroes: [String: UIImage] = [:]
@@ -84,7 +86,9 @@ struct TrendingThemesSection: View {
             ForEach(first..<min(first + 2, themes.count), id: \.self) { index in
                 let theme = themes[index]
                 TrendingThemeTile(theme: theme, hero: .shared(heroImage(for: theme))) {
-                    onThemeTap?(theme)
+                    // Read at tap time: a hero that landed after this column was built still
+                    // travels. A read only — `heroes` is written by `publishHeroes` alone.
+                    onThemeTap?(theme, heroImage(for: theme))
                 }
             }
         }

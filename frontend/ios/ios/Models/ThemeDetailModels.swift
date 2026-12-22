@@ -475,6 +475,30 @@ struct ThemeDetail {
     }
 }
 
+/// What the tapped Home card already holds about its theme, so the page paints its hero —
+/// picture, title, subtitle — at frame 0 instead of after `GET /home/themes/{slug}` (~1-2 s).
+///
+/// HERO ONLY. Companies, numbers, news and the plan gate always come from the page's own load:
+/// nothing below the hero is ever drawn from a seed.
+struct ThemeDetailSeed {
+    let title: String
+    let subtitle: String
+    let imageUrl: String?
+    /// The page's hero colour (`.fill` role), the one the live page lands with.
+    let accent: Color
+    /// The card's already decoded 720 px photo of `imageUrl`; nil while the card was still
+    /// loading it, or when it failed. The page shows it at once and swaps the full-size one in.
+    let hero: UIImage?
+
+    init(theme: TrendingTheme, hero: UIImage?) {
+        self.title = theme.title
+        self.subtitle = theme.subtitle ?? ""
+        self.imageUrl = theme.imageUrl
+        self.accent = theme.heroAccent
+        self.hero = hero
+    }
+}
+
 // MARK: - Formatting
 
 enum ThemeDetailFormat {

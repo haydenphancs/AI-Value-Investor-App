@@ -156,10 +156,11 @@ def test_covers_inject_both_app_states(path, struct, binding, view):
 
 def test_cover_guard_fires_when_an_injection_is_dropped():
     src = _src(HOME)
-    anchor = ("ThemeDetailView(slug: target.slug, cardMove: target.cardMove)\n            }\n            .environment(appState)\n"
+    call = "ThemeDetailView(slug: target.slug, cardMove: target.cardMove, seed: target.seed)"
+    anchor = (call + "\n            }\n            .environment(appState)\n"
               "            .environment(\\.appState, appState)")
     assert anchor in src
-    dropped = src.replace(anchor, "ThemeDetailView(slug: target.slug, cardMove: target.cardMove)\n            }\n"
+    dropped = src.replace(anchor, call + "\n            }\n"
                                   "            .environment(appState)", 1)
     assert cover_violations(dropped, "HomeDashboardView", "themeDetailTarget", "ThemeDetailView(slug:")
 

@@ -294,6 +294,9 @@ struct TrendingTheme: Identifiable {
     let slug: String
     /// The "Next-Wave" name shown on the card, e.g. "The New Oil".
     let title: String
+    /// The line under the title on the theme's page. The card does not draw it: it travels
+    /// with the tap so the page paints its hero at once. nil from an older backend.
+    var subtitle: String? = nil
     /// e.g. "8 stocks".
     let count: String
     /// Pre-formatted signed change, e.g. "+3.4%". Empty when the backend had no
@@ -307,6 +310,9 @@ struct TrendingTheme: Identifiable {
     /// placeholder is drawn instead.
     let imageUrl: String?
     let accent: Color
+    /// The same accent as the theme page's hero draws it (`.fill`, under white ink) — the
+    /// tile's `accent` is `.graphic`. Clamped in the repository, like `accent`.
+    var heroAccent: Color = AppColors.primaryFill
     /// Day the monthly review last checked this list; the section header shows the
     /// newest one once ("Updated Oct 1") — every theme is reviewed in the same run.
     var reviewedOn: Date? = nil
@@ -762,6 +768,10 @@ struct TrendingThemeDTO: nonisolated Decodable {
     /// contradiction. The server still sends both for the 1.05 app.
     let return1m: Double?
     let spark1m: [Double]?
+    /// The theme page's subtitle, sent with the card so a tap paints the page's hero at once.
+    /// Optional (decoded only if present): an older backend — and every Home snapshot saved
+    /// before it — has no such key, and a missing key must never fail the whole dashboard.
+    let subtitle: String?
 
     enum CodingKeys: String, CodingKey {
         case slug, title
@@ -774,6 +784,7 @@ struct TrendingThemeDTO: nonisolated Decodable {
         case changeCount = "change_count"
         case return1m = "return_1m"
         case spark1m = "spark_1m"
+        case subtitle
     }
 }
 

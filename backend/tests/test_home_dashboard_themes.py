@@ -32,6 +32,7 @@ from app.services.home_dashboard_service import (
     HomeDashboardService,
     _canonical_symbol,
     _theme_change,
+    _theme_subtitle,
 )
 from _price_fakes import PriceFromFMPFake
 
@@ -64,8 +65,9 @@ def _no_live_side_reads(monkeypatch):
 # The exact snake_case keys the iOS `TrendingThemeDTO.CodingKeys` expects.
 # 174 added the monthly-review + insights keys; the full Swift↔Pydantic parity (including
 # the nested detail types) is `test_theme_rotation_contract.py`.
-_THEME_KEYS = {"slug", "title", "image_url", "accent_hex", "ticker_count", "change_percent",
-               "change_date", "updated_on", "change_count", "return_1m", "spark_1m"}
+_THEME_KEYS = {"slug", "title", "subtitle", "image_url", "accent_hex", "ticker_count",
+               "change_percent", "change_date", "updated_on", "change_count", "return_1m",
+               "spark_1m"}
 
 
 def test_trending_theme_item_keys_match_ios_dto():
@@ -206,6 +208,46 @@ async def test_build_themes_maps_count_change_image_accent():
     assert t.accent_hex == "22D3EE"
     assert t.ticker_count == 2                 # len(configured tickers)
     assert t.change_percent == 3.0             # avg(2.0, 4.0)
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("The chips powering the AI era", "The chips powering the AI era"),
+    ("  padded  \n", "padded"),
+    ("", None),
+    ("   \t\n ", None),            # whitespace only: the hero draws the title alone
+    (None, None),                   # NULL column, or a database before migration 082
+    (42, None),                     # not text: never str()-ed into "42"
+    (["a"], None),
+    ({"text": "a"}, None),
+    (True, None),
+])
+def test_theme_subtitle(raw, expected):
+    assert _theme_subtitle(raw) == expected
+
+
+@pytest.mark.asyncio
+async def test_build_themes_carries_the_row_subtitle_the_detail_hero_shows():
+    """The card carries the detail hero's line, so the app paints the hero from the tapped
+    card. Same column the detail reads; blank, missing or malformed → null (never "")."""
+    rows = [
+        {"slug": "a", "title": "A", "subtitle": "  Chips for the AI era ", "tickers": ["NVDA"],
+         "sort_order": 0},
+        {"slug": "b", "title": "B", "subtitle": "   ", "tickers": ["NVDA"], "sort_order": 1},
+        {"slug": "c", "title": "C", "tickers": ["NVDA"], "sort_order": 2},          # no column
+        {"slug": "d", "title": "D", "subtitle": None, "tickers": ["NVDA"], "sort_order": 3},
+        {"slug": "e", "title": "E", "subtitle": 7, "tickers": ["NVDA"], "sort_order": 4},
+    ]
+    quotes = {"NVDA": {"symbol": "NVDA", "changesPercentage": 1.0}}
+    svc = _service_with(rows, quotes)
+    by_slug = {t.slug: t for t in (await svc._build_themes()).themes}
+    assert by_slug["a"].subtitle == "Chips for the AI era"
+    assert [by_slug[s].subtitle for s in "bcde"] == [None, None, None, None]
+    # The detail's hero reads the same row the same way (stripped), so the two agree.
+    detail_svc = _detail_service(quotes, row=rows[0])
+    detail = await detail_svc._build_theme_detail("a")
+    assert detail.subtitle == by_slug["a"].subtitle
+    # On the wire: a present key, null when absent (Swift decodes it as String?).
+    assert by_slug["c"].model_dump()["subtitle"] is None
 
 
 @pytest.mark.asyncio

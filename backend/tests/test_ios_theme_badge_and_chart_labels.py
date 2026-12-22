@@ -184,7 +184,10 @@ def test_the_note_names_its_day_and_the_live_card_stands_above_it():
     card = _code(IOS / "Views/Molecules/ThemeInsightCard.swift")
     assert "Label(insight.title, systemImage: AppSymbols.ai)" in card
     assert "ThemeReviewDate" not in card.split("#Preview")[0], "the day is in the title already"
-    page = _block_after(_code(VIEW), "private var content: some View")
+    # The loaded page's sections (since 2026-12-21 in their own builder: the page's first frame
+    # draws the hero over a skeleton, `test_ios_theme_detail_instant_paint_guards.py`).
+    page = _block_after(_code(VIEW), "private func liveSections(_ detail: ThemeDetail) -> some View")
+    assert "liveSections(detail)" in _block_after(_code(VIEW), "private var content: some View")
     live = page.find("ThemeMovers.isNews(day: move.day, note: detail.insight?.asOf)")
     assert 0 < live < page.find("ThemeTodayCard(") < page.find("ThemeInsightCard(")
     for path in (IOS / "Views").rglob("*.swift"):
@@ -227,10 +230,10 @@ def test_the_page_shows_the_cards_number_once_and_not_beside_companies():
     assert "DayChangeBadge(text: move.text, isPositive: move.isPositive)" in _block_after(note, "if let move")
     assert ("ThemeDayMove.shown(page: detail.dayMove, card: cardMove, reloaded: viewModel.reloaded)"
             in _block_after(view, "private func shownMove("))
-    # The tapped card's number travels with the tap.
+    # The tapped card's number travels with the tap (beside its hero seed, 2026-12-21).
     home = _code(HOME)
-    assert "ThemeDetailTarget(slug: $0.slug, cardMove: $0.dayMove)" in home
-    assert "ThemeDetailView(slug: target.slug, cardMove: target.cardMove)" in home
+    assert re.search(r"ThemeDetailTarget\(\s*slug: theme\.slug, cardMove: theme\.dayMove,", home)
+    assert "ThemeDetailView(slug: target.slug, cardMove: target.cardMove, seed: target.seed)" in home
     load = _block_after(_code(VM), "func load() async")
     assert 0 < load.find("reloaded = detail != nil") < load.find("detail = fresh")
     # Both badges are the one atom, on opaque fills with the ink those fills declare.
@@ -315,7 +318,7 @@ def test_the_back_button_gets_a_bar_before_the_title_reaches_it():
     assert ".background(AppColors.background, ignoresSafeAreaEdges: .top)" in bar
     assert "isPastTitle = past" in view and ".scrollPosition(" not in view
     # Measured, because the title and subtitle wrap; the hero's own title steps aside for the bar's.
-    text = _block_after(view, "private func heroText(_ detail: ThemeDetail) -> some View")
+    text = _block_after(view, "private func heroText(_ face: ThemeHeroFace) -> some View")
     assert "heroTextHeight = $0" in text and ".opacity(isPastTitle ? 0 : 1)" in text
     assert text.index(".padding(AppSpacing.lg)") < text.index("heroTextHeight = $0")
 
@@ -341,10 +344,11 @@ def test_the_bar_comes_as_the_title_touches_it_and_never_at_rest():
 
 
 def test_the_hero_photo_cannot_push_the_title_out():
-    hero = _block_after(_code(VIEW), "private func hero(_ detail: ThemeDetail) -> some View")
+    # One hero for the live page and its frame-0 stand-in (the tapped card's seed, 2026-12-21).
+    hero = _block_after(_code(VIEW), "private func hero(_ face: ThemeHeroFace) -> some View")
     assert "ZStack" not in hero, "a `.fill` photo in a ZStack sizes the hero to itself"
-    order = [hero.find(x) for x in (".background(heroImage(detail))", ".clipped()",
-                                    ".overlay(alignment: .bottomLeading) { heroText(detail) }")]
+    order = [hero.find(x) for x in (".background(heroBackground(face))", ".clipped()",
+                                    ".overlay(alignment: .bottomLeading) { heroText(face) }")]
     assert -1 not in order and order == sorted(order)
     assert ".black.opacity(0.78)" in hero
 

@@ -41,6 +41,7 @@ from app.schemas.home_dashboard import (
     ThemesGroupResponse,
     TrendingThemeResponse,
 )
+from app.schemas.themes_detail import ThemeDetailResponse
 from app.schemas.trillion_club import TrillionClubGroupResponse
 from app.services.home_dashboard_service import HomeDashboardService
 
@@ -69,8 +70,10 @@ def _isolated_state(monkeypatch):
     for name in (
         "_cache", "_inflight", "_scanner_cache", "_scanner_inflight",
         "_themes_cache", "_themes_inflight", "_warm_tasks", "_warm_cooldown_until",
+        "_theme_detail_cache", "_theme_detail_inflight", "_theme_detail_degraded",
     ):
         monkeypatch.setattr(HomeDashboardService, name, {})
+    monkeypatch.setattr(HomeDashboardService, "_theme_detail_warm_gone", (None, frozenset()))
     monkeypatch.setattr(prices, "_cache", {})
     monkeypatch.setattr(prices, "_inflight", {})
     monkeypatch.setattr(sig.SignalsService, "_cache", {})
@@ -132,6 +135,10 @@ def _themes() -> ThemesGroupResponse:
     ])
 
 
+def _detail(slug: str = "s") -> ThemeDetailResponse:
+    return ThemeDetailResponse(slug=slug, title=slug.upper(), accent_hex="22D3EE")
+
+
 def _signals() -> SignalsGroupResponse:
     return SignalsGroupResponse(congress=SignalGroupResponse(
         kind="congress", entries=[SignalRowResponse(rank=1, symbol="NVDA", value=3.0)],
@@ -144,6 +151,8 @@ def _prime_all(stamp: float) -> None:
     prices._cache[hds._PRICE_UNIVERSE_KEY] = (stamp, {"AAPL": {"symbol": "AAPL"}})
     HomeDashboardService._scanner_cache[hds._SCANNER_CACHE_KEY] = (stamp, _good_scanners())
     HomeDashboardService._themes_cache[hds._THEMES_CACHE_KEY] = (stamp, _themes())
+    for theme in _themes().themes:
+        HomeDashboardService._theme_detail_cache[theme.slug] = (stamp, _detail(theme.slug))
     sig.SignalsService._cache[sig._SIGNALS_CACHE_KEY] = (stamp, _signals())
     tcs.TrillionClubService._group_cache[tcs._GROUP_KEY] = (stamp, TrillionClubGroupResponse())
 
@@ -208,6 +217,30 @@ class _Fakes:
                 )
             return _themes()
 
+        async def theme_details(self_):
+            if await _enter("theme_details", True):
+                entry = HomeDashboardService._themes_cache.get(hds._THEMES_CACHE_KEY)
+                if entry is None and not (
+                    {"themes"} & (fakes.raise_for | fakes.write_nothing_for)
+                ):
+                    # The real pass reads a cold card list through `get_themes()`, which
+                    # builds and caches it (not counted as a themes warm here).
+                    entry = (hds.time.time(), _themes())
+                    HomeDashboardService._themes_cache[hds._THEMES_CACHE_KEY] = entry
+                for theme in (entry[1].themes if entry is not None else []):
+                    if "theme_details" in fakes.degraded_for:
+                        # The real writer BACKDATES a degraded page and records it.
+                        stamp = hds.time.time() - (
+                            hds._THEME_DETAIL_CACHE_TTL_SECONDS
+                            - hds._THEME_DETAIL_DEGRADED_TTL_SECONDS
+                        )
+                        page = (stamp, _detail(theme.slug))
+                        HomeDashboardService._theme_detail_degraded[theme.slug] = page
+                    else:
+                        page = (hds.time.time(), _detail(theme.slug))
+                    HomeDashboardService._theme_detail_cache[theme.slug] = page
+            return {}
+
         async def signals(self_, *, force=False):
             if await _enter("signals", force):
                 sig.SignalsService._cache[sig._SIGNALS_CACHE_KEY] = (hds.time.time(), _signals())
@@ -228,6 +261,7 @@ class _Fakes:
         monkeypatch.setattr(prices.PriceService, "refresh_universe", universe)
         monkeypatch.setattr(HomeDashboardService, "get_scanners", scanners)
         monkeypatch.setattr(HomeDashboardService, "get_themes", themes)
+        monkeypatch.setattr(HomeDashboardService, "_warm_theme_details", theme_details)
         monkeypatch.setattr(sig.SignalsService, "get_signals", signals)
         monkeypatch.setattr(tcs.TrillionClubService, "get_group", trillion)
 
@@ -266,6 +300,8 @@ def test_every_section_lands_its_rebuild_before_its_ttl():
             < hds._SCANNER_CACHE_TTL_SECONDS)
     assert (hds._THEMES_REFRESH_AHEAD_SECONDS + tick + hds._THEMES_BUILD_TIMEOUT_SECONDS
             < hds._THEMES_CACHE_TTL_SECONDS)
+    assert (hds._THEME_DETAIL_REFRESH_AHEAD_SECONDS + tick
+            + hds._THEME_DETAIL_WARM_BUILD_BUDGET_SECONDS < hds._THEME_DETAIL_CACHE_TTL_SECONDS)
     assert (hds._SIGNALS_REFRESH_AHEAD_SECONDS + tick + sig._SIGNALS_BUILD_TIMEOUT_SECONDS
             < sig._SIGNALS_MEM_TTL_SECONDS)
     assert (hds._TRILLION_REFRESH_AHEAD_SECONDS + tick + tcs._GROUP_TIMEOUT_SECONDS
@@ -363,7 +399,8 @@ async def test_refresh_due_sections_kicks_exactly_the_due_set(monkeypatch):
         kicked = await _kick_and_wait(svc, now=now)
         assert sorted(kicked) == ["pulse", "themes"]
         assert fakes.calls == {
-            "pulse": 1, "universe": 0, "scanners": 0, "themes": 1, "signals": 0, "trillion": 0,
+            "pulse": 1, "universe": 0, "scanners": 0, "themes": 1, "theme_details": 0,
+            "signals": 0, "trillion": 0,
         }
         assert fakes.forced["pulse"] == [True] and fakes.forced["themes"] == [True], (
             "a warm rebuild that is not FORCED is a read-through no-op on a fresh entry"
@@ -376,11 +413,15 @@ async def test_refresh_due_sections_kicks_exactly_the_due_set(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_missing_section_is_due_at_any_hour(monkeypatch):
-    """No `is_open` gate: a Saturday cold process warms every section."""
+    """No `is_open` gate: a Saturday cold process warms every section. The theme detail
+    pages wait one tick for the card list their slugs come from (the themes section builds
+    it), then are kicked on the next."""
     fakes = _Fakes(monkeypatch)
     try:
         kicked = await _kick_and_wait(_svc(), now=SAT_NOON)
-        assert sorted(kicked) == sorted(hds.WARM_SECTIONS)
+        assert sorted(kicked) == sorted(set(hds.WARM_SECTIONS) - {"theme_details"})
+        # (The fakes stamp with the real clock, so the next tick reads it too.)
+        assert await _kick_and_wait(_svc()) == ["theme_details"]
         assert all(n == 1 for n in fakes.calls.values()), fakes.calls
     finally:
         await _drain()
@@ -406,23 +447,29 @@ async def test_a_degraded_entry_is_due_but_not_while_in_cooldown(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_warm_build_that_comes_back_degraded_sets_the_cooldown(monkeypatch, caplog):
     fakes = _Fakes(monkeypatch)
-    fakes.degraded_for = {"pulse", "scanners", "signals"}
+    fakes.degraded_for = {"pulse", "scanners", "signals", "theme_details"}
     svc = _svc()
     caplog.set_level(logging.WARNING, logger=_LOGGER)
     try:
         kicked = await _kick_and_wait(svc)
-        assert set(kicked) == set(hds.WARM_SECTIONS)
+        # The detail pages wait for the card list (one tick), then come back degraded too.
+        assert set(kicked) == set(hds.WARM_SECTIONS) - {"theme_details"}
+        assert await _kick_and_wait(svc) == ["theme_details"]
         before = hds.time.time()
         cooldown = HomeDashboardService._warm_cooldown_until
-        assert set(cooldown) == {"pulse", "scanners", "signals"}
+        assert set(cooldown) == {"pulse", "scanners", "signals", "theme_details"}
         # The section's own degraded cadence when longer than the default: signals' rebuild
-        # is ~21 FMP calls, so it is not retried every 45 s.
+        # is ~21 FMP calls, so it is not retried every 45 s; a degraded detail page lives 60 s.
         assert cooldown["signals"] - before == pytest.approx(sig._SIGNALS_DEGRADED_TTL_SECONDS, abs=2)
         assert cooldown["pulse"] - before == pytest.approx(hds._WARM_FAILURE_COOLDOWN_SECONDS, abs=2)
+        assert cooldown["theme_details"] - before == pytest.approx(
+            hds._THEME_DETAIL_DEGRADED_TTL_SECONDS, abs=2)
         assert "the new entry is degraded" in caplog.text
+        assert "theme_details rebuild failed: the new entry is degraded" in caplog.text
         # The very next tick: still degraded, but nobody is kicked again.
         assert svc.refresh_due_sections() == []
         assert fakes.calls["pulse"] == fakes.calls["scanners"] == fakes.calls["signals"] == 1
+        assert fakes.calls["theme_details"] == 1
     finally:
         await _drain()
 
@@ -802,6 +849,14 @@ def _arm(section: str, monkeypatch, svc: HomeDashboardService):
         def prime(stamp):
             HomeDashboardService._themes_cache[hds._THEMES_CACHE_KEY] = (stamp, _themes())
         return (lambda force: svc.get_themes(force=force)), builds, gate, prime
+    if section == "theme_detail":
+        async def build(self_, slug, *, flags=None):
+            return await held(_detail(slug))
+        monkeypatch.setattr(HomeDashboardService, "_build_theme_detail", build)
+
+        def prime(stamp):
+            HomeDashboardService._theme_detail_cache["s"] = (stamp, _detail("s"))
+        return (lambda force: svc.get_theme_detail("s", force=force)), builds, gate, prime
     if section == "signals":
         ssvc = sig.SignalsService.__new__(sig.SignalsService)
         monkeypatch.setattr(sig.SignalsService, "_read_supabase_cache", lambda self_: None)
@@ -829,9 +884,10 @@ def _arm(section: str, monkeypatch, svc: HomeDashboardService):
     raise AssertionError(section)
 
 
-_FORCE_SECTIONS = ["pulse", "scanners", "themes", "signals", "trillion"]
+# `theme_detail` is one page of the `theme_details` section (`get_theme_detail(force=)`).
+_FORCE_SECTIONS = ["pulse", "scanners", "themes", "theme_detail", "signals", "trillion"]
 _STALE_AGE = {
-    "pulse": 61, "scanners": 1201, "themes": 601,
+    "pulse": 61, "scanners": 1201, "themes": 601, "theme_detail": 601,
     # Signals past the stale-serve ceiling, not just the TTL: inside it a non-forced read is
     # answered with the stale good copy at once (stale-while-revalidate) and never joins.
     "signals": sig._SIGNALS_STALE_SERVE_CEILING_SECONDS + 1, "trillion": 601,
@@ -1254,7 +1310,8 @@ async def test_one_raising_section_does_not_stop_the_others(monkeypatch, caplog)
     caplog.set_level(logging.WARNING, logger=_LOGGER)
     try:
         kicked = await _kick_and_wait(svc)
-        assert set(kicked) == set(hds.WARM_SECTIONS) - {"themes"}
+        # No card list was built, so the detail pages (whose slugs come from it) wait too.
+        assert set(kicked) == set(hds.WARM_SECTIONS) - {"themes", "theme_details"}
         for name in ("pulse", "universe", "signals", "trillion"):
             assert fakes.calls[name] == 1, name
         assert "scanners rebuild failed: RuntimeError: scanners upstream down" in caplog.text
@@ -1285,7 +1342,7 @@ async def test_warm_all_never_raises_when_every_section_raises(monkeypatch, capl
     assert outcome == {name: False for name in hds.WARM_SECTIONS}
     for name in hds.WARM_SECTIONS:
         assert f"{name} rebuild failed: RuntimeError: {name} upstream down" in caplog.text
-    assert "0/6 sections warm" in caplog.text
+    assert f"0/{len(hds.WARM_SECTIONS)} sections warm" in caplog.text
 
 
 @pytest.mark.asyncio

@@ -33,9 +33,22 @@ final class BookAudioURLStore: ObservableObject {
     /// design for a locked account (the backend answers 200 with no books).
     @Published private(set) var urls: [Int: String] = [:]
 
-    /// What the backend said about this account's plan on the last fetch. Purely
-    /// informational — the gate itself is `LearnAudioEntitlement`.
+    /// What the backend said about this account's plan on the last fetch that ANSWERED (a failed
+    /// fetch says nothing about the plan and clears it). The gate itself is
+    /// `LearnAudioEntitlement`; this tells a play site that a nil URL is a plan refusal rather
+    /// than an outage (`LibraryBook.PlayableAudioFailure.locked`).
     @Published private(set) var audioLocked: Bool = false
+
+    /// Books whose served recording is not the one this build was made for, on the last fetch
+    /// that ANSWERED: the server is being updated (a new build before its recordings, or the
+    /// other way round). Their URLs are dropped, so a play site would have said "check your
+    /// connection" for something no connection fixes (`PlayableAudioFailure.notOnServerYet`).
+    @Published private(set) var revisionMismatch: Set<Int> = []
+
+    /// When this store last asked `AppState` to re-read the plan because the server refused
+    /// narration to an account the app still holds as paid. Rate-limits that request.
+    private var staleTierSignalledAt: Date?
+    private static let staleTierSignalInterval: TimeInterval = 5 * 60
 
     private var inFlight: Task<Void, Never>?
     /// Bumped by `reset()`. A request that outlives the session that sent it must neither write
@@ -79,7 +92,9 @@ final class BookAudioURLStore: ObservableObject {
         inFlight = nil
         urls = [:]
         audioLocked = false
+        revisionMismatch = []
         lastLoadedAt = nil
+        staleTierSignalledAt = nil
     }
 
     private var needsRefresh: Bool {
@@ -109,17 +124,26 @@ final class BookAudioURLStore: ObservableObject {
             // Cancellation alone is not enough: a response that had already arrived still lands.
             guard started == epoch else { return }
             var next: [Int: String] = [:]
+            var mismatched: Set<Int> = []
             for book in response.books where !book.audioURL.isEmpty {
                 // A server older than this build answers with the older recording, whose cores
                 // start elsewhere. Refuse it: it would play the wrong core with no error.
                 let served = URL(string: book.audioURL)?.lastPathComponent
                 if let expected = BookAudioInfo.byOrder[book.curriculumOrder]?.audioFile, served != expected {
                     print("[BookAudioURLStore] book \(book.curriculumOrder): served \(served ?? "nothing"), this build's offsets are for \(expected) — dropped")
+                    mismatched.insert(book.curriculumOrder)
                     continue
                 }
                 next[book.curriculumOrder] = book.audioURL
             }
+            revisionMismatch = mismatched
+            if !mismatched.isEmpty {
+                Analytics.shared.trackBackgroundFailureOnce(op: "book_audio_revision", code: "revision_mismatch")
+            }
             audioLocked = response.audioLocked
+            if response.audioLocked && LearnAudioEntitlement.shared.isUnlocked {
+                signalStaleTier()
+            }
 
             if response.audioLocked {
                 // Genuinely not entitled — drop the memo. A signature minted for the previous
@@ -128,13 +152,20 @@ final class BookAudioURLStore: ObservableObject {
                 urls = [:]
             } else if !next.isEmpty {
                 urls = next
-            } else {
+            } else if mismatched.isEmpty {
+                // (Every book another recording is not "empty": it is reported above as
+                // `book_audio_revision`, and what we have is kept the same way. Reported here too,
+                // it was mislabelled and used up this op's slot; review 2026-12-22.)
+                //
                 // Unlocked but empty. `temporarily_unavailable` says the server couldn't sign,
                 // and even without it an empty unlocked response is nonsense for a library that
                 // always has ten narrated books — so treat it as an outage either way and KEEP
                 // what we have. Overwriting here deleted ten working URLs on one hiccup and
                 // killed every Play button until the next fetch.
                 print("[BookAudioURLStore] unlocked but no URLs returned (temporarily_unavailable: \(response.temporarilyUnavailable)) — keeping \(urls.count) cached")
+                Analytics.shared.trackBackgroundFailureOnce(
+                    op: "book_audio_urls",
+                    code: response.temporarilyUnavailable ? "temporarily_unavailable" : "empty_unlocked")
             }
 
             // Latch the timestamp ONLY on a response that actually carried URLs. A locked,
@@ -148,8 +179,31 @@ final class BookAudioURLStore: ObservableObject {
             guard started == epoch else { return }
             let appError = AppError.from(error)
             print("[BookAudioURLStore] fetch failed [\(appError.title)]: \(appError.message) — raw: \(error)")
+            if !appError.isExpectedOffline {
+                if appError.isReportableBackgroundFailure(raw: error) {
+                    Analytics.shared.trackBackgroundFailureOnce(op: "book_audio_urls", code: appError.analyticsCode)
+                }
+            }
             lastLoadedAt = nil
+            // An unanswered fetch says nothing about the plan: an earlier "locked" must not turn
+            // this outage into a plan sheet at the play site.
+            audioLocked = false
         }
+    }
+
+    /// The server refused narration (`audio_locked`) to an account this app still holds as paid:
+    /// a plan that ended (expiry, refund, a downgrade elsewhere) since `/users/me` was last read.
+    /// Every Listen tap then met a nil URL and said "check your connection" (2026-12-21). Ask
+    /// `AppState` to re-read the plan through the one funnel a plan change already uses
+    /// (`AppState.configure` observes it and runs `refreshEntitlement()`), at most once per
+    /// `staleTierSignalInterval`, so a server that keeps disagreeing cannot loop it.
+    private func signalStaleTier() {
+        if let last = staleTierSignalledAt, Date().timeIntervalSince(last) < Self.staleTierSignalInterval {
+            return
+        }
+        staleTierSignalledAt = Date()
+        print("[BookAudioURLStore] server says narration is locked but the app holds a paid plan — re-reading the plan")
+        NotificationCenter.default.post(name: .caydexEntitlementChanged, object: nil)
     }
 }
 

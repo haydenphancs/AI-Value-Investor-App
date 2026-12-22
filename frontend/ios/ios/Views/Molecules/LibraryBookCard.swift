@@ -16,6 +16,9 @@ struct LibraryBookCard: View {
     var onChatWithBook: (() -> Void)?
     var onToggleBookmark: (() -> Void)?
     var onReview: (() -> Void)?
+    /// What the card's tap does (the host's tap gesture). Given, the title tells VoiceOver it is a
+    /// button and opens the book: a tap gesture alone is invisible to it.
+    var onOpen: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppSpacing.lg) {
@@ -47,6 +50,8 @@ struct LibraryBookCard: View {
                                 .foregroundColor(AppColors.textOnFill)
                         }
                         .offset(x: 6, y: -6)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Completed")
                     }
                 }
 
@@ -59,13 +64,18 @@ struct LibraryBookCard: View {
                         .tracking(0.5)
 
                     VStack(alignment: .leading, spacing: AppSpacing.sm) {
-                        // Title, clear of the bookmark
+                        // Title, clear of the bookmark. Three lines, not two: at the larger
+                        // Text Sizes a two-line cap dropped the end of the longer titles.
                         Text(book.title)
                             .font(AppTypography.headingSmall)
                             .foregroundColor(AppColors.textPrimary)
-                            .lineLimit(2)
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.trailing, BookmarkButton.reservedWidth(size: 18))
+                            .accessibilityAddTraits(onOpen == nil ? [] : .isButton)
+                            .accessibilityHint(onOpen == nil ? "" : "Opens the book")
+                            .accessibilityAction { onOpen?() }
 
                         // Author
                         Text(book.author)
@@ -86,6 +96,7 @@ struct LibraryBookCard: View {
 
                             Text("•")
                                 .foregroundColor(AppColors.textMuted)
+                                .accessibilityHidden(true)
 
                             Text(book.formattedPages)
                                 .font(AppTypography.caption)

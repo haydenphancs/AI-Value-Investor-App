@@ -554,6 +554,29 @@ def test_the_tracking_scoring_scale_is_cleared_at_session_end():
         "the stored tracking score scale clear is deferred into a Task — it must be synchronous")
 
 
+_AUDIO_MANAGER = _IOS / "Services" / "AudioManager.swift"
+
+
+def test_the_narration_resume_points_are_cleared_at_session_end():
+    """(7) Books deep check 2026-12-21: where each book and article narration was left
+    (`audio.resumePoints`, a UserDefaults map keyed by book order or article slug, no user id) is
+    listening data, so the session end clears it, synchronously. AFTER the entitlement lock: its
+    synchronous `stop()` saves the place one last time, and a clear before it would be undone."""
+    discard = _block(_code(_APP_STATE), _DISCARD)
+    assert "LearnIdentityEpoch.bump()" in discard, "not discardDataForEndedSession — re-derive"
+    call = re.search(r"^\s*AudioManager\.shared\.clearResumePointsForEndedSession\(\)\s*$", discard, re.M)
+    assert call, "discardDataForEndedSession no longer clears the narration resume points"
+    assert not re.search(r"\bTask\s*\{[^{}]*clearResumePointsForEndedSession", discard), (
+        "the narration resume points clear is deferred into a Task — it must be synchronous")
+    lock = discard.find("LearnAudioEntitlement.shared.lockForEndedSession()")
+    assert 0 <= lock < call.start(), (
+        "the narration resume points are cleared before the player's stop saves one back")
+    clear = _block(_code(_AUDIO_MANAGER), "func clearResumePointsForEndedSession() {")
+    assert "resumePoints = [:]" in clear and (
+        "UserDefaults.standard.removeObject(forKey: Self.resumePointsKey)" in clear), (
+        "AudioManager.clearResumePointsForEndedSession no longer removes the stored resume points")
+
+
 def test_transient_launch_failure_disarms_the_client_token():
     """The UI renders a guest; the wire identity must agree, or writes land on the real account."""
     src = _read("Core/State/AppState.swift")
@@ -626,6 +649,7 @@ _T_KEYCHAIN = test_keychain_is_cleared_before_the_awaited_logout_call
 _T_GRANT_MARKER = test_the_widget_grant_marker_goes_first_at_session_end
 _T_TICKER_SNAPSHOT = test_the_ticker_detail_snapshot_is_cleared_at_session_end
 _T_SCORING_SCALE = test_the_tracking_scoring_scale_is_cleared_at_session_end
+_T_RESUME_POINTS = test_the_narration_resume_points_are_cleared_at_session_end
 _W_MARKER = f"{_I8}let endedGrantFingerprint = WidgetHoldingsGrant.removeMarker()\n"
 _W_SLOTS = f"{_I8}WidgetSnapshotStore.clearAll()\n"
 
@@ -750,6 +774,22 @@ _MUTATIONS = [
        "    static func clearForEndedSession(defaults: UserDefaults = .standard) {\n"
        "        _ = defaults\n"),),
      _T_SCORING_SCALE, "no longer removes the stored scale"),
+    ("resume-points-not-cleared", _APP_STATE,
+     ((f"{_I8}AudioManager.shared.clearResumePointsForEndedSession()\n", ""),),
+     _T_RESUME_POINTS, "no longer clears the narration resume points"),
+    ("resume-points-deferred", _APP_STATE,
+     ((f"{_I8}AudioManager.shared.clearResumePointsForEndedSession()\n",
+       f"{_I8}Task {{ AudioManager.shared.clearResumePointsForEndedSession() }}\n"),),
+     _T_RESUME_POINTS, "no longer clears the narration resume points"),
+    ("resume-points-before-the-stop", _APP_STATE,
+     ((f"{_I8}AudioManager.shared.clearResumePointsForEndedSession()\n", ""),
+      (f"{_I8}LearnAudioEntitlement.shared.lockForEndedSession()\n",
+       f"{_I8}AudioManager.shared.clearResumePointsForEndedSession()\n"
+       f"{_I8}LearnAudioEntitlement.shared.lockForEndedSession()\n")),
+     _T_RESUME_POINTS, "cleared before the player's stop saves one back"),
+    ("resume-points-clear-keeps-value", _AUDIO_MANAGER,
+     (("        UserDefaults.standard.removeObject(forKey: Self.resumePointsKey)\n", ""),),
+     _T_RESUME_POINTS, "no longer removes the stored resume points"),
 ]
 
 
@@ -779,7 +819,8 @@ def test_each_mutation_is_killed(monkeypatch, name, path, edits, guard, message)
 def test_the_mutation_table_covers_every_signout_guard():
     covered = {m[3] for m in _MUTATIONS}
     for guard in (_T_APP, _T_BEGIN, _T_DISARM, _T_SLOT, _T_REARM, _T_EXPLICIT, _T_TRANSPORT,
-                  _T_BACKSTOP, _T_KEYCHAIN, _T_GRANT_MARKER, _T_TICKER_SNAPSHOT, _T_SCORING_SCALE):
+                  _T_BACKSTOP, _T_KEYCHAIN, _T_GRANT_MARKER, _T_TICKER_SNAPSHOT, _T_SCORING_SCALE,
+                  _T_RESUME_POINTS):
         assert guard in covered, f"{guard.__name__} has no mutation in _MUTATIONS"
 
 

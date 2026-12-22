@@ -152,6 +152,7 @@ private struct WaveformBar: View {
     let delay: Double
     let phase: CGFloat
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var height: CGFloat = 4
 
     var body: some View {
@@ -172,11 +173,23 @@ private struct WaveformBar: View {
                     }
                 }
             }
+            .onChange(of: reduceMotion) { _, _ in
+                if isPlaying { animateBar() }
+            }
     }
 
     private func animateBar() {
         let minHeight: CGFloat = 4
         let maxHeight: CGFloat = 14
+
+        // Reduce Motion: a still, raised bar says "playing" without bouncing for the whole book.
+        // A finite animation also ends a loop already running when the setting is turned on.
+        guard !reduceMotion else {
+            withAnimation(.easeOut(duration: 0.2)) {
+                height = (minHeight + maxHeight) / 2
+            }
+            return
+        }
 
         withAnimation(
             .easeInOut(duration: 0.4)

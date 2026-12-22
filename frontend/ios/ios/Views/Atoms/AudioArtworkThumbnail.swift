@@ -36,6 +36,7 @@ struct AudioArtworkThumbnail: View {
 struct AudioArtworkLarge: View {
     let episode: AudioEpisode
     var size: CGFloat = 280
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isAnimating: Bool = false
 
     var body: some View {
@@ -55,10 +56,17 @@ struct AudioArtworkLarge: View {
                 )
                 .frame(width: size * 1.4, height: size * 1.4)
                 .scaleEffect(isAnimating ? 1.1 : 1.0)
+                // Breathes forever, so never under Reduce Motion. Turned on mid-session, the finite
+                // animation ends the loop (the CardAuraGlow / BlinkingDot pattern).
                 .animation(
-                    .easeInOut(duration: 2.0).repeatForever(autoreverses: true),
+                    isAnimating
+                        ? .easeInOut(duration: 2.0).repeatForever(autoreverses: true)
+                        : .easeOut(duration: 0.3),
                     value: isAnimating
                 )
+                .onChange(of: reduceMotion) { _, reduce in
+                    isAnimating = !reduce
+                }
 
             // Main artwork
             ZStack {
@@ -98,7 +106,7 @@ struct AudioArtworkLarge: View {
         // safe area.
         .frame(width: size, height: size)
         .onAppear {
-            isAnimating = true
+            isAnimating = !reduceMotion
         }
     }
 }

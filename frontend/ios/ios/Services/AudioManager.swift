@@ -166,15 +166,29 @@ final class AudioManager: ObservableObject {
     }
 
     var formattedCurrentTime: String {
-        formatTime(currentTime)
+        AudioClock.label(currentTime)
+    }
+
+    /// The whole seconds the remaining labels show: whole total minus whole elapsed
+    /// (`AudioClock.remainingSeconds`). `remainingTime` stays the exact Double the sleep timer
+    /// reads; only the LABELS round. Truncating the two labels separately made elapsed +
+    /// remaining one second short of the book's length half the time ("0:10" + "-23:17" under a
+    /// "Listen Now 23:28", 2026-12-21).
+    var displayRemainingSeconds: Int {
+        AudioClock.remainingSeconds(duration: duration, currentTime: currentTime)
     }
 
     var formattedRemainingTime: String {
-        "-" + formatTime(remainingTime)
+        "-" + AudioClock.label(seconds: displayRemainingSeconds)
+    }
+
+    /// The same value unsigned, for the mini player's "M:SS Remaining...".
+    var formattedRemainingClock: String {
+        AudioClock.label(seconds: displayRemainingSeconds)
     }
 
     var formattedDuration: String {
-        formatTime(duration)
+        AudioClock.label(duration)
     }
 
     // MARK: - Private Properties
@@ -202,6 +216,8 @@ final class AudioManager: ObservableObject {
     ///     offline left the retry button replaying the same expired URL for good.
     ///   • when the refresh finished after the listener had already paused — nothing was replayed.
     private var didRetryAfterURLRefresh = false
+    /// One rebuild per media-server restart (`handlePlaybackFailure`); a working item resets it.
+    private var didRebuildAfterMediaReset = false
     /// The episode a signed-URL refresh is in flight for, while there is no player to resume.
     private var refreshingEpisodeID: String?
 
@@ -215,7 +231,8 @@ final class AudioManager: ObservableObject {
     /// The end of the current item was reached by a long drag, not by listening. Such an end still
     /// advances the queue, but must not mark the article or the book's last core complete.
     private(set) var endReachedBySeek = false
-    private static let endSeekWindow: TimeInterval = 1
+    /// `nonisolated`: `usableResumePoint` reads it too.
+    nonisolated private static let endSeekWindow: TimeInterval = 1
     private static let endSeekMinimumJump: TimeInterval = 30
     // A mid-stream STALL (Airplane Mode, dead Wi-Fi) never fails the item — AVPlayer just stops
     // advancing while the requested rate stands. Observed so the UI/Lock Screen don't keep claiming
@@ -255,6 +272,11 @@ final class AudioManager: ObservableObject {
     // The in-flight seek target (real-player only). While set, the periodic observer ignores stale
     // pre-seek ticks so the scrubber doesn't flick backward after a scrub. Cleared on seek completion.
     private var pendingSeekTarget: TimeInterval?
+    /// Names the newest seek: only ITS completion may clear `pendingSeekTarget`. Matching the
+    /// target instead let an outgoing player's late completion clear the guard of the NEW player
+    /// that the move onto the copy on the phone seeks to the same second, and that player's first
+    /// tick then published 0:00, which counted every earlier core as heard (review 2026-12-22).
+    private var seekToken: UInt64 = 0
 
     /// Bumped on every playhead move the listener did NOT listen through — a scrub, a ±15s skip,
     /// or the jump `play(_:startAt:)` makes to a core's start.
@@ -266,6 +288,107 @@ final class AudioManager: ObservableObject {
     /// or recovering from a stall — so those cores were never marked and a fully-listened book
     /// showed "mastered" with holes. An explicit signal can't be fooled by tick timing.
     private(set) var seekEpoch: UInt64 = 0
+
+    // MARK: - Resume points
+
+    /// Where each book and article narration was left (Books deep check, 2026-12-21).
+    ///
+    /// Only the LOADED episode used to keep its place, and only in memory: playing anything else,
+    /// or the app being closed, sent "Continue Core N" back to the start of the core (up to six
+    /// minutes heard again) and an article back to 0:00. Keyed by what survives a relaunch, never
+    /// `episode.id` (a book's is `book-<UUID>`, new on every launch): a book's curriculum order AND
+    /// this build's recording of it (`BookAudioInfo.audioFile`, which names its revision), an
+    /// article's slug. Listening data with no user id in it:
+    /// `AppState.discardDataForEndedSession()` clears it (auth.md §7).
+    ///
+    /// Seconds into one recording are other words in the next (the last book revision moved core
+    /// starts by up to 58 s), so a place is used only in the recording it was saved in (review
+    /// 2026-12-22). A book's file says which; its length cannot (book 8 kept 1286 s across that
+    /// revision while its cores moved 8 s), and a place under a book's old file simply ages out.
+    /// Stored as `[key: [seconds, length, savedAt]]`: `length` (`AudioEpisode.duration`, the
+    /// article's served length) is what tells a re-narrated article. Readers take a point only
+    /// where it agrees with what the screen promises: the book row and the core reader only inside
+    /// the core they name.
+    static let resumePointsKey = "audio.resumePoints"
+    /// Old entries go first; a phone holds ten books and a few dozen articles.
+    private static let resumePointsLimit = 40
+    /// A playing narration writes its place down this often (in playhead seconds), so an app
+    /// killed mid-listen loses at most this much.
+    private static let resumeSaveInterval: TimeInterval = 15
+    private var resumePoints: [String: [Double]] =
+        (UserDefaults.standard.dictionary(forKey: AudioManager.resumePointsKey) as? [String: [Double]]) ?? [:]
+    /// The playhead at the last save, for the 15 s cadence.
+    private var lastResumeSaveAt: TimeInterval?
+    /// The episode that just played to its end. Its place was forgotten there, and nothing may
+    /// write it back before it plays again (autoplay starts the next one with the old playhead,
+    /// a tick short of the end, still showing).
+    private var finishedEpisodeID: String?
+
+    /// The stable key a narration's place is kept under, or nil for audio that keeps none.
+    static func resumeKey(for episode: AudioEpisode) -> String? {
+        if let order = episode.bookCurriculumOrder {
+            return "book:\(order):\(BookAudioInfo.byOrder[order]?.audioFile ?? "")"
+        }
+        if episode.category == .moneyMoves, !episode.sourceId.isEmpty { return "article:\(episode.sourceId)" }
+        return nil
+    }
+
+    /// Where this narration was left: the live playhead when it is the one loaded and started,
+    /// else the saved place. Nil at the very start or end, and for audio that keeps none.
+    func savedResumePoint(for episode: AudioEpisode) -> TimeInterval? {
+        guard let key = Self.resumeKey(for: episode) else { return nil }
+        if let current = currentEpisode, Self.resumeKey(for: current) == key, hasStartedPlayback {
+            return Self.usableResumePoint(currentTime, duration: duration)
+        }
+        guard let entry = resumePoints[key], entry.count == 3,
+              abs(entry[1] - episode.duration) < 0.5 else { return nil }
+        return Self.usableResumePoint(entry[0], duration: episode.duration)
+    }
+
+    /// A place worth going back to: past the first second, and before the drag-to-end window
+    /// (`endSeekWindow`). A place inside that window came from a drag, and the replay of its last
+    /// moments would mark the article or the book's last core complete (review 2026-12-22).
+    nonisolated private static func usableResumePoint(_ t: TimeInterval, duration: TimeInterval) -> TimeInterval? {
+        guard t.isFinite, t >= 1 else { return nil }
+        if duration > 0, t >= duration - endSeekWindow { return nil }
+        return t
+    }
+
+    /// Write down where the CURRENT narration is, once the listener has started it. At the very
+    /// start or end the saved place is dropped instead (a restart or a finish replaces it).
+    func saveResumePoint() {
+        guard let episode = currentEpisode, hasStartedPlayback,
+              episode.id != finishedEpisodeID,
+              let key = Self.resumeKey(for: episode), currentTime.isFinite else { return }
+        lastResumeSaveAt = currentTime
+        if let t = Self.usableResumePoint(currentTime, duration: duration) {
+            resumePoints[key] = [t, episode.duration, Date().timeIntervalSince1970]
+            if resumePoints.count > Self.resumePointsLimit {
+                let oldest = resumePoints.sorted { ($0.value.last ?? 0) < ($1.value.last ?? 0) }
+                    .prefix(resumePoints.count - Self.resumePointsLimit).map(\.key)
+                for stale in oldest { resumePoints[stale] = nil }
+            }
+        } else {
+            guard resumePoints[key] != nil else { return }
+            resumePoints[key] = nil
+        }
+        UserDefaults.standard.set(resumePoints, forKey: Self.resumePointsKey)
+    }
+
+    /// The narration was heard to its end: nothing to resume.
+    private func forgetResumePoint(for episode: AudioEpisode) {
+        finishedEpisodeID = episode.id
+        guard let key = Self.resumeKey(for: episode), resumePoints[key] != nil else { return }
+        resumePoints[key] = nil
+        UserDefaults.standard.set(resumePoints, forKey: Self.resumePointsKey)
+    }
+
+    /// Session end: another account must not resume this one's books (auth.md §7).
+    func clearResumePointsForEndedSession() {
+        resumePoints = [:]
+        lastResumeSaveAt = nil
+        UserDefaults.standard.removeObject(forKey: Self.resumePointsKey)
+    }
 
     // MARK: - Initialization
     private init() {
@@ -361,6 +484,47 @@ final class AudioManager: ObservableObject {
                   let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
             Task { @MainActor [weak self] in self?.handleRouteChange(reason: reason) }
         }
+        // The system's media server restarted: every player and the session's settings are gone.
+        nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: audioSession, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.rebuildAfterMediaServicesReset() }
+        }
+    }
+
+    /// Rebuild the player at the playhead after a media-server restart (rare: the server crashed),
+    /// PAUSED. Nothing is wrong with the file or the URL, so the copy on the phone is never deleted
+    /// for it and the one URL refresh is not spent. Never started again by itself: the route may
+    /// have fallen back to the speaker with the restart, and audio the listener did not ask for
+    /// must not come out of it (the reason a lost headphone pauses, too). Play carries on.
+    private func rebuildAfterMediaServicesReset() {
+        guard player != nil, let episode = currentEpisode,
+              let urlString = episode.audioUrl, let url = URL(string: urlString) else { return }
+        let wasActive = isPlaying || isBuffering
+        let at = currentTime
+        print("[AudioManager] media services were reset — rebuilding the player paused (episode: \(episode.id), at: \(at), was active: \(wasActive))")
+        // The session went with the server; `activateAudioSession` re-takes it (and its category).
+        isSessionActive = false
+        wasPlayingBeforeInterruption = false
+        preparePlayer(url: url)
+        seekPreparedPlayer(to: at, countsAsJump: false)
+        if wasActive { pauseEngine() }
+    }
+
+    /// Move a STREAMING player onto the copy that has landed on the phone since, at the same
+    /// playhead. The rest of the listen then costs no data, its seeks are instant, and a lost
+    /// connection no longer stops it (2026-12-21: once a warm landed, the stream used to run to the
+    /// end of the book). Called only where audio is already stopped (Play after a pause, a stall),
+    /// never mid-sentence. Not a jump: listening credit and the reader's follow carry on. Returns
+    /// whether it swapped; the caller starts the new player.
+    private func swapToLocalCopyIfLanded() -> Bool {
+        guard let player, let episode = currentEpisode,
+              let streaming = (player.currentItem?.asset as? AVURLAsset)?.url, !streaming.isFileURL,
+              let urlString = episode.audioUrl, let url = URL(string: urlString),
+              LearnAudioCache.shared.cachedFile(for: url) != nil else { return false }
+        let at = currentTime
+        print("[AudioManager] the copy on the phone landed — moving off the stream (episode: \(episode.id), at: \(at))")
+        preparePlayer(url: url)
+        seekPreparedPlayer(to: at, countsAsJump: false)
+        return true
     }
 
     private func handleInterruption(type: AVAudioSession.InterruptionType, shouldResume: Bool) {
@@ -421,6 +585,15 @@ final class AudioManager: ObservableObject {
         NotificationCenter.default.publisher(for: .caydexSettingsHydrated)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.adoptStoredPlaybackSpeed() }
+            .store(in: &cancellables)
+
+        // The place of a narration that is playing when the app leaves the screen: iOS may end the
+        // process from the background without another word. NO `.receive(on:)`: UIKit posts both on
+        // the main thread, and a re-dispatch never runs for willTerminate, whose process exits
+        // first (review 2026-12-22).
+        NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .merge(with: NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification))
+            .sink { [weak self] _ in self?.saveResumePoint() }
             .store(in: &cancellables)
 
         // Observe sleep timer changes
@@ -602,7 +775,10 @@ final class AudioManager: ObservableObject {
         if uiColors.count == 1 { uiColors.append(uiColors[0]) } // CGGradient needs ≥ 2 stops
         let cgColors = uiColors.map { $0.cgColor }
 
-        let renderer = UIGraphicsImageRenderer(size: size)
+        // Scale 2, not the screen's: at @3x every narration left an 1800 px, ~12 MiB bitmap behind.
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 2
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
         let image = renderer.image { ctx in
             let cg = ctx.cgContext
             let locations: [CGFloat] = (0..<cgColors.count).map { CGFloat($0) / CGFloat(cgColors.count - 1) }
@@ -622,21 +798,31 @@ final class AudioManager: ObservableObject {
         }
 
         let artwork = MPMediaItemArtwork(boundsSize: size) { _ in image }
-        artworkCache[episode.id] = artwork
+        // The CURRENT episode's only: the Lock Screen shows nothing else, and every narration
+        // loaded in the process used to stay here for good (2026-12-21). One that comes back is
+        // re-rendered in milliseconds.
+        artworkCache = [episode.id: artwork]
         return artwork
     }
 
     // MARK: - Playback Controls
 
     /// Load a new episode without starting playback (starts paused)
+    /// - Parameter startAt: where the prepared player waits, so its first Play from anywhere (the
+    ///   Lock Screen, Control Center, headphones) starts where the screen that prepared it would
+    ///   start it (`parkPrepared(_:at:)` moves it later).
     /// - Parameter isAutomaticRetry: see `begin`.
-    func load(_ episode: AudioEpisode, isAutomaticRetry: Bool = false) {
+    func load(_ episode: AudioEpisode, startAt: TimeInterval = 0, isAutomaticRetry: Bool = false) {
         // Even PREPARING is gated: `preparePlayer` starts buffering, which spends Storage
         // egress for a listener who is not entitled to hear it. Silently: nobody tapped anything,
         // so neither the plan sheet nor a sign-in prompt belongs here.
         guard !LearnAudioEntitlement.shared.isLocked(episode) else { return }
         guard !isMissingNarration(episode) else { return }
         if !isAutomaticRetry { playbackGeneration &+= 1 }
+        // The outgoing narration's place, as in `begin`.
+        saveResumePoint()
+        finishedEpisodeID = nil
+        lastResumeSaveAt = nil
         // Add current episode to history if exists
         if let current = currentEpisode {
             addToHistory(current)
@@ -647,11 +833,12 @@ final class AudioManager: ObservableObject {
         // A DIFFERENT episode gets a fresh signed-URL retry budget. The refresh retry in
         // `handlePlaybackFailure` replays the SAME episode.id, so it deliberately misses this.
         if episode.id != currentEpisode?.id { didRetryAfterURLRefresh = false }
+        let start = startAt.isFinite ? max(0, startAt) : 0
         currentEpisode = episode
         duration = episode.duration
         endReachedBySeek = false
         seekEpoch &+= 1   // before the playhead moves: see `begin`
-        currentTime = 0
+        currentTime = start
         playbackState = .paused
         // PREPARED, not started — keep the player UI off screen until the user actually plays.
         hasStartedPlayback = false
@@ -659,7 +846,39 @@ final class AudioManager: ObservableObject {
         // Prepare (but don't start) a real player when narration is available.
         if let urlString = episode.audioUrl, let url = URL(string: urlString) {
             preparePlayer(url: url)
+            seekPreparedPlayer(to: start)
         }
+    }
+
+    /// Moves the playhead of an episode that is only PREPARED (`load(_:startAt:)`, never started)
+    /// to where the screen that prepared it now starts it: the reader turned to another core, whose
+    /// Play starts there, and a Lock Screen or headphone Play must too (review 2026-12-22). Does
+    /// nothing once the episode has started, or for another episode.
+    func parkPrepared(_ episode: AudioEpisode, at start: TimeInterval) {
+        guard currentEpisode?.id == episode.id, !hasStartedPlayback,
+              start.isFinite, abs(start - currentTime) >= 0.5 else { return }
+        seek(to: start)
+    }
+
+    /// Lets go of an episode that is only PREPARED when the screen that prepared it closes. The
+    /// reader parks the book at the core on screen; once the reader was gone, a Lock Screen,
+    /// Control Center or headphone Play still started that core with nothing on screen, and its
+    /// first tick wrote over the saved place (review 2026-12-22). A started episode stays (the mini
+    /// player owns it), and so does any other episode.
+    ///
+    /// Deliberately not `stop()`: nothing was listened to, so there is no place to save, no history
+    /// entry, no sleep timer or compact state to reset and no audio session to hand back (`load`
+    /// never activates one). `playbackGeneration` stays put too: a Play tapped just before the
+    /// screen closed is still waiting for its URL, and must not read as "moved on" (`hasMovedOn`).
+    func unloadPrepared(_ episode: AudioEpisode) {
+        guard currentEpisode?.id == episode.id, !hasStartedPlayback else { return }
+        stopPlaybackTimer()
+        teardownPlayer()
+        endReachedBySeek = false
+        currentEpisode = nil
+        currentTime = 0
+        duration = 0
+        playbackState = .idle
     }
 
     /// Play a new episode from its beginning.
@@ -694,6 +913,10 @@ final class AudioManager: ObservableObject {
     private func begin(_ episode: AudioEpisode, startAt: TimeInterval, isAutomaticRetry: Bool = false) {
         if !isAutomaticRetry { playbackGeneration &+= 1 }
         wasPlayingBeforeInterruption = false
+        // The outgoing narration's place, before `currentTime` moves to the new start.
+        saveResumePoint()
+        finishedEpisodeID = nil
+        lastResumeSaveAt = nil
         // (Journey narration is silenced in `activateAudioSession()`, which every path that
         // takes the shared session goes through — see the note there.)
         if let current = currentEpisode {
@@ -752,7 +975,12 @@ final class AudioManager: ObservableObject {
         playbackGeneration &+= 1
         // A person asked again after a failure: they get one fresh URL refresh (see the flag).
         if isPlaybackErrored { didRetryAfterURLRefresh = false }
-        // The first Play of an episode that was only prepared is where its listening starts.
+        // Playing again after the end: from here its place is kept again.
+        finishedEpisodeID = nil
+        // The first Play of an episode that was only prepared is where its listening starts. It
+        // starts at the playhead it was prepared at (`load(_:startAt:)`, the start the reader's own
+        // Play would use) or moved to since: only the Lock Screen, Control Center or headphones
+        // reach here for a prepared episode, and a skip or drag made there is the listener's.
         if !hasStartedPlayback {
             Analytics.shared.track(.audioPlayed, ["kind": .string(episode.category.rawValue)])
         }
@@ -772,6 +1000,8 @@ final class AudioManager: ObservableObject {
         // This is the path a PREPARED episode takes on its first play (togglePlayPause → .paused →
         // resume), so it is what reveals the player for a `load(_:)`-ed episode.
         hasStartedPlayback = true
+        // Paused on a stream whose copy has landed since: carry on from the copy.
+        _ = swapToLocalCopyIfLanded()
         if let player {
             activateAudioSession()
             player.playImmediately(atRate: Float(playbackSpeed.rawValue))
@@ -807,6 +1037,7 @@ final class AudioManager: ObservableObject {
         playbackState = .paused
         player?.pause()
         stopPlaybackTimer()
+        saveResumePoint()
         // Suspend (don't clear) the sleep countdown: a 15-minute timer must not burn down while the
         // episode is paused. `resume()` re-arms it with the remaining time intact.
         stopSleepTimer()
@@ -914,6 +1145,8 @@ final class AudioManager: ObservableObject {
     func stop() {
         playbackGeneration &+= 1
         wasPlayingBeforeInterruption = false
+        // Closing the player keeps the narration's place for the next Listen.
+        saveResumePoint()
         endReachedBySeek = false
         stopPlaybackTimer()
         teardownPlayer()
@@ -960,9 +1193,11 @@ final class AudioManager: ObservableObject {
         if let player {
             // Suppress stale post-seek ticks until the player actually reaches the target.
             pendingSeekTarget = clamped
+            seekToken &+= 1
+            let token = seekToken
             player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600)) { [weak self] finished in
                 Task { @MainActor [weak self] in
-                    guard let self, finished, self.pendingSeekTarget == clamped else { return }
+                    guard let self, finished, self.seekToken == token else { return }
                     self.pendingSeekTarget = nil
                 }
             }
@@ -1124,7 +1359,16 @@ final class AudioManager: ObservableObject {
                     // zero taken from a rounded-down duration cut the last moment of the clip, so
                     // its end never fired and a finished article stayed incomplete.
                     return
-                } else if self.sleepTimerRemaining > 0 {
+                }
+                // A minute timer counts while the narration plays OR waits for the network to play
+                // it. A pause, a clip parked at its end and a failure suspend the timer itself
+                // (`pauseEngine`, `handlePlaybackComplete`, `surfacePlaybackFailure`), so none of
+                // them burn it. A stall (`.loading`) must count: AVPlayer keeps the requested rate
+                // through it and plays again by itself when the network returns, so a countdown
+                // frozen there let a stream that recovered at 2 AM narrate past the deadline
+                // (2026-12-21). Firing here pauses the player, and a paused player stays silent.
+                guard self.playbackState == .playing || self.playbackState == .loading else { return }
+                if self.sleepTimerRemaining > 0 {
                     self.sleepTimerRemaining -= 1
                 }
 
@@ -1180,6 +1424,10 @@ final class AudioManager: ObservableObject {
                 let secs = time.seconds
                 // Ignore stale ticks while a seek is settling, so the scrubber doesn't flick backward.
                 if secs.isFinite, self.pendingSeekTarget == nil { self.currentTime = secs }
+                if self.isPlaying,
+                   abs(self.currentTime - (self.lastResumeSaveAt ?? -.infinity)) >= Self.resumeSaveInterval {
+                    self.saveResumePoint()
+                }
                 // A periodic observer ticks on the MEDIA timeline and only while the player is
                 // progressing, so accumulating the interval measures content actually listened
                 // to — not wall time, and not the playhead (a book core starts at a large
@@ -1251,6 +1499,11 @@ final class AudioManager: ObservableObject {
         case .waitingToPlayAtSpecifiedRate:
             // Only downgrade an optimistic .playing — a user-initiated pause must stay .paused.
             if playbackState == .playing { playbackState = .loading }
+            // Stalled on a stream with the whole file already on the phone: go on from the copy.
+            if playbackState == .loading, swapToLocalCopyIfLanded() {
+                player?.playImmediately(atRate: Float(playbackSpeed.rawValue))
+                playbackState = .playing
+            }
         case .playing:
             if playbackState == .loading {
                 playbackState = .playing
@@ -1258,7 +1511,9 @@ final class AudioManager: ObservableObject {
                 if let player, player.rate != Float(playbackSpeed.rawValue) {
                     player.rate = Float(playbackSpeed.rawValue)
                 }
-                resumeSleepTimerIfNeeded()   // the stall suspended it via pause()/arming-while-stalled
+                // A timer picked during the stall was never armed (`configureSleepTimer` arms only
+                // while .playing). One already running skipped its ticks while stalled.
+                resumeSleepTimerIfNeeded()
             }
         case .paused:
             break   // pause() / handlePlaybackComplete already own this transition
@@ -1270,13 +1525,17 @@ final class AudioManager: ObservableObject {
     /// Seek a freshly-prepared player, suppressing stale pre-seek ticks exactly like `seek(to:)`.
     /// Without the `pendingSeekTarget` handshake the periodic observer's first tick publishes
     /// `currentTime = 0`, and a book-core jump visibly flashes the WRONG core before snapping back.
-    private func seekPreparedPlayer(to time: TimeInterval) {
+    /// - Parameter countsAsJump: false only for a NEW player at the SAME playhead (a media-server
+    ///   rebuild, a move onto the copy on the phone): nothing was skipped, so `seekEpoch` stays.
+    private func seekPreparedPlayer(to time: TimeInterval, countsAsJump: Bool = true) {
         guard let player, time > 0 else { return }
-        seekEpoch &+= 1   // jumping into a core is not "listened through" either
+        if countsAsJump { seekEpoch &+= 1 }   // jumping into a core is not "listened through" either
         pendingSeekTarget = time
+        seekToken &+= 1
+        let token = seekToken
         player.seek(to: CMTime(seconds: time, preferredTimescale: 600)) { [weak self] finished in
             Task { @MainActor [weak self] in
-                guard let self, finished, self.pendingSeekTarget == time else { return }
+                guard let self, finished, self.seekToken == token else { return }
                 self.pendingSeekTarget = nil
             }
         }
@@ -1320,8 +1579,12 @@ final class AudioManager: ObservableObject {
         guard let url = pendingWarmURL else { return }
         let isShort = duration > 0 && duration <= Self.warmImmediatelyMaxDuration
         guard isShort || listenedSeconds >= Self.warmAfterListenedSeconds else { return }
+        // The copy is optional and costs the whole file (a book is 13-43 MB) on top of the stream:
+        // on cellular, a hotspot or Low Data Mode it stays pending for a later tick on Wi-Fi, and
+        // so does an unknown network (no path report yet). The stream itself is never held back.
+        guard NetworkMonitor.shared.isMetered == false else { return }
         pendingWarmURL = nil
-        LearnAudioCache.shared.warm(url)
+        LearnAudioCache.shared.warm(url, unmeteredOnly: true)
     }
 
     /// React to AVPlayerItem readiness. On `.failed`, surface a real error state (so the UI stops
@@ -1334,6 +1597,7 @@ final class AudioManager: ObservableObject {
         case .readyToPlay:
             // The URL works, so a LATER expiry has earned its own one-shot refresh+retry.
             didRetryAfterURLRefresh = false
+            didRebuildAfterMediaReset = false
             // Don't promote out of a STALL: .loading now doubles as the buffering state, and a late
             // readyToPlay would otherwise claim playback while the playhead is still frozen.
             if playbackState == .loading, player?.timeControlStatus != .waitingToPlayAtSpecifiedRate {
@@ -1393,6 +1657,20 @@ final class AudioManager: ObservableObject {
         let failedURL: URL? = (player?.currentItem?.asset as? AVURLAsset)?.url
         let failedLocalMirror = failedURL?.isFileURL ?? false
 
+        // The media server restarted under the player (AVError -11819): the file and the URL are
+        // fine. Rebuild ONCE, paused at the playhead (the system's notification may do it too); it
+        // used to delete the complete copy on the phone as if it were corrupt. A second one before
+        // the rebuilt item played is reported, still without touching the copy or the URL budget.
+        if Self.isMediaServicesReset(error) {
+            if !didRebuildAfterMediaReset {
+                didRebuildAfterMediaReset = true
+                rebuildAfterMediaServicesReset()
+            } else {
+                surfacePlaybackFailure(error)
+            }
+            return
+        }
+
         if let urlString = currentEpisode?.audioUrl, let url = URL(string: urlString) {
             if failedLocalMirror {
                 // Drop a corrupt mirror BEFORE the retry below: `preparePlayer` prefers the local
@@ -1400,6 +1678,30 @@ final class AudioManager: ObservableObject {
                 // it. ONLY when the mirror is what failed — a dropped connection on the STREAM used
                 // to delete the complete copy that had just been downloaded beside it.
                 LearnAudioCache.shared.invalidate(url)
+                // The copy is gone and the URL never failed: go on from the STREAM, at the playhead,
+                // without spending the one refresh (within 6 h of signing it hands back the same URL,
+                // and the failure showed with the stream never tried, 2026-12-21). Cannot loop: the
+                // player now streams, and a second failure is a stream failure.
+                if LearnAudioCache.shared.cachedFile(for: url) == nil {
+                    if hasStartedPlayback {
+                        print("[AudioManager] the copy on the phone failed — streaming from the playhead (episode: \(currentEpisode?.id ?? "nil"), at: \(currentTime))")
+                        preparePlayer(url: url)
+                        seekPreparedPlayer(to: currentTime)
+                        if wasActive {
+                            activateAudioSession()
+                            player?.playImmediately(atRate: Float(playbackSpeed.rawValue))
+                            playbackState = .playing
+                        }
+                    } else {
+                        // Only prepared (the reader's warm start, allowed from a copy on the phone
+                        // and nothing else): never stream for someone who did not press Play. Stand
+                        // down quietly; Play resolves the URL then.
+                        print("[AudioManager] a prepared copy failed — standing down until Play (episode: \(currentEpisode?.id ?? "nil"))")
+                        teardownPlayer()
+                        stopPlaybackTimer()
+                    }
+                    return
+                }
             } else if LearnAudioCache.shared.cachedFile(for: url) != nil
                         || (failedURL != nil && failedURL != url) {
                 // The stream died but something better is already here: the whole file on the phone,
@@ -1410,6 +1712,9 @@ final class AudioManager: ObservableObject {
                 preparePlayer(url: url)
                 seekPreparedPlayer(to: currentTime)
                 if wasActive {
+                    // Re-takes the session (a failure can follow its loss) and silences Journey,
+                    // as every other start does.
+                    activateAudioSession()
                     player?.playImmediately(atRate: Float(playbackSpeed.rawValue))
                     playbackState = .playing
                 }
@@ -1476,8 +1781,8 @@ final class AudioManager: ObservableObject {
                     // The CURRENT playhead: a scrub made during the refresh must hold.
                     self.begin(retried, startAt: self.currentTime, isAutomaticRetry: true)
                 } else {
-                    // Stay prepared-but-silent, as it was.
-                    self.load(retried, isAutomaticRetry: true)
+                    // Stay prepared-but-silent, as it was, where it was parked.
+                    self.load(retried, startAt: self.currentTime, isAutomaticRetry: true)
                 }
             }
             return
@@ -1494,6 +1799,52 @@ final class AudioManager: ObservableObject {
         if let fresh { currentEpisode?.audioUrl = fresh }
     }
 
+    /// The one sentence a failed narration shows when the failure is not a lost connection.
+    /// It reads alone (the full player's line, the mini player's line) and after the toast's
+    /// "Couldn't play this narration." prefix.
+    static let narrationStoppedMessage = "Playback stopped. Tap to retry."
+
+    /// What a failed narration SAYS (Books deep check, 2026-12-21).
+    ///
+    /// `AppError.from` reads URLSession, API and StoreKit errors only. An AVPlayerItem failure
+    /// arrives in AVFoundationErrorDomain (often with a URL or CoreMedia error underneath), fell
+    /// through to `.unknown(localizedDescription)`, and the player printed the system's words
+    /// ("The operation could not be completed"); a cancelled-type error printed an EMPTY line
+    /// (`.cancelled.message` is ""). Only a lost connection or a timeout anywhere in the chain
+    /// keeps its own words, because the listener can act on them; every other failure says
+    /// `narrationStoppedMessage`. Never empty. The raw error is still logged by the caller.
+    /// AVError -11819 (the media server restarted) anywhere in the error's chain.
+    private static func isMediaServicesReset(_ error: Error?) -> Bool {
+        var next = error.map { $0 as NSError }
+        var depth = 0
+        while let current = next, depth < 8 {
+            if current.domain == AVFoundationErrorDomain,
+               current.code == AVError.Code.mediaServicesWereReset.rawValue { return true }
+            next = current.userInfo[NSUnderlyingErrorKey] as? NSError
+            depth += 1
+        }
+        return false
+    }
+
+    private static func narrationFailure(_ error: Error?) -> AppError {
+        var next = error.map { $0 as NSError }
+        var depth = 0
+        while let current = next, depth < 8 {
+            if current.domain == NSURLErrorDomain {
+                let mapped = AppError.from(URLError(URLError.Code(rawValue: current.code)))
+                switch mapped {
+                case .noConnection, .timeout:
+                    return mapped
+                default:
+                    break
+                }
+            }
+            next = current.userInfo[NSUnderlyingErrorKey] as? NSError
+            depth += 1
+        }
+        return .unknown(message: narrationStoppedMessage)
+    }
+
     /// The second half of `handlePlaybackFailure`: tear down and report.
     ///
     /// Split out precisely because it must be callable when `player` is ALREADY nil. The
@@ -1501,13 +1852,18 @@ final class AudioManager: ObservableObject {
     /// cannot re-enter `handlePlaybackFailure` — that function's first line is
     /// `guard player != nil else { return }`, which would swallow the report entirely.
     private func surfacePlaybackFailure(_ error: Error?) {
-        let appError = error.map(AppError.from) ?? .unknown(message: "This audio couldn't be played.")
+        let appError = Self.narrationFailure(error)
         // Identify WHICH episode/URL died — a 404 on one Storage object is otherwise indistinguishable
         // from a general network outage in the logs.
+        let nsError = error.map { $0 as NSError }
+        let underlying = nsError?.userInfo[NSUnderlyingErrorKey] as? NSError
         print("""
         [AudioManager] playback failed — episode: \(currentEpisode?.id ?? "nil") \
         url: \(currentEpisode?.audioUrl ?? "nil") \
-        message: \(appError.message) raw: \(error.map { String(describing: $0) } ?? "nil")
+        message: \(appError.message) \
+        domain: \(nsError?.domain ?? "nil") code: \(nsError?.code ?? 0) \
+        underlying: \(underlying.map { "\($0.domain) \($0.code)" } ?? "nil") \
+        raw: \(error.map { String(describing: $0) } ?? "nil")
         """)
         teardownPlayer()
         stopPlaybackTimer()
@@ -1571,6 +1927,8 @@ final class AudioManager: ObservableObject {
         if heardTheEnd, let episode = currentEpisode {
             playbackDidComplete.send(episode)
         }
+        // Played (or dragged) to its end: the next Listen starts it over, not a tick before the end.
+        if let episode = currentEpisode { forgetResumePoint(for: episode) }
 
         // Autoplay-next honors the user's setting (Settings → Playback); default on.
         let autoplayNext = UserDefaults.standard.object(forKey: "autoplay_next") as? Bool ?? true
@@ -1578,6 +1936,9 @@ final class AudioManager: ObservableObject {
             playNext()
         } else {
             playbackState = .paused
+            // Suspends a minute sleep timer, as a user pause does (the selection and its time left
+            // stay; `begin` / `resume` re-arm it). It kept counting after the narration ended.
+            stopSleepTimer()
             currentTime = duration
             endReachedBySeek = false   // after the line above: its observers read it
             // Nothing further will play — release the session so other apps' audio can come back.
@@ -1632,22 +1993,6 @@ final class AudioManager: ObservableObject {
 
     func setSmallControlScreen(_ showing: Bool, token: String) {
         if showing { smallControlScreens.insert(token) } else { smallControlScreens.remove(token) }
-    }
-
-    // MARK: - Helpers
-
-    private func formatTime(_ time: TimeInterval) -> String {
-        // `Int(_:)` traps on NaN / infinity, and a duration comes from a media file or the server.
-        let totalSeconds = time.isFinite ? Int(min(max(0, time), 359_999)) : 0
-        let hours = totalSeconds / 3600
-        let minutes = (totalSeconds % 3600) / 60
-        let seconds = totalSeconds % 60
-
-        if hours > 0 {
-            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
-        } else {
-            return String(format: "%d:%02d", minutes, seconds)
-        }
     }
 }
 

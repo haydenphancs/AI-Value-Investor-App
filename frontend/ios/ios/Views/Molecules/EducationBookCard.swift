@@ -31,13 +31,20 @@ struct EducationBookCard: View {
 
                 // Book details
                 VStack(alignment: .leading, spacing: AppSpacing.sm) {
-                    // Title, clear of the bookmark
+                    // Title, clear of the bookmark. Three lines, not two: at the larger Text
+                    // Sizes a two-line cap dropped the end of the longer titles.
                     Text(book.title)
                         .font(AppTypography.headingSmall)
                         .foregroundColor(AppColors.textPrimary)
-                        .lineLimit(2)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.trailing, BookmarkButton.reservedWidth(size: 18))
+                        // The card opens on a tap gesture, which VoiceOver cannot see: the
+                        // title says it is a button and opens the book itself.
+                        .accessibilityAddTraits(onTap == nil ? [] : .isButton)
+                        .accessibilityHint(onTap == nil ? "" : "Opens the book")
+                        .accessibilityAction { onTap?() }
 
                     // Author
                     Text(book.author)
@@ -58,6 +65,7 @@ struct EducationBookCard: View {
 
                         Text("•")
                             .foregroundColor(AppColors.textMuted)
+                            .accessibilityHidden(true)
 
                         Text(book.formattedPublished)
                             .font(AppTypography.caption)

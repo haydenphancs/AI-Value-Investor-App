@@ -159,6 +159,13 @@ class ChatViewModel: ObservableObject {
         if offerConsentAgainAfterServerRefusal(appError) { return }
         notePortfolioChatRefusal(appError)
         errorMessage = appError.message
+        // Refused for want of a session while the account is reconnecting (`.restoring`), or
+        // reconnected by the refusal's own restore: the user is signed in, so the banner must not
+        // say "Sign in" (AppState.handleError keeps the same rule for its prompt).
+        if case .signInRequired = appError, let appState,
+           appState.hasUnusedStoredCredential || appState.auth.status == .authenticated {
+            errorMessage = "Reconnecting your account. Send your question again in a moment."
+        }
         appState?.handleError(error)
     }
 

@@ -39,9 +39,16 @@ class ListServer:
     def get(self):
         return list(self.rows)
 
-    def add(self, key):
-        if key not in self.rows and not self.swallow_inserts:
-            self.rows.insert(0, key)   # ignore_duplicates: an existing row keeps its timestamp
+    def add(self, key, refresh=False):
+        """`refresh`: the book-bookmark POST re-stamps an existing row (2026-12-21), so a
+        re-tapped title moves to the head; a Money Moves completion keeps its first time."""
+        if self.swallow_inserts:
+            return self.get()
+        if key not in self.rows:
+            self.rows.insert(0, key)
+        elif refresh:
+            self.rows.remove(key)
+            self.rows.insert(0, key)
         return self.get()
 
     def remove(self, key):
@@ -139,9 +146,13 @@ class _KeyedPhone(_Phone):
         kind, key = write
         return key in (self.pending if kind == "add" else self.tombstones)
 
+    REFRESH_ON_READD = False
+
     def transmit(self, write):
         kind, key = write
-        return self.server.add(key) if kind == "add" else self.server.remove(key)
+        if kind == "add":
+            return self.server.add(key, refresh=self.REFRESH_ON_READD)
+        return self.server.remove(key)
 
     def on_response(self, write, token, response):
         kind, key = write
@@ -169,6 +180,8 @@ class _KeyedPhone(_Phone):
 
 
 class BookPhone(_KeyedPhone):
+    REFRESH_ON_READD = True   # POST /learn/bookmarks re-stamps an existing row
+
     def tap(self, title):
         self.needs_seed = False
         if title in self.local:
@@ -313,6 +326,35 @@ def test_a_newer_book_bookmark_survives_the_other_phone_launching():
         b.hydrate()
     assert (server.rows, a.local, b.local) == (["Y"], ["Y"], ["Y"])
     assert not a.tombstones and not a.pending
+
+
+def test_a_book_re_bookmarked_before_its_delete_landed_wins_on_the_other_phone(monkeypatch):
+    """2026-12-21. Phone A displaces X with Y, the DELETE of X fails offline, then the reader
+    taps X again: X's row was never deleted, so the POST meets an existing row. When that
+    re-add kept the row's OLD time, the server listed Y first; phone B adopted Y as the newest
+    bookmark and DELETEd X, and phone A then DELETEd Y: the last tap was lost on BOTH phones.
+    The re-add now re-stamps the row, so X heads the list everywhere."""
+    def run():
+        server, a, b = _two_synced(BookPhone, "X")
+        a.tap("Y")
+        a.send_next()
+        a.land()                   # POST Y landed: the server holds [Y, X]
+        a.online = False
+        a.drain()                  # the DELETE of X fails: X stays tombstoned on A
+        a.tap("X")                 # the reader changes their mind, still offline
+        a.online = True
+        a.send_next()
+        a.land()                   # POST X meets X's existing row
+        b.hydrate()                # the other phone reads in between
+        for _ in range(3):
+            a.hydrate()
+            b.hydrate()
+        return server.rows, a.local, b.local
+
+    assert run() == (["X"], ["X"], ["X"])
+    # The old server (an existing row keeps its time) loses the last tap on both phones.
+    monkeypatch.setattr(BookPhone, "REFRESH_ON_READD", False)
+    assert run() != (["X"], ["X"], ["X"])
 
 
 def test_a_book_bookmark_removed_on_one_phone_stays_removed():

@@ -64,6 +64,35 @@ final class LearnAudioCache {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         directory = caches.appendingPathComponent("LearnAudio", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // Once per launch, before anything can be in flight.
+        dropObsoleteBookMirrors()
+    }
+
+    /// Book copies of a recording this build no longer plays (Books deep check, 2026-12-21).
+    ///
+    /// A re-recorded book is a NEW file (`…-r3.m4a`: Storage is never overwritten, learn-content.md)
+    /// and `BookAudioURLStore` drops any URL but this build's own, so an older copy can never be
+    /// read again. Only a trim past the 400 MiB budget removed one, which left up to ~276 MB of
+    /// unplayable files on the phone. BOOK files only: article and Journey paths are stable across
+    /// re-records and revalidated by ETag, and Journey's offline fallback reads its copies.
+    private func dropObsoleteBookMirrors() {
+        let prefix = Self.filename(for: "book-media/audio/")
+        let current = Set(BookAudioInfo.byOrder.values.map { Self.filename(for: "book-media/audio/\($0.audioFile)") })
+        let busy = Set(inFlight.keys.map { Self.filename(for: $0) })
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
+        ) else { return }
+        for url in entries {
+            let name = url.lastPathComponent
+            guard name.hasPrefix(prefix), !current.contains(name), !busy.contains(name) else { continue }
+            do {
+                try fm.removeItem(at: url)
+                print("ℹ️ [LearnAudioCache] dropped \(name): a recording this build no longer plays")
+            } catch {
+                print("⚠️ [LearnAudioCache] could not drop \(name): \(type(of: error)): \(error.localizedDescription)")
+            }
+        }
     }
 
     // MARK: - Identity
@@ -178,7 +207,9 @@ final class LearnAudioCache {
     /// Callers decide WHEN this is worth doing — see `AudioManager.warmCacheIfWorthwhile`. A
     /// speculative warm of a 45 MB book for someone who listened for four seconds would cost
     /// more than it saves.
-    func warm(_ remote: URL) {
+    /// - Parameter unmeteredOnly: a large file (a book, an article) that must never finish on a
+    ///   metered path. Journey clips (~130 KB) leave it off: they warm on any network.
+    func warm(_ remote: URL, unmeteredOnly: Bool = false) {
         guard let key = Self.objectPath(for: remote) else { return }
         guard inFlight[key] == nil else { return }
         let file = fileURL(for: key)
@@ -188,11 +219,23 @@ final class LearnAudioCache {
         let id = UUID()
         let generation = purgeGeneration
 
-        let task = URLSession.shared.downloadTask(with: remote) { [weak self] tmp, response, error in
+        var request = URLRequest(url: remote)
+        if unmeteredOnly {
+            // Wi-Fi lost mid-download stops it here instead of finishing the book on cellular;
+            // `persist` reads that like a cancel, and the next play on Wi-Fi warms again.
+            request.allowsExpensiveNetworkAccess = false
+            request.allowsConstrainedNetworkAccess = false
+        }
+        let task = URLSession.shared.downloadTask(with: request) { [weak self] tmp, response, error in
             // MUST move the temp file here, synchronously — URLSession deletes it the moment
             // this handler returns, so deferring the move onto the main actor would lose it.
-            let stored = Self.persist(tmp: tmp, response: response, error: error, to: file, key: key)
+            let outcome = Self.persist(tmp: tmp, response: response, error: error, to: file, key: key)
+            let stored = outcome == nil
             Task { @MainActor [weak self] in
+                // A failing warm costs the whole book's egress on every play: worth one signal.
+                if let outcome, outcome != Self.expectedStop {
+                    Analytics.shared.trackBackgroundFailureOnce(op: "learn_audio_warm", code: outcome)
+                }
                 guard let self else { return }
                 let superseded = self.inFlight[key].map { $0.id != id } ?? false
                 if !superseded { self.inFlight[key] = nil }
@@ -209,34 +252,55 @@ final class LearnAudioCache {
         task.resume()
     }
 
-    /// Move the downloaded temp file into place. Returns whether it landed.
+    /// `persist`'s answer for a warm that stopped as it should (a purge, the network turning
+    /// metered, a routine offline blip): not a failure, never reported.
+    nonisolated private static let expectedStop = "expected_stop"
+
+    /// The transport errors that are a routine lost connection, as `AppError.isExpectedOffline`
+    /// reads them (`.noConnection`, `.timeout`).
+    nonisolated private static let routineOfflineCodes: Set<URLError.Code> = [
+        .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff,
+        .timedOut,
+    ]
+
+    /// Move the downloaded temp file into place. Returns nil when it landed, else a FIXED,
+    /// low-cardinality code for analytics (`expectedStop` for a stop that is no failure).
     ///
     /// Runs off the main actor, on URLSession's completion queue.
     nonisolated private static func persist(
         tmp: URL?, response: URLResponse?, error: Error?, to file: URL, key: String
-    ) -> Bool {
+    ) -> String? {
         if let error {
             // `purgeAll()` cancels what is in flight. Expected, not a failing warm.
-            if (error as? URLError)?.code == .cancelled { return false }
+            if (error as? URLError)?.code == .cancelled { return expectedStop }
+            // The path turned metered (cellular, a hotspot, Low Data Mode) under an `unmeteredOnly`
+            // request. Expected too, never a failing warm.
+            if (error as? URLError)?.networkUnavailableReason != nil {
+                print("ℹ️ [LearnAudioCache] warm for \(key) stopped: the network became metered")
+                return expectedStop
+            }
             // Non-fatal by design — playback already streamed fine. Logged so a persistently
             // failing warm is visible rather than silently costing full egress forever.
             print("⚠️ [LearnAudioCache] warm failed for \(key): \(type(of: error)): \(error.localizedDescription)")
-            return false
+            if let code = (error as? URLError)?.code {
+                return routineOfflineCodes.contains(code) ? expectedStop : "url_\(code.rawValue)"
+            }
+            return "transport"
         }
-        guard let tmp else { return false }
+        guard let tmp else { return "no_file" }
         // Only a complete 200 is cacheable. A 206, a 4xx signature failure or an error page must
         // never be written — a truncated .m4a on disk would break playback on every later play,
         // which is far worse than the egress this saves.
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             print("⚠️ [LearnAudioCache] warm refused for \(key): HTTP \((response as? HTTPURLResponse)?.statusCode ?? -1)")
-            return false
+            return "http_\((response as? HTTPURLResponse)?.statusCode ?? -1)"
         }
         let expected = http.expectedContentLength
         if expected > 0,
            let size = try? FileManager.default.attributesOfItem(atPath: tmp.path)[.size] as? Int64,
            size != expected {
             print("⚠️ [LearnAudioCache] warm refused for \(key): got \(size) bytes, expected \(expected)")
-            return false
+            return "size_mismatch"
         }
         do {
             // Replace rather than fail if a concurrent warm already landed.
@@ -248,21 +312,21 @@ final class LearnAudioCache {
             if let etag = http.value(forHTTPHeaderField: "ETag") {
                 storeETag(etag, on: file)
             }
-            return true
+            return nil
         } catch {
             print("⚠️ [LearnAudioCache] warm could not store \(key): \(type(of: error)): \(error.localizedDescription)")
-            return false
+            return "store_failed"
         }
     }
 
     /// Drop the mirror for `remote` after a playback failure.
     ///
     /// ⚠️ LOAD-BEARING. Both failure paths (`AudioManager.handlePlaybackFailure`,
-    /// `AIVoiceManager`'s clip recovery) assume a failure means an expired signature and retry
-    /// with a freshly-minted URL. That retry goes back through `cachedFile(for:)` — so without
-    /// this, a corrupt or truncated local file would be handed straight back to the player on
-    /// every attempt and that asset would be permanently unplayable, with re-signing unable to
-    /// help. Invalidating first makes the retry a real retry.
+    /// `AIVoiceManager`'s clip recovery) retry through `cachedFile(for:)`: both first stream the
+    /// SAME URL (it never failed, so no re-signing is spent on it) and re-sign only after a stream
+    /// fails. Without this, a corrupt or truncated local file would be handed straight back to the
+    /// player on every attempt and that asset would be permanently unplayable. Invalidating first
+    /// makes the retry a real retry.
     ///
     /// Call it ONLY when the item that failed was playing the local file. Calling it for a failed
     /// STREAM is not a no-op once the warm has landed: it deleted the complete copy that had just

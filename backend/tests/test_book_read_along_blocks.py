@@ -2,8 +2,10 @@
 `gen_book_read_along.narrated_blocks` — the block list the BAKED book read-along table is built
 from (`frontend/ios/ios/Models/BookReadAlong.swift`).
 
-WHY THIS MATTERS: narration for a book core stops at the "Action Plan" heading — the action plan
-is never spoken. The generator therefore has to TRUNCATE the section list there. It used to
+WHY THIS MATTERS: the TIMED read-along for a book core stops at the "Action Plan" heading — the
+plan is spoken at the core's end but never timed or highlighted (the reader scrolls to it instead,
+`BookCoreDetailView.isNarratingActionPlan`). The generator therefore has to TRUNCATE the section
+list there. It used to
 `continue` (skip just the heading and keep emitting the sections after it), which shifted every
 following block by one position against the 1:1 index `BookCoreDetailView` pairs blocks with, so
 the wrong sentence highlighted — or none did — for the rest of the core. The bug was latent

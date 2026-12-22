@@ -236,9 +236,20 @@ def _a_parked_push_has_an_age_and_an_owner(src: str) -> None:
         "guard user.profile?.id == ended", "return false",
     )
     assert "deliveredAt" not in gate, "an hours-old alert tapped just now must still open"
-    assert "let ended = oldValue ?? launchCredentialRead?.subject {" in _block(
-        src, "private var lastAuthenticatedUserId: String?"
-    )
+    ended = re.sub(r"\s+", " ", _block(src, "private var lastAuthenticatedUserId: String?"))
+    assert ("let ended = oldValue ?? deviceStoresOwner endingSessionOwner = ended "
+            "if let pushOwner = oldValue ?? stampOrLaunchOwner { endedSessionUserId = pushOwner }") in ended, (
+        "a session end names no owner for the parked push, or names a sign-in adopted without its profile")
+    # A sign-in adopted without its profile never registered this phone for pushes: an alert that still
+    # arrives is an earlier account's, so it is never the parked push's owner (review 2026-12-22).
+    recorded = re.sub(r"\s+", " ", _block(src, "private var stampOrLaunchOwner: String?"))
+    assert "adoptedSessionOwner" not in recorded and recorded.startswith(
+        "{ if let stamp = UserDefaults.standard.string(forKey: Self.deviceStoresOwnerKey), !stamp.isEmpty "
+        "{ return stamp }"), "the parked push's owner can be a sign-in adopted without its profile"
+    writers = re.findall(r"\bendedSessionUserId\s*=(?!=)", src)
+    assert len(writers) == 1 and "endedSessionUserId = pushOwner" in ended, (
+        "the parked push's owner has a second writer: a sign-in adopted without its profile can be named the "
+        "owner of the previous account's alerts")
 
 
 def _the_shell_asks_before_opening(src: str) -> None:
@@ -373,7 +384,13 @@ _CASES = [
     (_a_parked_push_has_an_age_and_an_owner, _STATE, [
         ("pushParkedAtWall = auth.status == .unauthenticated", ""),
         ("guard user.profile?.id == ended", "guard user.profile?.id != nil"),
-        ("oldValue ?? launchCredentialRead?.subject", "oldValue"),
+        ("oldValue ?? deviceStoresOwner", "oldValue"),
+        ("oldValue ?? stampOrLaunchOwner", "oldValue ?? deviceStoresOwner"),
+        ("oldValue ?? stampOrLaunchOwner", "oldValue"),
+        ("guard let subject = launchCredentialRead?.subject, !subject.isEmpty else { return nil }",
+         "guard let subject = launchCredentialRead?.subject, !subject.isEmpty else { return adoptedSessionOwner }"),
+        ("            adoptedSessionOwner = account\n",
+         "            adoptedSessionOwner = account\n            endedSessionUserId = account\n"),
     ]),
     (_the_shell_asks_before_opening, _CONTENT, [
         ("guard appState.canOpenParkedPush() else { return }", ""),

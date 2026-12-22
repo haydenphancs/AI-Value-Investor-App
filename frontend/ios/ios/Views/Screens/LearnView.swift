@@ -124,6 +124,9 @@ struct LearnContentView: View {
             // Pull server-side progress into the local caches (best-effort; books/journey/money moves).
             await JourneyProgressStore.shared.hydrate()
             await MoneyMovesProgressStore.shared.hydrate()
+            // Books too: they were hydrated only by the sign-in fan-out, so cores finished on
+            // another phone never reached this tab's progress card before a relaunch (2026-12-21).
+            await BookProgressStore.shared.hydrate()
             await bookmarks.hydrate()
             await journeyContent
         }
@@ -147,6 +150,7 @@ struct LearnContentView: View {
             await viewModel.prefetchMoneyMoves()
             await JourneyProgressStore.shared.hydrate()
             await MoneyMovesProgressStore.shared.hydrate()
+            await BookProgressStore.shared.hydrate()
             await bookmarks.hydrate()
             await viewModel.prefetchJourney()
         }

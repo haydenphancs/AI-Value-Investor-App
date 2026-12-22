@@ -180,3 +180,74 @@ def test_the_events_batch_is_sliced_before_any_item_is_validated():
     # A non-list still fails type validation rather than being sliced.
     with pytest.raises(ValidationError):
         an.AnalyticsBatchRequest(events="not a list")
+
+
+# ── DELETE carries a body too (2026-12-21, Books deep check) ─────────────────────
+#
+# Five DELETE routes take a JSON body, and FastAPI reads and parses a route's body BEFORE
+# it solves the route's dependencies (auth included). The cap covered only POST / PUT /
+# PATCH, so an unauthenticated multi-megabyte DELETE body was buffered and json.loads'd on
+# the single worker's loop.
+
+_DELETE_BODY_ROUTES = [
+    "/api/v1/learn/bookmarks",
+    "/api/v1/learn/progress/book_core",
+    "/api/v1/learn/money-move-bookmark",
+    "/api/v1/watchlist",
+    "/api/v1/users/me/devices",
+]
+
+
+@pytest.mark.parametrize("path", _DELETE_BODY_ROUTES)
+def test_an_oversized_delete_body_is_a_413_before_auth(path):
+    r = _client().request("DELETE", path, content=_BIG,
+                          headers={"content-type": "application/json"})
+    assert r.status_code == 413, (path, r.status_code, r.text[:200])
+    assert r.json()["error_code"] == "INVALID_INPUT"
+    assert r.headers.get("x-content-type-options") == "nosniff"
+
+
+@pytest.mark.parametrize("path", ["/api/v1/learn/bookmarks", "/api/v1/watchlist"])
+def test_a_chunked_delete_is_refused_before_it_is_read(path):
+    def _gen():
+        yield b'{"book_key": "'
+        yield b"x" * 1024
+        yield b'"}'
+    r = _client().request("DELETE", path, content=_gen(),
+                          headers={"content-type": "application/json"})
+    assert r.status_code == 411, (path, r.status_code, r.text[:200])
+    assert r.json()["error_code"] == "INVALID_INPUT"
+
+
+@pytest.mark.parametrize("path", _DELETE_BODY_ROUTES)
+def test_a_normal_delete_still_reaches_auth(path):
+    """Control: a small (or absent) DELETE body passes the cap and meets the route's own auth
+    gate, which is what answers a caller with no credential."""
+    small = _client().request("DELETE", path, json={"book_key": "x"})
+    assert small.status_code == 401, (path, small.status_code, small.text[:200])
+    assert small.json()["error_code"] == "AUTH_REQUIRED"
+    bare = _client().request("DELETE", path)
+    assert bare.status_code == 401, (path, bare.status_code, bare.text[:200])
+
+
+def test_every_route_that_reads_a_body_is_capped():
+    """Route walk: a route that declares a request body on a method the cap does not cover
+    is the 2026-12-21 hole again. FastAPI materialises that body before auth runs."""
+    from fastapi.routing import APIRoute
+
+    uncapped = sorted(
+        (sorted(route.methods), route.path)
+        for route in main_mod.app.routes
+        if isinstance(route, APIRoute) and route.body_field is not None
+        and not set(route.methods) <= main_mod._BODY_CAPPED_METHODS
+    )
+    assert not uncapped, f"routes reading a body the cap never checks: {uncapped}"
+    # The walk is not vacuous: it does see the DELETE routes with a body.
+    with_body = {
+        route.path for route in main_mod.app.routes
+        if isinstance(route, APIRoute) and route.body_field is not None
+        and "DELETE" in route.methods
+    }
+    templates = {p.replace("/progress/book_core", "/progress/{content_type}")
+                 for p in _DELETE_BODY_ROUTES}
+    assert templates <= with_body, sorted(templates - with_body)

@@ -1313,6 +1313,18 @@ extension APIError {
 // MARK: - Analytics
 
 extension AppError {
+    /// Whether a best-effort BACKGROUND path reports this failure
+    /// (`Analytics.trackBackgroundFailureOnce`), judged with the RAW error it was mapped from: not
+    /// a routine offline blip or a superseded request (`isExpectedOffline`), and not
+    /// `APIError.authRequired`, the refusal `APIClient` makes BEFORE sending when no session is
+    /// armed (a launch still reconnecting, a signed-out device): routine, not a failing route. A
+    /// server's 401 AUTH_REQUIRED maps to the same `.signInRequired`, but that request LEFT the
+    /// phone without its credential, so it stays reported (review 2026-12-22).
+    func isReportableBackgroundFailure(raw error: Error) -> Bool {
+        if let apiError = error as? APIError, case .authRequired = apiError { return false }
+        return !isExpectedOffline
+    }
+
     /// A stable, low-cardinality code for analytics dimensions.
     ///
     /// Deliberately NOT `message`: user-facing copy is long, changes with wording

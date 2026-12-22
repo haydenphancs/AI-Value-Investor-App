@@ -12,7 +12,11 @@ import Combine
 // MARK: - Book Core Detail View
 struct BookCoreDetailView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var audioManager: AudioManager
+    /// VoiceOver focus on the core's title. "Back to Top" moves it there: otherwise the page went
+    /// up while focus stayed on the button at the bottom, and the button seemed to do nothing.
+    @AccessibilityFocusState private var isTitleFocused: Bool
     @State private var scrollOffset: CGFloat = 0
     @State private var inputText: String = ""
     @State private var currentContent: CoreChapterContent
@@ -31,6 +35,9 @@ struct BookCoreDetailView: View {
     /// guards in navigateToNextCore / navigateToPreviousCore / jumpReadingToCore.
     @State private var showBookFinale = false
     @State private var bookFinishedCancellable: AnyCancellable?
+    /// The warm start's URL lookup (`ensureBookEpisodeLoaded`). Cancelled when the reader closes,
+    /// so a lookup that answers after that does not prepare the book behind a closed reader.
+    @State private var warmStartTask: Task<Void, Never>?
 
     // True while we're programmatically scrolling — following the narration, or jumping to the top
     // on a core switch — so `handleScrollChange` can pin the reported offset (see `isPinnedToTop`).
@@ -47,6 +54,10 @@ struct BookCoreDetailView: View {
     /// lays out. Believing it drives `headerOpacity` 0 → 1 → 0 and flashes the sticky mini header in
     /// and straight back out, so we pin the reported offset to 0 across that window.
     @State private var isPinnedToTop: Bool = false
+
+    /// Bumped by the player's "Read" for the core already open (`jumpReadingToCore`): the page does
+    /// not change, so this is what asks the scroll view to go to what is being read.
+    @State private var followRequest = 0
 
     /// Scroll anchor for "the very top of the reader" — see the header spacer in `body`.
     private static let coreTopAnchorID = "coreTop"
@@ -95,8 +106,9 @@ struct BookCoreDetailView: View {
 
     // MARK: - Read-along (sentence highlighting synced to the narration)
 
-    /// Timed narrated blocks (headings + paragraphs, in render order) for the current core. These
-    /// align 1:1 with the LEADING narrated sections; the action plan (last) has no entry.
+    /// Timed narrated blocks (headings + paragraphs, in render order) for the current core: the
+    /// sections BEFORE the action plan. The plan is spoken at the core's end but never timed, so it
+    /// has no entry (`isNarratingActionPlan` follows it instead).
     private var readAlongBlocks: [ReadAlongBlock] {
         ReadAlongBlock.byBook[book.curriculumOrder]?[currentContent.chapterNumber] ?? []
     }
@@ -109,7 +121,7 @@ struct BookCoreDetailView: View {
     }
 
     /// Read-along block for each content SECTION index, matched by text in render order — NOT by raw
-    /// position. The read-along table drops non-narrated sections (e.g. the "The Action Plan"
+    /// position. The read-along table drops untimed sections (e.g. the "The Action Plan"
     /// heading), so `content.sections[i]` is NOT always `readAlongBlocks[i]`: when two headings sit
     /// consecutively before the action plan, the dropped heading shifts every later block by one, so
     /// a positional pairing renders the WRONG heading, drops one, and duplicates the last paragraph
@@ -162,6 +174,49 @@ struct BookCoreDetailView: View {
             .keys.min()
     }
 
+    /// SECTION index the page scrolls to while the narration reads this core's Action Plan: the
+    /// "The Action Plan" heading above the cards when it has no read-along block (it never has one:
+    /// the table stops before it), else the cards themselves. nil when the core has no plan.
+    private var planAnchorIndex: Int? {
+        let sections = content.sections
+        guard let plan = sections.firstIndex(where: { $0.type == .actionPlan }) else { return nil }
+        if plan > 0, sections[plan - 1].type == .heading, readAlongBySection[plan - 1] == nil {
+            return plan - 1
+        }
+        return plan
+    }
+
+    /// True while the narration reads this core's Action Plan: this book's narration, the playhead
+    /// past the core's last timed sentence and before the next core starts (the book's end for the
+    /// last core). The plan's steps are SPOKEN (15-63 s at the end of 78 of 97 cores) but carry no
+    /// sentence timings, so without this the page sat on the last paragraph while the voice read
+    /// the cards below it (2026-12-21).
+    private var isNarratingActionPlan: Bool {
+        guard planAnchorIndex != nil, let t = readAlongActiveTime, let info = book.bookAudioInfo,
+              let lastEnd = readAlongBlocks.compactMap({ $0.sentences.last?.end }).max() else { return false }
+        let end = info.coreStartSeconds[currentContent.chapterNumber + 1].map(Double.init)
+            ?? Double(info.totalSeconds)
+        return t >= lastEnd && t < end
+    }
+
+    /// Where the page must sit to show what the narration is reading NOW in this core, when that is
+    /// not the top: a timed paragraph past the first, or the spoken Action Plan. nil = the top is
+    /// right (not playing, another core's narration, or the core's first paragraph).
+    private var narratedScrollTarget: (id: String, anchor: UnitPoint)? {
+        guard audioManager.isPlaying else { return nil }
+        if let idx = activeReadAlongSection {
+            guard idx != readAlongBySection.keys.min() else { return nil }
+            return ("readAlongBlock-\(idx)", .center)
+        }
+        if isNarratingActionPlan, let anchor = planAnchorIndex {
+            return ("coreSection-\(anchor)", Self.planScrollAnchor)
+        }
+        return nil
+    }
+
+    /// Where the Action Plan's heading lands: near the top, so the cards being read sit below it.
+    private static let planScrollAnchor = UnitPoint(x: 0.5, y: 0.1)
+
     private var isCurrentCoreCompleted: Bool {
         progress.isCompleted(order: book.curriculumOrder, core: currentContent.chapterNumber)
     }
@@ -188,16 +243,35 @@ struct BookCoreDetailView: View {
     // another book (or a Money Moves article) narrating — playing OR paused — opening this text
     // to READ used to stop that narration and swap the mini player to this book. A merely
     // prepared or finished episode reads as inactive and may still be replaced.
+    //
+    // The book is PARKED where this core's own Play starts (`readerNarrationStart`), and moved
+    // there again on every core change while it is only prepared: a Lock Screen or headphone Play
+    // starts the page on screen. It waited at 0:00, and a Play there started core 1 (or, after a
+    // later fix, the saved place in any core) under another core's text (review 2026-12-22).
+    // It is prepared for THIS page only: `.onDisappear` cancels a lookup still out and lets go of a
+    // book that is still only prepared (`AudioManager.unloadPrepared`).
     private func ensureBookEpisodeLoaded() {
         guard LearnAudioEntitlement.shared.isUnlocked else { return }
-        guard audioManager.currentEpisode?.id != currentAudioEpisode.id else { return }
+        if audioManager.currentEpisode?.id == currentAudioEpisode.id {
+            // Already this book: only a prepared one moves (`parkPrepared` leaves a started one).
+            audioManager.parkPrepared(currentAudioEpisode, at: readerNarrationStart)
+            return
+        }
         guard !audioManager.hasActiveEpisode else { return }
-        Task {
+        warmStartTask?.cancel()
+        warmStartTask = Task {
             // Prepare-only, so this one stays SILENT on failure by design: the user didn't ask
             // for anything, and the play sites resolve on demand. Nothing is lost but a warm
             // start. `try?` is deliberate here and banned at the two tap sites above.
             guard let episode = try? await book.playableAudioEpisode() else { return }
-            guard audioManager.currentEpisode?.id != episode.id else { return }
+            // The reader closed (or a newer warm start took over) while the URL resolved. The
+            // lookup itself is shared and runs on (`BookAudioURLStore`); only this prepare stops.
+            guard !Task.isCancelled else { return }
+            // Another warm start got here first. The page may have turned since it parked.
+            guard audioManager.currentEpisode?.id != episode.id else {
+                audioManager.parkPrepared(episode, at: readerNarrationStart)
+                return
+            }
             // Re-checked after the await: the mini player can start audio while the URL resolves.
             guard !audioManager.hasActiveEpisode else { return }
             // ⚠️ ONLY warm-start from a local mirror. `load()` → `preparePlayer()` starts
@@ -208,8 +282,16 @@ struct BookCoreDetailView: View {
             // exactly where it costs nothing.
             guard let urlString = episode.audioUrl, let url = URL(string: urlString),
                   LearnAudioCache.shared.cachedFile(for: url) != nil else { return }
-            audioManager.load(episode)
+            // Read after the await: the page may have turned while the URL resolved.
+            audioManager.load(episode, startAt: readerNarrationStart)
         }
+    }
+
+    /// Where the core on screen starts its narration (`LibraryBook.narrationStart`): the same start
+    /// as its own Play button.
+    private var readerNarrationStart: TimeInterval {
+        book.narrationStart(ofCore: currentContent.chapterNumber,
+                            saved: audioManager.savedResumePoint(for: currentAudioEpisode))
     }
 
     var body: some View {
@@ -234,14 +316,15 @@ struct BookCoreDetailView: View {
                     // Chapter header
                     CoreDetailHeaderSection(
                         content: content,
-                        book: book
+                        book: book,
+                        titleFocus: $isTitleFocused
                     )
                     .padding(.horizontal, AppSpacing.lg)
 
-                    // Content sections — the leading narrated blocks render with live sentence
-                    // highlighting (ReadAlongBlockView); the action plan (and anything past the
-                    // narrated prefix) renders normally. readAlongBlocks aligns 1:1 with the
-                    // narrated sections, so index < count == "this section is narrated".
+                    // Content sections — the timed blocks (matched by text, `readAlongBySection`)
+                    // render with live sentence highlighting (ReadAlongBlockView); every other
+                    // section renders normally, keyed "coreSection-<index>" so the spoken Action
+                    // Plan can be scrolled into view (`isNarratingActionPlan`).
                     LazyVStack(alignment: .leading, spacing: AppSpacing.xxl) {
                         let blockBySection = readAlongBySection
                         ForEach(Array(content.sections.enumerated()), id: \.element.id) { index, section in
@@ -253,6 +336,7 @@ struct BookCoreDetailView: View {
                                 .id("readAlongBlock-\(index)")
                             } else {
                                 CoreSectionView(section: section)
+                                    .id("coreSection-\(index)")
                             }
                         }
                     }
@@ -271,6 +355,7 @@ struct BookCoreDetailView: View {
                         case .backToTop:
                             beginProgrammaticScroll(pinTop: true, settleAfter: 0.35)
                             scrollToTop(scrollProxy)
+                            isTitleFocused = true
                         }
                     }
                     .padding(.horizontal, AppSpacing.lg)
@@ -293,12 +378,43 @@ struct BookCoreDetailView: View {
             .onPreferenceChange(CoreDetailScrollOffsetKey.self) { value in
                 handleScrollChange(newOffset: value)
             }
+            .onAppear {
+                // Opened while the narration is mid-core (the player's "Read", a core row tapped
+                // during playback): show the paragraph being read. `.onChange` below never fires
+                // for the value a view appears with, so the page used to sit at the top until the
+                // NEXT paragraph began — up to 70 s, or the whole spoken Action Plan (2026-12-21).
+                guard let target = narratedScrollTarget else { return }
+                showNarratedSection(target, scrollProxy)
+            }
+            .onChange(of: audioManager.playbackState) { old, new in
+                // Play pressed on a page already open (the header, the chat bar, the Lock Screen).
+                // The page appeared while paused, and the paragraph and plan follows key on values
+                // a resume does not change, so it stayed put until the next paragraph began, or for
+                // the whole spoken Action Plan (2026-12-21). From `.paused` only: a stalled stream
+                // recovers from `.loading`, and must not pull back a reader who scrolled away.
+                guard old == .paused, new == .playing, let target = narratedScrollTarget else { return }
+                showNarratedSection(target, scrollProxy)
+            }
+            .onChange(of: followRequest) { _, _ in
+                // The player's "Read" for the core already open (`jumpReadingToCore`).
+                guard let target = narratedScrollTarget else { return }
+                showNarratedSection(target, scrollProxy)
+            }
+            .onChange(of: isNarratingActionPlan) { _, narrating in
+                // The spoken Action Plan has no sentence timings, so the paragraph follow below
+                // goes quiet for its whole length. Bring the cards being read into view, once.
+                guard narrating, audioManager.isPlaying, let anchor = planAnchorIndex else { return }
+                beginProgrammaticScroll(settleAfter: 0.6)
+                followScroll {
+                    scrollProxy.scrollTo("coreSection-\(anchor)", anchor: Self.planScrollAnchor)
+                }
+            }
             .onChange(of: activeReadAlongSection) { _, newValue in
                 // Follow the narration: gently center the block being read, without tripping the
                 // scroll-driven player hide. Only while actually playing.
                 guard audioManager.isPlaying, let idx = newValue else { return }
                 beginProgrammaticScroll(settleAfter: 0.6)
-                withAnimation(.easeInOut(duration: 0.4)) {
+                followScroll {
                     // The FIRST narrated block sits directly under the chapter header, so centering
                     // it shoves the header off screen the moment a core starts being read. Anchor to
                     // the top instead. This also makes the auto-advance case order-independent: when
@@ -323,8 +439,19 @@ struct BookCoreDetailView: View {
                 // loading) has no access to it. Keying on the core number rather than calling from
                 // each navigate function covers EVERY path in one place: Next / Prev,
                 // "Complete & Continue", the player's "Read" jump, and the narration auto-advance.
-                beginProgrammaticScroll(pinTop: true, settleAfter: 0.35)
-                scrollToTop(scrollProxy)
+                //
+                // EXCEPT when the narration is playing mid-way through the core just opened (the
+                // player's "Read" lands there): then the page goes to what is being read. Going to
+                // the top there lost the race with the follow scroll (this handler's deferred retry
+                // ran last) and hid the lit paragraph (2026-12-21). Next / Back / Complete never
+                // match it: the playhead is not in the core they open, or is at its first paragraph.
+                let target = narratedScrollTarget
+                if let target {
+                    showNarratedSection(target, scrollProxy)
+                } else {
+                    beginProgrammaticScroll(pinTop: true, settleAfter: 0.35)
+                    scrollToTop(scrollProxy)
+                }
 
                 // The core swapped underneath VoiceOver's focused element; without an explicit
                 // screen-change notification the focus lands non-deterministically.
@@ -334,7 +461,8 @@ struct BookCoreDetailView: View {
                 // there, the next preference tick (still reporting the OLD offset, because the scroll
                 // view hasn't physically moved yet) overwrote these immediately and flashed the
                 // sticky mini header in and back out. `isPinnedToTop` is what makes the reset stick.
-                scrollOffset = 0
+                // Not on the follow path: it does not pin, and a page heading mid-core would flash.
+                if target == nil { scrollOffset = 0 }
             }
             }
 
@@ -410,6 +538,11 @@ struct BookCoreDetailView: View {
         .onDisappear {
             bookFinishedCancellable?.cancel()
             bookFinishedCancellable = nil
+            // The book was prepared for this page only (`ensureBookEpisodeLoaded`): a lookup still
+            // out stops, and a book still only prepared is let go. A started one stays.
+            warmStartTask?.cancel()
+            warmStartTask = nil
+            audioManager.unloadPrepared(currentAudioEpisode)
         }
         .onChange(of: currentContent.chapterNumber) {
             // Same single book file across cores — only load if it isn't already active, so
@@ -506,6 +639,21 @@ struct BookCoreDetailView: View {
 
     // MARK: - Scroll Handling
 
+    /// The narration follow's scroll: a gentle glide, or a cut under Reduce Motion, where the page
+    /// used to slide by itself at every narrated paragraph (2026-12-21). A REPLACING transaction, as
+    /// in `scrollToTop` below: these handlers can run inside `jumpReadingToCore`'s 0.3 s animation,
+    /// and `disablesAnimations` is the flag the scroll view behind SwiftUI reads.
+    private func followScroll(_ scroll: () -> Void) {
+        if reduceMotion {
+            var transaction = Transaction()
+            transaction.animation = nil
+            transaction.disablesAnimations = true
+            withTransaction(transaction, scroll)
+        } else {
+            withAnimation(.easeInOut(duration: 0.4), scroll)
+        }
+    }
+
     /// Jump the reader to the very top, unanimated.
     ///
     /// The callers mutate `currentContent` inside `withAnimation(.easeInOut(duration: 0.3))`, and the
@@ -532,6 +680,21 @@ struct BookCoreDetailView: View {
         }
         jump()
         DispatchQueue.main.async { jump() }
+    }
+
+    /// Bring what the narration is reading into view (`narratedScrollTarget`), unanimated, after one
+    /// layout pass so the rows of a core just swapped in exist. Does not pin: the offsets it reports
+    /// are real. Shares `beginProgrammaticScroll` with the follow, so a scroll it lands on is ours.
+    private func showNarratedSection(_ target: (id: String, anchor: UnitPoint), _ proxy: ScrollViewProxy) {
+        beginProgrammaticScroll(settleAfter: 0.6)
+        DispatchQueue.main.async {
+            var transaction = Transaction()
+            transaction.animation = nil
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                proxy.scrollTo(target.id, anchor: target.anchor)
+            }
+        }
     }
 
     /// Open a window in which reported scroll offsets are treated as OURS, not the user's: the mini
@@ -602,6 +765,11 @@ struct BookCoreDetailView: View {
               previous.time >= start - 0.5, previous.time < nextStart, nextStart <= new else { return }
         let narrated = info.coreStartSeconds.filter { Double($0.value) <= new }
             .max { $0.value < $1.value }?.key
+        // Not under VoiceOver, the Journey rule (`LessonNarrationPolicy.shouldArmAutoAdvance`): the
+        // swap posts a screen change that talks over the narrator and moves focus at every core
+        // boundary (2026-12-21). The player's "Read" still jumps, and `follow.last` above keeps
+        // moving, so no later turn fires on a stale baseline.
+        guard !UIAccessibility.isVoiceOverRunning else { return }
         jumpReadingToCore(narrated ?? shown + 1)
     }
 
@@ -681,8 +849,13 @@ struct BookCoreDetailView: View {
     /// snap back to the core the narration is currently in (the read-along highlight resumes there).
     private func jumpReadingToCore(_ number: Int) {
         guard !showBookFinale else { return }   // frozen behind the finale — see navigateToNextCore
-        guard number != currentContent.chapterNumber,
-              let chapter = allCores.first(where: { $0.number == number }),
+        // "Read" for the core already open: the page stays, and goes to what is being read. It used
+        // to do nothing, leaving a learner who had scrolled away where they were (2026-12-21).
+        guard number != currentContent.chapterNumber else {
+            followRequest &+= 1
+            return
+        }
+        guard let chapter = allCores.first(where: { $0.number == number }),
               let content = chapter.getDetailContent(for: book) else { return }
         withAnimation(.easeInOut(duration: 0.3)) {
             currentContent = content
@@ -747,9 +920,21 @@ private struct CoreDetailHeaderSection: View {
     @EnvironmentObject private var audioManager: AudioManager
     let content: CoreChapterContent
     let book: LibraryBook
+    /// The reader's VoiceOver focus on the title ("Back to Top").
+    var titleFocus: AccessibilityFocusState<Bool>.Binding
 
-    /// True while the signed narration URL is being fetched.
-    @State private var isPreparingAudio = false
+    /// The core whose play tap is waiting for the signed narration URL, if any.
+    ///
+    /// Keyed to a CORE, not a plain flag (2026-12-21): this header keeps its identity when
+    /// Next / Back swap the core in place, so a flag set on core 2 made core 3's button show the
+    /// spinner and swallow its tap, and core 2's narration then started under core 3's text.
+    @State private var preparingCore: Int?
+    /// Bumped by every play tap that waits for a URL. Only the newest such tap may start playback,
+    /// report a failure or clear the spinner, whichever request answers first.
+    @State private var playTapToken = 0
+
+    /// True while THIS core's play tap is fetching the signed narration URL.
+    private var isPreparingAudio: Bool { preparingCore == content.chapterNumber }
 
     // One narration file for the whole book; this core is the segment starting at coreStart.
     private var bookEpisode: AudioEpisode { book.audioEpisode }
@@ -810,7 +995,7 @@ private struct CoreDetailHeaderSection: View {
                     }
                 }
                 .buttonStyle(PlainButtonStyle())
-                .accessibilityLabel(isThisCoreAudioPlaying ? "Pause narration" : "Play this core")
+                .accessibilityLabel(playButtonLabel)
             }
 
             // Chapter title
@@ -818,6 +1003,8 @@ private struct CoreDetailHeaderSection: View {
                 .font(AppTypography.titleLarge)
                 .foregroundColor(AppColors.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityFocused(titleFocus)
 
             // Divider
             Rectangle()
@@ -825,6 +1012,14 @@ private struct CoreDetailHeaderSection: View {
                 .frame(height: 1)
                 .padding(.top, AppSpacing.sm)
         }
+    }
+
+    /// What the play button says: the same state its glyph draws (lock, loading, pause, play). It
+    /// said "Play this core" over the lock every Free account sees, and over the loading ring.
+    private var playButtonLabel: String {
+        if entitlement.isLocked(bookEpisode) { return "Play this core, needs a plan upgrade" }
+        if isPreparingAudio { return "Loading narration" }
+        return isThisCoreAudioPlaying ? "Pause narration" : "Play this core"
     }
 
     private func handleDirectPlay() {
@@ -838,24 +1033,41 @@ private struct CoreDetailHeaderSection: View {
         // Resolving a URL for a locked account returns nil, which would make the tap silently
         // do nothing instead of raising the paywall.
         guard !entitlement.refuseIfLocked(bookEpisode) else { return }
-        guard !isPreparingAudio else { return }
-        isPreparingAudio = true
+        guard !isPreparingAudio else { return }   // a second tap on the SAME core
+        playTapToken &+= 1
+        let token = playTapToken
+        preparingCore = content.chapterNumber
         // After a failure inside this core, carry on from where it stopped.
         let failedHere = isPlayheadInThisCore && audioManager.playbackErrorMessage != nil
-        let startAt = failedHere ? audioManager.currentTime : coreStart
+        // Else where this core was left, if it was (another narration played since, or the app
+        // closed), else its top: `LibraryBook.narrationStart`, the reader's warm start's rule too.
+        let startAt = failedHere
+            ? audioManager.currentTime
+            : book.narrationStart(ofCore: content.chapterNumber,
+                                  saved: audioManager.savedResumePoint(for: bookEpisode))
         let generation = audioManager.playbackGeneration
         Task {
-            defer { isPreparingAudio = false }
+            // `playTapToken` is @State, read live here; `content` is the struct's copy from the
+            // tap, so it is never read in this Task.
+            defer { if token == playTapToken { preparingCore = nil } }
             do {
                 let episode = try await book.playableAudioEpisode()
+                // A newer tap, on another core, owns the player now.
+                guard token == playTapToken else { return }
                 guard !audioManager.hasMovedOn(since: generation, from: episode) else { return }
                 // Play the whole-book narration, seeking to this core's start offset
                 audioManager.play(episode, startAt: startAt)
             } catch LibraryBook.PlayableAudioFailure.notNarrated {
                 // No narration for this book — nothing to report.
+            } catch LibraryBook.PlayableAudioFailure.locked {
+                // A plan that has ended: the plan sheet, never a connection error (2026-12-21).
+                guard token == playTapToken else { return }
+                guard !audioManager.hasMovedOn(since: generation, from: bookEpisode) else { return }
+                entitlement.requestUpgradeForRefusedNarration()
             } catch {
                 // Same reasoning as BookDetailView.handlePlayTapped: a user-initiated tap that
                 // fails must not revert in silence, unless something else is playing by now.
+                guard token == playTapToken else { return }
                 guard !audioManager.hasMovedOn(since: generation, from: bookEpisode) else { return }
                 AppActions.shared.reportMutationFailure(error, action: "play book narration")
             }
@@ -909,6 +1121,8 @@ private struct CoreHeadingView: View {
             .font(AppTypography.titleCompact)
             .foregroundColor(AppColors.textPrimary)
             .padding(.top, AppSpacing.md)
+            // The Headings rotor: SwiftUI never infers a heading from a font.
+            .accessibilityAddTraits(.isHeader)
     }
 }
 

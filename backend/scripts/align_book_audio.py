@@ -15,6 +15,8 @@ which gen_book_read_along.py prefers over the proportional estimate when present
 Usage (from backend/):
     ./venv_clone/bin/python scripts/align_book_audio.py 1
 
+    Refuses a book at revision 2 or later: scripts/render_book_cores.py owns that read-along.
+
     (venv_clone, not venv — same pinned-torchaudio reason as the two Learn align scripts.
     UNVERIFIED here: checking it means regenerating book timings, so the next book run is
     what proves it. Fall back to ./venv/bin/python if it misbehaves.)
@@ -171,6 +173,13 @@ def main():
         raise SystemExit(f"Missing manifest or audio for order {order} ({slug}).")
 
     manifest = json.loads(mpath.read_text())
+    # A revised book (`-rN`, scripts/render_book_cores.py) gets its read-along from that render: kept
+    # cores are shifted, never re-aligned. Here the FIRST recording (`m4a` above) would be aligned at
+    # the newest revision's core starts, and wrong times written over the shipped read-along, which
+    # gen_book_read_along.py then bakes into the app (2026-12-21).
+    if manifest.get("revision", 1) > 1:
+        raise SystemExit(f"{btitle} is at revision {manifest['revision']} ({manifest.get('audio_file')}): its "
+                         "read-along comes from scripts/render_book_cores.py, never from a re-alignment.")
     print(f"[{btitle}] forced-aligning {m4a.name}")
     wav = decode_to_wav(m4a)
     # ffmpeg already produced 16kHz mono PCM16; read it directly (avoids torchaudio's torchcodec

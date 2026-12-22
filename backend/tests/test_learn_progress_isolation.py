@@ -74,8 +74,11 @@ class _Query:
     def upsert(self, payload, on_conflict=None, ignore_duplicates=False):
         self._op = "upsert"
         self._payload = payload
-        # on_conflict / ignore_duplicates encode ON CONFLICT DO NOTHING; the fake always does
-        # nothing on a uniqueness clash, mirroring ignore_duplicates=True.
+        # ignore_duplicates=True is ON CONFLICT DO NOTHING (the completions: the first time
+        # is kept); False is ON CONFLICT DO UPDATE with the payload (the book bookmark
+        # re-stamps its row, 2026-12-21). Both need the conflict target named.
+        assert on_conflict == "user_id,content_type,item_key", on_conflict
+        self._ignore_duplicates = ignore_duplicates
         return self
 
     def delete(self):
@@ -105,9 +108,16 @@ class _FakeTable:
             exists = any(
                 (r["user_id"], r["content_type"], r["item_key"]) == uniq for r in self.rows
             )
+            # An int stands in for a timestamp: the fake's clock only moves forward, as now()
+            # does. A payload's own `completed_at` is replaced by the fake clock's reading.
             if not exists:
                 self._seq += 1
-                self.rows.append({**p, "completed_at": self._seq})  # int stands in for a timestamp
+                self.rows.append({**p, "completed_at": self._seq})
+            elif not q._ignore_duplicates:
+                self._seq += 1
+                for r in self.rows:
+                    if (r["user_id"], r["content_type"], r["item_key"]) == uniq:
+                        r.update({**p, "completed_at": self._seq})
             return _Result([])
         if q._op == "delete":
             self.rows = [
@@ -236,6 +246,45 @@ async def test_add_and_complete_are_idempotent():
     assert await _bookmarks(fake) == ["A"]
     assert await _progress(fake, "book_core") == {"1-1"}
     assert len(fake.rows()) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_re_bookmarked_title_moves_to_the_head():
+    """2026-12-21. iOS keeps ONE bookmark, the head of this list. A title bookmarked again
+    while its row still exists (its DELETE had not landed, or another phone never removed
+    it) must sort first, or the other phone adopts the book it displaced."""
+    fake = FakeSupabase()
+    await _add_bookmark(fake, "A")
+    await _add_bookmark(fake, "B")
+    assert await _bookmarks(fake) == ["B", "A"]
+    await _add_bookmark(fake, "A")   # A's row still exists
+    assert await _bookmarks(fake) == ["A", "B"]
+    assert len(fake.rows()) == 2     # re-stamped, never duplicated
+
+
+@pytest.mark.asyncio
+async def test_a_completion_keeps_its_first_time():
+    """Control: the completions stay append-only. Marking a core again must not move it."""
+    fake = FakeSupabase()
+    await _mark(fake, "book_core", "1-1")
+    first = [r["completed_at"] for r in fake.rows()]
+    await _mark(fake, "book_core", "1-2")
+    await _mark(fake, "book_core", "1-1")
+    stamps = {r["item_key"]: r["completed_at"] for r in fake.rows()}
+    assert stamps["1-1"] == first[0] and stamps["1-2"] > stamps["1-1"]
+
+
+def test_the_bookmark_add_re_stamps_and_the_completion_does_not():
+    """The two upserts differ on purpose. Pinned at the call so the fake above cannot drift."""
+    import inspect
+    from app.api.v1.endpoints import learn
+
+    add = inspect.getsource(learn.add_book_bookmark)
+    assert "ignore_duplicates=False" in add and '"completed_at": stamp' in add
+    assert "datetime.now(timezone.utc)" in add
+    complete = inspect.getsource(learn.complete_learn_item)
+    assert "ignore_duplicates=True" in complete and "completed_at" not in complete.split(
+        "upsert(", 1)[1].split(")", 1)[0]
 
 
 @pytest.mark.asyncio

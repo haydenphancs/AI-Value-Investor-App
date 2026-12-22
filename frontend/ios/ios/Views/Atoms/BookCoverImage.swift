@@ -66,6 +66,8 @@ struct BookCoverImage: View {
             }
         }
         .frame(width: width, height: height)
+        // Smart Invert would turn the artwork into a photo negative.
+        .accessibilityIgnoresInvertColors()
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         // Light mode separates a cover from the white card by this edge; in dark
         // `cardEdge` is alpha 0 by design and the artwork's own darkness does the work.
@@ -78,15 +80,19 @@ struct BookCoverImage: View {
         .accessibilityAddTraits(.isImage)
     }
 
-    /// Byte-identical to what every card drew before this atom existed, so a total
-    /// pipeline failure is a visual no-op rather than a regression.
+    /// What every card drew before this atom existed, so a total pipeline failure is a
+    /// visual no-op rather than a regression: the same two hexes, clamped as a FILL.
     private var fallback: some View {
         ZStack {
-            // Per-book cover gradient — content data, not a theme token, and the same
-            // pair the cards drew before this atom. theme-lint exempts `coverGradient`
-            // for exactly this reason; keep the name so the exemption stays honest.
+            // Per-book cover gradient — content data, not a theme token. Clamped as a fill
+            // because it CARRIES the white title below: raw, book 9's 10B981 put that title at
+            // 3.2-4.2:1 during every cover load and offline (2026-12-21). The clamp leaves the
+            // eight covers that already passed exactly as they were.
             LinearGradient(
-                colors: [Color(hex: coverGradient.start), Color(hex: coverGradient.end)],
+                colors: [
+                    Color(themedHex: coverGradient.start, role: .fill, fallback: AppColors.primaryFill),
+                    Color(themedHex: coverGradient.end, role: .fill, fallback: AppColors.primaryFill),
+                ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )

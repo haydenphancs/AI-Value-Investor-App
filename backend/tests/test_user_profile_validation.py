@@ -145,4 +145,5 @@ def test_the_body_cap_middleware_covers_the_profile_route():
         "cap_json_body is scoped to a suffix list again — the unauthenticated JSON routes "
         "(auth, events) would be uncapped"
     )
-    assert 'request.method in ("PUT", "POST", "PATCH")' in src
+    assert "request.method in _BODY_CAPPED_METHODS" in src
+    assert main_mod._BODY_CAPPED_METHODS >= {"PUT", "POST", "PATCH", "DELETE"}

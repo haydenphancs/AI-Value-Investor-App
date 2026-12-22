@@ -113,13 +113,18 @@ struct BookDetailView: View {
             // pinned at the top throughout scrolling (invisible + non-interactive at the very top, so
             // the hero's own nav bar receives taps there).
             BookDetailMiniHeader(
+                opacity: headerOpacity,
                 isBookmarked: isBookmarked,
                 onBackTapped: { dismiss() },
                 onBookmarkTapped: { bookmarks.toggle(book.title) },
                 onShareTapped: { showShareSheet = true }
             )
             .opacity(headerOpacity)
-            .allowsHitTesting(headerOpacity > 0.5)
+            // Its buttons answer from the moment it draws. They waited for half opacity, and
+            // between a 12-pt and a 31-pt scroll the hero's buttons had already slid up from under
+            // the drawn ones, so a tap on the visible Back did nothing (review 2026-12-22). Both
+            // bars run the same actions. Its blank part waits for a solid bar (`opacity`).
+            .allowsHitTesting(headerOpacity > 0)
 
             // Bottom Ask AI bar. The audio player is the square at the bar's left
             // (`ChatBarAudioControl`), never a mini player stacked above the bar.
@@ -221,12 +226,17 @@ private struct BookDetailHeroSection: View {
         VStack(spacing: 0) {
             // Navigation header
             HStack {
+                // The same bar as `BookDetailMiniHeader`, which takes over once the page scrolls:
+                // the same 44-pt targets. Without `.contentShape` only the glyph answered, and at
+                // the top of the page this Back is the way out (review 2026-12-22).
                 Button(action: onBackTapped) {
                     Image(systemName: "chevron.left")
                         .font(AppTypography.iconMedium).fontWeight(.semibold)
                         .foregroundColor(AppColors.textPrimary)
                         .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(PlainButtonStyle())
 
                 Spacer()
 
@@ -236,14 +246,20 @@ private struct BookDetailHeroSection: View {
                             .font(AppTypography.iconMedium).fontWeight(.medium)
                             .foregroundColor(isBookmarked ? AppColors.primaryBlue : AppColors.textPrimary)
                             .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(PlainButtonStyle())
+                    // The fill is the only sign of the state; the same words as `BookmarkButton`.
+                    .accessibilityLabel(isBookmarked ? "Remove bookmark" : "Bookmark")
 
                     Button(action: onShareTapped) {
                         Image(systemName: "square.and.arrow.up")
                             .font(AppTypography.iconMedium).fontWeight(.medium)
                             .foregroundColor(AppColors.textPrimary)
                             .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(PlainButtonStyle())
                 }
             }
             .padding(.horizontal, AppSpacing.md)
@@ -311,6 +327,9 @@ private struct BookDetailCoverImage: View {
                 fallbackGradient: (book.coverGradientStart, book.coverGradientEnd)
             )
         }
+        // The cover keeps its colours under Smart Invert (`BookCoverImage`), so its glow must too,
+        // or a blue cover sat in an amber halo (review 2026-12-22).
+        .accessibilityIgnoresInvertColors()
     }
 }
 
@@ -330,6 +349,7 @@ private struct BookDetailBadgeRow: View {
             Text("|")
                 .font(AppTypography.caption)
                 .foregroundColor(AppColors.textMuted)
+                .accessibilityHidden(true)
 
             // Chapters badge
             BookDetailBadge(
@@ -341,6 +361,7 @@ private struct BookDetailBadgeRow: View {
             Text("|")
                 .font(AppTypography.caption)
                 .foregroundColor(AppColors.textMuted)
+                .accessibilityHidden(true)
 
             // Primary category tag
             if let firstTag = book.categoryTags.first {
@@ -391,6 +412,18 @@ private struct BookDetailListenRow: View {
             && audioManager.currentTime < audioManager.duration - 0.5
     }
 
+    /// This book's narration failed part-way through playback the listener had started: a tap
+    /// carries on from the playhead, so the row says "Resume". It used to say "Continue Core N" or
+    /// "Listen Again" while the tap resumed mid-book at the failure point (2026-12-21). ONE
+    /// definition drives both the label and the tap. A prepared-only episode that failed, or a
+    /// failure at the very end, keeps the ordinary label and start.
+    private var failedHere: Bool {
+        audioManager.currentEpisode?.id == bookAudioEpisode.id
+            && audioManager.hasActiveEpisode
+            && audioManager.playbackErrorMessage != nil
+            && audioManager.currentTime < audioManager.duration - 0.5
+    }
+
     // User has progress if they've completed at least one core.
     private var hasProgress: Bool {
         progress.hasProgress(order: book.curriculumOrder)
@@ -410,10 +443,19 @@ private struct BookDetailListenRow: View {
     // The whole book plays as ONE narration file; we just resume at the right core's start offset.
     private var bookAudioEpisode: AudioEpisode { book.audioEpisode }
 
+    /// Where the book was left, when that is inside the core the row names: another narration
+    /// played since, or the app was closed, and the core used to start over (2026-12-21). Nil for a
+    /// fully-read book. ONE value drives both the label and the start: a first listen stopped
+    /// inside core 1 resumed mid-core under "Listen Now" (review 2026-12-22).
+    private var savedPlaceInResumeCore: TimeInterval? {
+        guard !isMastered else { return nil }
+        return book.resumePoint(audioManager.savedResumePoint(for: bookAudioEpisode), inCore: resumeCoreNumber)
+    }
+
     private var resumeStartSeconds: TimeInterval {
         // A fully-read book "Listen Again"s from the top; otherwise resume at the first unfinished core.
         if isMastered { return 0 }
-        return TimeInterval(book.coreStartSeconds(resumeCoreNumber) ?? 0)
+        return savedPlaceInResumeCore ?? TimeInterval(book.coreStartSeconds(resumeCoreNumber) ?? 0)
     }
 
     // Button label based on state
@@ -422,9 +464,11 @@ private struct BookDetailListenRow: View {
             return "Now Playing"
         } else if canResumeInPlace {
             return "Resume"
+        } else if failedHere {
+            return "Resume"
         } else if isMastered {
             return "Listen Again"
-        } else if hasProgress {
+        } else if hasProgress || savedPlaceInResumeCore != nil {
             return "Continue Core \(resumeCoreNumber)"
         } else {
             return "Listen Now"
@@ -469,6 +513,11 @@ private struct BookDetailListenRow: View {
                             .foregroundColor(AppColors.textSecondary)
                     }
                 }
+                // The page's main action answers on its whole row: a plain button is hit only
+                // where its label draws, and the gap between the disc and the words, the bands
+                // above and below them and the space after the shorter line did nothing
+                // (review 2026-12-22).
+                .contentShape(Rectangle())
             }
             .buttonStyle(PlainButtonStyle())
 
@@ -523,9 +572,7 @@ private struct BookDetailListenRow: View {
         guard !entitlement.refuseIfLocked(bookAudioEpisode) else { return }
         guard !isPreparingAudio else { return }
         isPreparingAudio = true
-        // After a failure, carry on from where it stopped.
-        let failedHere = audioManager.currentEpisode?.id == bookAudioEpisode.id
-            && audioManager.playbackErrorMessage != nil
+        // After a failure, carry on from where it stopped (the label says "Resume").
         let startAt = failedHere ? audioManager.currentTime : resumeStartSeconds
         let generation = audioManager.playbackGeneration
         Task {
@@ -540,6 +587,11 @@ private struct BookDetailListenRow: View {
             } catch LibraryBook.PlayableAudioFailure.notNarrated {
                 // Nothing to play and nothing broken — the Listen row shouldn't have been
                 // tappable. Silent by design.
+            } catch LibraryBook.PlayableAudioFailure.locked {
+                // The server refused narration to a plan that has ended: the plan sheet, as a
+                // locked tap gets, never a connection error (2026-12-21).
+                guard !audioManager.hasMovedOn(since: generation, from: bookAudioEpisode) else { return }
+                entitlement.requestUpgradeForRefusedNarration()
             } catch {
                 // A user-initiated action that failed: say so. A bare `return` here left the
                 // spinner reverting to a play glyph with no toast, no log, no retry — the
@@ -575,8 +627,13 @@ private struct BookDetailTabSelector: View {
                                 : Color.clear
                         )
                         .cornerRadius(AppCornerRadius.pill)
+                        // The unselected pill draws nothing but its word (a clear background takes
+                        // no touches): the whole pill answers (review 2026-12-22).
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(PlainButtonStyle())
+                // The pill is the only sign of the selected tab.
+                .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
             }
 
             Spacer()
@@ -808,13 +865,15 @@ private struct CoreChaptersSection: View {
         }
     }
 
-    /// Where this core starts within the single book narration ("M:SS"), or nil if the book has
-    /// no narration yet. Shown under the core number in the timeline.
+    /// Where this core starts within the single book narration ("M:SS", "H:MM:SS" past an hour,
+    /// the player's own clock), or nil if the book has no narration yet. Shown under the core
+    /// number in the timeline. The start is already rounded DOWN into the silence before the
+    /// core (gen_book_audio_swift.py), so it is shown as is.
     private func startTimeLabel(for chapter: BookCoreChapter) -> String? {
         guard let secs = BookAudioInfo.byOrder[curriculumOrder]?.coreStartSeconds[chapter.number] else {
             return nil
         }
-        return String(format: "%d:%02d", secs / 60, secs % 60)
+        return AudioClock.label(seconds: secs)
     }
 }
 
@@ -827,7 +886,10 @@ private struct CoreChapterTimelineRow: View {
     var onTapped: (() -> Void)?
 
     private let completedColor = Color(lightHex: "0F766E", darkHex: "2DD4BF") // Teal color for completed
-    private let uncompletedColor = Color(lightHex: "0F766E", darkHex: "2DD4BF").opacity(0.5) // Muted color for outline
+    /// An unfinished core's number and ring. An opaque text token, never a faded teal: at 50% the
+    /// number measured 2.08:1 light / 3.26:1 dark on the page (2026-12-21). Done vs not done stays
+    /// a filled-vs-outline difference.
+    private let uncompletedColor = AppColors.textMuted
     /// The same teal as a FILL carrying `textOnAccent`. `completedColor` lightens to
     /// #2DD4BF in dark, where white on it is 1.86:1 — the `*Fill` contract (one value,
     /// both modes) applies to an ad-hoc colour exactly as it does to a palette token.
@@ -891,6 +953,7 @@ private struct CoreChapterTimelineRow: View {
                         Image(systemName: "chevron.right")
                             .font(AppTypography.iconXS).fontWeight(.semibold)
                             .foregroundColor(AppColors.textMuted)
+                            .accessibilityHidden(true)
                     }
 
                     Text(chapter.description)
@@ -909,6 +972,8 @@ private struct CoreChapterTimelineRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PlainButtonStyle())
+        // The filled badge is the only sign a core is done, and VoiceOver cannot see a fill.
+        .accessibilityValue(isCompleted ? "Completed" : "Not completed")
     }
 }
 
@@ -1015,6 +1080,8 @@ private struct DiscussionCard: View {
 // solid background — no visual jump and no title (matches the screen's top bar). The background
 // ignores the top safe area so it covers the status bar while content scrolls underneath.
 private struct BookDetailMiniHeader: View {
+    /// How far the bar has faded in (0...1).
+    let opacity: Double
     let isBookmarked: Bool
     let onBackTapped: () -> Void
     let onBookmarkTapped: () -> Void
@@ -1023,11 +1090,14 @@ private struct BookDetailMiniHeader: View {
     var body: some View {
         HStack {
             // Back button
+            // `.contentShape` after each 44-pt frame: a button is hit only where its label draws,
+            // so without it only the glyph itself answered a tap.
             Button(action: onBackTapped) {
                 Image(systemName: "chevron.left")
                     .font(AppTypography.iconMedium).fontWeight(.semibold)
                     .foregroundColor(AppColors.textPrimary)
                     .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(PlainButtonStyle())
 
@@ -1040,14 +1110,17 @@ private struct BookDetailMiniHeader: View {
                         .font(AppTypography.iconMedium).fontWeight(.medium)
                         .foregroundColor(isBookmarked ? AppColors.primaryBlue : AppColors.textPrimary)
                         .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(PlainButtonStyle())
+                .accessibilityLabel(isBookmarked ? "Remove bookmark" : "Bookmark")
 
                 Button(action: onShareTapped) {
                     Image(systemName: "square.and.arrow.up")
                         .font(AppTypography.iconMedium).fontWeight(.medium)
                         .foregroundColor(AppColors.textPrimary)
                         .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(PlainButtonStyle())
             }
@@ -1058,6 +1131,9 @@ private struct BookDetailMiniHeader: View {
             AppColors.background
                 .shadow(color: AppColors.shadowAmbient, radius: 4, y: 2)
                 .ignoresSafeArea(edges: .top)
+                // A faint bar lets a tap on its blank part through to the hero beneath it; a
+                // solid one keeps the page under it from taking taps.
+                .allowsHitTesting(opacity > 0.5)
         )
     }
 }

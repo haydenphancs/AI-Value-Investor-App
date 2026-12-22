@@ -10,6 +10,7 @@ import SwiftUI
 
 struct FullScreenAudioPlayer: View {
     @EnvironmentObject private var audioManager: AudioManager
+    @Environment(\.colorScheme) private var colorScheme
     /// "Read" / "Go to Text": open the reader at the core the narration is in (book audio only).
     /// Every host passes one — `RootContainerView` and `GlobalAudioOverlay`. It used to come only
     /// from the two Book screens, so Read vanished whenever the player was expanded anywhere else
@@ -27,6 +28,15 @@ struct FullScreenAudioPlayer: View {
     /// The artwork's largest size. It shrinks below this when the column is short on height
     /// (small phones, large Dynamic Type) — see `artworkSection`.
     private let maxArtworkSize: CGFloat = 280
+
+    /// How strongly the cover colour tints the page at the top; half of it at the middle, none at
+    /// the bottom. A third of dark's strength in LIGHT: the light page leaves `textSecondary` at
+    /// 6.9:1 and `primaryBlue` at 4.7:1 before any wash, and a deep cover takes them under 4.5:1
+    /// fast. At 0.6 the author line, "CORE n" and the category label all failed (2026-12-21); at 0.2
+    /// the author line reads at 4.5:1 or better anywhere on the page for every book and bundled
+    /// article, and for any colour the clamp can return where the line actually sits. Pinned by
+    /// `test_ios_full_screen_player_contrast.py`, which replays every cover through the fill clamp.
+    static let coverTintTop: (light: Double, dark: Double) = (light: 0.2, dark: 0.6)
 
     /// The core the narration is currently inside (number + title), for book audio only.
     private var currentBookCore: (number: Int, title: String)? {
@@ -200,13 +210,18 @@ struct FullScreenAudioPlayer: View {
             // Base dark background
             AppColors.background
 
-            // Dynamic gradient from artwork colors
+            // Dynamic gradient from artwork colors. The last stop is the cover colour at opacity 0,
+            // not the opaque page: blended without premultiplying, a fade INTO an opaque colour puts
+            // a quarter-strength wash below the middle however weak the top is, right behind the
+            // time labels and the author line. With the same colour at 0 the fade is a straight
+            // line either way, and the page under it is still `AppColors.background`.
             if let episode = audioManager.currentEpisode {
+                let top = colorScheme == .dark ? Self.coverTintTop.dark : Self.coverTintTop.light
                 LinearGradient(
                     colors: [
-                        episode.artworkColors.first?.opacity(0.6) ?? .clear,
-                        episode.artworkColors.first?.opacity(0.3) ?? .clear,
-                        AppColors.background
+                        episode.artworkColors.first?.opacity(top) ?? .clear,
+                        episode.artworkColors.first?.opacity(top / 2) ?? .clear,
+                        episode.artworkColors.first?.opacity(0) ?? .clear
                     ],
                     startPoint: .top,
                     endPoint: .bottom
@@ -237,12 +252,16 @@ struct FullScreenAudioPlayer: View {
                         .font(AppTypography.iconLarge).fontWeight(.semibold)
                         .foregroundColor(AppColors.textPrimary)
                         .frame(width: 44, height: 44)
+                        // Every control here answers on its whole frame, not only where its glyph
+                        // draws: a button is hit only on its label's shape (review 2026-12-22).
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Minimize player")
 
                 Spacer()
 
-                // Category label
+                // Category label, on an OPAQUE chip: its accent ink is a text token, measured on a
+                // card, and the page under it carries the cover's tint (1.6-3.1:1 there before).
                 if let episode = audioManager.currentEpisode {
                     HStack(spacing: AppSpacing.xs) {
                         Image(systemName: episode.category.icon)
@@ -252,6 +271,9 @@ struct FullScreenAudioPlayer: View {
                             .tracking(0.8)
                     }
                     .foregroundColor(episode.category.accentColor)
+                    .padding(.horizontal, AppSpacing.sm)
+                    .padding(.vertical, AppSpacing.xxs)
+                    .background(Capsule().cardFill())
                     .frame(maxWidth: .infinity)
                 }
 
@@ -302,9 +324,11 @@ struct FullScreenAudioPlayer: View {
     // MARK: - Current Core Label (book narration)
     private func currentCoreLabel(number: Int, title: String) -> some View {
         VStack(spacing: AppSpacing.xxs) {
+            // `textPrimary`, not `textMuted`: this row sits where the cover tint is still strong
+            // (textMuted measured 1.3-3.7:1 there). Size and weight keep it under the title.
             Text("CORE \(number)")
                 .font(AppTypography.captionTiny).fontWeight(.bold)
-                .foregroundColor(AppColors.textMuted)
+                .foregroundColor(AppColors.textPrimary)
                 .tracking(1.0)
 
             Text(title)
@@ -420,6 +444,7 @@ struct FullScreenAudioPlayer: View {
                         .foregroundColor(AppColors.textPrimary)
                 }
                 .frame(width: 56, height: 56)
+                .contentShape(Rectangle())
             }
             .buttonStyle(PlainButtonStyle())
             .accessibilityLabel("Skip back 15 seconds")
@@ -452,6 +477,7 @@ struct FullScreenAudioPlayer: View {
                         .foregroundColor(AppColors.textPrimary)
                 }
                 .frame(width: 56, height: 56)
+                .contentShape(Rectangle())
             }
             .buttonStyle(PlainButtonStyle())
             .accessibilityLabel("Skip forward 15 seconds")
@@ -474,6 +500,11 @@ struct FullScreenAudioPlayer: View {
                         .foregroundColor(AppColors.textSecondary)
                 }
                 .frame(width: 56)
+                // 44 pt tall as well, here and on the three below: the row is only as tall as its
+                // tallest label (about 35 pt; Speed about 27), and a parent rejects a touch outside
+                // its bounds before any slop is asked (HitSlop.swift) (review 2026-12-22).
+                .frame(minHeight: HitSlop.minimumTarget)
+                .contentShape(Rectangle())
             }
             .buttonStyle(PlainButtonStyle())
 
@@ -494,6 +525,8 @@ struct FullScreenAudioPlayer: View {
                             .foregroundColor(AppColors.textSecondary)
                     }
                     .frame(width: 56)
+                    .frame(minHeight: HitSlop.minimumTarget)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(PlainButtonStyle())
 
@@ -511,8 +544,13 @@ struct FullScreenAudioPlayer: View {
                         .foregroundColor(AppColors.textSecondary)
                 }
                 .frame(width: 56)
+                .frame(minHeight: HitSlop.minimumTarget)
+                .contentShape(Rectangle())
             }
             .buttonStyle(PlainButtonStyle())
+            // The filled moon and its colour are the only sign a timer is set: say it.
+            .accessibilityLabel("Sleep timer")
+            .accessibilityValue(audioManager.sleepTimer.label)
 
             Spacer()
 
@@ -529,6 +567,8 @@ struct FullScreenAudioPlayer: View {
                         .foregroundColor(AppColors.textSecondary)
                 }
                 .frame(width: 56)
+                .frame(minHeight: HitSlop.minimumTarget)
+                .contentShape(Rectangle())
             }
             .buttonStyle(PlainButtonStyle())
         }

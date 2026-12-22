@@ -25,6 +25,7 @@ saved, so PUT replaces instead of appending and the response carries one nullabl
 
 import asyncio
 import logging
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query
 from supabase import Client
@@ -342,11 +343,23 @@ async def add_book_bookmark(
     user_id = user["id"]
     key = (request.book_key or "").strip()
     if key:
+        # A re-add RE-STAMPS the row (2026-12-21, Books deep check). `completed_at` is the
+        # list's order, and iOS keeps exactly one bookmark: the head of this list. With
+        # `ignore_duplicates=True` a title re-bookmarked while its row still existed (its
+        # DELETE had not landed yet, or another phone never removed it) kept its OLD time and
+        # sorted behind the book it had just displaced, so the other phone adopted the
+        # displaced book and deleted the reader's latest choice. Pinned by
+        # tests/test_learn_progress_isolation.py and the two-phone model in
+        # tests/test_ios_learn_store_sync.py. The completion routes below stay
+        # append-only (their first time is kept).
+        stamp = datetime.now(timezone.utc).isoformat()
+
         def _upsert():
             return supabase.table("user_learn_progress").upsert(
-                {"user_id": user_id, "content_type": BOOKMARK_CONTENT_TYPE, "item_key": key},
+                {"user_id": user_id, "content_type": BOOKMARK_CONTENT_TYPE, "item_key": key,
+                 "completed_at": stamp},
                 on_conflict="user_id,content_type,item_key",
-                ignore_duplicates=True,
+                ignore_duplicates=False,
             ).execute()
 
         try:

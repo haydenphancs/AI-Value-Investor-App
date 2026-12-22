@@ -419,6 +419,9 @@ struct LibraryBook: Identifiable {
     let audioDurationSeconds: Int
     let readTimeMinutes: Int
     let viewCount: String
+    /// When this guide's text or narration last changed: the "Updated <year>" label. Move it WITH
+    /// the content. All ten were hand-typed placeholders (books 6-10 read "Updated 2025" after their
+    /// December 2026 rewrite); now the date of the corrected -r3 texts and recordings, 2026-12-20.
     let lastUpdated: Date
 
     // Core tab content
@@ -463,10 +466,9 @@ struct LibraryBook: Identifiable {
         // Prefer the REAL measured narration length (what the player scrubs) over the word-count
         // estimate — they diverge for every book (e.g. Rich Dad est 17:34 vs real 23:06), so the
         // estimate under the Play button mismatched the actual audio. Mirrors audioEpisode.duration.
-        let total = bookAudioInfo?.totalSeconds ?? audioDurationSeconds
-        let minutes = total / 60
-        let seconds = total % 60
-        return String(format: "%d:%02d", minutes, seconds)
+        // The player's own clock (`AudioClock`): book 10 (3730 s) used to read "62:10" here and
+        // "1:02:10" in the player (2026-12-21).
+        AudioClock.label(seconds: bookAudioInfo?.totalSeconds ?? audioDurationSeconds)
     }
 
     var formattedReadTime: String {
@@ -493,6 +495,30 @@ struct LibraryBook: Identifiable {
     /// Start offset (seconds) of a core within the single book narration file, if known.
     func coreStartSeconds(_ coreNumber: Int) -> Int? {
         bookAudioInfo?.coreStartSeconds[coreNumber]
+    }
+
+    /// Where a core's segment ends: the next core's start, or the end of the narration.
+    func coreEndSeconds(_ coreNumber: Int) -> Int? {
+        guard let info = bookAudioInfo, info.coreStartSeconds[coreNumber] != nil else { return nil }
+        return info.coreStartSeconds[coreNumber + 1] ?? info.totalSeconds
+    }
+
+    /// A saved narration place (`AudioManager.savedResumePoint`), when it falls inside this core:
+    /// what "Continue Core N" and the core's own play button carry on from. Anywhere else the core
+    /// starts at its top, as the label promises.
+    func resumePoint(_ saved: TimeInterval?, inCore coreNumber: Int) -> TimeInterval? {
+        guard let saved, saved.isFinite,
+              let start = coreStartSeconds(coreNumber), let end = coreEndSeconds(coreNumber),
+              saved >= TimeInterval(start), saved < TimeInterval(end) else { return nil }
+        return saved
+    }
+
+    /// Where a core's narration starts: the saved place when it falls inside the core
+    /// (`resumePoint(_:inCore:)`), else the core's top. The ONE rule for the core's own Play and
+    /// the reader's warm start, so a Lock Screen or headphone Play on the book the reader prepared
+    /// starts where that button would (review 2026-12-22).
+    func narrationStart(ofCore coreNumber: Int, saved: TimeInterval?) -> TimeInterval {
+        resumePoint(saved, inCore: coreNumber) ?? TimeInterval(coreStartSeconds(coreNumber) ?? 0)
     }
 
     /// The book's episode IDENTITY — no URL. Use this for comparisons, lock affordances and
@@ -539,11 +565,21 @@ struct LibraryBook: Identifiable {
         /// Narration exists but the signed URL could not be obtained (offline, signing outage,
         /// or the server omitted this book from /learn/books/audio).
         case urlUnavailable
+        /// The server refused this account narration (`audio_locked`) although the app still
+        /// held a paid plan: a plan that ended since it was read. The play site raises the plan
+        /// sheet; `BookAudioURLStore` has already asked for the plan to be re-read.
+        case locked
+        /// The server holds a different recording of this book than the one this build was made
+        /// for (`BookAudioURLStore.revisionMismatch`): it is being updated. No connection fixes
+        /// that, so the message must not blame one.
+        case notOnServerYet
 
         var errorDescription: String? {
             switch self {
             case .notNarrated: "This book has no narration yet."
             case .urlUnavailable: "The recording couldn't be loaded. Check your connection and try again."
+            case .locked: "Your current plan doesn't include narration."
+            case .notOnServerYet: "This book's narration is being updated. Please try again later."
             }
         }
     }
@@ -556,6 +592,12 @@ struct LibraryBook: Identifiable {
     func playableAudioEpisode() async throws -> AudioEpisode {
         guard bookAudioInfo != nil else { throw PlayableAudioFailure.notNarrated }
         guard let url = await BookAudioURLStore.shared.url(for: curriculumOrder) else {
+            // A plan refusal is not an outage: it gets the plan sheet, never "check your connection".
+            if BookAudioURLStore.shared.audioLocked { throw PlayableAudioFailure.locked }
+            // Nor is a recording the server is still updating: no connection fixes that.
+            if BookAudioURLStore.shared.revisionMismatch.contains(curriculumOrder) {
+                throw PlayableAudioFailure.notOnServerYet
+            }
             throw PlayableAudioFailure.urlUnavailable
         }
         var episode = audioEpisode
@@ -768,7 +810,7 @@ extension LibraryBook {
             audioDurationSeconds: 1054,   // real measured narration length (17:34) — see BookAudioContent
             readTimeMinutes: 23,          // total read time computed from the authored core content
             viewCount: "",
-            lastUpdated: Calendar.current.date(from: DateComponents(year: 2026, month: 1, day: 27))!,
+            lastUpdated: Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 20))!,
             keyHighlights: [
                 BookKeyHighlight(title: "Assets vs. Liabilities", description: "The rich acquire assets. The poor and middle class acquire liabilities that they think are assets.", iconName: "chart.pie.fill", iconColor: "22C55E"),
                 BookKeyHighlight(title: "Financial Education", description: "Schools don't teach financial literacy. You must educate yourself about money and investing.", iconName: "book.fill", iconColor: "3B82F6"),
@@ -802,7 +844,7 @@ extension LibraryBook {
             audioDurationSeconds: 2640,
             readTimeMinutes: 44,
             viewCount: "",
-            lastUpdated: Calendar.current.date(from: DateComponents(year: 2026, month: 1, day: 20))!,
+            lastUpdated: Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 20))!,
             keyHighlights: [
                 BookKeyHighlight(title: "Mr. Market", description: "Think of the market as a moody partner who offers to buy or sell shares daily at different prices.", iconName: "person.fill.questionmark", iconColor: "3B82F6"),
                 BookKeyHighlight(title: "Margin of Safety", description: "Always buy at a significant discount to intrinsic value to protect against errors and bad luck.", iconName: "shield.fill", iconColor: "22C55E"),
@@ -836,7 +878,7 @@ extension LibraryBook {
             audioDurationSeconds: 3660,
             readTimeMinutes: 61,
             viewCount: "",
-            lastUpdated: Calendar.current.date(from: DateComponents(year: 2026, month: 1, day: 15))!,
+            lastUpdated: Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 20))!,
             keyHighlights: [
                 BookKeyHighlight(title: "Compounding", description: "The most powerful force in finance. Small gains over long periods create enormous wealth.", iconName: "arrow.up.right", iconColor: "22C55E"),
                 BookKeyHighlight(title: "Room for Error", description: "Plan for things going wrong. Survival is the cornerstone of wealth building.", iconName: "exclamationmark.shield.fill", iconColor: "F59E0B"),
@@ -870,7 +912,7 @@ extension LibraryBook {
             audioDurationSeconds: 2640,
             readTimeMinutes: 44,
             viewCount: "",
-            lastUpdated: Calendar.current.date(from: DateComponents(year: 2026, month: 1, day: 10))!,
+            lastUpdated: Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 20))!,
             keyHighlights: [
                 BookKeyHighlight(title: "Invest in What You Know", description: "Your personal experiences give you an edge over Wall Street analysts.", iconName: "lightbulb.fill", iconColor: "F59E0B"),
                 BookKeyHighlight(title: "Tenbaggers", description: "Look for stocks with the potential to increase 10x in value.", iconName: "arrow.up.circle.fill", iconColor: "22C55E"),
@@ -904,7 +946,7 @@ extension LibraryBook {
             audioDurationSeconds: 1320,
             readTimeMinutes: 22,
             viewCount: "",
-            lastUpdated: Calendar.current.date(from: DateComponents(year: 2026, month: 1, day: 5))!,
+            lastUpdated: Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 20))!,
             keyHighlights: [
                 BookKeyHighlight(title: "Scuttlebutt Method", description: "Research by talking to customers, suppliers, competitors, and employees.", iconName: "bubble.left.and.bubble.right.fill", iconColor: "3B82F6"),
                 BookKeyHighlight(title: "15 Points", description: "A checklist of qualities to evaluate before investing in a company.", iconName: "checklist", iconColor: "22C55E"),
@@ -938,7 +980,7 @@ extension LibraryBook {
             audioDurationSeconds: 3180,
             readTimeMinutes: 53,
             viewCount: "",
-            lastUpdated: Calendar.current.date(from: DateComponents(year: 2025, month: 12, day: 28))!,
+            lastUpdated: Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 20))!,
             keyHighlights: [
                 BookKeyHighlight(title: "Index Funds Win", description: "Most active managers underperform the market over time.", iconName: "chart.line.uptrend.xyaxis", iconColor: "22C55E"),
                 BookKeyHighlight(title: "Costs Matter", description: "Every dollar paid in fees is a dollar less in returns.", iconName: "dollarsign.circle.fill", iconColor: "F59E0B"),
@@ -972,7 +1014,7 @@ extension LibraryBook {
             audioDurationSeconds: 2160,
             readTimeMinutes: 36,
             viewCount: "",
-            lastUpdated: Calendar.current.date(from: DateComponents(year: 2025, month: 12, day: 20))!,
+            lastUpdated: Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 20))!,
             keyHighlights: [
                 BookKeyHighlight(title: "Efficient Markets", description: "Stock prices reflect all available information, making consistent outperformance difficult.", iconName: "equal.circle.fill", iconColor: "3B82F6"),
                 BookKeyHighlight(title: "Random Walk", description: "Short-term price movements are unpredictable and follow a random pattern.", iconName: "shuffle", iconColor: "F59E0B"),
@@ -999,14 +1041,14 @@ extension LibraryBook {
             whyThisBook: "This collection compiles Warren Buffett's annual shareholder letters into a coherent philosophy of investing and business management.\n\nThe essays cover corporate governance, finance, investing, and common stock, providing direct insight into the mind of the world's most successful investor.",
             authorDetail: BookAuthor(
                 name: "Warren Buffett",
-                title: "Chairman & CEO, Berkshire Hathaway",
+                title: "Chairman, Berkshire Hathaway",
                 bio: "Warren Edward Buffett is an American business magnate, investor, and philanthropist. Known as the 'Oracle of Omaha,' he is one of the most successful investors in history and consistently ranks among the world's wealthiest people.",
                 avatarGradientColors: ["B45309", "78350F"]
             ),
             audioDurationSeconds: 1260,
             readTimeMinutes: 21,
             viewCount: "",
-            lastUpdated: Calendar.current.date(from: DateComponents(year: 2025, month: 12, day: 15))!,
+            lastUpdated: Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 20))!,
             keyHighlights: [
                 BookKeyHighlight(title: "Circle of Competence", description: "Stay within areas you truly understand.", iconName: "circle.dashed", iconColor: "3B82F6"),
                 BookKeyHighlight(title: "Economic Moats", description: "Invest in businesses with durable competitive advantages.", iconName: "shield.checkered", iconColor: "22C55E"),
@@ -1040,7 +1082,7 @@ extension LibraryBook {
             audioDurationSeconds: 2580,
             readTimeMinutes: 43,
             viewCount: "",
-            lastUpdated: Calendar.current.date(from: DateComponents(year: 2025, month: 12, day: 10))!,
+            lastUpdated: Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 20))!,
             keyHighlights: [
                 BookKeyHighlight(title: "The Magic Formula", description: "Rank stocks by earnings yield and return on capital, then buy the best.", iconName: "function", iconColor: "22C55E"),
                 BookKeyHighlight(title: "Earnings Yield", description: "Buy companies cheap relative to the profits they actually generate.", iconName: "percent", iconColor: "3B82F6"),
@@ -1074,7 +1116,7 @@ extension LibraryBook {
             audioDurationSeconds: 3720,
             readTimeMinutes: 62,
             viewCount: "",
-            lastUpdated: Calendar.current.date(from: DateComponents(year: 2025, month: 12, day: 5))!,
+            lastUpdated: Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 20))!,
             keyHighlights: [
                 BookKeyHighlight(title: "Second-Level Thinking", description: "Go beyond the obvious to find insights others miss.", iconName: "brain.head.profile", iconColor: "8B5CF6"),
                 BookKeyHighlight(title: "Understanding Risk", description: "Risk means more things can happen than will happen.", iconName: "exclamationmark.triangle.fill", iconColor: "F59E0B"),

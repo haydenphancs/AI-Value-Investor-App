@@ -154,14 +154,36 @@ def a_touch_moves_one_card(s):
 
 def offline_lessons_survive_a_sign_out_for_their_owner_only(s):
     ended = _block(s["state"], "private func discardDataForEndedSession()")
-    _order(ended, "LearnIdentityEpoch.bump()",
-           "EndedLearnProgress.keep(for: lastAuthenticatedUserId ?? endedSessionUserId)",
+    _order(ended, "LearnIdentityEpoch.bump()", "if !endingDeletedAccount {",
+           "EndedLearnProgress.keep(for: lastAuthenticatedUserId ?? endingSessionOwner)",
            "BookProgressStore.shared.reset()", "JourneyProgressStore.shared.reset()")
-    assert 'saved["user"] as? String == userId else { return }' in _block(s["ended"], "static func restore(for userId: String)")
+    # Only the keep is skipped for a deleted account: its stores are reset like any other.
+    skipped = _block(ended, "if !endingDeletedAccount")
+    assert "EndedLearnProgress.keep(" in skipped and "reset()" not in skipped, (
+        "a deleted account's Learn stores are no longer reset")
+    # One entry per account (2026-12-21): a second account's sign-out or deletion used to overwrite or
+    # erase the first account's never-uploaded completions.
+    _order(_block(s["ended"], "static func restore(for userId: String)"),
+           "guard let saved = all.removeValue(forKey: userId) else { return }",
+           "restoreCompleted(saved.lessons)", "restoreCompleted(saved.cores)", "save(all)")
+    keep = _block(s["ended"], "static func keep(for userId: String?)")
+    assert "lessons.union(earlier?.lessons ?? [])" in keep and "cores.union(earlier?.cores ?? [])" in keep, (
+        "a second session end of the same account replaces the first one's work")
+    drop = _block(s["ended"], "static func drop(for userId: String?)")
+    assert "all.removeValue(forKey: userId)" in drop and "removeObject" not in drop, (
+        "one account's deletion erases every account's kept set")
     assert "Bookmark" not in s["ended"] and "MoneyMoves" not in s["ended"], "those can be un-marked"
     _order(s["state"], "EndedLearnProgress.restore(for: userId) }",
            "PortfolioDigestScheduleSync.shared.sessionReady()", "hydrateLearnStores()")
-    _order(_block(s["state"], "func signOutAfterAccountDeletion()"), "signOut()", "EndedLearnProgress.drop()")
+    # A deleted account's progress is never kept, not even for a moment (2026-12-21): at the cap of
+    # four, keeping it evicted the oldest OTHER account's entry before the drop ran. The flag is set
+    # only around the deletion's own sign-out. The id falls back to a session that already ended
+    # while the DELETE was out (an Apple revoke can land first).
+    _order(_block(s["state"], "func signOutAfterAccountDeletion()"),
+           "let deletedUserId = lastAuthenticatedUserId ?? user.profile?.id ?? endedSessionUserId",
+           "endingDeletedAccount = true", "SocialSignInService.disconnectGoogleGrant()", "signOut()",
+           "endingDeletedAccount = false", "EndedLearnProgress.drop(for: deletedUserId)")
+    assert s["state"].count("endingDeletedAccount = true") == 1, "the keep is skipped outside a deletion"
 
 
 def pulling_down_syncs_progress_too(s):
@@ -285,8 +307,17 @@ MUTANTS = [
     (voiceover_gets_one_voice_and_a_position, "badge", ".accessibilityLabel(status.rawValue)", ""),
     (a_touch_moves_one_card, "story", "startIndex: startIndex", "startIndex: nil"),
     (a_touch_moves_one_card, "story", "lastAutoAdvance = Date()", ""),
-    (offline_lessons_survive_a_sign_out_for_their_owner_only, "ended", "== userId else", "!= nil else"),
-    (offline_lessons_survive_a_sign_out_for_their_owner_only, "state", "EndedLearnProgress.drop()", ""),
+    (offline_lessons_survive_a_sign_out_for_their_owner_only, "ended", "all.removeValue(forKey: userId) else", "all.values.first else"),
+    (offline_lessons_survive_a_sign_out_for_their_owner_only, "ended", "lessons.union(earlier?.lessons ?? [])", "lessons"),
+    (offline_lessons_survive_a_sign_out_for_their_owner_only, "ended", "guard all.removeValue(forKey: userId) != nil else { return }", "defaults.removeObject(forKey: key)"),
+    (offline_lessons_survive_a_sign_out_for_their_owner_only, "state", "EndedLearnProgress.drop(for: deletedUserId)", ""),
+    (offline_lessons_survive_a_sign_out_for_their_owner_only, "state",
+     "if !endingDeletedAccount { EndedLearnProgress.keep(for: lastAuthenticatedUserId ?? endingSessionOwner) }",
+     "EndedLearnProgress.keep(for: lastAuthenticatedUserId ?? endingSessionOwner)"),
+    (offline_lessons_survive_a_sign_out_for_their_owner_only, "state", "endingDeletedAccount = true SocialSignInService", "SocialSignInService"),
+    (offline_lessons_survive_a_sign_out_for_their_owner_only, "state", "?? user.profile?.id ?? endedSessionUserId", "?? user.profile?.id"),
+    (offline_lessons_survive_a_sign_out_for_their_owner_only, "state",
+     "BookProgressStore.shared.reset() JourneyProgressStore.shared.reset()", ""),
     (pulling_down_syncs_progress_too, "vm", "JourneyProgressStore.shared.hydrate()", "()"),
     (the_catalogue_does_not_wait_behind_progress, "learn", "async let journeyContent: Void = viewModel.prefetchJourney()", ""),
     (the_row_opens_at_the_next_lesson, "row", ".onChange(of: nextTitle) { _, _ in withAnimation { scrollToNext(proxy) } }", ".onChange(of: nextTitle) { _, _ in }"),

@@ -273,11 +273,11 @@ struct GlobalMiniPlayer: View {
 
     // MARK: - Helpers
 
+    /// The full player's whole-second remaining value (`AudioClock`), so the capsule and the full
+    /// player never disagree, an hour-long book reads "1:02:10" here too, and a NaN duration
+    /// cannot trap `Int(_:)` (2026-12-21).
     private func formatRemainingTime() -> String {
-        let remaining = audioManager.remainingTime
-        let minutes = Int(remaining) / 60
-        let seconds = Int(remaining) % 60
-        return String(format: "%d:%02d Remaining...", minutes, seconds)
+        "\(audioManager.formattedRemainingClock) Remaining..."
     }
 
     private func cyclePlaybackSpeed() {

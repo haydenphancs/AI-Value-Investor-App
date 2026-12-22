@@ -117,8 +117,26 @@ final class AppState {
     /// When, and whether at the sign-in wall, the push above was tapped.
     @ObservationIgnored private var pushParkedAt = Date.distantPast
     @ObservationIgnored private var pushParkedAtWall = false
-    /// Whose session ended last in this process. In memory only.
+    /// Whose session ended last in this process. In memory only. Sticky on purpose: a push parked
+    /// at the sign-in wall stays that account's (`canOpenParkedPush`). Never a sign-in this process
+    /// adopted without its profile: that one never registered this phone for pushes (a best guess
+    /// across a relaunch: `stampOrLaunchOwner`).
     @ObservationIgnored private var endedSessionUserId: String?
+    /// Whose session is ending RIGHT NOW: set by every session end's `lastAuthenticatedUserId = nil`
+    /// (nil when nobody can be named) and consumed by the discard that follows it. The Learn keep
+    /// reads this, never the sticky id above: that one named an account whose session ended
+    /// EARLIER, and its next sign-in uploaded another person's lessons (review 2026-12-22).
+    @ObservationIgnored private var endingSessionOwner: String?
+    /// The account of a sign-in this process adopted whose profile read then failed
+    /// (`settleSessionWithoutProfile` → `.restoring`). No fan-out ran, so no stamp names it, and no
+    /// launch read did either: `deviceStoresOwner`'s last answer, so what that account finishes
+    /// before its profile loads is kept for it (review 2026-12-22). The FIRST such sign-in since the
+    /// stores were emptied holds it, since the stores hold its work; the session-end funnel clears it.
+    @ObservationIgnored private var adoptedSessionOwner: String?
+    /// True only while `signOutAfterAccountDeletion` runs its `signOut()`: the session ending there
+    /// belongs to a DELETED account, whose Learn progress is never kept (`discardDataForEndedSession`).
+    /// Main actor and synchronous, so nothing else runs while it is set.
+    @ObservationIgnored private var endingDeletedAccount = false
 
     /// Tapped at the sign-in wall, and the new session's profile has not been read yet
     /// (`.restoring`): whose push it is cannot be told, so it stays parked until that settles.
@@ -1102,6 +1120,17 @@ final class AppState {
             settleWidgetSession(userId: userId, identity: identity)
             return
         }
+        // Who owns the device-global stores when this process has authenticated nobody yet
+        // (`deviceStoresOwner`: the stamp, else the launch credential's account, else a sign-in
+        // adopted without its profile). Without an
+        // owner the test below had no previous id, so another account signing in inherited them:
+        // hydrate unioned the previous owner's book cores, lessons and pending bookmarks into the
+        // new account and `pushUnsynced()` wrote them there (2026-12-21). No owner known (a fresh
+        // phone): today's union, which is right when it is the same person.
+        if lastAuthenticatedUserId == nil, let userId, let owner = deviceStoresOwner,
+           owner.lowercased() != userId.lowercased() {
+            lastAuthenticatedUserId = owner
+        }
         // A different account on the same device: drop the previous session's device-global
         // stores before hydrating, or `hydrate()` unions the old user's rows into the new one's
         // view and `pushUnsynced()` writes them into the new account.
@@ -1124,6 +1153,7 @@ final class AppState {
             }
         }
         lastAuthenticatedUserId = userId
+        if let userId { UserDefaults.standard.set(userId, forKey: Self.deviceStoresOwnerKey) }
 
         // The guest claim that belongs FIRST — before any read of the user's data — has
         // already run, in `claimGuestDataForIncomingIdentity`, before `.authenticated` was
@@ -1257,15 +1287,64 @@ final class AppState {
     /// this check-and-set cannot interleave.
     private var isClaimingGuestData = false
 
+    /// UserDefaults: the account the device-global stores (Learn progress and bookmarks, settings,
+    /// search history, …) belong to. Written when a sign-in's fan-out STARTS, right after any
+    /// account-switch discard (so the stores hold nothing yet or that account's own), removed by
+    /// the one session-end funnel (`discardDataForEndedSession`), read only through
+    /// `deviceStoresOwner`. It is what lets a phone set up from another account's backup (the
+    /// stores come along, the session token does not) tell whose they are.
+    static let deviceStoresOwnerKey = "session.deviceStoresOwner"
+
+    /// Whose data the device-global stores hold when this process has authenticated nobody yet:
+    /// the STAMP (`deviceStoresOwnerKey`); else, when there is no stamp (an install from before it,
+    /// or a stored credential whose fan-out has not run since the last session end), the account
+    /// of the credential this launch read (a cold launch held in `.restoring`); else the account of
+    /// a sign-in this process adopted without its profile (`adoptedSessionOwner`). Not the credential first: the
+    /// Keychain can hold an account whose fan-out never ran (signed in, then a failed profile read
+    /// and a killed app) while the stores still hold the stamped one's. ONE answer for a sign-in
+    /// (`onAuthenticated`) and a session end (`lastAuthenticatedUserId`): a session end used the
+    /// credential first, so the progress it kept went to an account that never owned it, and that
+    /// account's next sign-in uploaded it (review 2026-12-22). `launchCredentialRead`, never its
+    /// accessor: a sign-in bumps `credentialGeneration`, so the accessor answers nil exactly when
+    /// a sign-in asks.
+    private var deviceStoresOwner: String? {
+        if let recorded = stampOrLaunchOwner { return recorded }
+        guard let adopted = adoptedSessionOwner, !adopted.isEmpty else { return nil }
+        return adopted
+    }
+
+    /// `deviceStoresOwner` without its last answer: the stamp, else the account of the credential
+    /// this launch read. It also names the parked push's owner (`endedSessionUserId`), which never
+    /// comes from `adoptedSessionOwner`: a sign-in adopted without its profile ran no fan-out, so it
+    /// never registered this phone for pushes (`registerOrStash` needs `.authenticated`), and an
+    /// alert that still arrives belongs to an account before it. When the owner did come from it, a
+    /// profile-less sign-in that signed out named itself the owner of the previous account's alerts,
+    /// and its next sign-in opened one of them (review 2026-12-22). Still a best guess, and only
+    /// within one process: after a relaunch that sign-in's stored credential IS the launch subject,
+    /// and with no owner known a push tapped at the wall opens for whoever signs in next (both as
+    /// before). Only the account this phone's device row was last registered for would be certain.
+    private var stampOrLaunchOwner: String? {
+        if let stamp = UserDefaults.standard.string(forKey: Self.deviceStoresOwnerKey), !stamp.isEmpty {
+            return stamp
+        }
+        guard let subject = launchCredentialRead?.subject, !subject.isEmpty else { return nil }
+        return subject
+    }
+
     /// The account whose post-auth fan-out has already run, so a repeated restore doesn't
     /// repeat it. Cleared on sign-out and on a dead credential.
     private var lastAuthenticatedUserId: String? {
         didSet {
-            // Every session end nils this, so here is the one place that sees them all.
-            // A cold launch that never authenticated has only the stored credential's account.
-            if lastAuthenticatedUserId == nil, let ended = oldValue ?? launchCredentialRead?.subject {
-                endedSessionUserId = ended
-            }
+            // Every session end nils this, so here is the one place that sees them all. A process
+            // that authenticated nobody ends the session of whoever owns the device stores, the
+            // same answer a sign-in uses (`deviceStoresOwner`). The stamp is still there: every
+            // session end nils this BEFORE the discard that removes it.
+            guard lastAuthenticatedUserId == nil else { return }
+            let ended = oldValue ?? deviceStoresOwner
+            endingSessionOwner = ended
+            // The parked push's owner: never a sign-in this process adopted without its profile,
+            // which never registered this phone for pushes (`stampOrLaunchOwner`).
+            if let pushOwner = oldValue ?? stampOrLaunchOwner { endedSessionUserId = pushOwner }
         }
     }
 
@@ -1742,9 +1821,19 @@ final class AppState {
     /// that follows signs GoogleSignIn out (`AuthService.finishSignOut`). Both callers — Settings
     /// and the Profile view model — go through here.
     func signOutAfterAccountDeletion() {
+        // Whose account this was, read BEFORE `signOut()` clears it. Only THAT entry goes; another
+        // account's offline completions on this phone are not the deleted account's to erase
+        // (an unconditional drop did that, 2026-12-21). `endedSessionUserId` comes last: a session
+        // can end while the DELETE is out (an Apple revoke can land first), and then it is the only
+        // name left for the account.
+        let deletedUserId = lastAuthenticatedUserId ?? user.profile?.id ?? endedSessionUserId
+        // The deleted account's progress is never kept, not even for a moment: at the cap of four
+        // accounts, keeping it evicted the oldest OTHER account's entry before the drop could run.
+        endingDeletedAccount = true
         SocialSignInService.disconnectGoogleGrant()
         signOut()
-        EndedLearnProgress.drop()   // the sign-out just kept a deleted account's progress
+        endingDeletedAccount = false
+        EndedLearnProgress.drop(for: deletedUserId)   // an entry an earlier end of this session kept
     }
 
     /// "Sign out of all devices" (migration 214): the server ends EVERY session of the account —
@@ -1779,8 +1868,13 @@ final class AppState {
         // after these resets and refill the stores with the ended session's rows.
         LearnIdentityEpoch.bump()
         // Whose session this was. On an account switch the id is still set; every other path
-        // cleared it a moment ago, which is what moved it to `endedSessionUserId`.
-        EndedLearnProgress.keep(for: lastAuthenticatedUserId ?? endedSessionUserId)
+        // cleared it a moment ago, which is what named `endingSessionOwner` (nobody named → kept for
+        // nobody, never for an account whose session ended earlier). Never for a DELETED account
+        // (`signOutAfterAccountDeletion`).
+        if !endingDeletedAccount {
+            EndedLearnProgress.keep(for: lastAuthenticatedUserId ?? endingSessionOwner)
+        }
+        endingSessionOwner = nil
         BookProgressStore.shared.reset()
         JourneyProgressStore.shared.reset()
         MoneyMovesProgressStore.shared.reset()
@@ -1825,6 +1919,9 @@ final class AppState {
         // the signed URLs left every downloaded clip on disk for the next account on this
         // phone — playable through any path that reads the cache before it asks the gate.
         LearnAudioCache.shared.purgeAll()
+        // Where each book and article was left: listening data with no user id in it. After the
+        // lock above, whose stop writes the playing narration's place down one last time.
+        AudioManager.shared.clearResumePointsForEndedSession()
         // The widget snapshot is the same bug class with the widest blast radius: it lives in
         // a device-global App Group container, and unlike everything else here it is visible
         // on the HOME SCREEN — the previous account's holdings and their biggest mover,
@@ -1870,10 +1967,21 @@ final class AppState {
         // user id would stay on this phone after their session ended (auth.md §7).
         // Synchronous (two deletes, like `clearToken`'s), so a sign-in that follows can never be
         // overtaken by this clear and lose what it just wrote.
-        AppleSignInStore.clearForEndedSession()
-        // A Terms acceptance still queued for the ended session must never be sent under the
-        // next account's token. Synchronous, like the clear above.
-        TermsAcceptanceRecorder.shared.clearForEndedSession()
+        // ⚠️ Not on an account SWITCH (the id is still set, see the top): the incoming sign-in has
+        // already recorded ITS Apple link and queued ITS Terms acceptance. Both are keyed by
+        // account and ignore a foreign owner's, and clearing them here dropped them: Apple's
+        // revocation check went dark for that session, and an acceptance not yet sent was lost
+        // (2026-12-21). The outgoing account's pending Apple name still goes.
+        if lastAuthenticatedUserId == nil {
+            AppleSignInStore.clearForEndedSession()
+            // A Terms acceptance still queued for the ended session must never be sent under the
+            // next account's token. Synchronous, like the clear above.
+            TermsAcceptanceRecorder.shared.clearForEndedSession()
+        } else {
+            AppleSignInStore.clearPendingName()
+        }
+        // Whose these stores were: they are about to be empty, so nobody's.
+        UserDefaults.standard.removeObject(forKey: Self.deviceStoresOwnerKey)
 
         // Everything below used to sit OUTSIDE this funnel, called only from `signOut()`. That
         // covered exactly one of the three ways a session ends — the other two (a dead access
@@ -1933,8 +2041,10 @@ final class AppState {
         AIConsentStore.shared.resetForEndedSession()
         // The launch credential named whose `.restoring` window this was; a session that ended
         // has none. (The per-account Insights switches and kept summary OFFs stay: they are
-        // those accounts' own, resumed when they sign back in.)
+        // those accounts' own, resumed when they sign back in.) Nor does a sign-in adopted
+        // without its profile: the stores it named the owner of were just emptied.
         launchCredentialRead = nil
+        adoptedSessionOwner = nil
 
         // Abandon this install's GUEST partition, and forget that we ever wrote to it.
         //
@@ -2093,6 +2203,12 @@ final class AppState {
             }
             return false
         }
+        // No fan-out ran, and none will until a restore reads the profile: name the account whose
+        // session this now is, so what its user finishes meanwhile is kept for it at a session end
+        // (`deviceStoresOwner`). Before the await: a session end landing in it clears the name.
+        if adoptedSessionOwner == nil, let account = failure.accountId, !account.isEmpty {
+            adoptedSessionOwner = account
+        }
         await enterRestoringWindow(generation: generation)
         return true
     }
@@ -2177,6 +2293,18 @@ final class AppState {
             return
         case .signInRequired:
             // Never a sign-out: there was no session to end.
+            // Nor a sign-in prompt while a stored credential waits to be restored (`.restoring`):
+            // the rule `requestSignIn` keeps. A chat question refused there asked a user the app had
+            // just told "You're still signed in" to sign in again, and signing in with ANOTHER
+            // account is how one account's device data met the next (2026-12-21).
+            if hasUnusedStoredCredential {
+                Task { await restoreSessionIfNeeded(trigger: "handleError") }
+                showToast("Reconnecting your account…", type: .info)
+                return
+            }
+            // The refusal's own restore already healed the session: there is nothing to sign in to,
+            // and the caller says to try again.
+            if auth.status == .authenticated { return }
             currentError = appError
             return
         default:

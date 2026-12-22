@@ -266,6 +266,9 @@ final class BookmarkStore: ObservableObject {
             let appError = AppError.from(error)
             if !appError.isExpectedOffline {
                 print("[BookmarkStore] hydrate failed [\(appError.title)]: \(appError.message) — raw: \(error)")
+                if appError.isReportableBackgroundFailure(raw: error) {
+                    Analytics.shared.trackBackgroundFailureOnce(op: "book_bookmark_hydrate", code: appError.analyticsCode)
+                }
             }
         }
     }
@@ -388,6 +391,7 @@ final class BookmarkStore: ObservableObject {
             // answered 200. Retired after the merge, like a tombstone in `pushRemove`.
             guard resp.bookmarks.contains(key) else {
                 print("[BookmarkStore] add for \(key) answered 200 without it — will retry")
+                Analytics.shared.trackBackgroundFailureOnce(op: "book_bookmark_push", code: "missing_in_answer")
                 return
             }
             if pendingAdds.remove(key) != nil {
@@ -399,6 +403,9 @@ final class BookmarkStore: ObservableObject {
             let appError = AppError.from(error)
             if !appError.isExpectedOffline {
                 print("[BookmarkStore] add failed for \(key) [\(appError.title)]: \(appError.message)")
+                if appError.isReportableBackgroundFailure(raw: error) {
+                    Analytics.shared.trackBackgroundFailureOnce(op: "book_bookmark_push", code: appError.analyticsCode)
+                }
             }
         }
     }
@@ -430,6 +437,9 @@ final class BookmarkStore: ObservableObject {
             let appError = AppError.from(error)
             if !appError.isExpectedOffline {
                 print("[BookmarkStore] remove failed for \(key) [\(appError.title)]: \(appError.message)")
+                if appError.isReportableBackgroundFailure(raw: error) {
+                    Analytics.shared.trackBackgroundFailureOnce(op: "book_bookmark_remove", code: appError.analyticsCode)
+                }
             }
         }
     }

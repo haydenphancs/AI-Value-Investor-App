@@ -77,6 +77,70 @@ def test_every_sentence_of_the_library_has_a_spoken_form(r):
                 assert not re.search(r"[\d$%&—’]", r.spoken(text)), (order, num, text)
 
 
+def _library_cores(r):
+    for order, dirname, *_ in r.g.BOOKS:
+        for num in sorted(r.g.core_num(p) for p in (r.g.BD / dirname).glob("*.txt")
+                          if re.fullmatch(r"core\s+\d+", p.stem, re.I)):
+            yield order, num
+
+
+# One-word sentences recorded before the rule (learn-content.md, 2026-12-19: "no one-word sentence (the
+# voice garbles "Why?")"). Each one is the owner's content call and a new recording of its core
+# (documents/OWNER_TASKS.md); this list only SHRINKS. (6, 7) is the one the voice did garble: a 0.3 s
+# burst after "Why?" in the shipped -r3 recording.
+_ONE_WORD_KEPT_2026_12_21 = sorted([
+    (1, 5, "Listen."), (2, 3, "No."), (2, 12, "No."), (3, 7, "Why?"), (4, 12, "Why?"), (4, 12, "Why?"),
+    (5, 1, "Why?"), (5, 2, "Why?"), (5, 3, "Why?"), (6, 7, "Why?"),
+])
+
+
+def test_no_new_one_word_sentence_is_spoken(r):
+    """The narration is recorded sentence by sentence, and a one-word sentence comes out garbled. Every
+    sentence the voice is given counts: the core's text, its spoken action plan and the bridge before it."""
+    if not _SOURCES.is_dir():
+        pytest.skip("documents/Books is not in this checkout")
+    found = sorted((order, num, text) for order, num in _library_cores(r)
+                   for text, _ in r.units_of(order, num)[2]
+                   if len(re.findall(r"[A-Za-z0-9’']+", text)) <= 1)
+    assert found == _ONE_WORD_KEPT_2026_12_21, (
+        "a new one-word sentence: write it as a sentence of three words or more; one rewritten from the "
+        "list: take it off the list")
+
+
+def test_the_aligner_refuses_a_revised_book():
+    """`align_book_audio.py` aligns the FIRST recording at the newest revision's core starts: on an
+    `-rN` book it wrote wrong times over the shipped read-along, which the app then compiles in
+    (2026-12-21). It must refuse before it decodes or writes anything. Source check: the script
+    imports torch at load."""
+    src = (_BACKEND / "scripts/align_book_audio.py").read_text()
+    main = re.sub(r"^\s*#.*$", "", src[src.index("def main():"):], flags=re.M)
+    refuse = main.find('if manifest.get("revision", 1) > 1:')
+    assert refuse != -1, "align_book_audio.py no longer refuses a revised book"
+    assert "raise SystemExit(" in main[refuse:refuse + 120]
+    assert refuse < main.index("decode_to_wav(") and refuse < main.index(".write_text("), (
+        "the refusal comes after the audio is decoded or the read-along written")
+
+
+def test_the_opening_names_the_author_in_one_sentence(r):
+    """"..., by John C. | Bogle." was recorded as two sentences (books 6 and 7): the initial's full stop
+    ended the first, and "Bogle." was said alone after a pause. Every bridge sentence has three words."""
+    if not _SOURCES.is_dir():
+        pytest.skip("documents/Books is not in this checkout")
+    short = []
+    for order, num in _library_cores(r):
+        units = r.units_of(order, num)[2]
+        bridge = units[:next(i for i, (_, where) in enumerate(units) if where is not None)]
+        short += [(order, num, text) for text, _ in bridge if len(text.split()) < 3]
+    assert not short, short
+    for author, said in [("John C. Bogle", "John Bogle"), ("Burton G. Malkiel", "Burton Malkiel"),
+                         ("Robert T. Kiyosaki", "Robert Kiyosaki"), ("Howard Marks", "Howard Marks"),
+                         ("J. K. Rowling", "J. K. Rowling")]:
+        assert r.gba._spoken_name(author) == said, author
+    opening = r.gba._generic_bridges("A Book", "John C. Bogle", ["The First Core"])[0]
+    assert r.gra.split_sentences(opening) == ["Welcome to A Book, by John Bogle.",
+                                               "Let's begin with the first core: The First Core."]
+
+
 def test_a_missing_word_costs_and_an_unheard_number_does_not(r):
     """The listening model writes no spoken number, in the old narration either."""
     want = r.wanted("It earns $200,000 a year")

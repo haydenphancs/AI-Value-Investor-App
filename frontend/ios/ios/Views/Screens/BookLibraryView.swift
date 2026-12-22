@@ -112,7 +112,8 @@ struct BookLibraryView: View {
                                 isBookmarked: bookmarks.isBookmarked(book.title),
                                 onChatWithBook: { handleChatWithBook(book) },
                                 onToggleBookmark: { bookmarks.toggle(book.title) },
-                                onReview: { handleReview(book) }
+                                onReview: { handleReview(book) },
+                                onOpen: { selectedBook = book }
                             )
                             .padding(.horizontal, AppSpacing.lg)
                             .onTapGesture {
@@ -236,11 +237,15 @@ private struct ProgressDashboardCard: View {
         ZStack {
             // Background with gradient
             ZStack {
-                // Base gradient (#11998E → #38EF7D)
+                // Base gradient (#0D776F → #0A7833), the card's teal → green, deep enough for its
+                // white ink: ≥ 5.4:1 at full white and ≥ 4.7:1 at the 0.9 white of the quieter
+                // lines, measured over the whole gradient with no credit for the dark overlay below.
+                // It was #11998E → #38EF7D, where white read 3.5:1 at the teal end and 1.5:1 at the
+                // green one (2026-12-21). Keep every line on this card at 0.9 white or more.
                 LinearGradient(
                     colors: [
-                        Color(hex: "11998E"),
-                        Color(hex: "38EF7D")
+                        Color(hex: "0D776F"),
+                        Color(hex: "0A7833")
                     ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
@@ -267,7 +272,7 @@ private struct ProgressDashboardCard: View {
                 HStack(spacing: AppSpacing.sm) {
                     Text("YOUR PROGRESS")
                         .font(AppTypography.captionEmphasis)
-                        .foregroundColor(AppColors.textOnAccent.opacity(0.8))
+                        .foregroundColor(AppColors.textOnAccent.opacity(0.9))
                         .tracking(1.2)
 
                     Spacer(minLength: 0)
@@ -307,22 +312,32 @@ private struct ProgressDashboardCard: View {
                                     Image(systemName: "chevron.right")
                                         .font(AppTypography.iconTiny)
                                         .opacity(0.8)
+                                        // Decoration: in the combined element below it read its
+                                        // symbol name in the middle of the button's (review 2026-12-22).
+                                        .accessibilityHidden(true)
                                 }
 
                                 // The core the learner will resume — first unfinished core, in order.
                                 if let bookmarkedCoreLabel {
                                     Text(bookmarkedCoreLabel)
                                         .font(AppTypography.labelSmall)
-                                        .foregroundColor(AppColors.textOnAccent.opacity(0.8))
+                                        .foregroundColor(AppColors.textOnAccent.opacity(0.9))
                                         .lineLimit(1)
                                         .truncationMode(.tail)
                                 }
                             }
                             .foregroundColor(AppColors.textOnAccent)
+                            // The card opens this book on a tap gesture, which VoiceOver cannot
+                            // see; this block says so and opens it. Only here: with nothing
+                            // bookmarked the card's tap does nothing.
+                            .accessibilityElement(children: .combine)
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityHint("Opens your bookmarked book")
+                            .accessibilityAction { onOpenBookmarked?() }
                         } else {
                             Text(motivationalMessage)
                                 .font(AppTypography.bodySmall)
-                                .foregroundColor(AppColors.textOnAccent.opacity(0.85))
+                                .foregroundColor(AppColors.textOnAccent.opacity(0.9))
                                 .lineLimit(2)
                         }
                     }
@@ -402,7 +417,7 @@ private struct ProgressRingView: View {
 
                 Text("Complete")
                     .font(AppTypography.captionTiny).fontWeight(.medium)
-                    .foregroundColor(AppColors.textOnAccent.opacity(0.8))
+                    .foregroundColor(AppColors.textOnAccent.opacity(0.9))
             }
         }
     }

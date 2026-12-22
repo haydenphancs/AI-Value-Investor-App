@@ -2651,7 +2651,7 @@ app.add_middleware(GZipMiddleware, minimum_size=1000)
 # anything rejects it. This rejects on Content-Length, before the body is read.
 _MAX_JSON_BODY_BYTES = 1 * 1024 * 1024
 
-# Applied to EVERY write (POST / PUT / PATCH). This used to be scoped to four `/users/me*`
+# Applied to EVERY write (POST / PUT / PATCH / DELETE, `_BODY_CAPPED_METHODS` below). This used to be scoped to four `/users/me*`
 # suffixes on the premise that "chat streams SSE and the report path proxies a PDF" — but
 # those are RESPONSE streams; a cap on the request Content-Length never touches them. The
 # scoping left every UNAUTHENTICATED JSON route open: `POST /auth/login` took a 300 MB
@@ -2673,6 +2673,15 @@ _BODY_CAPPED_PATH_SUFFIXES = (
     "/auth/register",
     "/events",
 )
+
+# Every method a route of this app reads a request body on. DELETE was missing until
+# 2026-12-21 (Books deep check): five DELETE routes take a JSON body (`/learn/bookmarks`,
+# `/learn/progress/{content_type}`, `/learn/money-move-bookmark`, `/watchlist`,
+# `/users/me/devices`), and FastAPI reads and `json.loads`es a route's body BEFORE it solves
+# the route's dependencies, auth included, so an unauthenticated caller could make the single
+# worker buffer and parse a multi-megabyte DELETE body. tests/test_body_cap_is_global.py walks
+# every route that declares a body and fails when its method is missing here.
+_BODY_CAPPED_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
 def _write_body_verdict(headers) -> tuple:
@@ -2699,7 +2708,7 @@ def _write_body_verdict(headers) -> tuple:
 
 @app.middleware("http")
 async def cap_json_body(request: Request, call_next):
-    if request.method in ("PUT", "POST", "PATCH"):
+    if request.method in _BODY_CAPPED_METHODS:
         declared, reason = _write_body_verdict(request.headers)
         if reason is not None:
             # Local import, matching the other handlers in this file (app.api.error_response

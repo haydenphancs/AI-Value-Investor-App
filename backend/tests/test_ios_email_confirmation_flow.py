@@ -72,7 +72,7 @@ _PROOFS = _IOS / "Core/Services/DeviceProofStore.swift"
 # Declaration headers (each must occur exactly once in its comment-stripped file).
 _AUTH_SIGN_IN = "func signIn(email: String, password: String) async throws -> UserProfile"
 _AUTH_CONFIRM = "func confirmEmail(email: String, code: String, password: String) async throws -> UserProfile"
-_AUTH_ADOPT = "private func adoptedSessionProfile(epoch: Int) async throws -> UserProfile"
+_AUTH_ADOPT = "private func adoptedSessionProfile(epoch: Int, accountId: String?) async throws -> UserProfile"
 _AUTH_DISCARD = "func discardAdoptedSession(epoch: Int) -> Bool"
 _AUTH_PURGE = "func purgeSessionLeftByAnEarlierInstall() async"
 _APP_SIGN_IN = "func signIn(email: String, password: String) async throws"
@@ -387,7 +387,7 @@ _ADOPTION_STEPS = (
     "sessionEpoch += 1",
     "let epoch = sessionEpoch",
     "await apiClient.setAuthToken(response.accessToken)",
-    "return try await adoptedSessionProfile(epoch: epoch)",
+    "return try await adoptedSessionProfile(epoch: epoch, accountId: response.userId)",
 )
 
 
@@ -432,12 +432,15 @@ def test_a_sign_in_that_loses_its_profile_read_is_settled_not_half_signed_in():
     for header in (_AUTH_SIGN_IN, _AUTH_CONFIRM, "func signUp(",
                    "func signInWithProvider(", "func exchangeSupabaseSession("):
         body = _block(auth, header)
-        assert "adoptedSessionProfile(epoch: epoch)" in body and "fetchCurrentUser()" not in body, (
+        assert "adoptedSessionProfile(epoch: epoch" in body and "fetchCurrentUser()" not in body, (
             f"AuthService `{header}` reads the profile without wrapping its failure — the caller "
             "cannot tell a session now exists, and the user is left half signed in")
+        assert "adoptedSessionProfile(epoch: epoch, accountId: response.userId)" in body, (
+            f"AuthService `{header}` adopts a session without naming its account — what its user finishes "
+            "before the profile loads is kept for another account")
     adopt = _block(auth, _AUTH_ADOPT)
     assert "try await fetchCurrentUser()" in adopt \
-        and "throw SignedInProfileUnavailable(underlying: error, epoch: epoch)" in adopt, (
+        and "throw SignedInProfileUnavailable(underlying: error, epoch: epoch, accountId: accountId)" in adopt, (
         "AuthService reads the profile without wrapping its failure")
     discard = _block(auth, _AUTH_DISCARD)
     assert _in_order(discard, ("guard epoch == sessionEpoch else { return false }", "clearToken()",
@@ -795,9 +798,9 @@ _MUTATIONS = [
     ("signin-auto-resend", _AUTH, ((_SIGN_IN_ADOPT, _OLD_RESEND),), _T_RESEND,
      "AuthService.signIn re-sends the confirmation email"),
     ("signin-swallows", _AUTH,
-     ((f"{_I8}return try await adoptedSessionProfile(epoch: epoch)\n    }}\n\n    /// Confirm",
+     ((f"{_I8}return try await adoptedSessionProfile(epoch: epoch, accountId: response.userId)\n    }}\n\n    /// Confirm",
        f"{_I8}_ = try? await fetchCurrentUser()\n"
-       f"{_I8}return try await adoptedSessionProfile(epoch: epoch)\n    }}\n\n    /// Confirm"),),
+       f"{_I8}return try await adoptedSessionProfile(epoch: epoch, accountId: response.userId)\n    }}\n\n    /// Confirm"),),
      _T_RESEND, "AuthService.signIn swallows an error with `try?`"),
     ("route-to-red-line", _SIGN_IN, ((_ROUTE, ""),), _T_ROUTE,
      "SignInView no longer routes EMAIL_NOT_CONFIRMED to the code screen"),
@@ -903,9 +906,9 @@ _MUTATIONS = [
     ("confirm-remembers-a-proof", _AUTH,
      # Anchored on confirmEmail's closing profile read (the only one followed by `/// Sign up`),
      # not on the line above it: that line moved once already (Terms acceptance, 8458083e).
-     ((f"\n\n{_I8}return try await adoptedSessionProfile(epoch: epoch)\n    }}\n\n    /// Sign up",
+     ((f"\n\n{_I8}return try await adoptedSessionProfile(epoch: epoch, accountId: response.userId)\n    }}\n\n    /// Sign up",
        f"\n{_I8}DeviceProofStore.remember(response.deviceToken, for: email)\n\n"
-       f"{_I8}return try await adoptedSessionProfile(epoch: epoch)\n    }}\n\n    /// Sign up"),),
+       f"{_I8}return try await adoptedSessionProfile(epoch: epoch, accountId: response.userId)\n    }}\n\n    /// Sign up"),),
      _T_ADOPT, "confirmEmail remembers a device proof"),
     ("app-confirm-skips-fence", _APP,
      ((f"    ) async throws -> EmailConfirmationOutcome {{\n{_I8}credentialGeneration &+= 1\n",
@@ -915,11 +918,15 @@ _MUTATIONS = [
      ((f"{_I16}return .confirmedPendingConnection\n", f"{_I16}throw adopted.underlying\n"),),
      _T_APP_CONFIRM, "no longer reports a confirmed-but-reconnecting outcome"),
     ("provider-bare-profile-read", _AUTH,
-     ((f"{_I8}let profile = try await adoptedSessionProfile(epoch: epoch)\n"
+     ((f"{_I8}let profile = try await adoptedSessionProfile(epoch: epoch, accountId: response.userId)\n"
        f"{_I8}// The address is only known once the profile is back; the proof is bound to it.\n",
        f"{_I8}let profile = try await fetchCurrentUser()\n"
        f"{_I8}// The address is only known once the profile is back; the proof is bound to it.\n"),),
      _T_HALF, "reads the profile without wrapping its failure"),
+    ("signup-adopts-nameless", _AUTH,
+     (("return .signedIn(try await adoptedSessionProfile(epoch: epoch, accountId: response.userId))",
+       "return .signedIn(try await adoptedSessionProfile(epoch: epoch, accountId: nil))"),),
+     _T_HALF, "adopts a session without naming its account"),
     ("app-signin-does-not-settle", _APP,
      ((f"{_I12}// The password was accepted and the tokens stored; only the profile read failed.\n"
        f"{_I12}await settleSessionWithoutProfile(adopted, generation: generation)\n",

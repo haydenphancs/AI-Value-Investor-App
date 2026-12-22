@@ -87,6 +87,8 @@ struct PlayAudioButton: View {
             return "Pause"
         } else if isCurrentEpisode && audioManager.playbackState == .paused {
             return "Resume"
+        } else if audioManager.savedResumePoint(for: episode) != nil {
+            return "Resume"
         } else {
             return "Listen"
         }
@@ -124,7 +126,8 @@ struct PlayAudioButton: View {
         if isCurrentEpisode {
             audioManager.togglePlayPause()
         } else {
-            audioManager.play(episode)
+            // Where it was left, if another narration played since or the app was closed.
+            audioManager.play(episode, startAt: audioManager.savedResumePoint(for: episode) ?? 0)
         }
     }
 }
@@ -187,7 +190,9 @@ struct LargePlayButton: View {
                         // button's own circle keeps `textOnMediaSurface`: that IS on a filled
                         // white disc, so it is the one part that really is on-accent.
                         Text(entitlement.isLocked(episode)
-                             ? "Listen with Pro" : (showsPause ? "Now Playing" : "Listen Now"))
+                             ? "Listen with Pro"
+                             : (showsPause ? "Now Playing"
+                                : (audioManager.savedResumePoint(for: episode) != nil ? "Resume" : "Listen Now")))
                             .font(AppTypography.bodyEmphasis)
                             .foregroundColor(AppColors.textPrimary)
 
@@ -205,7 +210,8 @@ struct LargePlayButton: View {
         if isCurrentEpisode {
             audioManager.togglePlayPause()
         } else {
-            audioManager.play(episode)
+            // Where it was left, if another narration played since or the app was closed.
+            audioManager.play(episode, startAt: audioManager.savedResumePoint(for: episode) ?? 0)
         }
     }
 }

@@ -62,9 +62,9 @@ def split_sentences(text: str) -> list[str]:
 def narrated_blocks(sections):
     """(is_heading, text) for each narrated block — the sections BEFORE the action plan.
 
-    TRUNCATES at the first "Action Plan" heading; it does not skip it. The narration itself stops
-    there (the action plan is never spoken), so everything after that heading has no audio to align
-    to. `continue` kept emitting those later blocks, which shifted every one of them by a position
+    TRUNCATES at the first "Action Plan" heading; it does not skip it. The plan IS spoken at the
+    core's end (`generate_book_audio.action_plan_narration`), but it is never timed or highlighted,
+    so the timed blocks stop at that heading. `continue` kept emitting those later blocks, which shifted every one of them by a position
     against the 1:1 index `BookCoreDetailView` pairs blocks with — so the wrong sentence lit up (or
     none did) for the rest of the core.
     """

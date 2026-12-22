@@ -32,6 +32,12 @@ final class NetworkMonitor {
     /// can tell "no signal yet" from "known offline" and avoid acting on an assumption.
     private(set) var isOnline: Bool?
 
+    /// Whether the current path costs the user data: cellular or a personal hotspot
+    /// (`isExpensive`), or Low Data Mode (`isConstrained`). `nil` until the first path, which a
+    /// caller treats as metered. Read by the optional downloads (`AudioManager`'s narration copy)
+    /// so a 13-43 MB book waits for Wi-Fi; playback itself streams on any network.
+    private(set) var isMetered: Bool?
+
     private let monitor = NWPathMonitor()
     private let queue = DispatchQueue(label: "com.phan.caydex.network-monitor")
     private var isStarted = false
@@ -44,16 +50,18 @@ final class NetworkMonitor {
 
         monitor.pathUpdateHandler = { [weak self] path in
             let satisfied = path.status == .satisfied
+            let metered = path.isExpensive || path.isConstrained
             Task { @MainActor [weak self] in
-                self?.apply(isOnline: satisfied)
+                self?.apply(isOnline: satisfied, isMetered: metered)
             }
         }
         monitor.start(queue: queue)
     }
 
-    private func apply(isOnline satisfied: Bool) {
+    private func apply(isOnline satisfied: Bool, isMetered metered: Bool) {
         let previous = isOnline
         isOnline = satisfied
+        isMetered = metered
 
         // Only the recovery edge. `previous == nil` is the first-ever path report at launch —
         // not a recovery, and firing there would duplicate the launch restore that is already

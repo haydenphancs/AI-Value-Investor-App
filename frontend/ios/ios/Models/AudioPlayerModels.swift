@@ -23,10 +23,10 @@ struct AudioEpisode: Identifiable, Equatable {
     var audioUrl: String? = nil // Remote narration URL (Supabase Storage); nil => no real audio (simulated fallback)
     var bookCurriculumOrder: Int? = nil // For Book narration: the book's curriculumOrder, so the player can resolve the current core (title + jump-to-reading) from the playhead. nil for non-book audio.
 
+    /// The player's own clock (`AudioClock`): the same label as the full player, and a NaN or
+    /// infinite duration reads "0:00" instead of trapping `Int(_:)`.
     var formattedDuration: String {
-        let minutes = Int(duration) / 60
-        let seconds = Int(duration) % 60
-        return String(format: "%d:%02d", minutes, seconds)
+        AudioClock.label(duration)
     }
 
     /// The episode's cover gradient, clamped as a FILL.

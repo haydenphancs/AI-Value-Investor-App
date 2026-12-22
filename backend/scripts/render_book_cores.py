@@ -28,6 +28,10 @@ sentence to record again although its text is the same, because the old voice ga
 
     {"3": {"steps": true, "again": ["The Moving Goalpost"]}, "7": {}}
 
+A splice always KEEPS the core's spoken opening ("Welcome to …, by …" and the bridges, which have no
+sentence times). To record a new opening, name that core on the command line, out of the plan, so it is
+rendered whole: `render_book_cores.py 6 1 --splice '{"7": {}}'`, and the same with `--assemble`.
+
 ⚠️ One render at a time on a Mac, under `nice`. Each core is its own child process, and a child stops
 (and is started again, resuming) when memory climbs past MAX_GPU_GB or the machine runs short.
 """

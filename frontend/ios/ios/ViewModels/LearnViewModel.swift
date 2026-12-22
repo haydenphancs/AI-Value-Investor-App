@@ -117,6 +117,9 @@ class LearnViewModel: ObservableObject {
         rebuildJourney()
         await JourneyProgressStore.shared.hydrate()
         await MoneyMovesProgressStore.shared.hydrate()
+        // The Books progress card is on this screen too: pulling down must bring in cores
+        // finished on another device (2026-12-21), as it does for the other two kinds.
+        await BookProgressStore.shared.hydrate()
         await BookmarkStore.shared.hydrate()
     }
 

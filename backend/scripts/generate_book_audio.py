@@ -6,14 +6,15 @@ Unlike Money Moves (one clip per article) and Journey (one clip per card), a boo
   - a natural, VARIED connecting sentence (bridge) leading into each core — never a fixed
     template — that nods to the previous theme and names the next core,
   - a short SILENCE break between cores,
-  - action plans EXCLUDED from the narration (per product decision),
+  - each core's action plan SPOKEN at its end (`action_plan_narration`) but never timed or
+    highlighted: the read-along stops at the plan's heading,
 and it emits a per-book MANIFEST recording where each core STARTS (seconds) in the final
 audio, so the iOS core timeline can show a timestamp under each core number ("1" -> "0:00",
 "2" -> "1:34", ...) and book-level playback can seek(to:) a core's start.
 
 Core text is read from the SAME authored source the Swift content is generated from
 (documents/Books/<book>/core N.txt) via gen_books_swift.parse_core, so narration and the
-on-screen cores never drift. Action-plan steps live in parse_core's `action` (excluded here);
+on-screen cores never drift. Action-plan steps live in parse_core's `action` (spoken last, by `action_plan_narration`);
 the only action artifact left in `sections` is the "The Action Plan" heading, which we drop.
 
 Pipeline per core SEGMENT (bridge + body): chunk under the TTS input cap -> Gemini TTS PCM ->
@@ -151,9 +152,18 @@ _GENERIC_TEMPLATES = [
 ]
 
 
+def _spoken_name(author: str) -> str:
+    """The author's name as the narrator says it: without a MIDDLE initial ("John C. Bogle" -> "John
+    Bogle"), as book 1's hand-written opening already says "Robert Kiyosaki". The initial's full stop
+    split the generic opening into two sentences, "..., by John C." and "Bogle.", recorded that way in
+    books 6 and 7 with a pause inside the name and a one-word sentence (2026-12-21). An initial that
+    opens a name ("J. K. Rowling") is kept: only one after a whole word is dropped."""
+    return re.sub(r"(?<=[a-z] )[A-Z]\.\s+(?=[A-Z])", "", author).strip()
+
+
 def _generic_bridges(book_title: str, author: str, titles: list[str]) -> list[str]:
     """Fallback varied bridges for a book without a hand-authored set."""
-    out = [f"Welcome to {book_title}, by {author}. Let's begin with the first core: {titles[0]}."]
+    out = [f"Welcome to {book_title}, by {_spoken_name(author)}. Let's begin with the first core: {titles[0]}."]
     for i, t in enumerate(titles[1:]):
         out.append(_GENERIC_TEMPLATES[i % len(_GENERIC_TEMPLATES)].format(title=t))
     return out

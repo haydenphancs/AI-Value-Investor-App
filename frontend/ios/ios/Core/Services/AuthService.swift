@@ -128,6 +128,10 @@ struct SignedInProfileUnavailable: Error {
     let underlying: Error
     /// `sessionEpoch` right after the adoption: the undo is skipped if anything moved it since.
     let epoch: Int
+    /// The account the adopted tokens belong to (the sign-in answer's `user_id`; nil when a
+    /// sign-up answer carried none). No profile was read, so until a restore reads one this is
+    /// the session's only name: `AppState` keeps the device stores in that account's name meanwhile.
+    let accountId: String?
 }
 
 // MARK: - Auth Service
@@ -211,7 +215,7 @@ final class AuthService {
         await apiClient.setAuthToken(response.accessToken)
         TermsAcceptanceRecorder.shared.noteAcceptance(surface: .signIn, accountId: response.userId)
 
-        return try await adoptedSessionProfile(epoch: epoch)
+        return try await adoptedSessionProfile(epoch: epoch, accountId: response.userId)
     }
 
     /// Confirm a new account's address with the code from the "Confirm signup" email, and sign
@@ -238,7 +242,7 @@ final class AuthService {
         await apiClient.setAuthToken(response.accessToken)
         TermsAcceptanceRecorder.shared.noteAcceptance(surface: .signUp, accountId: response.userId)
 
-        return try await adoptedSessionProfile(epoch: epoch)
+        return try await adoptedSessionProfile(epoch: epoch, accountId: response.userId)
     }
 
     /// Sign up with email and password.
@@ -268,7 +272,7 @@ final class AuthService {
         let epoch = sessionEpoch
         await apiClient.setAuthToken(accessToken)
         TermsAcceptanceRecorder.shared.noteAcceptance(surface: .signUp, accountId: response.userId)
-        return .signedIn(try await adoptedSessionProfile(epoch: epoch))
+        return .signedIn(try await adoptedSessionProfile(epoch: epoch, accountId: response.userId))
     }
 
     /// Change the signed-in user's password AND adopt the credentials the server hands back.
@@ -404,7 +408,7 @@ final class AuthService {
         TermsAcceptanceRecorder.shared.noteAcceptance(
             surface: isApple ? .apple : .google, accountId: response.userId
         )
-        let profile = try await adoptedSessionProfile(epoch: epoch)
+        let profile = try await adoptedSessionProfile(epoch: epoch, accountId: response.userId)
         // The address is only known once the profile is back; the proof is bound to it.
         DeviceProofStore.remember(response.deviceToken, for: profile.email)
         return profile
@@ -423,7 +427,7 @@ final class AuthService {
         await apiClient.setAuthToken(response.accessToken)
         // The web OAuth flow is Google's (`SocialSignInService`, prompt=select_account).
         TermsAcceptanceRecorder.shared.noteAcceptance(surface: .google, accountId: response.userId)
-        let profile = try await adoptedSessionProfile(epoch: epoch)
+        let profile = try await adoptedSessionProfile(epoch: epoch, accountId: response.userId)
         DeviceProofStore.remember(response.deviceToken, for: profile.email)
         return profile
     }
@@ -446,11 +450,11 @@ final class AuthService {
     /// The profile read that completes a sign-in whose tokens were just adopted. A failure is
     /// wrapped in `SignedInProfileUnavailable`, so `AppState` knows a session now exists and
     /// can settle it (`.restoring`, or undo) instead of leaving it half signed in.
-    private func adoptedSessionProfile(epoch: Int) async throws -> UserProfile {
+    private func adoptedSessionProfile(epoch: Int, accountId: String?) async throws -> UserProfile {
         do {
             return try await fetchCurrentUser()
         } catch {
-            throw SignedInProfileUnavailable(underlying: error, epoch: epoch)
+            throw SignedInProfileUnavailable(underlying: error, epoch: epoch, accountId: accountId)
         }
     }
 

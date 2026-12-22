@@ -120,9 +120,22 @@ def test_pull_to_refresh_reaches_the_network():
     )
     for store in ("MoneyMovesContentStore.shared", "JourneyContentStore.shared",
                   "JourneyProgressStore.shared.hydrate()",
-                  "MoneyMovesProgressStore.shared.hydrate()", "BookmarkStore.shared.hydrate()"):
+                  "MoneyMovesProgressStore.shared.hydrate()", "BookProgressStore.shared.hydrate()",
+                  "BookmarkStore.shared.hydrate()"):
         assert store in body
     assert body.index("_ = await (") < body.index("loadMockData()"), "rows rebuilt from the OLD content"
+
+
+def test_the_wiser_tab_loads_book_progress_like_the_others():
+    """Cores finished on another phone reached the Books progress card only through the sign-in
+    fan-out: opening the tab, pulling down or switching account never asked (2026-12-21)."""
+    view = _code(_LEARN_VIEW)
+    for decl in (".task(id: isActiveTab)", ".reloadOnIdentityChange {"):
+        body = _block(view, decl)
+        assert "guard isActive" in body, decl
+        hydrated = body[body.index("guard isActive"):]
+        assert hydrated.index("MoneyMovesProgressStore.shared.hydrate()") < hydrated.index(
+            "BookProgressStore.shared.hydrate()") < hydrated.index("bookmarks.hydrate()"), decl
 
 
 # ── One catalog for both journey surfaces ────────────────────────────────────

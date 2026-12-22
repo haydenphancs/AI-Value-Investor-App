@@ -164,6 +164,8 @@ actor Analytics {
     private var buffer: [BufferedEvent] = []
     private var flushTask: Task<Void, Never>?
     private var isFlushing = false
+    /// The `op` + `code` pairs `trackBackgroundFailureOnce` has already reported in this run.
+    private var reportedBackgroundOps: Set<String> = []
 
     private let iso: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
@@ -179,6 +181,21 @@ actor Analytics {
         _ props: [String: AnalyticsValue] = [:]
     ) {
         Task { await self.enqueue(event, props) }
+    }
+
+    /// `backgroundSyncFailed` for a best-effort background path, at most ONCE per `op` and `code`
+    /// per run.
+    ///
+    /// Such paths re-run on every hydrate, play or warm, so one broken route reported each time
+    /// would flood the stream; the first failure is the signal (Books deep check, 2026-12-21:
+    /// every Books background failure ended in a `print`, which a Release build throws away).
+    /// Per code, not per op alone: a first failure of one kind (an answer with nothing in it)
+    /// used up the slot a later failure of another kind (a 5xx, a decode) needed. Codes are a
+    /// small fixed set, so this stays bounded (review 2026-12-22).
+    /// `op` and `code` are FIXED, low-cardinality strings: never a title, a key, a file name or a
+    /// URL (a signed one carries a token).
+    nonisolated func trackBackgroundFailureOnce(op: String, code: String) {
+        Task { await self.enqueueBackgroundFailureOnce(op: op, code: code) }
     }
 
     /// Flush now. Called on `scenePhase == .background` — the moment the app is most
@@ -205,6 +222,11 @@ actor Analytics {
     }
 
     // MARK: - Internals
+
+    private func enqueueBackgroundFailureOnce(op: String, code: String) {
+        guard reportedBackgroundOps.insert("\(op)|\(code)").inserted else { return }
+        enqueue(.backgroundSyncFailed, ["op": .string(op), "code": .string(code)])
+    }
 
     private func enqueue(_ event: AnalyticsEventName, _ props: [String: AnalyticsValue]) {
         buffer.append(BufferedEvent(

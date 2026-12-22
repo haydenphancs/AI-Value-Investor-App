@@ -22,6 +22,9 @@ struct ReadAlongBlockView: View {
                 .font(AppTypography.titleCompact)
                 .padding(.top, AppSpacing.md)
                 .fixedSize(horizontal: false, vertical: true)
+                // The Headings rotor: SwiftUI never infers a heading from a font. Outside the
+                // attributed Text, so the live highlight is untouched.
+                .accessibilityAddTraits(.isHeader)
         } else {
             Text(ReadAlongText.attributed(spans: block.sentences, activeTime: activeTime, base: AppColors.textSecondary))
                 .font(AppTypography.body)

@@ -127,4 +127,12 @@ final class LearnAudioEntitlement: ObservableObject {
         upgradeRequested.send()
         return true
     }
+
+    /// The server refused narration to a plan this app still holds as paid (`audio_locked`: a plan
+    /// that ended elsewhere, 2026-12-21). Offer the plan sheet, as a locked tap gets, never a
+    /// connection error. `BookAudioURLStore` re-reads the plan at the same time (`signalStaleTier`).
+    /// Here rather than at the call sites: screens need no Combine import to raise the paywall.
+    func requestUpgradeForRefusedNarration() {
+        upgradeRequested.send()
+    }
 }

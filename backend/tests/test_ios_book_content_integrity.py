@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import importlib
 import io
+import json
 import re
 import sys
 from pathlib import Path
@@ -265,6 +266,39 @@ def test_the_read_time_comes_from_the_generated_table():
         words = sum(len(t.split()) for (o, _), _, t in _all_text() if o == order)
         # Not exact: the generator also counts each "Core N:" line and the step headings.
         assert abs(shown - words / 150) <= 1, (order, shown, words)
+
+
+# Each book's newest narration revision and the `lastUpdated` that went with it. A new recording
+# (`render_book_cores.py --assemble --revision N`) fails the test below until that book's date moves
+# with it; then update its pair here.
+_REVISION_DATE = {order: (3, (2026, 12, 20)) for order in range(1, 11)}
+
+
+def test_the_updated_date_moves_with_each_new_recording():
+    """Books 6-10 read "Updated 2025" over their December 2026 rewrite and -r3 recordings
+    (2026-12-21). The date is typed by hand and the label shows the year alone, so a re-recording in
+    a later year would keep the old year unless something asks for the move: this does."""
+    src = re.sub(r"//[^\n]*", "", _LEARN_MODELS.read_text())
+    dated = {int(o): (int(y), int(m), int(d)) for o, y, m, d in re.findall(
+        r"curriculumOrder: (\d+),.*?lastUpdated: Calendar\.current\.date\(from: DateComponents\("
+        r"year: (\d+), month: (\d+), day: (\d+)\)\)!", src, flags=re.S)}
+    assert sorted(dated) == sorted({order for order, _ in CONTENT}) == list(range(1, 11)), dated
+    for order, (revision, date) in _REVISION_DATE.items():
+        manifest = json.loads(next((_BACKEND / "data/book_audio").glob(f"{order}_*.manifest.json")).read_text())
+        assert manifest["revision"] == revision, (
+            f"book {order} is now at revision {manifest['revision']}: move its `lastUpdated` in "
+            f"Models/LearnModels.swift to the day of that recording, then pin ({manifest['revision']}, date) here")
+        assert dated[order] == date, f"book {order}'s `lastUpdated` moved without its pin here: {dated[order]}"
+
+
+def test_an_authors_title_is_current():
+    """Greg Abel became Berkshire's CEO on 2026-01-01; Warren Buffett stays Chairman. The page said
+    "Chairman & CEO" in December 2026."""
+    src = re.sub(r"//[^\n]*", "", _LEARN_MODELS.read_text())
+    titles = dict(re.findall(r'BookAuthor\(\s*name: "([^"]+)",\s*title: "([^"]+)"', src))
+    assert len(titles) == 10, titles
+    assert titles["Warren Buffett"] == "Chairman, Berkshire Hathaway"
+    assert not [t for t in titles.values() if re.search(r"\bCEO\b", t)], titles
 
 
 # ── the generator ────────────────────────────────────────────────────────────

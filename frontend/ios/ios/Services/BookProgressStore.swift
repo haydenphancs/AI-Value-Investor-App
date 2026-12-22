@@ -102,6 +102,11 @@ final class BookProgressStore: ObservableObject {
         guard !completed.contains(k) else { return }
         completed.insert(k)
         persistLocal()
+        // Like a Journey lesson and a Money Move (their stores track the same event): a finished
+        // core was the one Learn completion the funnel never saw (2026-12-21). Here, after the
+        // already-held guard, so a repeat is never counted; never in `merge` / `restoreCompleted`,
+        // which replay completions this device did not just make.
+        Analytics.shared.track(.lessonCompleted, ["kind": .string("book_core")])
         // One-shot by construction: the guard above early-returns on a key we already hold, so once
         // the roster is satisfied no later write for this book can reach this line again. That also
         // covers `markListenedThrough`'s loop — if one tick crosses two boundaries, only the write
@@ -255,6 +260,9 @@ final class BookProgressStore: ObservableObject {
             let appError = AppError.from(error)
             if !appError.isExpectedOffline {
                 print("[BookProgressStore] hydrate failed [\(appError.title)]: \(appError.message) — raw: \(error)")
+                if appError.isReportableBackgroundFailure(raw: error) {
+                    Analytics.shared.trackBackgroundFailureOnce(op: "book_progress_hydrate", code: appError.analyticsCode)
+                }
             }
         }
     }
@@ -322,6 +330,9 @@ final class BookProgressStore: ObservableObject {
             let appError = AppError.from(error)
             if !appError.isExpectedOffline {
                 print("[BookProgressStore] push failed for \(key) [\(appError.title)]: \(appError.message)")
+                if appError.isReportableBackgroundFailure(raw: error) {
+                    Analytics.shared.trackBackgroundFailureOnce(op: "book_progress_push", code: appError.analyticsCode)
+                }
             }
         }
     }

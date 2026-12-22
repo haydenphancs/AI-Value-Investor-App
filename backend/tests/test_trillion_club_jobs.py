@@ -2432,7 +2432,12 @@ def _preview_args(tmp_path, **kw):
 
 
 @pytest.mark.asyncio
-async def test_preview_reproduces_the_m1_acceptance_figures_from_the_fixtures(tmp_path, capsys):
+async def test_preview_reproduces_the_m1_acceptance_figures_from_the_fixtures(tmp_path, capsys,
+                                                                               monkeypatch):
+    # The switch starts OFF whatever the local backend/.env says (it turns the switch ON on the
+    # owner's Mac, which failed the restore check below on every full run, 2026-12-21): the
+    # preview turns it on in memory, so only a known OFF start proves it was put back.
+    monkeypatch.setattr(settings, "TRILLION_CLUB_ENABLED", False)
     code = await P.run_preview(_preview_args(tmp_path), fmp=FixtureFMP(), actions=FakeActions(),
                                secret="SECRETKEY123", now=NOW)
     out = capsys.readouterr().out

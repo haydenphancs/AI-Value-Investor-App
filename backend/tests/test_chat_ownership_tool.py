@@ -219,7 +219,7 @@ async def test_the_holdings_ride_into_the_24h_tier_and_back_and_a_v2_row_is_refu
     resp, _ = await svc.get_holders_with_status("CRWV")
     await _drain()
     payload = supabase.upserts[0]["response_json"]
-    assert payload["payload_version"] == hs._HOLDERS_PAYLOAD_VERSION == 8
+    assert payload["payload_version"] == hs._HOLDERS_PAYLOAD_VERSION == 9
     assert payload["ownership_detail"]["insider_holdings"]["insiders"][0]["name"] == "Brian M. Venturo"
     json.dumps(payload, allow_nan=False)  # the row is valid JSON for the jsonb column
 

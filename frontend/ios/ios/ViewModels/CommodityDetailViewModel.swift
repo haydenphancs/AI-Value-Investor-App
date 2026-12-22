@@ -138,6 +138,32 @@ class CommodityDetailViewModel: ObservableObject {
     /// refresh that never ran. The 30s timer is what fixed that, and with the FMP
     /// WebSocket gone it is the whole mechanism.
     private var chartRefreshTask: Task<Void, Never>?
+    /// The OLDEST moment the header on screen can describe: when the request that last brought
+    /// it up to date (a live slice merged into `commodityData`, or the full detail) was made,
+    /// less every cache that may sit in front of its answer. `settleAfterBell` compares it to
+    /// the bell, so it must never claim a newer read than the answer can be.
+    private var headerFetchedAt: Date?
+    /// The last catch-up `settleAfterBell` asked for, so a failing read is retried every
+    /// `afterBellRetrySeconds` rather than on every 30 s tick all weekend.
+    private var afterBellAttemptAt: Date?
+    /// How long after the bell the close is taken as settled (a regular day polls on past
+    /// 16:00 into after-hours, so this only binds on a half-day and after a background).
+    private static let afterBellSettleSeconds: TimeInterval = 120
+    private static let afterBellRetrySeconds: TimeInterval = 120
+    /// `StockRepository` serves the full detail from a copy up to this old (`CacheTTL.volatile`).
+    private static let detailClientCacheSeconds: TimeInterval = 120
+    /// `StockRepository` serves the light slice from a copy up to this old (`CacheTTL.chart`).
+    private static let sliceClientCacheSeconds: TimeInterval = 25
+    /// How much older than its request the SERVER's answer can be. Both routes project one
+    /// assembled build cached 45 s (`commodity_service._QUOTE_TTL`), whose quote leg is cached
+    /// 45 s more, read from the shared price service's 30 s single quote
+    /// (`price_service._QUOTE_TTL`). The build's market status is set when it is assembled, so
+    /// a read just past 20:00 can still say "After-Hours", and one just past a half-day bell
+    /// still hold a pre-bell price.
+    private static let serverReadSlackSeconds: TimeInterval = 45 + 45 + 30
+    /// When the full detail last landed. The repository answers it from that copy until
+    /// `detailClientCacheSeconds` later, so a re-appear before then takes the light slice.
+    private var fullDetailLandedAt: Date?
     /// Monotonic token for detail/chart fetches. Each captures the value before
     /// awaiting and only applies its result if still current — so a slow
     /// out-of-order response can't clobber a newer one during rapid range switching.
@@ -244,8 +270,15 @@ class CommodityDetailViewModel: ObservableObject {
     // MARK: - Data Loading
 
     func loadCommodityData() {
-        isLoading = true
-        errorMessage = nil
+        // The screen's `.task` runs this again every time it re-appears (a pushed related
+        // asset pops, an article closes). With the full model already on screen the header is
+        // brought up to date without stepping it back (`refreshHeaderOnReappear`); the news,
+        // the Analysis tab and the star still refresh as before.
+        let hasFullModel = commodityData != nil
+        if !hasFullModel {
+            isLoading = true
+            errorMessage = nil
+        }
         // In parallel with the first read, so the after-hours line paints with the header.
         extendedHoursFeed.resume(interval: extendedHoursInterval)
 
@@ -256,6 +289,14 @@ class CommodityDetailViewModel: ObservableObject {
             // would then skip this and leave the screen with no 30s refresh. The timer
             // self-gates, so this is cheap when the market for this symbol is shut.
             self.startLivePriceUpdates()
+            if hasFullModel {
+                async let sliceTask: () = self.refreshHeaderOnReappear()
+                async let newsTask: () = self.fetchCommodityNews()
+                async let technicalTask: () = self.fetchTechnicalAnalysis()
+                async let watchlistTask: () = self.checkWatchlistStatus()
+                _ = await (sliceTask, newsTask, technicalTask, watchlistTask)
+                return
+            }
             // Fast core, in parallel with the full detail: whichever lands first paints.
             async let coreTask: () = self.loadCore()
             async let detailTask: () = self.fetchCommodityDetail()
@@ -263,6 +304,26 @@ class CommodityDetailViewModel: ObservableObject {
             async let technicalTask: () = self.fetchTechnicalAnalysis()
             async let watchlistTask: () = self.checkWatchlistStatus()
             _ = await (coreTask, detailTask, newsTask, technicalTask, watchlistTask)
+        }
+    }
+
+    /// The re-appear's header read, with the full model already on screen.
+    ///
+    /// While the repository still holds the full detail (`detailClientCacheSeconds` after it
+    /// landed), re-reading it answers that copy, and assigning it wholesale stepped the header,
+    /// key stats and chart tail BACK from the newer 30 s slice: the light slice merges in place
+    /// instead. Once that copy has expired the full detail is re-read, as before: the slice
+    /// carries no bars on a daily chart and no performance or benchmark, so a screen popped
+    /// back to the next afternoon would otherwise keep yesterday's last daily candle.
+    private func refreshHeaderOnReappear() async {
+        if let landed = fullDetailLandedAt,
+           Date().timeIntervalSince(landed) < Self.detailClientCacheSeconds {
+            await refreshLiveSlice(
+                includeChart: chartSettings.selectedInterval.isIntraday,
+                userInitiated: false
+            )
+        } else {
+            await fetchCommodityDetail()
         }
     }
 
@@ -471,6 +532,8 @@ class CommodityDetailViewModel: ObservableObject {
         let interval = chartSettings.selectedInterval
         let symbol = commoditySymbol
         let startTime = CFAbsoluteTimeGetCurrent()
+        // Before the await: the answer is no older than this, less the caches in front of it.
+        let requestedAt = Date()
         detailRequestGen += 1
         let gen = detailRequestGen
 
@@ -486,6 +549,13 @@ class CommodityDetailViewModel: ObservableObject {
             let elapsed = String(format: "%.1f", CFAbsoluteTimeGetCurrent() - startTime)
             let model = response.toDisplayModel()
             self.commodityData = model
+            // Stamped as old as the answer may be (the repository's 120 s copy of a server
+            // build up to `serverReadSlackSeconds` old), so `settleAfterBell` never mistakes a
+            // pre-bell copy for a fresh read.
+            self.headerFetchedAt = requestedAt.addingTimeInterval(
+                -(Self.detailClientCacheSeconds + Self.serverReadSlackSeconds)
+            )
+            self.fullDetailLandedAt = Date()
             self.didWriteChartBars(model.chartPricePoints, range: range, interval: interval)
             self.isLoading = false
             self.errorMessage = nil
@@ -559,11 +629,17 @@ class CommodityDetailViewModel: ObservableObject {
     private func startChartRefreshTimer() {
         chartRefreshTask?.cancel()
         chartRefreshTask = Task { [weak self] in
+            // Armed outside the active window (a foreground on Saturday): catch the header
+            // up now rather than a tick later. No-op when it is current or not loaded yet.
+            if !MarketHoursUtil.isMarketActive() { await self?.settleAfterBell() }
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 30_000_000_000) // 30 seconds
                 guard !Task.isCancelled else { break }
                 guard let self = self else { break }
 
+                // Outside the active window the tick only catches up past the bell, once
+                // (see `settleAfterBell`); it used to do nothing at all there.
+                if !MarketHoursUtil.isMarketActive() { await self.settleAfterBell() }
                 // `symbolTradesAroundTheClock` answers false for a commodity CODE since
                 // Phase 4 (GLD trades the equity session; a FRED print moves once a day),
                 // so this reduces to the equity-hours gate the index copy uses — the
@@ -584,6 +660,41 @@ class CommodityDetailViewModel: ObservableObject {
                 )
             }
         }
+    }
+
+    /// The one catch-up the refresh makes while the clock is OUTSIDE the active window.
+    ///
+    /// The 30 s timer refreshes a commodity code only while `MarketHoursUtil.isMarketActive()`,
+    /// so once the window shut nothing moved the header again: on a half-day it stopped AT
+    /// the 13:00 bell (a pre-close price under a live badge), a screen left open past 20:00
+    /// kept its after-hours status all night, and a phone unlocked on Saturday kept Friday
+    /// afternoon's price until Monday. One light slice once the last bell has settled carries
+    /// the close and the server's closed status (`refreshLiveSlice` rewrites `marketStatus`).
+    /// It runs only while the header on screen predates that settled bell or was fetched
+    /// inside the active window, so it stops once a read lands that is surely past both; a
+    /// failed read is retried every `afterBellRetrySeconds`. The stamp is the OLDEST the answer
+    /// can be (`headerFetchedAt`), so a read whose server build may predate 20:00 or the
+    /// settled bell is followed by one more, `afterBellRetrySeconds` later: two or three light
+    /// reads per close, then nothing until the next one. A symbol that trades around the clock
+    /// never needs it: its ticks never stop.
+    private func settleAfterBell(now: Date = Date()) async {
+        guard commodityData != nil,
+              !MarketHoursUtil.symbolTradesAroundTheClock(commoditySymbol) else { return }
+        let fetchedAt = headerFetchedAt ?? .distantPast
+        let settled = MarketHoursUtil.lastRegularClose(before: now)
+            .addingTimeInterval(Self.afterBellSettleSeconds)
+        guard now >= settled,
+              fetchedAt < settled || MarketHoursUtil.isMarketActive(at: fetchedAt) else { return }
+        if let tried = afterBellAttemptAt, now.timeIntervalSince(tried) < Self.afterBellRetrySeconds {
+            return
+        }
+        afterBellAttemptAt = now
+        let symbol = commoditySymbol
+        log.info("commodity \(symbol, privacy: .public): header predates the settled bell — one catch-up slice")
+        await refreshLiveSlice(
+            includeChart: chartSettings.selectedInterval.isIntraday,
+            userInitiated: false
+        )
     }
 
     private func stopChartRefreshTimer() {
@@ -643,6 +754,8 @@ class CommodityDetailViewModel: ObservableObject {
         // this slice writes.
         let range = selectedChartRange
         let interval = chartSettings.selectedInterval
+        // Before the await: the answer is no older than this, less the caches in front of it.
+        let requestedAt = Date()
         do {
             let light = try await StockRepository.shared.getCommodityQuote(
                 symbol: commoditySymbol,
@@ -659,7 +772,9 @@ class CommodityDetailViewModel: ObservableObject {
             data.priceChange = light.priceChange
             data.priceChangePercent = light.priceChangePercent
             data.changeKnown = light.changeKnown ?? true
-            data.marketStatus = CommodityMarketStatus(backend: light.marketStatus)
+            // With its last close: a bare `CommodityMarketStatus(backend:)` stripped the close
+            // line the first paint showed, 30 s after the screen opened.
+            data.marketStatus = light.resolvedMarketStatus
             data.keyStatisticsGroups = light.keyStatisticsGroups.map { $0.toModel() }
             // Keep the previous list when the refresh returns none — a 60s cache miss on
             // the related quotes must not blank a populated "People Also Check" row.
@@ -684,6 +799,13 @@ class CommodityDetailViewModel: ObservableObject {
             // performancePeriods / commodityProfile / benchmarkSummary are untouched:
             // they are range-independent and cannot change between refreshes.
             self.commodityData = data
+            // As old as the answer may be: the repository's 25 s copy of a server build up to
+            // `serverReadSlackSeconds` old. Stamped "now", a read at 20:00:10 answered by a
+            // 19:59:30 build ("After-Hours") counted as caught up, and the badge kept it all
+            // night; this way the catch-up reads once more after `afterBellRetrySeconds`.
+            self.headerFetchedAt = requestedAt.addingTimeInterval(
+                -(Self.sliceClientCacheSeconds + Self.serverReadSlackSeconds)
+            )
             // Same turn as the write above. A timer tick on the same (range, interval)
             // absorbs without bumping `chartDataVersion`, so a panned chart stays put.
             if wroteChartBars {

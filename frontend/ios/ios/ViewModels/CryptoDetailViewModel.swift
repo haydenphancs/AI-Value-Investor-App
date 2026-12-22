@@ -718,14 +718,25 @@ class CryptoDetailViewModel: ObservableObject {
     }
 
     func handleWebsiteTap() {
-        guard let website = cryptoData?.cryptoProfile.website,
-              let url = URL(string: "https://\(website)") else { return }
+        // `profileLinkURL`: a coin with no homepage sends website "", which used to open a
+        // bare "https://".
+        let website = cryptoData?.cryptoProfile.website
+        guard let url = profileLinkURL(website) else {
+            log.warning("crypto \(self.cryptoSymbol, privacy: .public) website tap has no usable link (raw: \(website ?? "nil", privacy: .public))")
+            return
+        }
         openExternal(url, into: &browserLink)
     }
 
     func handleWhitepaperTap() {
-        guard let whitepaper = cryptoData?.cryptoProfile.whitepaper,
-              let url = URL(string: "https://\(whitepaper)") else { return }
+        // `profileLinkURL`: a coin outside the curated profiles gets CoinGecko's full URL
+        // ("https://…"), which the old blind prefix turned into "https://https://…" — host
+        // "https", so the paper never opened. Rows cached with a scheme still open.
+        let whitepaper = cryptoData?.cryptoProfile.whitepaper
+        guard let url = profileLinkURL(whitepaper) else {
+            log.warning("crypto \(self.cryptoSymbol, privacy: .public) whitepaper tap has no usable link (raw: \(whitepaper ?? "nil", privacy: .public))")
+            return
+        }
         openExternal(url, into: &browserLink)
     }
 

@@ -6,7 +6,7 @@ explicit CodingKeys (snake_case raw values), so no aliases needed.
 """
 
 from pydantic import BaseModel
-from typing import Optional, List
+from typing import ClassVar, Optional, List
 
 
 class ChartDataPointResponse(BaseModel):
@@ -37,11 +37,20 @@ class PerformancePeriodResponse(BaseModel):
 
 
 class BenchmarkSummaryResponse(BaseModel):
+    # Contract D1 (see `schemas.etf.BenchmarkSummaryResponse`). Declared for parity only:
+    # `index_service` sends `benchmark_summary=None` (an index IS the market). If it ever
+    # sends one, it is a price index, so "price" + `PRICE_ONLY_NOTE` below — a ClassVar,
+    # never a wire field, held equal to the etf schema's copy by
+    # `tests/test_overview_deepcheck_2026_12_21_d1.py`.
+    PRICE_ONLY_NOTE: ClassVar[str] = "Price change only. Excludes dividends."
+
     avg_annual_return: float
     sp_benchmark: float
     alltime_annual_return: Optional[float] = None
     alltime_benchmark: Optional[float] = None
     alltime_since_date: Optional[str] = None
+    return_basis: Optional[str] = None
+    basis_note: Optional[str] = None
 
 
 class MarketStatusResponse(BaseModel):

@@ -1239,7 +1239,8 @@ async def test_the_growth_numbers_survive_both_caches(monkeypatch):
     # snapshot_cache (whatever the payload version is: the main session bumps it).
     svc = gss.GrowthSnapshotService.__new__(gss.GrowthSnapshotService)
     svc.supabase = _SnapshotCacheTable()
-    svc._upsert_supabase_cache("ORCL", snap)
+    # Since growth snapshot v9 the writer takes Growth's next-earnings stamp (None = no bound).
+    svc._upsert_supabase_cache("ORCL", snap, None)
     (written,) = svc.supabase.upserts
     stored = json.loads(json.dumps(written["response_json"], allow_nan=False))
     assert stored[gss._VERSION_KEY] == gss._SNAPSHOT_PAYLOAD_VERSION

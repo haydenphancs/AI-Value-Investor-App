@@ -183,33 +183,23 @@ final class StockRepository: StockRepositoryProtocol {
     func getStock(ticker: String) async throws -> StockDetail {
         let cacheKey = "stock_\(ticker)"
 
-        // Check cache
-        if let cached: StockDetail = getCached(cacheKey, maxAge: CacheTTL.fundamental) {
-            // Trigger background refresh if stale (after 5 min)
-            if isCacheStale(cacheKey, maxAge: 300) {
-                Task {
-                    try? await refreshStock(ticker)
-                }
-            }
+        // `CacheTTL.volatile`, like the quote: this payload carries the PRICE and day change, and
+        // its one reader (the detail screen's overview-failed fallback) can put them on the
+        // header. Kept 24 h (served stale-while-revalidate), a fallback could paint yesterday's
+        // price as live.
+        if let cached: StockDetail = getCached(cacheKey, maxAge: CacheTTL.volatile) {
             return cached
         }
 
         // Fetch from API
+        let epoch = cacheFence
         let stock = try await apiClient.request(
             endpoint: .getStock(ticker: ticker),
             responseType: StockDetail.self
         )
 
-        setCache(cacheKey, value: stock)
+        setCache(cacheKey, value: stock, ifEpoch: epoch)
         return stock
-    }
-
-    private func refreshStock(_ ticker: String) async throws {
-        let stock = try await apiClient.request(
-            endpoint: .getStock(ticker: ticker),
-            responseType: StockDetail.self
-        )
-        setCache("stock_\(ticker)", value: stock)
     }
 
     // MARK: - Overview (aggregated endpoint)
@@ -1286,6 +1276,33 @@ final class StockRepository: StockRepositoryProtocol {
             !key.split(separator: "_").contains { wanted.contains(String($0)) }
         }
         print("🗑️ StockRepository: invalidated \(before - cache.count) cached entries for \(symbol)")
+    }
+
+    /// A PLAN change (`AppState.applyProfile`, whether or not a ticker screen is open): drop
+    /// every plan-shaped entry for EVERY ticker, and fence every answer still in flight.
+    ///
+    /// Holders (`holders_<T>`, 24 h: `congress_locked`) and the full overview
+    /// (`overview_<T>_…`, 120 s: the Caydex estimate's lock) are shaped by the caller's plan,
+    /// and their keys carry no plan. `invalidate(symbol:fenceEverySymbol: true)` dropped the
+    /// OPEN ticker's entries only, so a user who upgraded kept the Congress paywall on every
+    /// ticker viewed before the purchase for up to a day, and a lapse kept Pro-shaped Congress
+    /// rows on a Free account. The fast core (`overview_core_<T>_…`) is price, chart and name,
+    /// the same under every plan, and stays. Matching is on the key's literal first components
+    /// (lower-case), never a symbol (upper-case), so a ticker called HOLDERS cannot collide.
+    func dropPlanShapedEntries() {
+        cacheEpoch &+= 1
+        let before = cache.count
+        cache = cache.filter { key, _ in !Self.isPlanShapedKey(key) }
+        Self.log.info("plan change: dropped \(before - self.cache.count) plan-shaped cached entries (holders, overview)")
+    }
+
+    /// `holders_<T>`, or a full overview `overview_<T>_…` — never the core `overview_core_<T>_…`.
+    nonisolated static func isPlanShapedKey(_ key: String) -> Bool {
+        let parts: [Substring] = key.split(separator: "_")
+        guard let first = parts.first else { return false }
+        if first == "holders" { return true }
+        guard first == "overview" else { return false }
+        return parts.count < 2 || parts[1] != "core"
     }
 }
 

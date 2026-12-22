@@ -418,15 +418,17 @@ def _row(json_data, age=timedelta(hours=2)):
     # 6 (2026-11-05): `score_excluded_rows`.
     # 7 (2026-11-13): `numeric_value` / `peer_median` on each row.
     # 8 (2026-12-20): the next-earnings stamp (`extra`); the withheld gross-margin glitch.
+    # 9 (2026-12-22): stars round a half UP (`star_rating`).
     ("app.services.profitability_snapshot_service", "ProfitabilitySnapshotService",
-     "Profitability", 8, {"_next_earnings": None}),
+     "Profitability", 9, {"_next_earnings": None}),
     # 7 (2026-10-08): payment networks keep their liquidity rows, on absolute bands.
     # 8 (2026-10-09, NET-5): TREE / PMTS join; WU's curated withheld rows.
     # 9 (2026-10-21): the Financial Services peer rule.
     # 10 (2026-11-13): `numeric_value` / `peer_median` on each row.
     # 11 (2026-11-14): the row carries the Health Check's earnings stamp (`extra`).
     # 12 (2026-12-20): the Z's market cap is in the statements' currency.
-    ("app.services.health_snapshot_service", "HealthSnapshotService", "Financial Health", 12,
+    # 13 (2026-12-21): a negative-equity D/E reads "Neg. equity" (score 2, no number).
+    ("app.services.health_snapshot_service", "HealthSnapshotService", "Financial Health", 13,
      {"_next_earnings": None}),
 ])
 def test_version_bump_rebuilds_old_rows_and_keeps_the_build_time(

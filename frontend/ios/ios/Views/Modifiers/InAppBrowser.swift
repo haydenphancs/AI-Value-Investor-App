@@ -46,6 +46,52 @@ func openExternal(_ url: URL, into link: inout BrowserLink?, action: String = "o
     }
 }
 
+/// The address a profile card's Website / Whitepaper value may open, or `nil` when the value is
+/// not one — the row then draws plain text, never a tappable dead link.
+///
+/// Why one helper: the stock backend sends "N/A" for a company with no website, and
+/// `"https://\(site)"` turned that into `https://N/A` — a VALID URL (host "N"), so the in-app
+/// browser opened on a server-not-found page. Coins and indexes without a homepage send "",
+/// which became a bare `https://`.
+///
+/// Rules, in order:
+/// - trimmed; empty or a placeholder ("—", "-", "N/A", "null", …, any case) → nil;
+/// - whitespace inside → nil (`URL(string:)` would percent-encode it into an address);
+/// - `https://` is prepended ONLY when the value has no scheme, so "https://https://…" is never
+///   built; any other scheme (`ftp://`, `javascript:`) → nil;
+/// - the result must be http(s) with no user/password and a dotted host with no empty label
+///   ("localhost", "N", "apple." → nil).
+///
+/// `nonisolated` and pure, so a ViewModel's tap handler and a view's row agree on one answer.
+nonisolated func profileLinkURL(_ raw: String?) -> URL? {
+    guard let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+        return nil
+    }
+    let placeholders: Set<String> = ["—", "–", "-", "--", "n/a", "na", "null", "nil", "none"]
+    guard !placeholders.contains(text.lowercased()) else { return nil }
+    guard text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
+
+    let lower = text.lowercased()
+    let candidate: String
+    if lower.hasPrefix("https://") || lower.hasPrefix("http://") {
+        candidate = text
+    } else if lower.contains("://") {
+        return nil
+    } else if text.hasPrefix("//") {
+        candidate = "https:" + text
+    } else {
+        candidate = "https://" + text
+    }
+
+    guard let url = URL(string: candidate),
+          let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+          url.user == nil, url.password == nil,
+          let host = url.host, host.contains("."),
+          !host.split(separator: ".", omittingEmptySubsequences: false).contains(where: { $0.isEmpty })
+    else { return nil }
+    return url
+}
+
 /// Hand a URL to the system, and **report it when nothing can open it**.
 ///
 /// Use this instead of a bare `UIApplication.shared.open(url)` anywhere in the app.

@@ -53,6 +53,9 @@ class IndexDetailViewModel: ObservableObject {
     @Published var isTechnicalDetailLoading: Bool = false
     @Published var isLoading: Bool = false
     @Published var errorMessage: String?
+    /// The failure behind `errorMessage` was the connection (no network, a timeout): the
+    /// banner shows the offline glyph only then, not beside a rate limit or a decode failure.
+    @Published private(set) var errorIsOffline: Bool = false
     @Published var selectedTab: IndexDetailTab = .overview
     @Published var selectedChartRange: ChartTimeRange = .threeMonths
     @Published var isFavorite: Bool = false
@@ -127,6 +130,28 @@ class IndexDetailViewModel: ObservableObject {
     private let indexSymbol: String
     private var cancellables = Set<AnyCancellable>()
     private var chartRefreshTask: Task<Void, Never>?
+    /// The OLDEST moment the header on screen can describe: when the request that last brought
+    /// it up to date (a live slice merged into `indexData`, or the full detail) was made, less
+    /// every cache that may sit in front of its answer. `settleAfterBell` compares it to the
+    /// bell, so it must never claim a newer read than the answer can be.
+    private var headerFetchedAt: Date?
+    /// The last catch-up `settleAfterBell` asked for, so a failing read is retried every
+    /// `afterBellRetrySeconds` rather than on every 30 s tick all weekend.
+    private var afterBellAttemptAt: Date?
+    /// How long after the bell the official close is taken as settled (a regular day polls
+    /// on past 16:00 into after-hours, so this only binds on a half-day and after a
+    /// background).
+    private static let afterBellSettleSeconds: TimeInterval = 120
+    private static let afterBellRetrySeconds: TimeInterval = 120
+    /// `StockRepository` serves the light slice from a copy up to this old (`CacheTTL.chart`).
+    /// The full detail has no client copy (`APIClient` directly).
+    private static let sliceClientCacheSeconds: TimeInterval = 25
+    /// How much older than its request the SERVER's answer can be. Both routes project one
+    /// assembled build cached 45 s (`index_service._QUOTE_TTL`), whose quote leg is cached 45 s
+    /// more, read from the shared price service's 30 s single quote (`price_service._QUOTE_TTL`).
+    /// The build's market status is set when it is assembled, so a read just past 20:00 can
+    /// still say "After Hours", and one just past a half-day bell still hold a pre-bell level.
+    private static let serverReadSlackSeconds: TimeInterval = 45 + 45 + 30
     /// Monotonic token for the requests that write the chart. fetchIndexDetail (the whole
     /// snapshot) and loadChartData (the light slice's bars + header) each capture it
     /// before awaiting and only apply their result if still current, so a slow earlier
@@ -392,9 +417,13 @@ class IndexDetailViewModel: ObservableObject {
     }
 
     func handleWebsiteTap() {
-        guard let website = indexData?.indexProfile.website,
-              let url = URL(string: "https://\(website)") else { return }
-
+        // `profileLinkURL`: an index outside the curated profiles has website "", which
+        // used to open a bare "https://"; a full URL used to become "https://https://…".
+        let website = indexData?.indexProfile.website
+        guard let url = profileLinkURL(website) else {
+            log.warning("index \(self.indexSymbol, privacy: .public) website tap has no usable link (raw: \(website ?? "nil", privacy: .public))")
+            return
+        }
         openExternal(url, into: &browserLink)
     }
 
@@ -459,11 +488,17 @@ class IndexDetailViewModel: ObservableObject {
     private func startChartRefreshTimer() {
         chartRefreshTask?.cancel()
         chartRefreshTask = Task { [weak self] in
+            // Armed outside the active window (a foreground on Saturday): catch the header
+            // up now rather than a tick later. No-op when it is current or not loaded yet.
+            if !MarketHoursUtil.isMarketActive() { await self?.settleAfterBell() }
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 30_000_000_000) // 30 seconds
                 guard !Task.isCancelled else { break }
                 guard let self = self else { break }
 
+                // Outside the active window the tick only catches up past the bell, once
+                // (see `settleAfterBell`); it used to do nothing at all there.
+                if !MarketHoursUtil.isMarketActive() { await self.settleAfterBell() }
                 guard MarketHoursUtil.isMarketActive() else { continue }
 
                 // The LIGHT slice, not the whole detail payload. Bars only when the chart
@@ -475,6 +510,35 @@ class IndexDetailViewModel: ObservableObject {
                 )
             }
         }
+    }
+
+    /// The one catch-up the refresh makes while the clock is OUTSIDE the active window.
+    ///
+    /// The 30 s timer refreshes only while `MarketHoursUtil.isMarketActive()`, so once the
+    /// window shut nothing moved the header again: on a half-day it stopped AT the 13:00 bell
+    /// (a pre-close level under "Market Open"), a screen left open past 20:00 said "After
+    /// Hours" all night, and a phone unlocked on Saturday kept Friday afternoon's level under
+    /// a live badge until Monday. One light slice once the last bell has settled carries the
+    /// close and the server's closed status (`merged(into:)` heals the badge). It runs only
+    /// while the header on screen predates that settled bell or was fetched inside the active
+    /// window, so it stops once a read lands that is surely past both; a failed read is
+    /// retried every `afterBellRetrySeconds`. The stamp is the OLDEST the answer can be
+    /// (`headerFetchedAt`), so a read whose server build may predate 20:00 or the settled bell
+    /// is followed by one more, `afterBellRetrySeconds` later: two or three light reads per
+    /// close, then nothing until the next one.
+    private func settleAfterBell(now: Date = Date()) async {
+        guard indexData != nil else { return }
+        let fetchedAt = headerFetchedAt ?? .distantPast
+        let settled = MarketHoursUtil.lastRegularClose(before: now)
+            .addingTimeInterval(Self.afterBellSettleSeconds)
+        guard now >= settled,
+              fetchedAt < settled || MarketHoursUtil.isMarketActive(at: fetchedAt) else { return }
+        if let tried = afterBellAttemptAt, now.timeIntervalSince(tried) < Self.afterBellRetrySeconds {
+            return
+        }
+        afterBellAttemptAt = now
+        log.info("index \(self.indexSymbol, privacy: .public): header predates the settled bell — one catch-up slice")
+        await refreshLiveSlice(includeChart: chartSettings.selectedInterval.isIntraday)
     }
 
     private func stopChartRefreshTimer() {
@@ -675,6 +739,8 @@ class IndexDetailViewModel: ObservableObject {
         let requestedRange = selectedChartRange
         let requestedInterval = chartSettings.selectedInterval
         let symbol = indexSymbol
+        // Before the await: the answer is no older than this, less the caches in front of it.
+        let requestedAt = Date()
         chartRequestToken += 1
         let token = chartRequestToken
         let endpoint = APIEndpoint.getIndexDetail(symbol: symbol, range: requestedRange.rawValue, interval: requestedInterval.rawValue)
@@ -697,6 +763,9 @@ class IndexDetailViewModel: ObservableObject {
                 self.errorMessage = nil
                 let model = response.toDisplayModel()
                 self.indexData = model
+                // Straight from the API (no client cache on this route), but the server's
+                // build can be up to `serverReadSlackSeconds` older than the request.
+                self.headerFetchedAt = requestedAt.addingTimeInterval(-Self.serverReadSlackSeconds)
                 // The core→full swap and pull-to-refresh land here under the SAME stamp,
                 // so the chart keeps the user's window and the loader its older bars.
                 didWriteChartBars(model.chartPricePoints, range: requestedRange, interval: requestedInterval)
@@ -727,7 +796,23 @@ class IndexDetailViewModel: ObservableObject {
             // already painted (or is about to) — only surface the error/fallback if
             // this is still the latest request.
             if token == self.chartRequestToken {
-                self.errorMessage = "Unable to load index data. Pull to refresh."
+                // APIClient wraps a cancellation into APIError.networkError, so `catch is
+                // CancellationError` never matches: a cancelled load is not a failure to show.
+                guard !Task.isCancelled else {
+                    self.isLoading = false
+                    return
+                }
+                // The typed backend error, never one fixed string: a rate limit, an expired
+                // session or a decode failure all used to say "Pull to refresh" under the
+                // offline glyph.
+                let appError = AppError.from(error)
+                self.errorMessage = appError.message
+                switch appError {
+                case .noConnection, .timeout:
+                    self.errorIsOffline = true
+                default:
+                    self.errorIsOffline = false
+                }
                 loadFallbackData()
                 // A range / interval change made before the full detail first landed is
                 // re-requested here (see `loadChartData`). When THAT fails, the fast-core
@@ -768,6 +853,8 @@ class IndexDetailViewModel: ObservableObject {
         let range = selectedChartRange
         let interval = chartSettings.selectedInterval
         let symbol = indexSymbol
+        // Before the await: the answer is no older than this, less the caches in front of it.
+        let requestedAt = Date()
         do {
             let light = try await StockRepository.shared.getIndexQuote(
                 symbol: symbol,
@@ -779,6 +866,13 @@ class IndexDetailViewModel: ObservableObject {
 
             let merged = light.merged(into: current, includeChart: includeChart)
             self.indexData = merged
+            // As old as the answer may be: the repository's 25 s copy of a server build up to
+            // `serverReadSlackSeconds` old. Stamped "now", a read at 20:00:10 answered by a
+            // 19:59:30 build ("After Hours") counted as caught up, and the badge kept it all
+            // night; this way the catch-up reads once more after `afterBellRetrySeconds`.
+            self.headerFetchedAt = requestedAt.addingTimeInterval(
+                -(Self.sliceClientCacheSeconds + Self.serverReadSlackSeconds)
+            )
             // A tick that carried bars is a TAIL MERGE under the same stamp: no version bump,
             // so a window the user panned or pinched stays put, and the loader keeps the
             // older bars before it. An empty answer kept the previous bars (`merged`), so

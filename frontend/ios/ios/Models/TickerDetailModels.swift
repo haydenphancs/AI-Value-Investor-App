@@ -323,6 +323,98 @@ enum MarketStatus {
     }
 }
 
+// MARK: - Header Money
+/// The detail headers' dollar figures, in ONE rule: the stock, ETF, index and commodity
+/// headers, the crypto header from $1 up, and the after-hours line under them
+/// (`ExtendedHoursMove`). 2026-12-21 deep check:
+///
+/// - en-US style whatever the phone's region: "$5,123.40". The big price was ungrouped
+///   printf ("$5123.40") while the after-hours line under it followed the phone's locale
+///   ("5.130,00 $" on a German phone) — two number styles in one header.
+/// - Built from `String(format:)`, which never localizes, with the grouping put in by hand:
+///   no `NumberFormatter`, so it is pure and callable from any isolation.
+/// - The change and its percent are each signed from their RAW value, so the two agree with
+///   each other and with the arrow (`priceChange >= 0`) whenever the feed's two do. Signed
+///   from the rounded value, a day where only ONE of them rounds to zero read
+///   "-20.00 (+0.00%)" under a red ▼ (BRK-A at $700,000 down $20). IEEE -0.0 still reads
+///   "+". A line where BOTH print zero asserts no direction and is drawn "+0.00 (+0.00%)"
+///   (`changeLine`).
+nonisolated enum HeaderMoney {
+    /// 4 places below $1, 2 from $1 up: a sub-dollar listing keeps its cents' meaning
+    /// ("$0.3062", "+0.0045"), where 2 places printed a $0.0045 move as "+0.00". By magnitude,
+    /// so a negative print (WTI, April 2020) still gets 2.
+    static func places(forPrice price: Double) -> Int {
+        price.isFinite && Swift.abs(price) < 1 ? 4 : 2
+    }
+
+    /// "$5,123.40" / "$0.3062" / "-$37.63"; "—" for a non-finite value, never "$nan".
+    static func price(_ value: Double, places: Int) -> String {
+        guard value.isFinite else { return "—" }
+        let shown = rounded(value, places: places)
+        return (shown < 0 ? "-$" : "$") + digits(Swift.abs(shown), places: places)
+    }
+
+    /// "+1,234.56" / "-0.0045" / "-0.00" / "+0.00"; "—" for a non-finite value. The sign is
+    /// the RAW value's (IEEE -0.0 is not below zero, so it reads "+"): a $40 stock down
+    /// $0.004 (-0.01%) reads "-0.00 (-0.01%)", never "+0.00" beside a minus percent.
+    static func signed(_ value: Double, places: Int) -> String {
+        guard value.isFinite else { return "—" }
+        let shown = rounded(value, places: places)
+        return (value < 0 ? "-" : "+") + digits(Swift.abs(shown), places: places)
+    }
+
+    /// "(+1.33%)" / "(-0.64%)" / "(-0.00%)": the header's percent, signed like `signed`.
+    static func changePercent(_ value: Double) -> String {
+        "(\(signed(value, places: 2))%)"
+    }
+
+    /// The day-change line a header draws: "change percent". A line that reads flat
+    /// (`readsFlat`) asserts no direction, so it carries no minus either: a loss under half a
+    /// cent with a percent under half a basis point is drawn "+0.00 (+0.00%)", never
+    /// "-0.00 (-0.00%)". Every digit of a flat line is a zero, so each "-" is a sign.
+    static func changeLine(change: String, percent: String) -> String {
+        let line = "\(change) \(percent)"
+        guard readsFlat(change: change, percent: percent) else { return line }
+        return line.replacingOccurrences(of: "-", with: "+")
+    }
+
+    /// `value` at `places` decimals, IEEE -0.0 collapsed to 0.
+    static func rounded(_ value: Double, places: Int) -> Double {
+        var scale = 1.0
+        for _ in 0..<max(places, 0) { scale *= 10 }
+        let scaled = (value * scale).rounded()
+        guard scaled.isFinite else { return value }
+        let shown = scaled / scale
+        return shown == 0 ? 0 : shown
+    }
+
+    /// True when a header's day change reads as zero at the precision it is SHOWN: every digit
+    /// of "+0.00 (+0.00%)" is a zero. Such a day asserts no direction — no arrow, neutral ink,
+    /// no flash — as the after-hours line under it treats a flat move
+    /// (`ExtendedHoursMove.direction`). Read from the text because the header receives text,
+    /// and that is exactly the precision the reader sees. A text with no digit at all (the
+    /// unknown "—") is not a flat day: `changeKnown` speaks for it.
+    static func readsFlat(change: String, percent: String) -> Bool {
+        let text = change + percent
+        return text.contains { "0123456789".contains($0) }
+            && !text.contains { "123456789".contains($0) }
+    }
+
+    /// "1234567.891" at 2 places → "1,234,567.89". A non-negative, finite magnitude only.
+    private static func digits(_ magnitude: Double, places: Int) -> String {
+        let plain = String(format: "%.\(max(places, 0))f", magnitude)
+        let parts = plain.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        let integer = Array(parts[0])
+        var grouped = ""
+        for (i, ch) in integer.enumerated() {
+            if i > 0 && (integer.count - i) % 3 == 0 { grouped.append(",") }
+            grouped.append(ch)
+        }
+        guard parts.count > 1 else { return grouped }
+        return grouped + "." + String(parts[1])
+    }
+}
+
 // MARK: - Key Statistic
 struct KeyStatistic: Identifiable {
     let id = UUID()
@@ -366,26 +458,41 @@ struct PerformancePeriod: Identifiable {
         self.spReturnPercent = spReturnPercent
     }
 
+    /// `changePercent` at the 2 places the tile prints, IEEE -0.0 collapsed. The sign, the
+    /// colour and the text all read it: a -0.004% window (the backend's `round(x, 2)` sends
+    /// it as -0.0) printed "+-0.00%" in green.
+    private var shownChange: Double {
+        Self.atDisplayPrecision(changePercent, scale: 100)
+    }
+
     var isPositive: Bool {
-        changePercent >= 0
+        shownChange >= 0
     }
 
     var formattedChange: String {
         guard !valueWithheld else { return "—" }
-        let sign = changePercent >= 0 ? "+" : ""
-        return "\(sign)\(Self.formatLargePercent(changePercent, defaultFormat: "%.2f"))%"
+        let sign = shownChange >= 0 ? "+" : ""
+        return "\(sign)\(Self.formatLargePercent(shownChange, defaultFormat: "%.2f"))%"
     }
 
     var formattedVsMarket: String? {
         guard !valueWithheld else { return nil }
-        // Prefer actual S&P return when available, fall back to vs_market delta
-        if let spReturn = spReturnPercent {
+        // Prefer actual S&P return when available, fall back to vs_market delta. Both at the
+        // one place shown, so a -0.04% S&P month reads "S&P: +0.0%", never "S&P: -0.0%".
+        if let raw = spReturnPercent {
+            let spReturn = Self.atDisplayPrecision(raw, scale: 10)
             let sign = spReturn >= 0 ? "+" : ""
             return "\(benchmarkLabel): \(sign)\(Self.formatLargePercent(spReturn, defaultFormat: "%.1f"))%"
         }
-        guard let vs = vsMarketPercent else { return nil }
+        guard let raw = vsMarketPercent else { return nil }
+        let vs = Self.atDisplayPrecision(raw, scale: 10)
         let sign = vs >= 0 ? "+" : ""
         return "\(benchmarkLabel): \(sign)\(Self.formatLargePercent(vs, defaultFormat: "%.1f"))%"
+    }
+
+    /// `value` rounded to 1/`scale` (100 = two places), IEEE -0.0 collapsed to 0.
+    private static func atDisplayPrecision(_ value: Double, scale: Double) -> Double {
+        (value * scale).rounded() / scale + 0.0
     }
 
     /// Formats large percentages cleanly: 1,000%+ drops decimals and adds commas
@@ -511,8 +618,10 @@ struct SnapshotItem: Identifiable {
     /// The lowest plan that unlocks it, as the server names it ("pro"). Informational; the
     /// lock's copy does not read it.
     var caydexEstimateTierRequired: String? = nil
-    /// When the backend BUILT this snapshot (`computed_at`). nil = not sent (an older
-    /// backend) or unreadable: the Snapshots header then shows no date rather than today's.
+    /// When this snapshot's DATA was built (`computed_at`): the upstream build's time for
+    /// Financial Health, Growth and Ownership (2026-12-21), the card's own build time for the
+    /// others. nil = not sent (an older backend) or unreadable: the Snapshots header then
+    /// shows no date rather than today's.
     var computedAt: Date? = nil
 
     init(category: SnapshotCategory, rating: SnapshotRatingLevel, metrics: [SnapshotMetric], fullReportAvailable: Bool = true, dcf: DcfEstimate? = nil, caydexEstimate: CaydexFairValue? = nil, caydexEstimateUnavailable: Bool = false, caydexEstimateLocked: Bool = false, caydexEstimateTierRequired: String? = nil, computedAt: Date? = nil) {
@@ -645,6 +754,9 @@ struct SectorIndustryInfo {
 struct CompanyProfile {
     let description: String
     let ceo: String
+    /// The listing's IPO date (FMP `ipoDate`, raw "yyyy-MM-dd"), NOT a founding year: FMP's
+    /// profile carries none, and a de-SPAC listing carries the SPAC's IPO date. The name is
+    /// the wire key's (`founded`), kept for shipped builds; Cay AI calls it "IPO Date".
     let founded: String
     let employees: Int
     let headquarters: String
@@ -655,7 +767,11 @@ struct CompanyProfile {
     var sectorPerformanceKnown: Bool = true
 
     var formattedEmployees: String {
-        TickerDetailFormatters.decimalFormatter.string(from: NSNumber(value: employees)) ?? "\(employees)"
+        // A missing head count arrives as 0 (the backend's `_safe_int` default for a null
+        // `fullTimeEmployees`, and the fallback path's `?? 0`): "—", never "Employees 0" as a
+        // fact. Cay AI drops the same 0 as a placeholder (`chat_service._profile_employees`).
+        guard employees > 0 else { return "—" }
+        return TickerDetailFormatters.decimalFormatter.string(from: NSNumber(value: employees)) ?? "\(employees)"
     }
 
     var formattedSectorPerformance: String {
@@ -683,19 +799,30 @@ struct RelatedTicker: Identifiable {
     /// every existing memberwise call still compiles.
     var quoteWithheld: Bool = false
 
-    var isPositive: Bool {
-        changePercent >= 0
+    /// `changePercent` at the one place the card prints, IEEE -0.0 collapsed. The sign, the
+    /// colour and the text all read it: a -0.04% peer printed a red "-0.0%" beside a +0.04%
+    /// peer's green "+0.0%" — the same number in two colours. Same rule as `UpdatesModels`.
+    private var roundedChange: Double {
+        (changePercent * 10).rounded() / 10 + 0.0
     }
 
+    var isPositive: Bool {
+        roundedChange >= 0
+    }
+
+    /// The price-level ladder: 2 places from $1 up (byte-identical to the old "$%.2f" for every
+    /// stock, ETF and commodity rail), 6 or 10 below with trailing zeros trimmed. The crypto
+    /// rails carry unrounded coin prices, and "$%.2f" printed SHIB, PEPE, BONK and FLOKI as
+    /// "$0.00" on eight coin screens.
     var formattedPrice: String {
         guard !quoteWithheld else { return "—" }
-        return String(format: "$%.2f", price)
+        return price.asPriceLevelCurrency
     }
 
     var formattedChange: String {
         guard !quoteWithheld else { return "—" }
-        let sign = changePercent >= 0 ? "+" : ""
-        return "\(sign)\(String(format: "%.1f", changePercent))%"
+        let sign = roundedChange >= 0 ? "+" : ""
+        return "\(sign)\(String(format: "%.1f", roundedChange))%"
     }
 }
 
@@ -750,20 +877,21 @@ struct TickerDetailData: Identifiable {
         return last >= first
     }
 
+    /// `HeaderMoney`, the one header rule: en-US grouping, 4 places below $1. The places come
+    /// from the PRICE for the change too, so a $0.30 listing up $0.0045 reads "+0.0045", not
+    /// "+0.00 (+1.52%)" above an after-hours line printed at 4 places.
     var formattedPrice: String {
-        String(format: "$%.2f", currentPrice)
+        HeaderMoney.price(currentPrice, places: HeaderMoney.places(forPrice: currentPrice))
     }
 
     var formattedChange: String {
         guard changeKnown else { return "—" }
-        let sign = priceChange >= 0 ? "+" : ""
-        return "\(sign)\(String(format: "%.2f", priceChange))"
+        return HeaderMoney.signed(priceChange, places: HeaderMoney.places(forPrice: currentPrice))
     }
 
     var formattedChangePercent: String {
         guard changeKnown else { return "" }
-        let sign = priceChangePercent >= 0 ? "+" : ""
-        return "(\(sign)\(String(format: "%.2f", priceChangePercent))%)"
+        return HeaderMoney.changePercent(priceChangePercent)
     }
 }
 
@@ -827,7 +955,8 @@ extension TickerDetailData {
         companyProfile: CompanyProfile(
             description: "Apple Inc. designs, manufactures, and markets smartphones, personal computers, tablets, wearables, and accessories worldwide. The company offers iPhone, Mac, iPad, and Wearables, Home and Accessories products.",
             ceo: "Tim Cook",
-            founded: "April 1, 1976",
+            // The IPO date, raw ISO as FMP sends it — `founded` is the wire key's old name.
+            founded: "1980-12-12",
             employees: 161000,
             headquarters: "Cupertino, CA",
             website: "www.apple.com",
@@ -836,7 +965,10 @@ extension TickerDetailData {
             sectorPerformance: 12.45
         ),
         relatedTickers: RelatedTicker.sampleData,
-        benchmarkSummary: PerformanceBenchmarkSummary(avgAnnualReturn: 28.6, spBenchmark: 10.5)
+        benchmarkSummary: PerformanceBenchmarkSummary(
+            avgAnnualReturn: 28.6, spBenchmark: 10.5,
+            returnBasis: "price", basisNote: "Price change only. Excludes dividends."
+        )
     )
 }
 

@@ -7,18 +7,76 @@
 //
 
 import SwiftUI
+import OSLog
 
 struct ETFProfileSection: View {
     let profile: ETFProfile
     let symbol: String
-    var onWebsiteTap: (() -> Void)?
+    /// Called with the address the Website row DRAWS (see `websiteRow`), never a second copy.
+    var onWebsiteTap: ((String) -> Void)?
     @State private var isExpanded: Bool = false
     @State private var liveProfile: ETFProfile?
 
     private let repository: StockRepository = .shared
+    private static let log = Logger(subsystem: "com.phan.caydex", category: "etf-profile")
 
+    /// The live `/profile` copy, unless it knows LESS than the detail's own copy.
+    ///
+    /// Both come from the same backend builder, but `/profile` could be built from a degraded
+    /// fundamentals bundle (an FMP 429 on etf/info) and then cached for a day, server-side and
+    /// on the device: Issuer "—", Inception "—", a blank description. Taken blindly it replaced
+    /// the correct values the detail had already painted.
     private var displayProfile: ETFProfile {
-        liveProfile ?? profile
+        guard let live = liveProfile else { return profile }
+        return Self.knownFieldCount(live) >= Self.knownFieldCount(profile) ? live : profile
+    }
+
+    /// How many of the card's text fields carry a value rather than a placeholder.
+    private static func knownFieldCount(_ p: ETFProfile) -> Int {
+        [p.description, p.etfCompany, p.assetClass, p.inceptionDate, p.domicile,
+         p.indexTracked, p.website]
+            .filter { field in
+                let text = field.trimmingCharacters(in: .whitespacesAndNewlines)
+                return !text.isEmpty && !["—", "-", "N/A", "n/a"].contains(text)
+            }
+            .count
+    }
+
+    /// The Website row's address: the displayed copy's, unless `profileLinkURL` refuses it while
+    /// the OTHER loaded copy holds one it accepts.
+    ///
+    /// `displayProfile` ranks whole copies, so a live copy that knows as much but lost its website
+    /// (or carries "N/A") beside a detail holding "ssga.com" drew a plain "—" over a working
+    /// address the screen had already loaded. Both copies come from the same backend builder
+    /// (`etf_info.website or profile.website`), so a blank one beside a usable one is a failed
+    /// upstream leg on one build. When neither is usable the displayed copy's value is kept as
+    /// sent, so the row still prints it plainly.
+    private var displayWebsite: String {
+        let shown = displayProfile.website
+        if profileLinkURL(shown) != nil { return shown }
+        let usable = [liveProfile?.website, profile.website]
+            .compactMap { $0 }
+            .first { profileLinkURL($0) != nil }
+        return usable ?? shown
+    }
+
+    /// The Website row. What it draws and what its tap hands back are ONE string, `shown`
+    /// (`displayWebsite`), so the link decision (`profileLinkURL(shown)` inside
+    /// `CompanyProfileLinkRow`) and the address the handler opens cannot disagree.
+    ///
+    /// The tap used to be a bare `() -> Void` whose handler read the DETAIL's copy
+    /// (`etfData.etfProfile.website`) while the row drew `displayProfile` — the live `/profile`
+    /// copy whenever it knows as much. A healthy `/profile` beside a detail built from a degraded
+    /// fundamentals bundle (website "") drew a blue link whose tap opened nothing; the reverse
+    /// drew a plain "—" beside a working address.
+    private func websiteRow(_ shown: String) -> some View {
+        let tap: (() -> Void)?
+        if let onWebsiteTap {
+            tap = { onWebsiteTap(shown) }
+        } else {
+            tap = nil
+        }
+        return CompanyProfileLinkRow(label: "Website", value: shown, onTap: tap)
     }
 
     // Number of lines to show when collapsed
@@ -76,7 +134,10 @@ struct ETFProfileSection: View {
                 // Info rows
                 CompanyProfileRow(label: "Issuer", value: displayProfile.etfCompany)
                 CompanyProfileRow(label: "Asset Class", value: displayProfile.assetClass)
-                CompanyProfileRow(label: "Inception Date", value: displayProfile.inceptionDate)
+                CompanyProfileRow(
+                    label: "Inception Date",
+                    value: ProfileDateFormat.display(displayProfile.inceptionDate)
+                )
                 CompanyProfileRow(label: "Domicile", value: displayProfile.domicile)
                 CompanyProfileRow(label: "Index Tracked", value: displayProfile.indexTracked)
 
@@ -85,29 +146,8 @@ struct ETFProfileSection: View {
                     .fill(AppColors.cardBackgroundLight)
                     .frame(height: 1)
 
-                // Website
-                HStack {
-                    Text("Website")
-                        .font(AppTypography.labelSmall)
-                        .foregroundColor(AppColors.textSecondary)
-
-                    Spacer()
-
-                    Button(action: {
-                        onWebsiteTap?()
-                    }) {
-                        HStack(spacing: AppSpacing.xs) {
-                            Text(displayProfile.website)
-                                .font(AppTypography.labelSmallEmphasis)
-                                .foregroundColor(AppColors.primaryBlue)
-
-                            Image(systemName: "arrow.up.right")
-                                .font(AppTypography.iconTiny).fontWeight(.semibold)
-                                .foregroundColor(AppColors.primaryBlue)
-                        }
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                }
+                // Website — a link only when it is a real address; an empty one is plain "—".
+                websiteRow(displayWebsite)
             }
         }
         .padding(AppSpacing.lg)
@@ -126,9 +166,14 @@ struct ETFProfileSection: View {
             await MainActor.run {
                 self.liveProfile = dto.toDisplayModel()
             }
-            print("[ETFProfile] Live data loaded for \(symbol)")
+            Self.log.info("[ETFProfile] live /profile loaded for \(symbol, privacy: .public)")
         } catch {
-            print("[ETFProfile] Failed for \(symbol): \(error)")
+            // `.task` is cancelled when the card leaves the screen, and APIClient wraps that into
+            // a network error, so check the task rather than the error type: a cancel is no failure.
+            guard !Task.isCancelled else { return }
+            // Degraded, not silent: the card keeps the detail's own copy. `print` never reached
+            // the device log, so a failing `/profile` was invisible in the field.
+            Self.log.warning("[ETFProfile] live /profile failed for \(symbol, privacy: .public), keeping the detail's copy: \(String(describing: error), privacy: .public)")
         }
     }
 }

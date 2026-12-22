@@ -352,9 +352,13 @@ struct SectorPerformanceBlock: View {
 
     /// `sector.color` without its alpha. The model fades a sub-1% move to 70%, which is an
     /// intensity cue for a fill and illegible as TEXT: `gain@0.7` on its own tint measured
-    /// ~3:1. Same hue split as the model (`> 0` gains, the rest losses), always opaque.
+    /// ~3:1. Always opaque. Split on the value the chip PRINTS (`shownChange`, two places):
+    /// a sector that reads "0.00%" is flat and asserts no direction, where `> 0` on the raw
+    /// value painted it in loss red; the counts above treat it as neither up nor down too.
     private var ink: Color {
-        sector.changePercent > 0 ? AppColors.gain : AppColors.loss
+        if sector.shownChange > 0 { return AppColors.gain }
+        if sector.shownChange < 0 { return AppColors.loss }
+        return AppColors.textSecondary
     }
 
     var body: some View {

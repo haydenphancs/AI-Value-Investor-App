@@ -2122,7 +2122,14 @@ Supabase write (`_earnings_common.CALENDAR_UNKNOWN`), so a row is never stored w
 key. The Financial Health `snapshot_cache` row, a copy of the Health Check build, carries that
 build's stamp in its JSON (`_next_earnings`, 2026-11-14) and drops on the same day the Health
 Check row does (`health_check_service.earnings_stamp_passed`, the one rule for both); a build
-whose stamp is unknown is served but not written. A Signal of Confidence quarter whose cash-flow row is missing ships
+whose stamp is unknown is served but not written. The Growth `snapshot_cache` row (snapshot
+payload 9, 2026-12-21) does the same with the stamp of the GrowthService build it copied
+(`GrowthService.next_earnings_for`, a bounded per-key memo written beside every Tier-1 write
+and handed over from a Growth Tier-2 hit), so the Overview Growth card drops on the day the
+Financials Growth chart rebuilds — no calendar call of its own, no added FMP call. The
+Financial Health, Growth and Insiders & Ownership cards stamp `computed_at` with the DATA's
+time (the upstream build's `as_of`; `app.utils.snapshot_stamp.snapshot_data_time`, a future or
+unreadable stamp → now), so "Updated on … ET" is never newer than the figures under it. A Signal of Confidence quarter whose cash-flow row is missing ships
 `cash_flow_reported: false` (its cash fields are 0.0 placeholders that iOS prints as "—");
 `cash_flow_row` in `degraded` now means only "the newest quarter's row has not landed".
 Signal of Confidence's buybacks are checked against the company's SEC filing (2026-10-22,

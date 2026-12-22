@@ -592,6 +592,7 @@ async def test_the_tier1_bundle_is_refetched_when_the_cycle_turns(monkeypatch):
         return {
             "profile": {"companyName": "Apple"},
             "stock_historical": [{"date": "2026-09-15", "close": 1.0}],
+            "spy_historical": [{"date": "2026-09-15", "close": 1.0}],  # essential, 2026-12-21
             "key_metrics": [{}],
             S._SETTLED_THROUGH_KEY: S._settled_cutoff_date(),
         }

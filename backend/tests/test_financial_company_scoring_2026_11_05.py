@@ -296,8 +296,12 @@ def test_the_growth_fallback_leaves_fcf_out_of_its_rating():
                 cf0={"freeCashFlow": 500.0}, cf1={"freeCashFlow": 100.0}, km={}, key_metrics=[])
     card = _overview()._build_growth_snapshot(**base, excluded_rows=EXCLUDED)
     assert card.metrics[2].value == "N/M"
-    assert card.rating == 2, "flat revenue and profit, with +400% FCF growth out of the average"
-    assert _overview()._build_growth_snapshot(**base).rating == 5
+    # The fallback rates nothing since 2026-12-21 (a DEGRADED card, no verdict): rating 0
+    # with or without the excluded FCF row; the row itself still differs.
+    assert card.rating == 0
+    plain = _overview()._build_growth_snapshot(**base)
+    assert plain.rating == 0
+    assert plain.metrics[2].value == "+400.0%"
 
 
 def test_the_price_fallback_shows_nm():
@@ -565,13 +569,16 @@ def test_the_cards_cannot_serve_old_rows():
     # 11 (2026-11-13): `numeric_value` / `peer_median` on each Price metric.
     # 12 (2026-11-13): a fiscal-year P/FCF / EV/EBITDA row names its year, never TTM.
     # 13 (2026-12-20): the row carries the next-earnings stamp.
-    assert vss._SNAPSHOT_PAYLOAD_VERSION == 13
+    # 14 (2026-12-22): stars round a half UP (`star_rating`).
+    assert vss._SNAPSHOT_PAYLOAD_VERSION == 14
     # 7 (2026-11-13): `numeric_value` / `peer_median` on each Profitability metric.
     # 8 (2026-12-20): the next-earnings stamp, and the withheld gross-margin glitch.
-    assert ps._SNAPSHOT_PAYLOAD_VERSION == 8
+    # 9 (2026-12-22): stars round a half UP (`star_rating`).
+    assert ps._SNAPSHOT_PAYLOAD_VERSION == 9
     # 7 (2026-11-13): Growth rows carry `numeric_value` / `peer_median` / `period_label`.
     # 8 (2026-11-14): Growth's zero-filled FCF year is a gap, not a -100% point.
-    assert gss._SNAPSHOT_PAYLOAD_VERSION == 8
+    # 9 (2026-12-21): the row carries Growth's next-earnings stamp and drops on report day.
+    assert gss._SNAPSHOT_PAYLOAD_VERSION == 9
     # 9 (2026-11-14): operating cash flow + capex series, FCF zero-fill is a gap.
     assert gs._GROWTH_PAYLOAD_VERSION == 9
     # 11 (2026-12-20): a just-reported quarter's gross-margin glitch is withheld.

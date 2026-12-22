@@ -141,8 +141,11 @@ struct CryptoProfile {
     let website: String
     let whitepaper: String?
 
+    /// One date style across the asset screens: a CoinGecko genesis date arrives raw
+    /// ("2009-01-03") while a curated coin's reads "January 3, 2009"; both now print as the
+    /// other profile dates do. Anything else ("Unknown", "N/A") passes through unchanged.
     var formattedLaunchDate: String {
-        launchDate
+        ProfileDateFormat.display(launchDate)
     }
 }
 
@@ -151,23 +154,29 @@ struct CryptoProfile {
 /// fast-core `CryptoCoreData`. The sub-$1 precision rules here are exactly why this must
 /// not be duplicated: a core that rounded a $0.000042 token to `$0.00` and then swapped
 /// to the real value would read as a bug.
+///
+/// 2026-12-21 deep check: below $1 this was a fixed "%.6f", which gave a $0.00000851 coin ONE
+/// significant digit ("$0.000009" before and after an 8% move) and printed its day change as
+/// "-0.000000" beside a non-zero percent. It now follows the price-level ladder the Key
+/// Statistics and the chat card use (`asPriceLevel`: 6 places down to $0.0001, 10 below,
+/// trailing zeros trimmed); from $1 up it is `HeaderMoney`, the other headers' rule.
 enum CryptoHeaderFormat {
     static func price(_ value: Double) -> String {
-        value >= 1
-            ? String(format: "$%.2f", value)
-            : String(format: "$%.6f", value)
+        guard value.isFinite else { return "—" }
+        return Swift.abs(value) >= 1 ? HeaderMoney.price(value, places: 2) : value.asPriceLevelCurrency
     }
 
+    /// Precision from the change's own magnitude (the call sites pass no price), signed from
+    /// the RAW value as `HeaderMoney.signed` is, so the change and the percent beside it never
+    /// disagree (IEEE -0.0 reads "+"; a flat line is drawn "+", `HeaderMoney.changeLine`).
     static func change(_ value: Double) -> String {
-        let sign = value >= 0 ? "+" : ""
-        return abs(value) >= 1
-            ? "\(sign)\(String(format: "%.2f", value))"
-            : "\(sign)\(String(format: "%.6f", value))"
+        guard value.isFinite else { return "—" }
+        if Swift.abs(value) >= 1 { return HeaderMoney.signed(value, places: 2) }
+        return (value < 0 ? "-" : "+") + Swift.abs(value).asPriceLevel
     }
 
     static func changePercent(_ value: Double) -> String {
-        let sign = value >= 0 ? "+" : ""
-        return "(\(sign)\(String(format: "%.2f", value))%)"
+        HeaderMoney.changePercent(value)
     }
 }
 
@@ -262,7 +271,8 @@ extension CryptoDetailData {
             benchmarkName: "Bitcoin (BTC)",
             sinceDate: "Jul 2015",
             badgeThreshold: 5,
-            windowLabel: "5-year"
+            windowLabel: "5-year",
+            returnBasis: "price"
         )
     )
 }

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ast
 import math
+import time
 from pathlib import Path
 
 import pytest
@@ -50,7 +51,8 @@ async def test_derived_section_carries_sma50_and_rebuilds_a_pre_fix_row(monkeypa
 
     monkeypatch.setattr(svc, "_get_history", _history, raising=False)
     monkeypatch.setattr(svc, "_get_spy_history", _history, raising=False)
-    monkeypatch.setattr(svc, "_build_performance_periods", lambda h, s: [], raising=False)
+    # `**_kw`: `_get_derived` passes its build instant as `now=` (2026-12-22 final review).
+    monkeypatch.setattr(svc, "_build_performance_periods", lambda h, s, **_kw: [], raising=False)
     monkeypatch.setattr(svc, "_build_benchmark_summary", lambda *a, **k: None, raising=False)
     # A Tier-2 row from before the fix: no `sma_50` key → must be treated as a MISS.
     monkeypatch.setattr(etf.ETFService, "_tier2_get",
@@ -62,10 +64,13 @@ async def test_derived_section_carries_sma50_and_rebuilds_a_pre_fix_row(monkeypa
     assert derived["sma_50"] == pytest.approx(_sma(_hist(260), 50))
     assert calls["put"] and "sma_50" in calls["put"][0]
 
-    # A row that HAS the key is a hit (no history pull).
+    # A row that HAS the key is a hit (no history pull). Since 2026-12-22 a hit must also
+    # carry the ET year its YTD was computed for (the second payload-version key).
     etf._cache.clear()
+    this_year = etf._et_year(time.time())
     monkeypatch.setattr(etf.ETFService, "_tier2_get",
-                        staticmethod(lambda s, c: {"performance_periods": [], "benchmark_summary": None, "sma_50": 123.4}))
+                        staticmethod(lambda s, c: {"performance_periods": [], "benchmark_summary": None, "sma_50": 123.4,
+                                                   "ytd_et_year": this_year}))
     derived = await svc._get_derived("SPY")
     assert derived["sma_50"] == 123.4 and calls["hist"] == 1
 

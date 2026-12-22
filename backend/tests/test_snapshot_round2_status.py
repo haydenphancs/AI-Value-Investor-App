@@ -728,8 +728,9 @@ def test_the_profitability_upsert_stamps_the_version():
     assert payload["category"] == "Profitability"
     # 4 since 2026-10-09 (NET-4: a listed non-lender member is never compared with lenders);
     # 7 since 2026-11-13 (`numeric_value` / `peer_median` on each row);
-    # 8 since 2026-12-20 (the next-earnings stamp).
-    assert payload["response_json"][ps._VERSION_KEY] == ps._SNAPSHOT_PAYLOAD_VERSION == 8
+    # 8 since 2026-12-20 (the next-earnings stamp);
+    # 9 since 2026-12-22 (stars round a half UP, `star_rating`).
+    assert payload["response_json"][ps._VERSION_KEY] == ps._SNAPSHOT_PAYLOAD_VERSION == 9
 
     # What it writes, it reads back.
     _, reader = _prof_svc_with_rows([_row(payload["response_json"])])

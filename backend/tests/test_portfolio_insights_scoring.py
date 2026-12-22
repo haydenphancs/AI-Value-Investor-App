@@ -1425,7 +1425,8 @@ def _real_growth_service(monkeypatch, *, delay, rating, degraded):
     # TypeError there, which the radar reads as a failed read and builds anyway.
     monkeypatch.setattr(inst, "_check_supabase_cache", lambda t, raise_errors=False: None)
     monkeypatch.setattr(inst, "_compute_with_status", compute)
-    monkeypatch.setattr(inst, "_upsert_supabase_cache", lambda t, r: None)
+    # Growth snapshot v9 (2026-12-21): the writer also takes the next-earnings stamp.
+    monkeypatch.setattr(inst, "_upsert_supabase_cache", lambda t, r, stamp: None)
     monkeypatch.setattr(_gs, "get_growth_snapshot_service", lambda: inst)
     return inst, builds
 

@@ -195,8 +195,18 @@ _MACRO_CACHE_TTL_DAYS = 7  # 7 days for macro forecast (changes weekly)
 # Past its TTL a row is still shown while it is rebuilt: every sentence in it carries its own date.
 _MACRO_STALE_MAX_DAYS = 35
 
+# "Avg. Volume (30D)" promises 30 sessions: the measured mean over the last 30 settled rows
+# counts only when at least this many hold a usable volume (`commodity_service` uses the
+# same floor); fewer is unknown, and the row falls back to the profile's plain "Avg. Volume".
+_AVG_VOLUME_MIN_SESSIONS = 20
+
 # Per-section TTLs, ordered by how fast the underlying data actually moves.
 _QUOTE_TTL = 45             # live level + the quote-derived key-stat rows
+# Open / Day High / Day Low of the proxy fund's session (`_get_session_ohl`). Longer than the
+# quote: during the session each miss costs an EOD-window read AND a 5-minute intraday read,
+# and the stock screen keeps the same three rows for the same 120 s (`_VOLATILE_TTL`). The
+# key carries the session date, so the 09:30 turn never serves yesterday's range as today's.
+_OHL_TTL = 120
 _INTRADAY_CHART_TTL = 60    # 1D/1W bars; the only genuinely per-range fetch
 _SECTOR_PERF_TTL = 900      # 15 min — today's sector moves, shared by every index
 # 12h is the CEILING; both are also cut at the next settled close (`_cache_get_settled`).
@@ -306,14 +316,28 @@ def _settled_bars(historical: List[Dict], now: Optional[datetime] = None) -> Lis
     return settled_bars(historical, _settled_cutoff_date(now))
 
 
-def _cache_get_settled(key: str) -> Optional[Any]:
+def _cache_get_settled(key: str, *, year_aware: bool = False) -> Optional[Any]:
     """`_cache_get`, plus a MISS when the entry predates the current close cycle.
 
     For the history and derived keys only: their content changes exactly once per
     settled close, so an entry from the previous cycle is stale however young it is.
+
+    `year_aware` (the derived bundle): also a MISS when the entry was written in an
+    earlier ET year. Its `ytd_return` is computed against the year of the moment it was
+    BUILT, and the close cycle has no year in it — a bundle built Dec 31 at 19:00 ET is
+    still "this cycle" on Jan 1 (and through Monday when Jan 1 is a Saturday), so it served
+    all of last year as "YTD" (2026-12-21 deep check, index-overview-03). ET, never UTC:
+    19:00 ET on Dec 31 is already Jan 1 in UTC.
     """
     entry = _cache.get(key)
     if entry is not None and entry[0] < current_close_cycle_start().timestamp():
+        _cache.pop(key, None)
+        return None
+    if (
+        entry is not None and year_aware
+        and datetime.fromtimestamp(entry[0], ET).year
+        != datetime.fromtimestamp(time.time(), ET).year
+    ):
         _cache.pop(key, None)
         return None
     return _cache_get(key)
@@ -590,9 +614,21 @@ def _compute_average(prices: List[Dict], days: int) -> Optional[float]:
     if not relevant:
         return None
 
-    closes = [p.get("close") or p.get("adjClose") or 0 for p in relevant]
-    closes = [c for c in closes if c > 0]
-    return sum(closes) / len(closes) if closes else None
+    # Finite guard, as `_compute_return` has: `inf > 0` is True, so one Infinity close
+    # (this upstream emits bare NaN / Infinity tokens) made the 200-day average `inf`,
+    # rendered "infT" for the rest of the close cycle (2026-12-21, index-overview-07). A
+    # poisoned close is DROPPED, never swapped for `adjClose`: mixing dividend-adjusted
+    # closes into an unadjusted average would bias it.
+    from app.services.chart_helper import _finite_or_none
+
+    closes = [
+        c for c in (
+            _finite_or_none(p.get("close") or p.get("adjClose"))
+            for p in relevant if isinstance(p, dict)
+        )
+        if c is not None and c > 0
+    ]
+    return _finite_or_none(sum(closes) / len(closes)) if closes else None
 
 
 def _compute_ytd_return(prices: List[Dict], now: Optional[datetime] = None) -> Optional[float]:
@@ -602,6 +638,88 @@ def _compute_ytd_return(prices: List[Dict], now: Optional[datetime] = None) -> O
     from app.services.chart_helper import ytd_return
 
     return ytd_return(prices, now)
+
+
+# ── The YTD year a derived bundle was COMPUTED for (2026-12-22, backend-assets-2) ──
+#
+# `_cache_get_settled(year_aware=True)` and `_tier2_is_fresh` judge a bundle by the ET
+# year it was WRITTEN in. The YTD inside it was computed against the clock read a moment
+# earlier, so a cold build whose YTD read the clock at 23:59:59.9 on Dec 31 (the whole
+# year's return) and whose write was stamped 00:00:00.1 on Jan 1 passed both checks and
+# showed last year's full return as "YTD" until the next close cycle. The bundle now says
+# which ET year its YTD belongs to, and a bundle that does not say, or names another year,
+# is a miss in both tiers (old bundles without the key: a one-time rebuild).
+_DERIVED_YTD_YEAR_KEY = "ytd_et_year"
+
+
+def _et_year_of(now: datetime) -> int:
+    """The New York calendar year of an instant (a naive value is UTC)."""
+    return (now if now.tzinfo else now.replace(tzinfo=timezone.utc)).astimezone(ET).year
+
+
+def _derived_ytd_year_matches(bundle: Any, year: int) -> bool:
+    """True only when `bundle` names `year` as the ET year its YTD was computed for."""
+    if not isinstance(bundle, dict):
+        return False
+    stored = bundle.get(_DERIVED_YTD_YEAR_KEY)
+    return isinstance(stored, int) and not isinstance(stored, bool) and stored == year
+
+
+# ── Day High / Day Low contain the live price (2026-12-22, backend-assets-1) ──
+#
+# The session range (`_get_session_ohl`) is the max/min of the proxy's COMPLETED 5-minute
+# bars, cached `_OHL_TTL` (120 s); the header price is the profile quote, cached
+# `_QUOTE_TTL` (45 s) and ahead of the newest bar even when both are fresh. On every new
+# intraday high the screen showed the price ABOVE its own Day High in one payload —
+# impossible by definition. `crypto_service._contain_live_prints` widens for the same
+# reason; this is the index twin, restricted to the window in which the price and the
+# range describe the SAME session: regular hours only (pre-market shows the previous
+# session's range; an after-hours print is not part of the regular session's range).
+
+
+def _is_live_print(value: Any) -> bool:
+    """A usable price print: a finite number above zero (never a bool, NaN or a 0 sentinel)."""
+    return (
+        isinstance(value, (int, float)) and not isinstance(value, bool)
+        and math.isfinite(value) and value > 0
+    )
+
+
+def _contain_price_in_day_range(
+    price: Any, day_high: Any, day_low: Any
+) -> Tuple[Any, Any]:
+    """`(day_high, day_low)` widened to contain `price`. Pure; no clock.
+
+    Only an end that is already KNOWN (finite, > 0) is widened: a single print never
+    builds a range out of nothing, so an unknown end stays unknown ("—"). A non-finite or
+    non-positive price widens nothing.
+    """
+    if not _is_live_print(price):
+        return day_high, day_low
+    if _is_live_print(day_high):
+        day_high = max(day_high, price)
+    if _is_live_print(day_low):
+        day_low = min(day_low, price)
+    return day_high, day_low
+
+
+def _session_range_is_live(label: str) -> bool:
+    """True only while the session Open / High / Low describe TODAY's regular session —
+    read through `stock_overview_service`'s own clock bindings, the ones `session_ohl_for`
+    and `_get_session_ohl`'s key read. Never raises: a failed clock read widens nothing."""
+    try:
+        from app.services import stock_overview_service as _sos
+
+        return (
+            _sos.session_phase() == _sos.SESSION_REGULAR
+            and _sos.ohl_target_session() == _sos.session_trading_date()
+        )
+    except Exception as e:
+        logger.warning(
+            "[ohl-widen-skipped] %s: session clock failed (%s: %s) — Day High / Day Low "
+            "shown as cached, not widened to the live price", label, type(e).__name__, e,
+        )
+        return False
 
 
 def _compute_index_pe_from_sectors(now: Optional[datetime] = None) -> Optional[float]:
@@ -1035,10 +1153,21 @@ class IndexService:
         are pure functions of the settled daily history, so a row written before the
         current close cycle began describes the PREVIOUS session's bars — stale at any
         age, and fresh for up to ~72h over a weekend. See `_settled_bars`.
+
+        `derived` is also year-bound: its `ytd_return` was computed against the ET year it
+        was BUILT in, and the close cycle carries no year, so a row written Dec 31 after
+        18:00 ET read as fresh on Jan 1 and served last year's full return as "YTD"
+        (index-overview-03). The year is the ET year (`_cache_get_settled`, same rule).
         """
         now = now or datetime.now(timezone.utc)
         if category == "derived" or category.startswith("chart:"):
-            return cached_at >= current_close_cycle_start(now)
+            if cached_at < current_close_cycle_start(now):
+                return False
+            if category == "derived":
+                def _et_year(d: datetime) -> int:
+                    return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).astimezone(ET).year
+                return _et_year(cached_at) == _et_year(now)
+            return True
         return now - cached_at <= timedelta(hours=IndexService._TIER2_TTL_HOURS)
 
     @staticmethod
@@ -1088,6 +1217,60 @@ class IndexService:
             return {}
         _cache_set(key, quote, _QUOTE_TTL)
         return quote
+
+    async def _get_session_ohl(self, symbol: str) -> Dict[str, float]:
+        """`{open, dayHigh, dayLow}` of the proxy fund's session, else ``{}``. Never raises.
+
+        The quote (`price_service`, `/stable/profile`) carries no `open` / `dayHigh` /
+        `dayLow` since `/stable/quote` left the licence, so the three Key Statistics rows
+        read "—" on every index screen, all day (2026-12-21 deep check, index-overview-01).
+        The stock and commodity screens fill them from `session_ohl_for` — the same session
+        gate and the same entitled sources (the session's EOD row, else its 5-minute bars) —
+        called here on the PROXY fund with this service's own FMP client.
+
+        FMP cost per miss: one 7-day EOD-window read, plus one single-day 5-minute read
+        while today's EOD row is not written yet. Cached `_OHL_TTL` per index AND per
+        session date. An unprofiled index has no proxy to ask: ``{}`` with no call. A
+        legitimate ``{}`` (no bars yet) is cached like a hit; a failure is not. The detail
+        gather has no `return_exceptions=True`, so this must never raise.
+        """
+        proxy = profiled_proxy_symbol(symbol)
+        if not proxy:
+            return {}
+        try:
+            from app.services import stock_overview_service as _sos
+
+            # The session the three rows describe — `session_ohl_for`'s own rule: pre-market
+            # still shows the LAST completed session. Keyed on it, so a pre-market entry
+            # (yesterday's range) is never served after 09:30 under today's labels. Read
+            # through `stock_overview_service`'s OWN clock bindings — the ones
+            # `session_ohl_for` reads — so the key and the answer can never name two
+            # different sessions (`commodity_service._get_session_ohl` does the same).
+            session = _sos.session_trading_date()
+            target = (
+                _sos.previous_trading_day(session)
+                if _sos.session_phase() == _sos.SESSION_PREMARKET else session
+            )
+            key = f"idx:ohl:{symbol.upper()}:{target.isoformat()}"
+            hit = _cache_get(key)
+            if hit is not None:
+                return hit
+            result = await _sos.session_ohl_for(self.fmp, proxy)
+        except Exception as e:
+            logger.warning(
+                "[ohl-unavailable] index %s (proxy %s): %s: %s — Open / Day High / Day Low "
+                "read as unknown for this request", symbol, proxy, type(e).__name__, e,
+            )
+            return {}
+        if not isinstance(result, dict):
+            logger.warning(
+                "[ohl-unavailable] index %s (proxy %s): session_ohl_for returned %s, not a "
+                "dict — Open / Day High / Day Low read as unknown", symbol, proxy,
+                type(result).__name__,
+            )
+            return {}
+        _cache_set(key, result, _OHL_TTL)
+        return result
 
     async def _get_history(self, symbol: str) -> List[Dict]:
         """FULL daily history, oldest-first. Range-independent and 12h-cached.
@@ -1249,21 +1432,41 @@ class IndexService:
         pulling the history — and nothing stale can hide in here.
         """
         key = f"idx:derived:{symbol}"
-        cached = _cache_get_settled(key)
+        # ONE clock read for this build (backend-assets-2): the YTD below is computed
+        # against it, the bundle records its ET year, and both cache tiers are checked
+        # against the same year — the same clock `_cache_get_settled` reads.
+        now = datetime.fromtimestamp(time.time(), timezone.utc)
+        ytd_year = _et_year_of(now)
+        # Year-aware: the bundle's `ytd_return` belongs to the ET year it was built in —
+        # by its write stamp here, and by the year it was COMPUTED for just below.
+        cached = _cache_get_settled(key, year_aware=True)
         if cached is not None:
-            return cached
+            if _derived_ytd_year_matches(cached, ytd_year):
+                return cached
+            _cache.pop(key, None)
+            logger.info(
+                "[derived-ytd-year] index %s: Tier-1 bundle's YTD was computed for ET year "
+                "%r, not %d — rebuilding", symbol,
+                cached.get(_DERIVED_YTD_YEAR_KEY) if isinstance(cached, dict) else None,
+                ytd_year,
+            )
 
         db = await asyncio.to_thread(self._tier2_get, symbol, "derived")
         if isinstance(db, dict) and db:
-            logger.info("Index derived tier-2 HIT for %s", symbol)
-            _cache_set(key, db, _DERIVED_TTL)
-            return db
+            if _derived_ytd_year_matches(db, ytd_year):
+                logger.info("Index derived tier-2 HIT for %s", symbol)
+                _cache_set(key, db, _DERIVED_TTL)
+                return db
+            logger.info(
+                "[derived-ytd-year] index %s: Tier-2 bundle's YTD was computed for ET year "
+                "%r, not %d — rebuilding", symbol, db.get(_DERIVED_YTD_YEAR_KEY), ytd_year,
+            )
 
         # Settled bars only: the in-progress session would otherwise be the end anchor
         # of every return and the newest term of both moving averages, persisted 12h.
         historical = _settled_bars(await self._get_history(symbol))
         try:
-            derived = self._derive_from_history(historical)
+            derived = self._derive_from_history(historical, now=now)
         except Exception as e:
             # Containment, not a substitute for the guard above. `_build_index_detail`
             # gathers this leg WITHOUT `return_exceptions=True`, so anything raised here
@@ -1291,9 +1494,18 @@ class IndexService:
         return derived
 
     @staticmethod
-    def _derive_from_history(historical: List[Dict]) -> Dict[str, Any]:
-        """Pure: daily history -> the JSON-serialisable scalars the sections need."""
+    def _derive_from_history(
+        historical: List[Dict], now: Optional[datetime] = None
+    ) -> Dict[str, Any]:
+        """Pure: daily history -> the JSON-serialisable scalars the sections need.
+
+        `now` is the clock the YTD is computed against (default: read once here); the
+        bundle records its ET year under `_DERIVED_YTD_YEAR_KEY`, so a reader can tell the
+        year the YTD belongs to from the bundle itself, not from when it was written.
+        """
         from app.services.chart_helper import _finite_or_none
+
+        now = now or datetime.fromtimestamp(time.time(), timezone.utc)
 
         # Filter ONCE here rather than guarding each helper below: `_compute_average`,
         # `_compute_return` and `_compute_ytd_return` all dereference `p.get(...)`, so a
@@ -1320,12 +1532,19 @@ class IndexService:
             )
             if v is not None and v > 0
         ]
-        avg_volume_30d = _finite_or_none(sum(vols) / len(vols)) if vols else None
+        # The row says "(30D)" and the measured mean now leads it (index-overview-02), so a
+        # thin window is unknown (0), never a "30-day" mean of a handful of sessions — the
+        # build then falls back to the profile figure under a plain "Avg. Volume" label.
+        avg_volume_30d = (
+            _finite_or_none(sum(vols) / len(vols))
+            if len(vols) >= _AVG_VOLUME_MIN_SESSIONS else None
+        )
         return {
             "avg_50": _compute_average(historical, 50),
             "avg_200": _compute_average(historical, 200),
             "avg_volume_30d": int(avg_volume_30d) if avg_volume_30d is not None else 0,
-            "ytd_return": _compute_ytd_return(historical),
+            "ytd_return": _compute_ytd_return(historical, now),
+            _DERIVED_YTD_YEAR_KEY: _et_year_of(now),
             "one_month_return": _compute_return(historical, 21),
             "one_year_return": _compute_return(historical, 252),
             "three_year_return": (
@@ -1725,7 +1944,7 @@ class IndexService:
         # ships (schema default `[]`) because the Swift DTO is non-optional and omitting it
         # fails the whole screen's decode.
         (quote, chart_data, sector_raw, live_constituents, derived, pe_from_sectors,
-         pe_basis) = (
+         pe_basis, session_ohl) = (
             await asyncio.gather(
                 self._get_quote(symbol),
                 self._get_chart(symbol, chart_range, interval),
@@ -1736,6 +1955,8 @@ class IndexService:
                 self._get_derived(symbol),
                 self._get_pe(),
                 self._get_pe_basis(),
+                # Never raises (this gather has no `return_exceptions=True`).
+                self._get_session_ohl(symbol),
             )
         )
         news_raw: List[Dict[str, Any]] = []
@@ -1780,6 +2001,9 @@ class IndexService:
 
         price = _q("price")
         change = _q("change")
+        # The live quote's own print, before any last-close fallback below: only a live
+        # print may widen today's Day High / Day Low (backend-assets-1).
+        price_is_live = price > 0
 
         # A failed quote must NOT become "$0.00" under a live "market open" badge.
         #
@@ -1859,14 +2083,34 @@ class IndexService:
                 change_pct = None
         change_known = change_pct is not None
         change_pct = change_pct if change_pct is not None else 0
+        # The proxy's session Open / High / Low (`_get_session_ohl`), merged into a COPY:
+        # `_get_quote` hands out its cached dict by reference, shared by every range pill.
+        if isinstance(session_ohl, dict) and session_ohl:
+            quote = {**(quote or {}), **session_ohl}
         # Display-only rows: absent stays absent so `_fmt` renders "—".
         open_price = _q_opt("open")
         day_high = _q_opt("dayHigh")
         day_low = _q_opt("dayLow")
+        # The cached session range lags the live print (completed 5-minute bars, 120 s
+        # TTL): widen a KNOWN end to the price, only while both describe today's regular
+        # session (`_contain_price_in_day_range`, backend-assets-1). An unknown end stays
+        # "—"; a last-close fallback price is not a print of this session and widens nothing.
+        if (
+            price_is_live and isinstance(session_ohl, dict) and session_ohl
+            and (day_high is not None or day_low is not None)
+            and _session_range_is_live(f"index {symbol}")
+        ):
+            widened = _contain_price_in_day_range(price, day_high, day_low)
+            if widened != (day_high, day_low):
+                logger.info(
+                    "index %s: session Day High/Low %s/%s widened to %s/%s to contain the "
+                    "live price %s (the cached range lags the newest print)",
+                    symbol, day_high, day_low, widened[0], widened[1], price,
+                )
+            day_high, day_low = widened
         year_high = _q_opt("yearHigh")
         year_low = _q_opt("yearLow")
         volume = _q_opt("volume")
-        avg_volume = _q_opt("avgVolume")
         market_cap = _q("marketCap")
 
         # ── Step 3: Read the history-derived stats ────────────────
@@ -1876,10 +2120,21 @@ class IndexService:
         # persist while the rows just above (Open / Day High / 52-Week High …) are not.
         avg_50 = derived.get("avg_50")
         avg_200 = derived.get("avg_200")
-        # FMP does not return avgVolume for indices; fall back to the 30-day mean.
-        if avg_volume is None:
-            # `or 0` here would re-fabricate the zero the line above stopped emitting.
-            avg_volume = _finite_or_none(derived.get("avg_volume_30d"))
+        # "Avg. Volume (30D)" is the MEASURED mean of the last 30 settled sessions FIRST.
+        # The quote's `avgVolume` is the proxy's profile `averageVolume` — the figure the
+        # stock screen labels "(3M)" — so it used to fill this row under a 30-day label
+        # whenever it was present, i.e. always (index-overview-02). `_derive_from_history`
+        # emits 0 for "no volumes", so 0 is unknown, never a measured zero. The upstream
+        # figure is only the fallback, and then the row says plain "Avg. Volume", as the
+        # ETF screen does, rather than claim a window it does not have.
+        avg_volume_30d = _finite_or_none(derived.get("avg_volume_30d"))
+        quote_avg_volume = _q_opt("avgVolume")
+        if avg_volume_30d is not None and avg_volume_30d > 0:
+            avg_volume, avg_volume_label = avg_volume_30d, "Avg. Volume (30D)"
+        elif quote_avg_volume is not None and quote_avg_volume > 0:
+            avg_volume, avg_volume_label = quote_avg_volume, "Avg. Volume"
+        else:
+            avg_volume, avg_volume_label = None, "Avg. Volume (30D)"
         ytd_return = derived.get("ytd_return")
         one_month_return = derived.get("one_month_return")
         one_year_return = derived.get("one_year_return")
@@ -1923,6 +2178,7 @@ class IndexService:
             avg_200=avg_200,
             volume=volume,
             avg_volume=avg_volume,
+            avg_volume_label=avg_volume_label,
             constituents=live_constituents,
         )
 
@@ -2049,13 +2305,23 @@ class IndexService:
         self, *, open_price, prev_close, day_high, day_low,
         year_high, year_low, avg_50, avg_200,
         volume, avg_volume, constituents,
+        avg_volume_label: str = "Avg. Volume (30D)",
     ) -> List[KeyStatisticsGroupResponse]:
+        # Grouped like every other value here and like the profile row two cards lower
+        # (`formattedConstituents`: "3,000"); `str()` shipped "3000" (index-overview-08).
+        # No count (an unprofiled index's 0, a bool, junk) is "—", never "0".
+        n = constituents
+        if isinstance(n, float) and math.isfinite(n) and n.is_integer():
+            n = int(n)
+        constituents_text = (
+            f"{n:,}" if isinstance(n, int) and not isinstance(n, bool) and n > 0 else "—"
+        )
         return [
             # Column 1: Price & Breadth
             KeyStatisticsGroupResponse(statistics=[
                 # "Index" on purpose: the fund tracks the index but may sample it (ONEQ
                 # holds fewer names than the Composite's ~3,000). Matches the profile row.
-                KeyStatisticItem(label="Index Constituents", value=str(constituents)),
+                KeyStatisticItem(label="Index Constituents", value=constituents_text),
                 KeyStatisticItem(label="Open", value=_fmt(open_price)),
                 KeyStatisticItem(label="Previous Close", value=_fmt(prev_close)),
                 KeyStatisticItem(label="Day High", value=_fmt(day_high)),
@@ -2067,7 +2333,7 @@ class IndexService:
                 KeyStatisticItem(label="52-Week Low", value=_fmt(year_low)),
                 KeyStatisticItem(label="200-Day Avg", value=_fmt(avg_200)),
                 KeyStatisticItem(label="Volume", value=_fmt(volume, 0)),
-                KeyStatisticItem(label="Avg. Volume (30D)", value=_fmt(avg_volume, 0)),
+                KeyStatisticItem(label=avg_volume_label, value=_fmt(avg_volume, 0)),
             ]),
         ]
 
@@ -2076,6 +2342,8 @@ class IndexService:
     def _build_performance_periods(
         self, *, one_month, ytd, one_year, three_year, five_year, ten_year,
     ) -> List[PerformancePeriodResponse]:
+        from app.services.chart_helper import _finite_or_none
+
         periods = []
         for label, val in [
             ("1 Month", one_month),
@@ -2085,12 +2353,15 @@ class IndexService:
             ("5 Years", five_year),
             ("10 Years", ten_year),
         ]:
-            # Skip periods where data isn't available
+            # Skip periods where data isn't available (or isn't a finite number).
+            val = _finite_or_none(val)
             if val is None:
                 continue
             periods.append(PerformancePeriodResponse(
                 label=label,
-                change_percent=round(val, 2),
+                # `+ 0.0` collapses the signed zero: a -0.004% month rounds to -0.0, which
+                # iOS signs with `>= 0` and prints "+-0.00%" (index-overview-04).
+                change_percent=round(val, 2) + 0.0,
                 # An index IS the market — there is no separate benchmark return for
                 # this window. Echoing the index's own return here made the UI render
                 # a bogus "S&P: +X%" line where X was the index's OWN %. Leave unset
@@ -2135,7 +2406,8 @@ class IndexService:
             if sector_name:
                 sectors.append(SectorPerformanceEntryResponse(
                     sector=sector_name,
-                    change_percent=round(float(change), 2),
+                    # `+ 0.0`: no "+-0.0%" chip from a -0.004% sector (index-overview-04).
+                    change_percent=round(float(change), 2) + 0.0,
                 ))
 
         # Sort sectors by change (best first)

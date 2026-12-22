@@ -29,10 +29,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.database import get_supabase
 from app.utils.inflight import fail_shared_future
+from app.utils.snapshot_rating import star_rating
+from app.utils.snapshot_stamp import snapshot_data_time
 from app.schemas.stock_overview import (
     SnapshotItemResponse,
     SnapshotMetricResponse,
-    snapshot_build_time,
     with_cached_build_time,
 )
 
@@ -59,7 +60,12 @@ _CACHE_TTL = 300  # 5 minutes
 #:     moved to v5 for the same rows, and this card must not keep the old flow for 24 h beside it.
 #: 5 → (2026-11-05) the insider flow values a Form 4 row with no price at the trade-date close
 #:     and states Class A and Class B in one unit, so its dollars can change (Holders v7).
-_SNAPSHOT_PAYLOAD_VERSION = 5
+#: 6 → (2026-12-21, Overview deep check; Holders v9) an UNKNOWN insider stake (no usable float
+#:     row: `insiders_unknown`) prints "—" for Insider Ownership and Public & Other and votes a
+#:     neutral 3 — a v5 row scored it the worst case "0% insiders" and printed a Public & Other
+#:     that absorbed the insiders' real stake; fewer than two measured factors → rating 0
+#:     (a v5 row read "Soft" 2/5 over four "—" rows); stars round a half UP (`star_rating`).
+_SNAPSHOT_PAYLOAD_VERSION = 6
 _VERSION_KEY = "_schema_v"
 
 
@@ -159,6 +165,14 @@ def _validate_ticker(ticker: str) -> str:
 
 
 # ── Helpers ──────────────────────────────────────────────────────
+
+#: Fewer MEASURED factors than this → rating 0 ("unavailable", "--" on every iOS build), the
+#: rule health's `_MIN_SCORED_FOR_RATING` applies (2026-12-21). Of the four factors (insider
+#: %, institutional %, insider activity, institutional activity) each unknown one votes a
+#: neutral 3, so a card with one or none measured read a made-up verdict — "Soft" 2/5 over
+#: four "—" rows.
+_MIN_MEASURED_FOR_RATING = 2
+
 
 def _fmt_pct(val: Optional[float]) -> str:
     """Format ownership percentage."""
@@ -463,21 +477,20 @@ class OwnershipSnapshotService:
 
         ``allow_stale`` only from `get_ownership_snapshot`'s opt-in branch; the strict
         leader keeps the call it always made."""
-        from app.services.holders_service import get_holders_service
+        from app.services.holders_service import INST_FLOW_UNKNOWN_REASONS, get_holders_service
 
         holders, degraded = await (
             get_holders_service().get_holders_with_status(ticker, allow_stale=True)
             if allow_stale
             else get_holders_service().get_holders_with_status(ticker)
         )
-        built_at = None
-        if _STALE_HOLDERS in degraded:
-            # Stamped with the stored holders row's own build time, never "now": the card's
-            # "Updated on" must not call a row up to 72 h old today's (review 2026-12-03).
-            from app.services._stale_while_revalidate import parse_cached_at
-
-            built_at = parse_cached_at(getattr(holders, "as_of", None))
-        return self._compute_from_holders(holders, built_at=built_at), degraded
+        # A 13F quarter lost to a transient failure (or withheld by a failed split lookup)
+        # reads as zero in the 2-year net: the Institutional Activity figure is then unknown,
+        # not a measurement (the build is degraded, so this card is served, never stored).
+        inst_flow_unknown = any(str(r) in INST_FLOW_UNKNOWN_REASONS for r in degraded)
+        return self._compute_from_holders(
+            holders, inst_flow_unknown=inst_flow_unknown,
+        ), degraded
 
     async def _compute(self, ticker: str) -> SnapshotItemResponse:
         """Reuse HoldersService (Holders tab) to get exact same data the user sees."""
@@ -487,17 +500,29 @@ class OwnershipSnapshotService:
         return self._compute_from_holders(holders)
 
     def _compute_from_holders(
-        self, holders: Any, *, built_at: Optional[datetime] = None,
+        self, holders: Any, *, inst_flow_unknown: bool = False,
     ) -> SnapshotItemResponse:
+        """The card from one holders build. ``inst_flow_unknown``: the build's 2-year
+        institutional flow lost a quarter (`holders_service.INST_FLOW_UNKNOWN_REASONS`) —
+        the row prints "—" and the factor is not measured. ``computed_at`` is the holders
+        build's own ``as_of`` on every path (`snapshot_data_time`)."""
 
         # Extract shareholder breakdown. An UNKNOWN institutional figure (implausible
         # 13F aggregate, no plausible fallback) arrives as 0.0 + `institutions_unknown`;
         # `_fmt_pct(0)` already renders "—", and the rating must not score it as "<10%".
+        # An UNKNOWN insider stake (no usable shares-float row) arrives as 0.0 +
+        # `insiders_unknown` (2026-12-21): "—", scored neutral — never the worst case "0%
+        # insiders" — and Public & Other is unknown with it (100 − 0 − institutions would
+        # count the insiders' real stake as public).
         breakdown = holders.shareholder_breakdown
         institutions_unknown = bool(getattr(breakdown, "institutions_unknown", False))
+        insiders_unknown = getattr(breakdown, "insiders_unknown", False) is True
         inst_pct = None if institutions_unknown else breakdown.institutions_percent
-        insider_pct = breakdown.insiders_percent
-        public_pct = None if institutions_unknown else breakdown.public_other_percent
+        insider_pct = None if insiders_unknown else breakdown.insiders_percent
+        public_pct = (
+            None if (institutions_unknown or insiders_unknown)
+            else breakdown.public_other_percent
+        )
 
         # Extract smart money flow summaries
         insider_summary = holders.insider_data.summary
@@ -548,7 +573,9 @@ class OwnershipSnapshotService:
                 # "Institutional Activity" read as if it matched the 12M insider
                 # row above it.
                 name="Institutional Activity (2Y)",
-                value=_fmt_share_flow(inst_flow, inst_positive),
+                value=(
+                    "—" if inst_flow_unknown else _fmt_share_flow(inst_flow, inst_positive)
+                ),
             ),
             SnapshotMetricResponse(
                 name="Public & Other",
@@ -556,25 +583,54 @@ class OwnershipSnapshotService:
             ),
         ]
 
-        # Weighted rating across 4 factors
-        rating = self._compute_rating(
-            insider_pct, inst_pct,
-            0.0 if insider_unavailable else insider_flow, insider_positive,
-            inst_flow, inst_positive,
-            insider_usd_millions=0.0 if insider_unavailable else insider_usd,
-        )
+        # A factor is MEASURED when its row prints a value: a known, non-zero ownership
+        # percent (a 0 prints "—" too), an insider fetch that answered, a 2-year flow with
+        # no lost quarter. Fewer than `_MIN_MEASURED_FOR_RATING` → no verdict.
+        measured = sum((
+            insider_pct is not None and insider_pct > 0,
+            inst_pct is not None and inst_pct > 0,
+            not insider_unavailable,
+            not inst_flow_unknown,
+        ))
+        if measured < _MIN_MEASURED_FOR_RATING:
+            logger.info(
+                "Ownership snapshot for %s: %d of 4 factors measured (insider %% %s, "
+                "institutional %% %s, insider activity %s, institutional activity %s) — "
+                "rating unavailable (0)",
+                getattr(holders, "symbol", None) or "?", measured,
+                "unknown" if insider_pct is None else insider_pct,
+                "unknown" if inst_pct is None else inst_pct,
+                "unavailable" if insider_unavailable else "measured",
+                "unknown" if inst_flow_unknown else "measured",
+            )
+            rating = 0
+        else:
+            # Weighted rating across 4 factors; an unmeasured one votes a neutral 3.
+            rating = self._compute_rating(
+                insider_pct, inst_pct,
+                0.0 if insider_unavailable else insider_flow, insider_positive,
+                0.0 if inst_flow_unknown else inst_flow, inst_positive,
+                insider_usd_millions=0.0 if insider_unavailable else insider_usd,
+            )
 
         return SnapshotItemResponse(
             category="Insiders & Ownership",
             rating=rating,
             metrics=metrics,
             full_report_available=True,
-            computed_at=snapshot_build_time(built_at),
+            # DATA age (D3, 2026-12-21): the holders build's own `as_of` on EVERY path, never
+            # "now". A strict hit can be up to 24 h old and a stale-served row up to 72 h, and
+            # the card's "Updated on" must not call either one today's (review 2026-12-03 did
+            # this for the stale path only).
+            computed_at=snapshot_data_time(
+                getattr(holders, "as_of", None),
+                ticker=getattr(holders, "symbol", None) or "?", card="ownership",
+            ),
         )
 
     def _compute_rating(
         self,
-        insider_pct: float,
+        insider_pct: Optional[float],
         inst_pct: Optional[float],
         insider_flow: float,
         insider_positive: bool,
@@ -590,8 +646,12 @@ class OwnershipSnapshotService:
           - Institutional Activity / net flow (20%)
         """
         # 1. Insider Ownership score (25%)
-        #    1-5% ideal (skin in the game), 0% bad, >30% risky
-        if insider_pct <= 0:
+        #    1-5% ideal (skin in the game), 0% bad, >30% risky. None = the stake is
+        #    UNKNOWN (no usable shares-float row): neutral, as an unknown institutional %
+        #    is — never the worst case "0%".
+        if insider_pct is None:
+            s_insider_own = 3
+        elif insider_pct <= 0:
             s_insider_own = 1
         elif insider_pct < 1:
             s_insider_own = 2
@@ -686,7 +746,8 @@ class OwnershipSnapshotService:
             + s_insider_act * 0.40
             + s_inst_act * 0.20
         )
-        return max(1, min(5, round(weighted)))
+        # A half rounds UP (`star_rating`), never Python's half-to-even.
+        return star_rating(weighted)
 
 
 # ── Singleton ─────────────────────────────────────────────────────

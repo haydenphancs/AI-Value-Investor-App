@@ -198,9 +198,19 @@ struct SectorPerformanceEntry: Identifiable {
         color.opacity(0.15)
     }
 
+    /// `changePercent` at the two places the chip prints — the precision `advancingSectors` /
+    /// `decliningSectors` and the backend's breadth sentence count on — IEEE -0.0 collapsed.
+    /// The chip printed ONE place, so a +0.03% sector read "+0.0%" yet counted as up, and a
+    /// -0.004% one (sent as -0.0) read "+-0.0%".
+    var shownChange: Double {
+        (changePercent * 100).rounded() / 100 + 0.0
+    }
+
+    /// "+0.03%" / "-0.03%" / "0.00%": a '+' only for a gain that shows, so a flat sector is
+    /// neither up nor down, exactly as the counts read it.
     var formattedChange: String {
-        let sign = changePercent >= 0 ? "+" : ""
-        return "\(sign)\(String(format: "%.1f", changePercent))%"
+        let sign = shownChange > 0 ? "+" : ""
+        return "\(sign)\(String(format: "%.2f", shownChange))%"
     }
 }
 
@@ -322,19 +332,22 @@ struct IndexProfile {
 /// `IndexDetailData` and `IndexCoreData` both render the same header — the fast-core
 /// slice paints first and the full response supersedes it in the same view — so two
 /// copies of these rules would let the price visibly reformat mid-swap.
+///
+/// All three are `HeaderMoney`, the stock header's rule: en-US grouping ("$6,012.34"), and the
+/// change and percent signed alike from their raw values (a flat line is drawn
+/// "+0.00 (+0.00%)", `HeaderMoney.changeLine`). The change takes the PRICE's places, as the
+/// stock header does, so a sub-$1 level's move is never a false "+0.00".
 enum IndexHeaderFormat {
     static func price(_ value: Double) -> String {
-        String(format: "$%.2f", value)
+        HeaderMoney.price(value, places: HeaderMoney.places(forPrice: value))
     }
 
-    static func change(_ value: Double) -> String {
-        let sign = value >= 0 ? "+" : ""
-        return "\(sign)\(String(format: "%.2f", value))"
+    static func change(_ value: Double, price: Double) -> String {
+        HeaderMoney.signed(value, places: HeaderMoney.places(forPrice: price))
     }
 
     static func changePercent(_ value: Double) -> String {
-        let sign = value >= 0 ? "+" : ""
-        return "(\(sign)\(String(format: "%.2f", value))%)"
+        HeaderMoney.changePercent(value)
     }
 }
 
@@ -372,7 +385,7 @@ struct IndexDetailData: Identifiable {
 
     var formattedPrice: String { IndexHeaderFormat.price(currentPrice) }
     var formattedChange: String {
-        changeKnown ? IndexHeaderFormat.change(priceChange) : "—"
+        changeKnown ? IndexHeaderFormat.change(priceChange, price: currentPrice) : "—"
     }
     var formattedChangePercent: String {
         changeKnown ? IndexHeaderFormat.changePercent(priceChangePercent) : ""
@@ -497,7 +510,10 @@ extension IndexDetailData {
             indexProvider: "S&P Dow Jones Indices",
             website: "www.spglobal.com"
         ),
-        benchmarkSummary: PerformanceBenchmarkSummary(avgAnnualReturn: 10.5, spBenchmark: 10.5)
+        benchmarkSummary: PerformanceBenchmarkSummary(
+            avgAnnualReturn: 10.5, spBenchmark: 10.5,
+            returnBasis: "price", basisNote: "Price change only. Excludes dividends."
+        )
     )
 }
 

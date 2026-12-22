@@ -54,7 +54,11 @@ _ETF_KEYS = {
     # (2026-09-13): iOS decodes `Bool?` on every core/detail/quote DTO.
     "change_known",
 }
-_COMMODITY_KEYS = set(_ETF_KEYS)
+_COMMODITY_KEYS = set(_ETF_KEYS) | {
+    # The closed metal's last-close stamp (2026-12-21): iOS `CommodityCoreResponseDTO`
+    # decodes all three as `String?`, so first paint names the close the full build names.
+    "market_closed_date", "market_closed_time", "market_closed_timezone",
+}
 _CRYPTO_KEYS = set(_ETF_KEYS)
 
 

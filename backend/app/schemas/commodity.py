@@ -95,6 +95,10 @@ class BenchmarkSummaryResponse(BaseModel):
     alltime_annual_return: Optional[float] = None
     alltime_benchmark: Optional[float] = None
     alltime_since_date: Optional[str] = None
+    # Contract D1 (see `schemas.etf.BenchmarkSummaryResponse`): "price" | "total"; the
+    # service sends "price". No `basis_note` here: a commodity pays no distributions.
+    return_basis: Optional[str] = None
+    basis_note: Optional[str] = None
 
 
 class CommodityQuoteResponse(BaseModel):
@@ -117,6 +121,10 @@ class CommodityQuoteResponse(BaseModel):
     # unknown change back into a green "+$0.00 (+0.00%)". Defaults True.
     change_known: bool = True
     market_status: str
+    # Mirror `CommodityDetailResponse`'s last-close stamp (projected, never recomputed).
+    market_closed_date: Optional[str] = None
+    market_closed_time: Optional[str] = None
+    market_closed_timezone: Optional[str] = None
     # Empty unless `range` was supplied — the loop only needs bars on an intraday chart.
     chart_data: List[CommodityChartPointResponse] = []
     key_statistics_groups: List[KeyStatisticsGroupResponse] = []
@@ -146,6 +154,12 @@ class CommodityCoreResponse(BaseModel):
     # "—" and hides the dashed baseline. Defaults True for shipped builds.
     change_known: bool = True
     market_status: str
+    # Same last-close stamp as `CommodityDetailResponse` (same helper, no I/O), so a closed
+    # metal's first paint already reads "Closed Dec 18, 4:00 PM EST" instead of a bare
+    # "Market Closed" that re-lays out when the full response lands. Optional.
+    market_closed_date: Optional[str] = None
+    market_closed_time: Optional[str] = None
+    market_closed_timezone: Optional[str] = None
     # Empty when the bars would have cost a multi-thousand-row history pull — see
     # `CommodityService._get_chart(fast_only=True)`. The full response fills them in.
     chart_data: List[CommodityChartPointResponse] = []
@@ -163,6 +177,15 @@ class CommodityDetailResponse(BaseModel):
     # "—" and hides the dashed baseline. Defaults True for shipped builds.
     change_known: bool = True
     market_status: str
+    # The LAST REAL CLOSE the price on screen comes from, while `market_status` reads
+    # "Market Closed" on an ETF-backed metal (GC/SI/PL/PA show GLD/SLV/PPLT/PALL's price):
+    # the same `market_status_fields()` stamp the ETF/index/stock headers render as
+    # "Closed Dec 18, 4:00 PM EST" — ISO-8601 instant, "4:00 PM", "EST". All None while the
+    # fund's session is live, and ALWAYS None on a FRED screen (WTI, Henry Hub: a dated
+    # settlement, not a session close). Optional, so shipped builds ignore them.
+    market_closed_date: Optional[str] = None
+    market_closed_time: Optional[str] = None
+    market_closed_timezone: Optional[str] = None
     chart_data: List[CommodityChartPointResponse]
     key_statistics_groups: List[KeyStatisticsGroupResponse]
     performance_periods: List[PerformancePeriodResponse]

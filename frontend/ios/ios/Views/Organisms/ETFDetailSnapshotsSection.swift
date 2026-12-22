@@ -459,9 +459,21 @@ struct ETFHoldingsRiskCard: View {
 
     private let repository: StockRepository = .shared
 
-    /// Display whichever data we have — live from dedicated endpoint, or preloaded from parent
+    /// Display whichever data we have — live from dedicated endpoint, or preloaded from parent —
+    /// but never a live copy that knows LESS than the preloaded one. `/holdings-risk` could be
+    /// built from a degraded fundamentals bundle (an FMP 429) and cached for a day, server-side
+    /// and on the device: no holdings, no sectors, top-N 0. Taken blindly it replaced the
+    /// detail's correct breakdown the moment the card was expanded.
     private var displayData: ETFHoldingsRisk {
-        liveData ?? holdingsRisk
+        guard let live = liveData else { return holdingsRisk }
+        return Self.knownPartCount(live) >= Self.knownPartCount(holdingsRisk) ? live : holdingsRisk
+    }
+
+    /// Parts that carry measured data. The allocation is not counted: the backend always fills it.
+    private static func knownPartCount(_ data: ETFHoldingsRisk) -> Int {
+        (data.topHoldings.isEmpty ? 0 : 1)
+            + (data.topSectors.isEmpty ? 0 : 1)
+            + (data.concentration.topN > 0 ? 1 : 0)
     }
 
     var body: some View {
@@ -549,6 +561,13 @@ struct ETFAssetAllocationBar: View {
         ].filter { $0.value >= 0.1 }  // Hide segments below 0.1%
     }
 
+    /// The fund's total assets, or nil for a placeholder or the "0.00" a fund with no
+    /// measured AUM is formatted as — zero is not a size, so it is not printed as one.
+    private var totalAssetsText: String? {
+        let text = allocation.totalAssets.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ["", "—", "-", "0.00", "$0.00", "0"].contains(text) ? nil : text
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: AppSpacing.sm) {
             // Title with total assets
@@ -560,41 +579,57 @@ struct ETFAssetAllocationBar: View {
 
                 Spacer()
 
-                Text(allocation.totalAssets)
-                    .font(AppTypography.labelSmall)
-                    .fontWeight(.semibold)
-                    .foregroundColor(AppColors.textSecondary)
-            }
-
-            // Stacked bar
-            GeometryReader { geometry in
-                HStack(spacing: 1) {
-                    ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
-                        let width = (segment.value / 100.0) * geometry.size.width
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(segment.color)
-                            .frame(width: max(width, 2))
-                    }
+                if let totalAssetsText {
+                    Text(totalAssetsText)
+                        .font(AppTypography.labelSmall)
+                        .fontWeight(.semibold)
+                        .foregroundColor(AppColors.textSecondary)
                 }
             }
-            .frame(height: 8)
-            .clipShape(Capsule())
 
-            // Legend
-            HStack(spacing: AppSpacing.md) {
-                Spacer()
+            // No bucket at or above 0.1% (an unknown asset class) → say so, never an empty bar.
+            if segments.isEmpty {
+                Text("Allocation not available")
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.textMuted)
+            } else {
+                allocationBar
+            }
+        }
+    }
+
+    /// The stacked bar and its legend. Two views: inside the body's VStack they lay out as two
+    /// children, exactly as before.
+    @ViewBuilder
+    private var allocationBar: some View {
+        // Stacked bar
+        GeometryReader { geometry in
+            HStack(spacing: 1) {
                 ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
-                    HStack(spacing: AppSpacing.xxs) {
-                        Circle()
-                            .fill(segment.color)
-                            .frame(width: 8, height: 8)
-                        Text("\(segment.label) \(String(format: "%.1f", segment.value))%")
-                            .font(AppTypography.captionSmall)
-                            .foregroundColor(AppColors.textMuted)
-                    }
+                    let width = (segment.value / 100.0) * geometry.size.width
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(segment.color)
+                        .frame(width: max(width, 2))
                 }
-                Spacer()
             }
+        }
+        .frame(height: 8)
+        .clipShape(Capsule())
+
+        // Legend
+        HStack(spacing: AppSpacing.md) {
+            Spacer()
+            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                HStack(spacing: AppSpacing.xxs) {
+                    Circle()
+                        .fill(segment.color)
+                        .frame(width: 8, height: 8)
+                    Text("\(segment.label) \(String(format: "%.1f", segment.value))%")
+                        .font(AppTypography.captionSmall)
+                        .foregroundColor(AppColors.textMuted)
+                }
+            }
+            Spacer()
         }
     }
 }
@@ -614,7 +649,10 @@ struct ETFSectorsView: View {
         var rows: [(name: String, weight: Double, isOther: Bool)] = sectors.map {
             ($0.name, $0.weight, false)
         }
-        if othersWeight > 0.1 {
+        // "Others" is the remainder AFTER real sectors. With none (bond, gold and other funds
+        // FMP reports as one "Cash & Others" row, which the backend drops) it would be a made-up
+        // "Others 100.0%" split for a fund that has no sector breakdown.
+        if !sectors.isEmpty && othersWeight > 0.1 {
             rows.append(("Others", othersWeight, true))
         }
         return rows
@@ -627,33 +665,39 @@ struct ETFSectorsView: View {
                 .fontWeight(.semibold)
                 .foregroundColor(AppColors.textPrimary)
 
-            VStack(spacing: AppSpacing.xs) {
-                ForEach(Array(allRows.enumerated()), id: \.offset) { _, row in
-                    HStack(spacing: AppSpacing.sm) {
-                        Text(row.name)
-                            .font(AppTypography.caption)
-                            .foregroundColor(row.isOther ? AppColors.textMuted : AppColors.textSecondary)
-                            .frame(width: 110, alignment: .leading)
+            if sectors.isEmpty {
+                Text("Sector data not available")
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.textMuted)
+            } else {
+                VStack(spacing: AppSpacing.xs) {
+                    ForEach(Array(allRows.enumerated()), id: \.offset) { _, row in
+                        HStack(spacing: AppSpacing.sm) {
+                            Text(row.name)
+                                .font(AppTypography.caption)
+                                .foregroundColor(row.isOther ? AppColors.textMuted : AppColors.textSecondary)
+                                .frame(width: 110, alignment: .leading)
 
-                        // Bar scaled to 100% of portfolio
-                        GeometryReader { geometry in
-                            let barWidth = (row.weight / 100.0) * geometry.size.width
-                            ZStack(alignment: .leading) {
-                                RoundedRectangle(cornerRadius: 3)
-                                    .fill(AppColors.cardBackgroundLight)
-                                    .frame(height: 6)
+                            // Bar scaled to 100% of portfolio
+                            GeometryReader { geometry in
+                                let barWidth = (row.weight / 100.0) * geometry.size.width
+                                ZStack(alignment: .leading) {
+                                    RoundedRectangle(cornerRadius: 3)
+                                        .fill(AppColors.cardBackgroundLight)
+                                        .frame(height: 6)
 
-                                RoundedRectangle(cornerRadius: 3)
-                                    .fill(row.isOther ? AppColors.textMuted.opacity(0.5) : AppColors.primaryBlue.opacity(0.7))
-                                    .frame(width: max(barWidth, 4), height: 6)
+                                    RoundedRectangle(cornerRadius: 3)
+                                        .fill(row.isOther ? AppColors.textMuted.opacity(0.5) : AppColors.primaryBlue.opacity(0.7))
+                                        .frame(width: max(barWidth, 4), height: 6)
+                                }
                             }
-                        }
-                        .frame(height: 6)
+                            .frame(height: 6)
 
-                        Text(String(format: "%.1f%%", row.weight))
-                            .font(AppTypography.captionEmphasis)
-                            .foregroundColor(row.isOther ? AppColors.textMuted : AppColors.textPrimary)
-                            .frame(width: 44, alignment: .trailing)
+                            Text(String(format: "%.1f%%", row.weight))
+                                .font(AppTypography.captionEmphasis)
+                                .foregroundColor(row.isOther ? AppColors.textMuted : AppColors.textPrimary)
+                                .frame(width: 44, alignment: .trailing)
+                        }
                     }
                 }
             }
@@ -667,16 +711,20 @@ struct ETFTopHoldingsRow: View {
     let holdings: [ETFTopHolding]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            Text("The Ingredients")
-                .font(AppTypography.labelSmall)
-                .fontWeight(.semibold)
-                .foregroundColor(AppColors.textPrimary)
+        // No holdings (the holdings read failed, or a trust with no rows) → no row at all, not
+        // "The Ingredients" over an empty strip. The concentration insight below says why.
+        if !holdings.isEmpty {
+            VStack(alignment: .leading, spacing: AppSpacing.sm) {
+                Text("The Ingredients")
+                    .font(AppTypography.labelSmall)
+                    .fontWeight(.semibold)
+                    .foregroundColor(AppColors.textPrimary)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: AppSpacing.sm) {
-                    ForEach(holdings) { holding in
-                        ETFHoldingSquare(holding: holding)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: AppSpacing.sm) {
+                        ForEach(holdings) { holding in
+                            ETFHoldingSquare(holding: holding)
+                        }
                     }
                 }
             }
@@ -722,66 +770,96 @@ struct ETFConcentrationMeter: View {
         min(max(concentration.weight / 50.0, 0), 1)
     }
 
+    /// A measured top-N weight. The backend sends top_n 0 / weight 0 when it has NO holdings,
+    /// "instead of mislabeling an unknown fund as well diversified" — and `level` maps weight 0
+    /// to `.low`, so this card drew "Top 0 Weight: 0%" with a green "Well Diversified" badge
+    /// right above "Holdings data isn't available". A zero, non-finite or over-100% weight is
+    /// not a measurement either.
+    private var hasMeasuredWeight: Bool {
+        concentration.topN > 0
+            && concentration.weight.isFinite
+            && concentration.weight > 0
+            && concentration.weight <= 100.5
+    }
+
+    private var insightText: String {
+        concentration.insight.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.sm) {
-            // Label row
-            HStack {
-                Text("Top \(concentration.topN) Weight: \(concentration.formattedWeight)")
-                    .font(AppTypography.labelSmall)
-                    .fontWeight(.semibold)
-                    .foregroundColor(AppColors.textPrimary)
-
-                Spacer()
-
-                Text(concentration.level.label)
-                    .font(AppTypography.caption)
-                    .fontWeight(.semibold)
-                    .foregroundColor(concentration.level.color)
-            }
-
-            // Meter bar
-            GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                    // Background gradient (green -> yellow -> red)
-                    LinearGradient(
-                        colors: [AppColors.bullish, AppColors.neutral, AppColors.bearish],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                    .frame(height: 8)
-                    .clipShape(Capsule())
-                    .opacity(0.3)
-
-                    // Filled portion
-                    LinearGradient(
-                        colors: [AppColors.bullish, concentration.level.color],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                    .frame(width: meterPosition * geometry.size.width, height: 8)
-                    .clipShape(Capsule())
-
-                    // Indicator
-                    Circle()
-                        .fill(AppColors.mediaSurface)
-                        .frame(width: 14, height: 14)
-                        .shadow(color: AppColors.shadowKey, radius: 2, x: 0, y: 1)
-                        .offset(x: (meterPosition * geometry.size.width) - 7)
+        if hasMeasuredWeight || !insightText.isEmpty {
+            VStack(alignment: .leading, spacing: AppSpacing.sm) {
+                // No measurement → the insight alone (it says why); never a badge or meter.
+                if hasMeasuredWeight {
+                    labelRow
+                    meterBar
+                }
+                if !insightText.isEmpty {
+                    insightRow
                 }
             }
-            .frame(height: 14)
+        }
+    }
 
-            // Insight
-            HStack(alignment: .top, spacing: AppSpacing.sm) {
-                Image(systemName: "lightbulb.fill")
-                    .font(AppTypography.iconSmall)
-                    .foregroundColor(AppColors.neutral)
+    private var labelRow: some View {
+        HStack {
+            Text("Top \(concentration.topN) Weight: \(concentration.formattedWeight)")
+                .font(AppTypography.labelSmall)
+                .fontWeight(.semibold)
+                .foregroundColor(AppColors.textPrimary)
 
-                Text(concentration.insight)
-                    .font(AppTypography.caption)
-                    .foregroundColor(AppColors.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            Spacer()
+
+            Text(concentration.level.label)
+                .font(AppTypography.caption)
+                .fontWeight(.semibold)
+                .foregroundColor(concentration.level.color)
+        }
+    }
+
+    private var meterBar: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                // Background gradient (green -> yellow -> red)
+                LinearGradient(
+                    colors: [AppColors.bullish, AppColors.neutral, AppColors.bearish],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(height: 8)
+                .clipShape(Capsule())
+                .opacity(0.3)
+
+                // Filled portion
+                LinearGradient(
+                    colors: [AppColors.bullish, concentration.level.color],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(width: meterPosition * geometry.size.width, height: 8)
+                .clipShape(Capsule())
+
+                // Indicator
+                Circle()
+                    .fill(AppColors.mediaSurface)
+                    .frame(width: 14, height: 14)
+                    .shadow(color: AppColors.shadowKey, radius: 2, x: 0, y: 1)
+                    .offset(x: (meterPosition * geometry.size.width) - 7)
             }
+        }
+        .frame(height: 14)
+    }
+
+    private var insightRow: some View {
+        HStack(alignment: .top, spacing: AppSpacing.sm) {
+            Image(systemName: "lightbulb.fill")
+                .font(AppTypography.iconSmall)
+                .foregroundColor(AppColors.neutral)
+
+            Text(insightText)
+                .font(AppTypography.caption)
+                .foregroundColor(AppColors.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

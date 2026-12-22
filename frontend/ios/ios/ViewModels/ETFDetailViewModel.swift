@@ -100,6 +100,32 @@ class ETFDetailViewModel: ObservableObject {
 
     // MARK: - Live Price
     private var chartRefreshTask: Task<Void, Never>?
+    /// The OLDEST moment the header on screen can describe: when the request that last brought
+    /// it up to date (a live slice merged into `etfData`, or the full detail) was made, less
+    /// every cache that may sit in front of its answer. `settleAfterBell` compares it to the
+    /// bell, so it must never claim a newer read than the answer can be.
+    private var headerFetchedAt: Date?
+    /// The last catch-up `settleAfterBell` asked for, so a failing read is retried every
+    /// `afterBellRetrySeconds` rather than on every 30 s tick all weekend.
+    private var afterBellAttemptAt: Date?
+    /// How long after the bell the official close is taken as settled (a regular day polls
+    /// on past 16:00 into after-hours, so this only binds on a half-day and after a
+    /// background).
+    private static let afterBellSettleSeconds: TimeInterval = 120
+    private static let afterBellRetrySeconds: TimeInterval = 120
+    /// `StockRepository` serves the full detail from a copy up to this old (`CacheTTL.volatile`).
+    private static let detailClientCacheSeconds: TimeInterval = 120
+    /// `StockRepository` serves the light slice from a copy up to this old (`CacheTTL.chart`).
+    private static let sliceClientCacheSeconds: TimeInterval = 25
+    /// How much older than its request the SERVER's answer can be. Both routes project one
+    /// assembled build cached 45 s (`etf_service._QUOTE_TTL`), whose quote leg is cached 45 s
+    /// more, read from the shared price service's 30 s single quote (`price_service._QUOTE_TTL`).
+    /// The build's market status is set when it is assembled, so a read just past 20:00 can
+    /// still say "After Hours", and one just past a half-day bell still hold a pre-bell price.
+    private static let serverReadSlackSeconds: TimeInterval = 45 + 45 + 30
+    /// When the full detail last landed. The repository answers it from that copy until
+    /// `detailClientCacheSeconds` later, so a re-appear before then takes the light slice.
+    private var fullDetailLandedAt: Date?
 
     // MARK: - Private Properties
 
@@ -252,6 +278,23 @@ class ETFDetailViewModel: ObservableObject {
     // MARK: - Data Loading
 
     func loadETFData() {
+        // The screen's `.task` runs this again every time it re-appears (a pushed related ETF
+        // pops, an article closes). With the full model already on screen, re-arm the refresh
+        // (the pop's `onDisappear` stopped it) and bring the header up to date without stepping
+        // it back (`refreshHeaderOnReappear`). The news and the star still refresh as before.
+        if etfData != nil {
+            extendedHoursFeed.resume(interval: extendedHoursInterval)
+            maybeStartStreaming()
+            Task { [weak self] in
+                guard let self = self else { return }
+                async let sliceTask: () = self.refreshHeaderOnReappear()
+                async let newsTask: () = self.fetchETFNews()
+                async let watchlistTask: () = self.checkWatchlistStatus()
+                _ = await (sliceTask, newsTask, watchlistTask)
+            }
+            return
+        }
+
         isLoading = true
         errorMessage = nil
         // In parallel with the first read, so the after-hours line paints with the header.
@@ -265,6 +308,23 @@ class ETFDetailViewModel: ObservableObject {
             async let newsTask: () = self.fetchETFNews()
             async let watchlistTask: () = self.checkWatchlistStatus()
             _ = await (coreTask, detailTask, newsTask, watchlistTask)
+        }
+    }
+
+    /// The re-appear's header read, with the full model already on screen.
+    ///
+    /// While the repository still holds the full detail (`detailClientCacheSeconds` after it
+    /// landed), re-reading it answers that copy, and assigning it wholesale stepped the header,
+    /// key stats and chart tail BACK from the newer 30 s slice: the light slice merges in place
+    /// instead. Once that copy has expired the full detail is re-read, as before: the slice
+    /// carries no bars on a daily chart and no performance, holdings or dividends, so a screen
+    /// popped back to the next afternoon would otherwise keep yesterday's last daily candle.
+    private func refreshHeaderOnReappear() async {
+        if let landed = fullDetailLandedAt,
+           Date().timeIntervalSince(landed) < Self.detailClientCacheSeconds {
+            await refreshLiveSlice(includeChart: chartSettings.selectedInterval.isIntraday)
+        } else {
+            await fetchETFDetail()
         }
     }
 
@@ -291,6 +351,8 @@ class ETFDetailViewModel: ObservableObject {
     /// awaits — the bars are stamped with what was requested, never the pill at landing time.
     private func fetchETFDetail(range: ChartTimeRange, interval: ChartInterval) async {
         let startTime = CFAbsoluteTimeGetCurrent()
+        // Before the await: the answer is no older than this, less the caches in front of it.
+        let requestedAt = Date()
         chartRequestToken += 1
         let token = chartRequestToken
 
@@ -314,6 +376,13 @@ class ETFDetailViewModel: ObservableObject {
                 self.errorMessage = nil
                 let model = response.toDisplayModel()
                 self.etfData = model
+                // Stamped as old as the answer may be (the repository's 120 s copy of a server
+                // build up to `serverReadSlackSeconds` old), so `settleAfterBell` never
+                // mistakes a pre-bell copy for a fresh read.
+                self.headerFetchedAt = requestedAt.addingTimeInterval(
+                    -(Self.detailClientCacheSeconds + Self.serverReadSlackSeconds)
+                )
+                self.fullDetailLandedAt = Date()
                 self.isChartLoading = false
                 // Core→full and pull-to-refresh carry the same stamp, so this keeps the
                 // user's window; it bumps when the full payload is for a new range, or brings
@@ -340,7 +409,12 @@ class ETFDetailViewModel: ObservableObject {
             // data a newer range fetch already painted.
             if token == self.chartRequestToken {
                 self.isChartLoading = false
-                self.errorMessage = "Unable to load ETF data. Pull to refresh."
+                // APIClient wraps a cancellation into APIError.networkError, so `catch is
+                // CancellationError` never matches: a cancelled load is not a failure to show.
+                guard !Task.isCancelled else { return }
+                // The typed backend error, never one fixed string: a rate limit, a licence
+                // refusal or a decode failure all used to say "Pull to refresh".
+                self.errorMessage = AppError.from(error).message
                 // This was a range change made before the full model landed (or a refresh
                 // that superseded one): the fast-core bars on screen belong to the old range.
                 self.clearChartAfterFailedRequest(range: range, interval: interval)
@@ -491,6 +565,8 @@ class ETFDetailViewModel: ObservableObject {
         // What this tick asks for, captured before the await: its bars are stamped with it.
         let range = selectedChartRange
         let interval = chartSettings.selectedInterval
+        // Before the await: the answer is no older than this, less the caches in front of it.
+        let requestedAt = Date()
         do {
             let light = try await repository.getETFQuote(
                 symbol: etfSymbol,
@@ -502,6 +578,13 @@ class ETFDetailViewModel: ObservableObject {
 
             let model = light.merged(into: current, includeChart: includeChart)
             self.etfData = model
+            // As old as the answer may be: the repository's 25 s copy of a server build up to
+            // `serverReadSlackSeconds` old. Stamped "now", a read at 20:00:10 answered by a
+            // 19:59:30 build ("After Hours") counted as caught up, and the badge kept it all
+            // night; this way the catch-up reads once more after `afterBellRetrySeconds`.
+            self.headerFetchedAt = requestedAt.addingTimeInterval(
+                -(Self.sliceClientCacheSeconds + Self.serverReadSlackSeconds)
+            )
             if includeChart, !light.chartData.isEmpty {
                 // A tail merge with the same stamp: the chart keeps the user's window.
                 self.didWriteChartBars(model.chartPricePoints, range: range, interval: interval)
@@ -688,11 +771,17 @@ class ETFDetailViewModel: ObservableObject {
     private func startChartRefreshTimer() {
         chartRefreshTask?.cancel()
         chartRefreshTask = Task { [weak self] in
+            // Armed outside the active window (a foreground on Saturday, a pop at 21:00):
+            // catch the header up now rather than a tick later. No-op when it is current.
+            if !MarketHoursUtil.isMarketActive() { await self?.settleAfterBell() }
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 30_000_000_000) // 30 seconds
                 guard !Task.isCancelled else { break }
                 guard let self = self else { break }
 
+                // Outside the active window the tick only catches up past the bell, once
+                // (see `settleAfterBell`); it used to do nothing at all there.
+                if !MarketHoursUtil.isMarketActive() { await self.settleAfterBell() }
                 guard MarketHoursUtil.isMarketActive() else { continue }
 
                 // The LIGHT slice, not the whole detail payload. Bars only when the chart
@@ -704,6 +793,35 @@ class ETFDetailViewModel: ObservableObject {
                 )
             }
         }
+    }
+
+    /// The one catch-up the refresh makes while the clock is OUTSIDE the active window.
+    ///
+    /// The 30 s timer refreshes only while `MarketHoursUtil.isMarketActive()`, so once the
+    /// window shut nothing moved the header again: on a half-day it stopped AT the 13:00 bell
+    /// (a pre-auction price under "Market Open"), a screen left open past 20:00 said "After
+    /// Hours" all night, and a phone unlocked on Saturday kept Friday 15:30's price under
+    /// Friday's live badge until Monday. One light slice once the last bell has settled
+    /// carries the official close and the server's closed status (`merged(into:)` heals the
+    /// badge). It runs only while the header on screen predates that settled bell or was
+    /// fetched inside the active window, so it stops once a read lands that is surely past
+    /// both, not every tick; a failed read is retried every `afterBellRetrySeconds`. The stamp
+    /// is the OLDEST the answer can be (`headerFetchedAt`), so a read whose server build may
+    /// predate 20:00 or the settled bell is followed by one more, `afterBellRetrySeconds`
+    /// later: two or three light reads per close, then nothing until the next one.
+    private func settleAfterBell(now: Date = Date()) async {
+        guard etfData != nil else { return }
+        let fetchedAt = headerFetchedAt ?? .distantPast
+        let settled = MarketHoursUtil.lastRegularClose(before: now)
+            .addingTimeInterval(Self.afterBellSettleSeconds)
+        guard now >= settled,
+              fetchedAt < settled || MarketHoursUtil.isMarketActive(at: fetchedAt) else { return }
+        if let tried = afterBellAttemptAt, now.timeIntervalSince(tried) < Self.afterBellRetrySeconds {
+            return
+        }
+        afterBellAttemptAt = now
+        log.info("ETF \(self.etfSymbol, privacy: .public): header predates the settled bell — one catch-up slice")
+        await refreshLiveSlice(includeChart: chartSettings.selectedInterval.isIntraday)
     }
 
     private func stopChartRefreshTimer() {
@@ -792,10 +910,16 @@ class ETFDetailViewModel: ObservableObject {
         let ticker: String
     }
 
-    func handleWebsiteTap() {
-        guard let website = etfData?.etfProfile.website,
-              !website.isEmpty,
-              let url = URL(string: "https://\(website)") else { return }
+    /// Opens the address the Website row DREW: `ETFProfileSection` hands back its
+    /// `displayProfile.website` (the live `/profile` copy when it knows at least as much, else the
+    /// detail's). This used to re-read the detail's own copy, so a healthy `/profile` beside a
+    /// degraded detail drew a working link whose tap opened nothing.
+    func handleWebsiteTap(_ website: String) {
+        // `profileLinkURL`: no "https://https://", no "https://N/A", no bare "https://".
+        guard let url = profileLinkURL(website) else {
+            log.warning("ETF \(self.etfSymbol, privacy: .public) website tap has no usable link (raw: \(website, privacy: .public))")
+            return
+        }
         openExternal(url, into: &browserLink)
     }
 
@@ -1163,7 +1287,9 @@ class ETFDetailViewModel: ObservableObject {
             let sign = bench.avgAnnualReturn >= 0 ? "+" : ""
             let window = [bench.windowLabel, bench.sinceDate.map { "since \($0)" }]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
-            var line = "Avg Annual Return\(window.isEmpty ? "" : " (\(window))"): "
+            // Price-only CAGR (split-adjusted closes, no dividends) — worded like the card
+            // ("Average annual price change", 2026-12-21), so Cay AI never calls it a return.
+            var line = "Avg Annual Price Change, excl. dividends\(window.isEmpty ? "" : " (\(window))"): "
                 + "\(sign)\(String(format: "%.1f", bench.avgAnnualReturn))%"
             // `spBenchmark` is a placeholder 0.0 when the benchmark could not be measured.
             if bench.benchmarkAvailable {

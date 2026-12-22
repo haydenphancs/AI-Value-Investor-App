@@ -106,6 +106,7 @@ async def test_tier2_fundamentals_write_runs_off_the_event_loop(monkeypatch):
     fetched = {
         "profile": {"companyName": "Broadcom"},
         "stock_historical": [{"date": "2026-08-26", "close": 300.0}],
+        "spy_historical": [{"date": "2026-08-26", "close": 640.0}],  # essential since 2026-12-21
         "key_metrics": [{"peRatio": 30.0}],
     }
 
@@ -120,7 +121,15 @@ async def test_tier2_fundamentals_write_runs_off_the_event_loop(monkeypatch):
     monkeypatch.setattr(svc, "_fetch_fundamentals", _fake_fetch)
     monkeypatch.setattr(svc, "_upsert_fundamentals_db", _fake_upsert)
 
+    before = set(sos._fundamentals_write_tasks)
     await svc._get_fundamentals("AVGO")
+    # The Tier-2 write is a spawned background task (`_spawn_fundamentals_write`): wait for
+    # it, or the check below races the worker thread (failed ~1 run in 40, 2026-12-22).
+    # Only THIS call's task: the module-level set can still hold an earlier test's task,
+    # bound to a loop pytest has closed (awaiting it raises "Event loop is closed").
+    pending = list(sos._fundamentals_write_tasks - before)
+    assert pending or "thread" in seen, "VACUOUS: no Tier-2 write was spawned"
+    await asyncio.gather(*pending, return_exceptions=True)
 
     assert "thread" in seen, "VACUOUS: the upsert was never reached (an essential slice was empty?)"
     assert seen["thread"] != loop_thread, (

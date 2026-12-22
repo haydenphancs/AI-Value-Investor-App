@@ -25,6 +25,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.database import get_supabase
 from app.utils.inflight import fail_shared_future
+from app.utils.snapshot_rating import star_rating
+from app.utils.snapshot_stamp import snapshot_data_time
 from app.integrations.fmp import FMPNotEntitledException, get_fmp_client
 from app.services._earnings_common import (
     CALENDAR_UNKNOWN,
@@ -113,7 +115,11 @@ _CACHE_TTL = 300  # 5 minutes
 # 12 (2026-12-20; the Health Check is v12): a non-USD filer's Altman Z — copied from the
 #     Health Check, or the fallback's own — divided a US-dollar market cap by local-currency
 #     liabilities and read "Distress". A v11 row may carry one, and the rating it moved.
-_SNAPSHOT_PAYLOAD_VERSION = 12
+# 13 (2026-12-21, Overview deep check): a negative-equity company's Debt-to-Equity row reads
+#     "Neg. equity" (score 2, no number) on both paths. A v12 row printed the Health Check's
+#     bare "-3.50" — "less than no debt" on a lower-is-better ratio — where the fallback
+#     printed "—" for the same company. Stars also round a half UP (`star_rating`).
+_SNAPSHOT_PAYLOAD_VERSION = 13
 _VERSION_KEY = "_schema_v"
 # The Health Check build's next-earnings stamp ("yyyy-MM-dd" or None), stored in the row
 # JSON beside the version and popped on read the same way — not a response field. Every
@@ -282,6 +288,16 @@ _MIN_SCORED_FOR_RATING = 2
 
 # Metrics where the value is a percentage (ROE)
 _PCT_METRICS = {"roe"}
+
+# The Debt-to-Equity row of a company whose shareholders' equity is NEGATIVE (2026-12-21).
+# The Health Check emits D/E = round(debt / equity, 2) < 0 with status "negative" ("Negative
+# shareholder equity."); this card printed it as a bare "-3.50", which on a lower-is-better
+# ratio reads "less than no debt", while its own fallback printed "—" for the same company.
+# Both paths now print this text, score the row 2 (the Health Check's "negative" status) and
+# carry no number. Not "N/M": the rating gate below skips an "N/M" row as unscored, and the
+# Health Check does score this one.
+_NEG_EQUITY_TEXT = "Neg. equity"
+_NEG_EQUITY_SCORE = 2
 
 
 def _fmt_value(metric_type: str, value: Optional[float]) -> str:
@@ -827,6 +843,28 @@ class HealthSnapshotService:
             for m in health.metrics:
                 if m.type in _HIDE_FROM_SNAPSHOT:
                     continue
+                if (
+                    m.type == "debt_to_equity"
+                    and isinstance(m.value, (int, float))
+                    and m.value < 0
+                ):
+                    # Negative shareholders' equity (`_NEG_EQUITY_TEXT`): the words, the Health
+                    # Check's own score (its status is "negative" → 2), no number and no median.
+                    logger.info(
+                        "Health snapshot %s: Debt-to-Equity %r is negative (negative "
+                        "shareholders' equity) — row reads %r, score from the Health Check's "
+                        "status %r", ticker, m.value, _NEG_EQUITY_TEXT,
+                        getattr(m, "status", None),
+                    )
+                    metrics.append(SnapshotMetricResponse(
+                        name=_metric_name(m.type, None, None),
+                        value=_NEG_EQUITY_TEXT,
+                        metric_key=_VERDICT_KEY.get(m.type),
+                        score=_health_metric_score(m),
+                        numeric_value=None,
+                        peer_median=None,
+                    ))
+                    continue
                 name = _metric_name(m.type, m.value, m.comparison_value)
                 value = _fmt_value(m.type, m.value)
                 metrics.append(SnapshotMetricResponse(
@@ -1056,14 +1094,39 @@ class HealthSnapshotService:
             de = None
             if total_debt is not None and equity is not None and equity > 0:
                 de = round(total_debt / equity, 2)
-            metrics.append(SnapshotMetricResponse(
-                name=_metric_name("debt_to_equity", de, sector_de),
-                value=_fmt_value("debt_to_equity", de),
-                metric_key="debt_to_equity",
-                peer_level=_peer_level(fb_levels.get("debt_to_equity"), de, sector_de),
-                **_row_numbers(de, sector_de),
-                score=_row_score(DEBT_TO_EQUITY, de, sector_de, lower_is_better=True),
-            ))
+            # Debt against NEGATIVE equity: the Health Check's "negative" D/E (debt ÷ a
+            # negative equity < 0) — the same `_NEG_EQUITY_TEXT` row, scored 2, where this
+            # path used to print "—". Exactly zero equity (no ratio at all) or no debt stays
+            # "—", as the Health Check never forces those.
+            neg_equity = (
+                total_debt is not None and total_debt > 0
+                and equity is not None and equity < 0
+            )
+            if neg_equity:
+                logger.info(
+                    "Health snapshot fallback %s: shareholders' equity %r is negative against "
+                    "total debt %r — Debt-to-Equity row reads %r (score %d)",
+                    ticker, equity, total_debt, _NEG_EQUITY_TEXT, _NEG_EQUITY_SCORE,
+                )
+                de_score: Optional[int] = _NEG_EQUITY_SCORE
+                metrics.append(SnapshotMetricResponse(
+                    name=_metric_name("debt_to_equity", None, None),
+                    value=_NEG_EQUITY_TEXT,
+                    metric_key="debt_to_equity",
+                    score=de_score,
+                    numeric_value=None,
+                    peer_median=None,
+                ))
+            else:
+                de_score = _row_score(DEBT_TO_EQUITY, de, sector_de, lower_is_better=True)
+                metrics.append(SnapshotMetricResponse(
+                    name=_metric_name("debt_to_equity", de, sector_de),
+                    value=_fmt_value("debt_to_equity", de),
+                    metric_key="debt_to_equity",
+                    peer_level=_peer_level(fb_levels.get("debt_to_equity"), de, sector_de),
+                    **_row_numbers(de, sector_de),
+                    score=de_score,
+                ))
 
             # Current ratio, interest coverage and quick ratio are omitted for a bank /
             # insurer / capital-markets firm / lender, and current + quick ratio only for an
@@ -1211,18 +1274,21 @@ class HealthSnapshotService:
             # ratios we computed locally. Previously pass_rating stayed the constant
             # 3, so a leveraged/illiquid company's D/E, CR, IC, QR did not move the
             # overall Financial Health rating at all (it was driven by Altman Z alone).
+            # D/E's score as its row shows it (`de_score`: the negative-equity row's 2
+            # included, as the Health Check counts that row a failure).
             _fb = [
-                _row_score(DEBT_TO_EQUITY, de, sector_de, lower_is_better=True),
+                de_score,
                 _row_score("current_ratio", cr, sector_cr),
                 _row_score("interest_coverage", ic, sector_ic),
                 _row_score("quick_ratio", qr, sector_qr),
             ]
             _fb = [s for s in _fb if s is not None]
             if _fb:
-                pass_rating = round(sum(_fb) / len(_fb))
+                # A half rounds UP (`star_rating`), never Python's half-to-even.
+                pass_rating = star_rating(sum(_fb) / len(_fb))
 
         weighted: Optional[float] = 0.4 * z_rating + 0.6 * pass_rating
-        rating = max(1, min(5, round(weighted)))
+        rating = star_rating(weighted)
         # Fewer than two scored rows: no card-level verdict (`_MIN_SCORED_FOR_RATING`).
         scored_rows = [
             m for m in metrics
@@ -1251,7 +1317,16 @@ class HealthSnapshotService:
             metrics=metrics,
             full_report_available=True,
             weighted_score=round(weighted, 3) if weighted is not None else None,
-            computed_at=snapshot_build_time(),
+            # DATA age (D3, 2026-12-21): the main path copies a Health Check build that can be
+            # up to 24 h old, so it carries that build's `as_of`. The fallback read FMP just
+            # now, so it carries the build time.
+            computed_at=(
+                snapshot_data_time(
+                    getattr(health, "as_of", None), ticker=ticker, card="health",
+                )
+                if health is not None
+                else snapshot_build_time()
+            ),
         )
         # For the getter's 24h row (`_take_build_stamp`); keyed like its cache key.
         _note_build_stamp(f"health_snapshot:{ticker}", snapshot, next_earnings)

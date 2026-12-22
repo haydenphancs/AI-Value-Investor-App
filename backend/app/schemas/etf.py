@@ -6,7 +6,7 @@ explicit CodingKeys (snake_case raw values), so no aliases needed.
 """
 
 from pydantic import BaseModel
-from typing import Any, Dict, List, Optional
+from typing import Any, ClassVar, Dict, List, Optional
 
 
 # ── Shared models (same shape as index schemas) ─────────────────
@@ -57,7 +57,18 @@ class BenchmarkSummaryResponse(BaseModel):
     `sp_benchmark` `Optional[float]`: the shipped iOS build decodes that field as a
     non-optional `Double`, and the backend deploys before the client, so a null there
     would crash the Performance screen on every already-installed copy.
+
+    `return_basis` / `basis_note` (contract D1, 2026-12-21): every figure on the Overview
+    Performance card is a PRICE change — split-adjusted closes, dividends NOT reinvested,
+    on both columns. The card used to call it "Average annual return", which for a
+    dividend payer (and for the S&P column, roughly 1-2 points a year of dividends) is not
+    what was measured. The numbers stay price-only; the wording follows the basis. Both
+    are Optional with a None default so an installed app ignores them and a None (an
+    older server, or a row persisted before D1) keeps today's wording on a new app.
     """
+
+    #: The one sentence the stock and ETF screens print under the Performance section.
+    PRICE_ONLY_NOTE: ClassVar[str] = "Price change only. Excludes dividends."
 
     avg_annual_return: float
     sp_benchmark: float
@@ -71,6 +82,11 @@ class BenchmarkSummaryResponse(BaseModel):
     alltime_annual_return: Optional[float] = None
     alltime_benchmark: Optional[float] = None
     alltime_since_date: Optional[str] = None
+    #: "price" (closes only, no distributions) | "total" (distributions reinvested).
+    #: Every producer sends "price" today; None = unknown, keep the old wording.
+    return_basis: Optional[str] = None
+    #: A short plain sentence drawn once under the Performance section, or None.
+    basis_note: Optional[str] = None
 
 
 # ── ETF-specific snapshot models ─────────────────────────────────

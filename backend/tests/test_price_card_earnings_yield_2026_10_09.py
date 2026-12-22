@@ -167,7 +167,9 @@ def test_the_yield_stays_out_of_the_rating(pe, median):
     expected = sum(w * (3 if _m(snap, k).score is None else _m(snap, k).score)
                    for k, w in weights.items())
     assert snap.weighted_score == round(expected, 3)
-    assert snap.rating == max(1, min(5, round(expected)))
+    # Stars round a half UP (2026-12-21, `app.utils.snapshot_rating.star_rating`): (60, 20)
+    # sums to exactly 2.5, which Python's half-to-even `round` sent to 2.
+    assert snap.rating == max(1, min(5, math.floor(expected + 0.5 + 1e-9)))
     assert _m(snap, "earnings_yield").score is None
 
 
@@ -187,7 +189,8 @@ def test_the_payload_version_rebuilds_pre_change_rows():
     # 11 (2026-11-13): `numeric_value` / `peer_median` on each metric; 12 (same day): a
     # fiscal-year P/FCF / EV/EBITDA row names its year instead.
     # 13 (2026-12-20): the row carries the next-earnings stamp.
-    assert vss._SNAPSHOT_PAYLOAD_VERSION == 13
+    # 14 (2026-12-22): stars round a half UP (`star_rating`).
+    assert vss._SNAPSHOT_PAYLOAD_VERSION == 14
 
 
 @pytest.mark.parametrize("pe", [20000.0, 15000.0, 9999.99])

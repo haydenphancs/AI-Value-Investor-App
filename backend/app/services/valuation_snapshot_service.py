@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.config import settings
 from app.database import get_supabase
 from app.utils.inflight import fail_shared_future
+from app.utils.snapshot_rating import star_rating
 from app.integrations.fmp import FMPNotEntitledException, get_fmp_client
 from app.schemas.stock_overview import (
     DcfEstimateResponse,
@@ -144,11 +145,13 @@ _CACHE_TTL = 300  # 5 minutes
 #     multiples for up to 24h in reports built on the new quarter (NVDA 2026-11-18: P/E 19.64
 #     on the card, 16.6 in the same report's own signals). The last-fiscal-year P/FCF and
 #     EV/EBITDA rungs also take the market cap in the statements' currency.
-_SNAPSHOT_PAYLOAD_VERSION = 13
+# 14 (2026-12-22): stars round a half UP via app.utils.snapshot_rating.star_rating; pre-fix rows
+#     held half-to-even stars (a 2.5 weighted mean stored 2★ "Soft", rebuilt it is 3★).
+_SNAPSHOT_PAYLOAD_VERSION = 14
 _VERSION_KEY = "_schema_v"
 # The earnings calendar's next pending date ("yyyy-MM-dd" or None), stored in the row JSON and
-# popped on read — not a response field. Every v13 writer stores it (None included), so a v13
-# row WITHOUT the key is a miss, never an unbounded 24h row (same rule and key as
+# popped on read — not a response field. Every writer since v13 stores it (None included), so a
+# current-version row WITHOUT the key is a miss, never an unbounded 24h row (same rule and key as
 # health_snapshot_service).
 _NEXT_EARNINGS_KEY = "_next_earnings"
 _STAMP_MISSING = object()
@@ -1533,7 +1536,8 @@ def build_price_snapshot(
         + _vote(score_pfcf) * 0.20
         + _vote(score_ev) * 0.25
     )
-    rating = max(1, min(5, round(weighted)))
+    # A half rounds UP (`star_rating`), never Python's half-to-even.
+    rating = star_rating(weighted)
     weighted_score: Optional[float] = round(weighted, 3)
 
     if excluded_rows:
@@ -1553,7 +1557,7 @@ def build_price_snapshot(
         ]
         if len(parts) >= _MIN_JUDGED_FOR_RATING:
             weighted = sum(score * weight for score, weight in parts) / sum(w for _, w in parts)
-            rating = max(1, min(5, round(weighted)))
+            rating = star_rating(weighted)
             weighted_score = round(weighted, 3)
         else:
             logger.info(

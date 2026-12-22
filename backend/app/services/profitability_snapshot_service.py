@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.database import get_supabase
 from app.utils.inflight import fail_shared_future
+from app.utils.snapshot_rating import star_rating
 from app.integrations.fmp import FMPNotEntitledException, get_fmp_client
 from app.services._earnings_common import (
     CALENDAR_UNKNOWN,
@@ -210,10 +211,12 @@ _inflight: Dict[str, asyncio.Future] = {}
 #     to 24h beside a report's new quarter. The TTM gross margin is withheld ("—", unscored)
 #     while Profit Power withholds its newest quarter as a vendor glitch (ORCL's 99.19% made the
 #     card 73.43%, 1.01x its peers, on a company at about 62%).
-_SNAPSHOT_PAYLOAD_VERSION = 8
+# 9 (2026-12-22): stars round a half UP via app.utils.snapshot_rating.star_rating; pre-fix rows
+#     held half-to-even stars (a 2.5 weighted mean stored 2★, a 4.5 stored 4★).
+_SNAPSHOT_PAYLOAD_VERSION = 9
 _VERSION_KEY = "_schema_v"
 # The next-earnings stamp ("yyyy-MM-dd" or None) stored in the row JSON beside the version and
-# popped on read. Every v8 writer stores it, so a v8 row without it is a miss.
+# popped on read. Every writer since v8 stores it, so a current-version row without it is a miss.
 _NEXT_EARNINGS_KEY = "_next_earnings"
 _STAMP_MISSING = object()
 
@@ -1070,7 +1073,8 @@ class ProfitabilitySnapshotService:
             rating = 0
             degraded = _with_no_values(degraded)
         else:
-            rating = max(1, min(5, round(weighted)))
+            # A half rounds UP (`star_rating`), never Python's half-to-even.
+            rating = star_rating(weighted)
 
         snapshot = SnapshotItemResponse(
             category="Profitability",

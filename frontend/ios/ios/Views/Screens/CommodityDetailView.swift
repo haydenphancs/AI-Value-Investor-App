@@ -64,12 +64,17 @@ struct CommodityDetailView: View {
     // array while the screen was still loading, which presents UIActivityViewController
     // with zero activity items — a blank share sheet. The symbol alone is a poor share but
     // an honest one, and the download link ShareContent appends is the part that matters.
+    //
+    // The NAME the header shows, alone. The model's `symbol` is FMP's internal code (GCUSD,
+    // CLUSD), not the fund's ticker, so "SPDR Gold Shares (GCUSD)" sent the recipient to
+    // search for a code that finds nothing; the header never draws it either.
     private var shareItems: [Any] {
-        guard let commodityData = viewModel.commodityData else {
+        guard let name = viewModel.commodityData?.name,
+              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return ShareContent.items(commoditySymbol)
         }
         // No price: see ShareContent.
-        return ShareContent.items("\(commodityData.name) (\(commodityData.symbol))")
+        return ShareContent.items(name)
     }
 
     /// What the chart frame shows on a DAILY range while it has no bars (the chart draws a

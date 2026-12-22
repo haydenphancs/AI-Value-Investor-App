@@ -192,6 +192,13 @@ struct BenchmarkSummaryDTO: nonisolated Codable {
     let alltimeAnnualReturn: Double?
     let alltimeBenchmark: Double?
     let alltimeSinceDate: String?
+    /// "price" | "total": what both columns measure. Optional (the synthesized decoder reads
+    /// it with `decodeIfPresent`), so an older backend that never sends it decodes as nil and
+    /// keeps today's "Average annual return" wording.
+    let returnBasis: String?
+    /// "Price change only. Excludes dividends." for the stock and ETF screens; nil for crypto
+    /// and commodity (nothing to exclude). Optional like `returnBasis`.
+    let basisNote: String?
 
     enum CodingKeys: String, CodingKey {
         case avgAnnualReturn = "avg_annual_return"
@@ -204,6 +211,8 @@ struct BenchmarkSummaryDTO: nonisolated Codable {
         case alltimeAnnualReturn = "alltime_annual_return"
         case alltimeBenchmark = "alltime_benchmark"
         case alltimeSinceDate = "alltime_since_date"
+        case returnBasis = "return_basis"
+        case basisNote = "basis_note"
     }
 
     func toModel() -> PerformanceBenchmarkSummary {
@@ -217,7 +226,9 @@ struct BenchmarkSummaryDTO: nonisolated Codable {
             benchmarkAvailable: benchmarkAvailable ?? true,
             alltimeAnnualReturn: alltimeAnnualReturn,
             alltimeBenchmark: alltimeBenchmark,
-            alltimeSinceDate: alltimeSinceDate
+            alltimeSinceDate: alltimeSinceDate,
+            returnBasis: returnBasis,
+            basisNote: basisNote
         )
     }
 }

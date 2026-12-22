@@ -82,7 +82,9 @@ async def test_an_unservable_symbol_is_a_typed_refusal_and_is_never_cached(monke
     # one `get_overview` builds for these arguments (interval "1day", not "default" — a
     # first version probed a key that could never exist and was always true).
     assert not [k for k in _cache if "DOGE" in str(k)], "a refusal must not be cached"
-    assert _cache_get("stock_overview:DOGE:3M:1day:False", ttl=sos._VOLATILE_TTL) is None
+    # (The key carries the Open / Day High / Day Low session since 2026-12-22.)
+    assert _cache_get(sos.overview_cache_key("DOGE", "3M", "1day", False),
+                      ttl=sos._VOLATILE_TTL) is None
     # And no company-profile row was written for a symbol that has none.
     assert writes == [], "the profile write must not run for a refused symbol"
 
@@ -111,7 +113,8 @@ async def test_a_priced_symbol_still_serves_through_the_same_path(monkeypatch):
             break
         await asyncio.sleep(0.01)
     assert writes == ["AVGO"]
-    assert _cache_get("stock_overview:AVGO:3M:1day:False", ttl=sos._VOLATILE_TTL) is resp, (
+    assert _cache_get(sos.overview_cache_key("AVGO", "3M", "1day", False),
+                      ttl=sos._VOLATILE_TTL) is resp, (
         "the key format the refusal test probes must be the one a served overview is pinned under"
     )
 

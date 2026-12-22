@@ -360,17 +360,53 @@ def _settled_bars(historical: List[Dict], now: Optional[datetime] = None) -> Lis
     return settled_bars(historical, _settled_cutoff_date(now))
 
 
-def _cache_get_settled(key: str) -> Optional[Any]:
+def _et_year(ts: float) -> int:
+    """The America/New_York calendar year of an epoch instant (Dec 31 19:00 ET is already
+    Jan 1 in UTC, so the year must never be read off UTC)."""
+    return datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(ET).year
+
+
+def _cache_get_settled(key: str, *, same_et_year: bool = False) -> Optional[Any]:
     """`_cache_get`, plus a MISS when the entry predates the current close cycle.
 
     For the history and derived keys only: their content changes exactly once per
     settled close, so an entry from the previous cycle is stale however young it is.
+
+    `same_et_year` (the `derived` key): also a MISS when the entry was written in an
+    earlier ET year. Its YTD tile is computed with the clock at BUILD time, and the close
+    cycle has no year in it: a bundle built after Dec 31 18:00 ET is "current" until the
+    next weekday 18:00 — all of Jan 1 (a holiday), or through Monday's session when Jan 1
+    falls on a weekend — and showed the whole previous year under "YTD" (2026-12-21 deep
+    check, the index-overview-03 pattern).
     """
     entry = _cache.get(key)
     if entry is not None and entry[0] < current_close_cycle_start().timestamp():
         _cache.pop(key, None)
         return None
+    if (entry is not None and same_et_year
+            and _et_year(entry[0]) != _et_year(time.time())):
+        _cache.pop(key, None)
+        return None
     return _cache_get(key)
+
+
+# The ET year a `derived` bundle's YTD tile was COMPUTED for (`_get_derived`). The two
+# write-time checks above cannot see a build whose YTD read the clock before ET midnight
+# on Dec 31 and was written after it; this key can. Missing (a row from before the key
+# existed) or any other year → a miss in both tiers.
+_DERIVED_YTD_YEAR_KEY = "ytd_et_year"
+
+
+def _derived_ytd_year(bundle: Any) -> Any:
+    """The stored YTD year of a derived bundle, as stored (None when absent or not a dict)."""
+    return bundle.get(_DERIVED_YTD_YEAR_KEY) if isinstance(bundle, dict) else None
+
+
+def _derived_is_for_year(bundle: Any, et_year: int) -> bool:
+    """True only for a dict whose stored YTD year is exactly the int `et_year` (a bool, a
+    string "2026" or a float never pass — a malformed row is a rebuild, not a hit)."""
+    year = _derived_ytd_year(bundle)
+    return type(year) is int and year == et_year
 
 
 # ── Background AI refresh: task ownership + per-symbol dedup ─────────
@@ -657,6 +693,13 @@ _RELATED_ETFS: Dict[str, List[str]] = {
 }
 
 _DEFAULT_RELATED = ["SPY", "QQQ", "DIA", "IWM", "VTI", "SCHD"]
+#: How many FMP stock-peers the related rail prices (in ONE batched read) before it keeps
+#: the first 6 that survive. Small on purpose: a peer outside the screener universe costs
+#: one `/stable/profile` read inside `price_service.get_quotes`.
+_RELATED_PEER_PREFIX = 10
+#: |beta| below this names no volatility label ("Volatility unknown"): 0.0 is how an
+#: unknown beta arrives, and a near-zero beta only says the fund ignores the market.
+_BETA_LABEL_FLOOR = 0.05
 
 
 # ── Static ETF reference data (fallback when FMP premium endpoints are unavailable) ──
@@ -835,6 +878,43 @@ def _finite_or_none_num(v: Any) -> Optional[float]:
     return f if math.isfinite(f) else None
 
 
+def _known_text(value: Any) -> str:
+    """A non-blank string, stripped, else "" (unknown). Never a stand-in value."""
+    return value.strip() if isinstance(value, str) and value.strip() else ""
+
+
+def _fund_identity(etf_info: Dict[str, Any]) -> Tuple[str, str, str]:
+    """``(issuer, asset_class, domicile)`` from etf/info alone, "" where it is silent.
+
+    ONE reader for the detail's profile, the `/profile` endpoint and `/holdings-risk`.
+    Each used to fill a gap with a stand-in that reads as a fact: asset class "Equity"
+    (and, from it, a 99.5% equities allocation), domicile "United States", and the FUND's
+    own name as its issuer — a bond, gold or foreign fund called an American equity fund
+    issued by itself, saved for 24 h when the etf/info read had merely failed (2026-12-21
+    deep check). Callers display "" as "—"; an empty class makes no allocation.
+    """
+    issuer = _known_text(etf_info.get("etfCompany")) or _known_text(etf_info.get("companyName"))
+    return issuer, _known_text(etf_info.get("assetClass")), _known_text(etf_info.get("domicile"))
+
+
+def _failed_fund_legs(fund: Any, legs: Iterable[str]) -> List[str]:
+    """Which of `legs` RAISED in this fundamentals bundle (`_get_fundamentals` tags them
+    in `failed_legs`, and keeps such a bundle in memory only, never in Tier 2)."""
+    failed = fund.get("failed_legs") if isinstance(fund, dict) else None
+    if not isinstance(failed, list):
+        return []
+    return [leg for leg in legs if leg in failed]
+
+
+def _no_asset_allocation(total_assets: Any) -> ETFAssetAllocationResponse:
+    """The allocation of a fund whose asset class is unknown: every bucket 0.0 (the wire
+    keeps its non-optional Doubles; the app draws an empty bar with no legend)."""
+    return ETFAssetAllocationResponse(
+        equities=0.0, bonds=0.0, crypto=0.0, commodities=0.0, cash=0.0,
+        total_assets=_fmt(total_assets),
+    )
+
+
 def _finite_num(v: Any, default: float = 0.0) -> float:
     """Coerce to a finite float, or ``default``.
 
@@ -854,8 +934,15 @@ def _finite_num(v: Any, default: float = 0.0) -> float:
 
 
 def _fmt(value: Optional[float], decimals: int = 2, prefix: str = "$") -> str:
-    """Format a number with commas and N decimal places."""
-    if value is None:
+    """Format a number with commas and N decimal places.
+
+    Its three callers (Total Assets, Avg. Volume, the allocation header) are sizes, so an
+    unknown, zero, negative or non-finite value is "—", never "0.00": a fund's assets or its
+    average volume are never genuinely zero, and `_finite_num` folds an unknown into 0.0.
+    The prefix stays on a value below $1M too — it used to be dropped there, so a $500K
+    fund read "500,000.00" (2026-12-21 deep check)."""
+    value = _finite_or_none_num(value)
+    if value is None or value <= 0:
         return "—"
     if abs(value) >= 1_000_000_000_000:
         return f"{prefix}{value / 1_000_000_000_000:.1f}T"
@@ -863,12 +950,17 @@ def _fmt(value: Optional[float], decimals: int = 2, prefix: str = "$") -> str:
         return f"{prefix}{value / 1_000_000_000:.1f}B"
     if abs(value) >= 1_000_000:
         return f"{prefix}{value / 1_000_000:.1f}M"
-    return f"{value:,.{decimals}f}"
+    return f"{prefix}{value:,.{decimals}f}"
 
 
 def _fmt_dollar(value: Optional[float], decimals: int = 2) -> str:
-    """Format as dollar amount."""
-    if value is None:
+    """Format as dollar amount; an unknown, zero, negative or non-finite price is "—".
+
+    `price_service._shape` OMITS the 52-week band when it is unknown, and the old
+    `_finite_num` read turned the missing key into 0.0 — "52W High $0.00" beside a real
+    price (2026-12-21 deep check). No price this formats is ever genuinely $0."""
+    value = _finite_or_none_num(value)
+    if value is None or value <= 0:
         return "—"
     return f"${value:,.{decimals}f}"
 
@@ -910,6 +1002,109 @@ def _compute_ytd_return(prices: List[Dict], now: Optional[datetime] = None) -> O
     from app.services.chart_helper import ytd_return
 
     return ytd_return(prices, now)
+
+
+#: How far (calendar days) the S&P's observation may sit before an edge of the ETF's
+#: window and still describe that date: a holiday or a short gap in the SPY series. A
+#: wider miss means the two windows differ, and the S&P side is refused (None).
+_SP_WINDOW_TOLERANCE_DAYS = 5
+
+
+def _dated_closes(rows: Any) -> Tuple[List[Any], List[float]]:
+    """``(dates, closes)`` sorted by date: every row with a parseable date and a finite,
+    positive close (`close`, else `adjClose`); for a duplicated date the LAST row wins,
+    as in `benchmark_math._observation_before`. Built once per series so each window
+    edge is a bisect, not a scan of a multi-thousand-row history."""
+    from app.services.chart_helper import _row_day
+
+    by_day: Dict[Any, float] = {}
+    for row in rows or []:
+        d = _row_day(row)
+        if d is None:
+            continue
+        raw = row.get("close") if row.get("close") is not None else row.get("adjClose")
+        c = _finite_or_none_num(raw)
+        if c is None or c <= 0:
+            continue
+        by_day[d] = c
+    dates = sorted(by_day)
+    return dates, [by_day[d] for d in dates]
+
+
+def _close_on_or_before(index: Tuple[List[Any], List[float]], day: Any) -> Optional[Tuple[float, Any]]:
+    """``(close, date)`` of the latest indexed row dated on or before `day`, else None."""
+    import bisect
+
+    dates, closes = index
+    i = bisect.bisect_right(dates, day) - 1
+    return (closes[i], dates[i]) if i >= 0 else None
+
+
+def _sp_between(
+    spy_index: Tuple[List[Any], List[float]], start_day: Any, end_day: Any
+) -> Optional[float]:
+    """The S&P's % move from its last close on or before `start_day` to its last close on
+    or before `end_day`, or None when SPY has no close within the tolerance of either date
+    (the window would not be the ETF's)."""
+    if start_day is None or end_day is None or start_day >= end_day:
+        return None
+    start = _close_on_or_before(spy_index, start_day)
+    end = _close_on_or_before(spy_index, end_day)
+    if start is None or end is None or start[1] >= end[1]:
+        return None
+    if ((start_day - start[1]).days > _SP_WINDOW_TOLERANCE_DAYS
+            or (end_day - end[1]).days > _SP_WINDOW_TOLERANCE_DAYS):
+        return None
+    return ((end[0] - start[0]) / start[0]) * 100
+
+
+def _sp_return_on_window(
+    etf_hist: List[Dict], spy_index: Tuple[List[Any], List[float]], days_back: int
+) -> Optional[float]:
+    """The S&P's return over the SAME dates `_compute_return(etf_hist, days_back)` measures:
+    from the date of the ETF's row `days_back` sessions back to the date of its last row.
+
+    Indexing SPY by its own position instead compared different windows whenever the
+    ETF's rows had a hole or ended early (2026-12-21 deep check, stock-performance-02)."""
+    from app.services.chart_helper import _row_day
+
+    if not etf_hist or len(etf_hist) <= days_back:
+        return None
+    return _sp_between(
+        spy_index, _row_day(etf_hist[-(days_back + 1)]), _row_day(etf_hist[-1])
+    )
+
+
+def _sp_ytd_on_window(
+    etf_hist: List[Dict], spy_hist: List[Dict],
+    spy_index: Tuple[List[Any], List[float]], now: Optional[datetime] = None,
+) -> Optional[float]:
+    """The S&P's YTD ending on the ETF's own last session: `ytd_return` over SPY's rows up
+    to that date, refused (None) when SPY has no close within the tolerance of it. The
+    end is the row `ytd_return` reads on the ETF's side — its latest dated row up to
+    today (ET) — so a listing that stopped pricing in June compares Jan→Jun with Jan→Jun,
+    never with Jan→Dec."""
+    from app.services.chart_helper import _row_day
+
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    today = now.astimezone(ET).date()
+    end_day = None
+    for row in etf_hist or []:
+        d = _row_day(row)
+        if d is not None and d <= today and (end_day is None or d > end_day):
+            end_day = d
+    if end_day is None:
+        return None
+    last = _close_on_or_before(spy_index, end_day)
+    if last is None or (end_day - last[1]).days > _SP_WINDOW_TOLERANCE_DAYS:
+        return None
+    spy_cut = [
+        r for r in (spy_hist or [])
+        if (d := _row_day(r)) is not None and d <= end_day
+    ]
+    return _compute_ytd_return(spy_cut, now)
 
 
 def _revalidate_rows(model, rows: Any, symbol: str, label: str) -> List[Any]:
@@ -1079,10 +1274,21 @@ class ETFService:
         are pure functions of the settled daily history, so a row written before the
         current close cycle began describes the PREVIOUS session's bars — stale at any
         age, and fresh for up to ~72h over a weekend. See `_settled_bars`.
+
+        `derived` must also have been written in the CURRENT ET year: its YTD tile is
+        computed at build time, and a row built after Dec 31 18:00 ET stayed close-cycle
+        fresh through Jan 1 (through Monday when Jan 1 is a weekend) showing the whole
+        previous year as "YTD" (see `_cache_get_settled`).
         """
         now = now or datetime.now(timezone.utc)
         if category == "derived" or category.startswith("chart:"):
-            return cached_at >= current_close_cycle_start(now)
+            if cached_at < current_close_cycle_start(now):
+                return False
+            if category == "derived":
+                at = cached_at if cached_at.tzinfo else cached_at.replace(tzinfo=timezone.utc)
+                ref = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+                return at.astimezone(ET).year == ref.astimezone(ET).year
+            return True
         return now - cached_at <= timedelta(hours=ETFService._TIER2_TTL_HOURS)
 
     @staticmethod
@@ -1378,18 +1584,41 @@ class ETFService:
         stale can hide in here.
         """
         key = f"etf:derived:{symbol}"
-        cached = _cache_get_settled(key)
+        # ONE instant for the YTD tile and for the year judged on read (2026-12-22 final
+        # review, the commodity `_get_derived` pattern). The write-time year checks below
+        # (`same_et_year`, `_tier2_is_fresh`) judge when a bundle was WRITTEN: a cold build
+        # whose YTD read the clock at Dec 31 23:59:59 ET measured the whole year, was
+        # written a moment after midnight and passed both as "this year's" YTD. The bundle
+        # now carries the ET year its YTD was computed for (`_DERIVED_YTD_YEAR_KEY`), and
+        # BOTH tiers miss on any other year or on a bundle without it. Read off
+        # `time.time()`, the clock the memory tier's own checks use.
+        now = datetime.fromtimestamp(time.time(), tz=timezone.utc)
+        et_year = now.astimezone(ET).year
+        # Year-aware: the YTD tile is computed at build time (see `_cache_get_settled`).
+        cached = _cache_get_settled(key, same_et_year=True)
         if cached is not None:
-            return cached
+            if _derived_is_for_year(cached, et_year):
+                return cached
+            _cache.pop(key, None)
+            logger.info(
+                "[etf-derived-year] %s memory bundle has YTD year %r, now %d — rebuilding",
+                symbol, _derived_ytd_year(cached), et_year,
+            )
 
         db = await asyncio.to_thread(self._tier2_get, symbol, "derived")
         # `sma_50` doubles as the payload version: a row written before it existed is a
         # MISS, not a hit with a blank moving average (the formatted-cache lesson — a
-        # schema default laundering stale rows into confident wrong values).
+        # schema default laundering stale rows into confident wrong values). The YTD year
+        # is the second version key: every row written before it existed misses once.
         if isinstance(db, dict) and db and "sma_50" in db:
-            logger.info("ETF derived tier-2 HIT for %s", symbol)
-            _cache_set(key, db, _DERIVED_TTL)
-            return db
+            if _derived_is_for_year(db, et_year):
+                logger.info("ETF derived tier-2 HIT for %s", symbol)
+                _cache_set(key, db, _DERIVED_TTL)
+                return db
+            logger.info(
+                "[etf-derived-year] %s tier-2 row has YTD year %r, now %d — rebuilding",
+                symbol, _derived_ytd_year(db), et_year,
+            )
 
         if symbol == "SPY":
             # The benchmark IS this ETF. Gathering both would run two concurrent misses on
@@ -1405,7 +1634,11 @@ class ETFService:
         # of `sma_50`, persisted 12h.
         historical = _settled_bars(historical)
         spy_hist = _settled_bars(spy_hist)
-        perf = self._build_performance_periods(historical, spy_hist)
+        # `now=now`: the YTD tile measures the year `et_year` names, never one read later.
+        # (The settled cutoff above keeps its own, later clock read: it must not predate
+        # the write stamp, or a build straddling 18:00 ET would drop the bar that just
+        # settled and still be judged fresh for the new cycle.)
+        perf = self._build_performance_periods(historical, spy_hist, now=now)
         bench = self._build_benchmark_summary(
             historical, spy_hist, symbol=symbol, index_tracked=index_tracked
         )
@@ -1417,6 +1650,7 @@ class ETFService:
             # lists while the full daily series sat in this very cache. Computed here,
             # persisted with the section, zero extra FMP calls.
             "sma_50": _sma(historical, 50),
+            _DERIVED_YTD_YEAR_KEY: et_year,
         }
 
         # Degradation gate: a failed or empty history yields an empty Performance card.
@@ -1426,6 +1660,21 @@ class ETFService:
                 "ETF derived NOT persisted for %s (empty/failed history) — will rebuild "
                 "on the next request", symbol,
             )
+            return derived
+
+        # The S&P series failed (`_get_history` folds any error — a 429, a timeout — into
+        # `[]`; SPY's own history is never genuinely empty): every tile has lost its
+        # "S&P: x%" line and the benchmark row its S&P column. Persisted, that pinned the
+        # loss until the next close cycle (all weekend from a Friday evening) for this ETF
+        # although SPY recovers minutes later (2026-12-21 deep check). Served, kept in
+        # memory for the failed-leg retry interval only, never written to Tier 2.
+        if symbol != "SPY" and not spy_hist:
+            logger.warning(
+                "ETF derived for %s built WITHOUT the S&P benchmark (SPY history "
+                "empty/failed) — kept %ds in memory only, not persisted",
+                symbol, _FUNDAMENTALS_FAILED_LEG_TTL,
+            )
+            _cache_set(key, derived, _FUNDAMENTALS_FAILED_LEG_TTL)
             return derived
 
         _cache_set(key, derived, _DERIVED_TTL)
@@ -1820,11 +2069,11 @@ class ETFService:
         # listing). This used to fall straight through: `get_etf_detail` only declined
         # to CACHE the result, `get_etf_quote` projected it into the 30-s slice, and the
         # header flipped from $754.05 to "$0.00 —" under a live badge with "NAV $0.00"
-        # beside it (`nav` defaults to `price`). Mirror `index_service` /
+        # beside it (`nav` then defaulted to `price`). Mirror `index_service` /
         # `commodity_service` / `get_etf_core`: recover the last settled close from the
         # history this build already holds, or refuse with the typed upstream error the
         # endpoint maps to FMP_UNAVAILABLE — never a fabricated zero with HTTP 200.
-        # Sits ABOVE `nav` and `dividend_yield_from_profile`, so both see a real price.
+        # Sits ABOVE `dividend_yield_from_profile`, so it sees a real price.
         if price <= 0:
             from app.services.chart_helper import _finite_or_none
             historical = await self._get_history(symbol)
@@ -1860,14 +2109,16 @@ class ETFService:
                 # iOS renders "—" rather than a fabricated "+0.00 (+0.00%)".
                 change, change_pct, change_known = 0.0, 0.0, False
         volume = quote.get("volume") or 0
-        avg_volume = (
+        # Optional reads (None = unknown → "—"): `price_service._shape` OMITS the 52-week
+        # band when it is unknown, and the recovered-price path above has `quote = {}`.
+        # `_finite_num` made both 0.0 → "52W High $0.00" (2026-12-21 deep check).
+        avg_volume = _finite_or_none_num(
             quote.get("avgVolume")
             or profile.get("averageVolume")
             or etf_info.get("avgVolume")
-            or 0
         )
-        year_high = _finite_num(quote.get("yearHigh"))
-        year_low = _finite_num(quote.get("yearLow"))
+        year_high = _finite_or_none_num(quote.get("yearHigh"))
+        year_low = _finite_or_none_num(quote.get("yearLow"))
         # `price_avg_50` is resolved below from the `derived` section (the quote row has
         # carried no `priceAvg50` since the quote endpoint went unlicensed).
         market_cap = _finite_num(quote.get("marketCap") or profile.get("marketCap"))
@@ -1878,7 +2129,10 @@ class ETFService:
         ref = _ETF_REFERENCE.get(symbol, {})
 
         expense_ratio = _finite_num(etf_info.get("expenseRatio") or ref.get("expense_ratio"))
-        nav = _finite_num(etf_info.get("navPrice") or etf_info.get("nav"), default=price)
+        # The fund's STATED NAV only; None (an etf/info read that failed or carries no NAV)
+        # renders "—". It used to default to `price`: the market price shown as NAV, and
+        # re-struck on every 30-s `get_etf_quote` tick (2026-12-21 deep check).
+        nav = _finite_or_none_num(etf_info.get("navPrice") or etf_info.get("nav"))
         total_assets = _finite_num(
             etf_info.get("assetsUnderManagement") or etf_info.get("totalAssets")
             or etf_info.get("aum") or etf_info.get("netAssets") or market_cap
@@ -1887,15 +2141,16 @@ class ETFService:
             etf_info.get("holdingsCount") or etf_info.get("numberOfHoldings")
             or ref.get("holdings") or 0
         )
-        etf_company = (
-            etf_info.get("etfCompany") or etf_info.get("companyName")
-            or profile.get("companyName") or "—"
-        )
-        asset_class = etf_info.get("assetClass") or "Equity"
+        # From etf/info alone; "" = unknown (see `_fund_identity`). `asset_class` stays ""
+        # for the strategy tags (which tolerate it) and the allocation (none from an
+        # unknown class); the DISPLAYED rows read "—".
+        _issuer, asset_class, _domicile = _fund_identity(etf_info)
+        etf_company = _issuer or "—"
+        asset_class_display = asset_class or "—"
         inception_date_raw = (
             etf_info.get("inceptionDate") or profile.get("ipoDate") or ""
         )
-        domicile = etf_info.get("domicile") or "United States"
+        domicile = _domicile or "—"
         index_tracked = (
             etf_info.get("indexTracked") or etf_info.get("index")
             or ref.get("index") or "—"
@@ -1972,7 +2227,7 @@ class ETFService:
             holdings_count=holdings_count,
             turnover=turnover,
             inception_date=inception_date_raw,
-            asset_class=asset_class,
+            asset_class=asset_class_display,
             domicile=domicile,
             index_tracked=index_tracked,
         )
@@ -2107,7 +2362,7 @@ class ETFService:
             description=description,
             symbol=symbol,
             etf_company=etf_company,
-            asset_class=asset_class,
+            asset_class=asset_class_display,
             inception_date=inception_display,
             domicile=domicile,
             index_tracked=index_tracked,
@@ -2115,6 +2370,8 @@ class ETFService:
         )
 
         # ── Step 13: Asset allocation (inferred) ──────────────────
+        # `asset_class` is "" when etf/info does not state it → an all-zero allocation,
+        # never an invented 99.5% equities (see `_infer_asset_allocation`).
         asset_alloc = self._infer_asset_allocation(
             asset_class=asset_class,
             total_assets=total_assets,
@@ -2133,7 +2390,8 @@ class ETFService:
         _bench = _revalidate_rows(
             BenchmarkSummaryResponse, [derived.get("benchmark_summary")], symbol, "benchmark"
         )
-        benchmark = _bench[0] if _bench else None
+        # A row persisted before contract D1 carries no `return_basis`: filled in here.
+        benchmark = self._stamp_price_basis(_bench[0] if _bench else None)
 
         # ── Assemble response ─────────────────────────────────────
         response = ETFDetailResponse(
@@ -2172,8 +2430,21 @@ class ETFService:
     _SNAPSHOT_DB_TTL_HOURS = 24
     _SNAPSHOT_MEM_TTL = 3600  # 1 hour in-memory
 
+    # Payload versions, stamped INSIDE `response_json` on write and popped on read, for the
+    # categories whose builder changed what a field MEANS (2026-12-22 final review). Before
+    # `_fund_identity`, a fund with a silent or failed etf/info was stored as its own issuer,
+    # asset class "Equity", domicile "United States" and ~100% Equities; the response schemas
+    # did not change, so those rows still validated and were served for up to 24 h over the
+    # detail's corrected "—". A row without the key, or with any other version, is a MISS
+    # and is rebuilt from the shared fundamentals bundle (no extra FMP call while that
+    # bundle is cached). The category names stay as they are: the table COMMENT lists them,
+    # and renamed rows would be orphaned. Bump a version whenever such a builder changes.
+    _SNAPSHOT_PAYLOAD_VERSION_KEY = "_v"
+    _SNAPSHOT_PAYLOAD_VERSIONS: Dict[str, int] = {"profile": 2, "holdings_risk": 2}
+
     def _check_snapshot_cache(self, symbol: str, category: str) -> Optional[Dict[str, Any]]:
-        """Check Supabase etf_snapshot_cache (24h TTL)."""
+        """Check Supabase etf_snapshot_cache (24h TTL; versioned categories must carry
+        their current payload version, which is removed from the returned dict)."""
         try:
             row = (
                 self.supabase.table("etf_snapshot_cache")
@@ -2196,6 +2467,19 @@ class ETFService:
                 return None
             data = entry.get("response_json")
             if data and isinstance(data, dict):
+                want = self._SNAPSHOT_PAYLOAD_VERSIONS.get(category)
+                if want is not None:
+                    vkey = self._SNAPSHOT_PAYLOAD_VERSION_KEY
+                    got = data.get(vkey)
+                    # Exact int match: no key (a pre-version row), an older or newer
+                    # version, a bool or a string are all a rebuild, never a hit.
+                    if type(got) is not int or got != want:
+                        logger.info(
+                            "[etf-snapshot-version] %s/%s row has payload version %r, "
+                            "want %d — rebuilding", symbol, category, got, want,
+                        )
+                        return None
+                    data = {k: v for k, v in data.items() if k != vkey}
                 logger.info(f"ETF snapshot HIT ({category}, age={age}) for {symbol}")
                 return data
             return None
@@ -2204,8 +2488,11 @@ class ETFService:
             return None
 
     def _upsert_snapshot_cache(self, symbol: str, category: str, data: Dict[str, Any]) -> None:
-        """Upsert into etf_snapshot_cache."""
+        """Upsert into etf_snapshot_cache (stamping a versioned category's payload version)."""
         try:
+            want = self._SNAPSHOT_PAYLOAD_VERSIONS.get(category)
+            if want is not None:
+                data = {**data, self._SNAPSHOT_PAYLOAD_VERSION_KEY: want}
             self.supabase.table("etf_snapshot_cache").upsert(
                 {
                     "symbol": symbol,
@@ -2423,13 +2710,13 @@ class ETFService:
 
         # ── Build profile ───────────────────────────────────────
         description = etf_info.get("description") or profile.get("description") or ""
-        etf_company = (
-            etf_info.get("etfCompany") or etf_info.get("companyName")
-            or profile.get("companyName") or "—"
-        )
-        asset_class = etf_info.get("assetClass") or "Equity"
+        # etf/info alone, "—" where it is silent — never "Equity", "United States" or the
+        # fund's own name as its issuer (`_fund_identity`).
+        _issuer, _asset_class, _domicile = _fund_identity(etf_info)
+        etf_company = _issuer or "—"
+        asset_class = _asset_class or "—"
         inception_date_raw = etf_info.get("inceptionDate") or profile.get("ipoDate") or ""
-        domicile = etf_info.get("domicile") or "United States"
+        domicile = _domicile or "—"
         ref = _ETF_REFERENCE.get(symbol, {})
         index_tracked = (
             etf_info.get("indexTracked") or etf_info.get("index")
@@ -2451,6 +2738,24 @@ class ETFService:
             index_tracked=index_tracked,
             website=website,
         )
+
+        # ── Degraded build: served, never cached ────────────────
+        # `_get_fundamentals` keeps a bundle whose profile or etf/info leg RAISED in memory
+        # for `_FUNDAMENTALS_FAILED_LEG_TTL` only and never persists it. This endpoint used
+        # to cache the profile built FROM it for 1 h + 24 h with no check, so one 429 showed
+        # every viewer a blank issuer / class / inception for a day, over the detail's
+        # correct copy (2026-12-21 deep check). BOTH tiers are skipped: the memory read uses
+        # the 1 h reader TTL, which would override any short per-entry TTL. A rebuild reads
+        # the memory-cached bundle, so serving uncached costs no FMP call.
+        failed = _failed_fund_legs(_fund, ("profile", "etf_info"))
+        no_data = not etf_info and not any(v is not None for v in profile.values())
+        if failed or no_data:
+            logger.warning(
+                "ETF profile for %s built from DEGRADED fundamentals (%s) — served, "
+                "not cached", symbol,
+                f"failed legs: {', '.join(failed)}" if failed else "no etf/info and no profile",
+            )
+            return response
 
         # ── Cache in both tiers ─────────────────────────────────
         _cache_set(mem_key, response)
@@ -2522,8 +2827,11 @@ class ETFService:
         concentration = self._build_concentration(top_holdings)
 
         # ── Build asset allocation (uses real cash from sectorsList) ──
-        asset_class = etf_info.get("assetClass") or "Equity"
-        total_assets = float(
+        # "" when etf/info does not state the class → no allocation, never "Equity"
+        # (`_fund_identity`, `_build_asset_allocation`).
+        _issuer, asset_class, _domicile = _fund_identity(etf_info)
+        # `_finite_num`, not `float()`: a string or NaN AUM raised (500) or reached the wire.
+        total_assets = _finite_num(
             etf_info.get("assetsUnderManagement")
             or etf_info.get("totalAssets")
             or etf_info.get("aum")
@@ -2542,6 +2850,23 @@ class ETFService:
             top_holdings=top_holdings[:10],
             concentration=concentration,
         )
+
+        # ── Degraded build: served, never cached ────────────────
+        # The same two conditions under which `_get_fundamentals` refuses to persist the
+        # bundle: a leg RAISED, or holdings AND sector weightings both came back empty (both
+        # FMP reads fold every error into []). Cached anyway, a TLT build after one etf/info
+        # 429 read "Equities 100%" with total assets "0.00" for 24 h, over the detail's
+        # correct copy (2026-12-21 deep check). Both tiers skipped, as in `get_profile`.
+        failed = _failed_fund_legs(_fund, ("etf_info", "holders", "sector_weights"))
+        thin = not _fund.get("holders") and not _fund.get("sector_weights")
+        if failed or thin:
+            logger.warning(
+                "ETF holdings_risk for %s built from DEGRADED fundamentals (%s) — served, "
+                "not cached", symbol,
+                f"failed legs: {', '.join(failed)}" if failed
+                else "no holdings and no sector weightings",
+            )
+            return response
 
         # ── Cache in both tiers ─────────────────────────────────
         _cache_set(mem_key, response)
@@ -2914,9 +3239,13 @@ class ETFService:
             # told the model a bond fund was all cash. The builder knows that 100% is the
             # underlying bonds or gold. Implausible output (a bucket < 0 or > 100, or a total
             # far from 100) is omitted and named, never shown.
-            asset_class_raw = info.get("assetClass")
-            asset_class = asset_class_raw.strip() if isinstance(asset_class_raw, str) \
-                and asset_class_raw.strip() else "Equity"
+            # An unstated class is "", never "Equity": the builder then makes no allocation
+            # (all buckets 0, so it is declined below) instead of an inferred all-equity mix
+            # for what may be a bond, gold or crypto fund (2026-12-21 deep check).
+            asset_class = _known_text(info.get("assetClass"))
+            if not asset_class:
+                notes.append("the fund data does not state this fund's asset class, so its "
+                             "asset allocation cannot be stated")
             allocation: Dict[str, float] = {}
             try:
                 if cash_unreadable:
@@ -3043,8 +3372,14 @@ class ETFService:
         break down bond sectors. In that case, 100% is actually bonds, not cash.
         We detect this by checking if "Cash & Others" is the ONLY sector AND
         the asset class indicates bonds.
+
+        An UNSTATED class ("") is no allocation: every bucket 0. The remainder used to go
+        to equities by default, a composition nothing measured for a bond, gold or crypto
+        fund FMP has no etf/info for (2026-12-21 deep check).
         """
-        ac = asset_class.lower()
+        ac = _known_text(asset_class).lower()
+        if not ac:
+            return _no_asset_allocation(total_assets)
         is_bond_etf = "bond" in ac or "fixed" in ac or "income" in ac
         # Physical-commodity / gold / alternative funds are the OTHER case FMP can't
         # decompose: it lumps the whole fund into "Cash & Others". Without this a
@@ -3209,10 +3544,18 @@ class ETFService:
     # ── Performance periods builder (with S&P 500 comparison) ─────
 
     def _build_performance_periods(
-        self, etf_hist: List[Dict], spy_hist: List[Dict]
+        self, etf_hist: List[Dict], spy_hist: List[Dict], *, now: Optional[datetime] = None,
     ) -> List[PerformancePeriodResponse]:
         """Build performance periods with real S&P 500 comparison.
-        Follows same pattern as stock_overview_service._build_performance_periods."""
+        Follows same pattern as stock_overview_service._build_performance_periods.
+
+        The S&P side is measured over the ETF's OWN window — the dates of the two rows the
+        ETF's return reads (`_sp_return_on_window`, `_sp_ytd_on_window`). Indexing each
+        series by its own row position compared different dates whenever the ETF's rows
+        had a gap or ended early (a halt, a delisting, an intermittently priced listing):
+        identical price paths read "1 Month +0.36% · S&P +0.21%" (2026-12-21 deep check).
+        Every rounded figure gets `+ 0.0`: `round(-0.004, 2)` is -0.0, which the app
+        printed "+-0.00%" in green."""
         periods = []
         definitions = [
             ("1 Month", 21),
@@ -3222,21 +3565,24 @@ class ETFService:
             ("5 Years", 1260),
             ("10 Years", 2520),
         ]
+        spy_index = _dated_closes(spy_hist)
         for label, days in definitions:
             if days is None:
-                etf_ret = _compute_ytd_return(etf_hist)
-                sp_ret = _compute_ytd_return(spy_hist)
+                etf_ret = _compute_ytd_return(etf_hist, now)
+                sp_ret = (_sp_ytd_on_window(etf_hist, spy_hist, spy_index, now)
+                          if etf_ret is not None else None)
             else:
                 etf_ret = _compute_return(etf_hist, days)
-                sp_ret = _compute_return(spy_hist, days)
+                sp_ret = (_sp_return_on_window(etf_hist, spy_index, days)
+                          if etf_ret is not None else None)
 
             if etf_ret is not None:
-                vs_market = round(etf_ret - (sp_ret or 0), 2) if sp_ret is not None else None
+                vs_market = round(etf_ret - sp_ret, 2) + 0.0 if sp_ret is not None else None
                 periods.append(PerformancePeriodResponse(
                     label=label,
-                    change_percent=round(etf_ret, 2),
+                    change_percent=round(etf_ret, 2) + 0.0,
                     vs_market_percent=vs_market,
-                    sp_return_percent=round(sp_ret, 2) if sp_ret is not None else None,
+                    sp_return_percent=round(sp_ret, 2) + 0.0 if sp_ret is not None else None,
                 ))
         return periods
 
@@ -3283,7 +3629,30 @@ class ETFService:
             badge_threshold=0.0,
             window_label="All-time",
             benchmark_available=sp_cagr is not None,
+            # Contract D1: both columns are split-adjusted CLOSES, no distributions
+            # reinvested — the card says "price change", not "return".
+            return_basis="price",
+            basis_note=BenchmarkSummaryResponse.PRICE_ONLY_NOTE,
         )
+
+    @staticmethod
+    def _stamp_price_basis(
+        summary: Optional[BenchmarkSummaryResponse],
+    ) -> Optional[BenchmarkSummaryResponse]:
+        """Contract D1 for a summary read back from the `derived` row (12 h, Tier 1 + 2).
+
+        A row persisted before D1 has no basis, and the shape gate there (`sma_50`) cannot
+        tell it apart. Re-pulling every ETF's multi-thousand-row history to rebuild it
+        would cost a full FMP fetch per symbol, while the basis itself is a constant of
+        this builder — so a missing one is filled in here. A basis the row already carries
+        is kept as stored.
+        """
+        if summary is None or summary.return_basis is not None:
+            return summary
+        return summary.model_copy(update={
+            "return_basis": "price",
+            "basis_note": BenchmarkSummaryResponse.PRICE_ONLY_NOTE,
+        })
 
     # ── Holdings builder ──────────────────────────────────────────
 
@@ -3338,31 +3707,46 @@ class ETFService:
 
         # No holdings data → report honestly instead of mislabeling an unknown
         # fund as "well diversified" (green / low-risk) off a 0% total weight.
-        if n == 0:
+        # Rows whose weights are ALL unknown (`_build_top_holdings` writes a missing weight
+        # as 0) are the same absence: "Only 0% in the top 10 holdings — well diversified"
+        # was a verdict on nothing (2026-12-21 deep check).
+        if n == 0 or not total_weight > 0:
             return ETFConcentrationResponse(
                 top_n=0,
                 weight=0.0,
                 insight="Holdings data isn't available for this fund yet.",
             )
 
+        # Grammar for one row, and "holdings", not "companies": a bond fund holds bonds and
+        # a bullion trust one bar list — "just 1 companies" read wrong twice over.
+        top = "the top holding" if n == 1 else f"the top {n} holdings"
+
         # Boundaries aligned with Swift ETFConcentrationLevel:
         #   < 20% → low (Well Diversified)
         #   20-35% → moderate (Moderate)
         #   >= 35% → high (Concentrated)
-        if total_weight >= 35:
+        if n == 1 and total_weight >= 95:
             insight = (
-                f"Over a third of your money is in just {n} companies. "
-                "If these big names stumble, this fund feels it."
+                "This fund holds a single position, so its value rides on that one holding."
+            )
+        elif total_weight >= 35:
+            insight = (
+                "Over a third of your money is in a single holding. "
+                "If it stumbles, this fund feels it."
+                if n == 1 else
+                f"Over a third of your money is in just {n} holdings. "
+                "If they stumble, this fund feels it."
             )
         elif total_weight >= 20:
             insight = (
-                f"The top {n} holdings make up {total_weight:.0f}% — "
-                "moderate concentration with reasonable diversification."
+                f"{top[0].upper()}{top[1:]} {'makes' if n == 1 else 'make'} up "
+                f"{total_weight:.0f}% — moderate concentration with reasonable "
+                "diversification."
             )
         else:
             insight = (
-                f"Only {total_weight:.0f}% in the top {n} holdings — "
-                "this fund is well diversified across many companies."
+                f"Only {total_weight:.0f}% in {top} — "
+                "this fund is well diversified across many holdings."
             )
 
         return ETFConcentrationResponse(
@@ -3438,8 +3822,13 @@ class ETFService:
     def _infer_asset_allocation(
         self, *, asset_class: str, total_assets: float,
     ) -> ETFAssetAllocationResponse:
-        """Infer asset allocation from asset class (FMP doesn't provide granular breakdown)."""
-        ac = asset_class.lower()
+        """Infer asset allocation from asset class (FMP doesn't provide granular breakdown).
+
+        An UNSTATED class ("") infers nothing: every bucket 0, never the 99.5% equities /
+        0.5% cash of the default arm below (2026-12-21 deep check)."""
+        ac = _known_text(asset_class).lower()
+        if not ac:
+            return _no_asset_allocation(total_assets)
         commodities = 0.0
         if "bond" in ac or "fixed" in ac:
             equities, bonds, crypto, cash = 0, 95, 0, 5
@@ -3476,19 +3865,26 @@ class ETFService:
           2. Otherwise, try FMP's stock peers endpoint.
           3. If FMP returns nothing, use _DEFAULT_RELATED.
         """
+        from_peers = False
         if symbol in _RELATED_ETFS:
             related_symbols = _RELATED_ETFS[symbol]
         else:
             # Try FMP peers endpoint
             try:
                 fmp_peers = await self.fmp.get_stock_peers(symbol)
-                # Filter out mutual funds (5-char tickers ending in X) and non-alpha
-                related_symbols = [
+                # Filter out mutual funds (5-char tickers ending in X) and non-alpha.
+                # De-duplicated, self excluded, then a prefix of `_RELATED_PEER_PREFIX`
+                # (not 6): a peer that is not an ETF, or has no price or day change, is
+                # dropped AFTER pricing, and a 6-long prefix left nothing to backfill it —
+                # the rail shrank to 3 cards (2026-12-21 deep check). Cut to 6 at the end.
+                related_symbols = list(dict.fromkeys(
                     p for p in (fmp_peers or [])
-                    if p and 2 <= len(p) <= 5 and p.isalpha() and p.isupper()
-                    and not (len(p) == 5 and p.endswith("X"))
-                ][:6]
+                    if isinstance(p, str) and 2 <= len(p) <= 5 and p.isalpha()
+                    and p.isupper() and not (len(p) == 5 and p.endswith("X"))
+                    and p != symbol
+                ))[:_RELATED_PEER_PREFIX]
                 if related_symbols:
+                    from_peers = True
                     logger.info(f"Related ETFs from FMP peers for {symbol}: {related_symbols}")
                 else:
                     related_symbols = _DEFAULT_RELATED
@@ -3497,8 +3893,32 @@ class ETFService:
                 related_symbols = _DEFAULT_RELATED
 
         # Exclude self
-        related_symbols = [s for s in related_symbols if s != symbol][:6]
+        related_symbols = [s for s in related_symbols if s != symbol]
+        if not from_peers:
+            related_symbols = related_symbols[:6]
 
+        related = await self._price_related_etfs(symbol, related_symbols, etf_only=from_peers)
+        if from_peers and not related:
+            # No peer survived as a priced ETF: the default rail rather than none.
+            logger.info(
+                "Related ETFs for %s: no FMP peer is a priced ETF — using the default list",
+                symbol,
+            )
+            related = await self._price_related_etfs(
+                symbol, [s for s in _DEFAULT_RELATED if s != symbol][:6], etf_only=False,
+            )
+        return related[:6]
+
+    async def _price_related_etfs(
+        self, symbol: str, related_symbols: List[str], *, etf_only: bool,
+    ) -> List[RelatedTickerResponse]:
+        """Price `related_symbols` in ONE batched read and keep the rows the rail can show.
+
+        `etf_only` (the FMP stock-peers fallback): keep only rows the price source marks
+        `isEtf` True. `/stock-peers` is a COMPANY-peer endpoint and the app opens every card
+        as an ETF screen, so an operating company there opened an ETF detail for a stock
+        (2026-12-21 deep check). The curated and default lists are ETFs by construction.
+        """
         if not related_symbols:
             return []
 
@@ -3519,9 +3939,13 @@ class ETFService:
         }
 
         related = []
+        not_etfs: List[str] = []
         for sym in related_symbols:
             res = by_symbol.get(sym.upper())
             if not res:
+                continue
+            if etf_only and res.get("isEtf") is not True:
+                not_etfs.append(sym)
                 continue
             # Three-state reads, and an `is None` chain rather than `a or b` (which folds
             # a genuine 0.0 into the fallback key). `_finite_num(None)` is 0.0, and
@@ -3555,6 +3979,11 @@ class ETFService:
                 price=rel_price,
                 change_percent=round(rel_change, 2),
             ))
+        if not_etfs:
+            logger.info(
+                "Related ETFs for %s: dropped FMP peer(s) that are not ETFs: %s",
+                symbol, ", ".join(not_etfs),
+            )
         return related
 
     # ── News builder ──────────────────────────────────────────────
@@ -3669,16 +4098,26 @@ class ETFService:
             div_pts = 0.1
 
         raw_score = aum_pts + age_pts + fee_pts + div_pts  # 0-5
-        score = max(1, min(5, round(raw_score)))
+        # Half-up, not Python's half-to-even `round`: the component values are fixed, so
+        # exact .5 sums are common (2.0 + 1.0 + 0.8 + 0.7 == 4.5), and `round` sent 4.5 DOWN
+        # to 4 while 3.5 went UP to 4. The epsilon absorbs float noise such as 4.4999999.
+        score = max(1, min(5, int(math.floor(raw_score + 0.5 + 1e-9))))
 
         # ── Volatility from beta ─────────────────────────────────
-        # Negative beta = inverse/leveraged ETF (moves opposite to market)
-        # Use abs(beta) for magnitude; negative beta is always high risk
-        if beta < 0:
+        # `beta` reaches here as 0.0 when it is UNKNOWN (`_finite_num` on a missing profile
+        # beta — the Beta key stat beside it reads "—"), and a beta near zero says only
+        # that the fund does not move WITH the market, not how much it moves (T-bills and
+        # gold both sit there). Neither may produce a label: it used to read "Low
+        # Volatility" for an unknown beta and "High Volatility" for -0.002 (2026-12-21
+        # deep check). Only a clearly inverse fund (beta <= -0.5) is "High" on its sign.
+        b = _finite_or_none_num(beta)
+        if b is None or abs(b) < _BETA_LABEL_FLOOR:
+            vol_label = "Volatility unknown"
+        elif b <= -0.5:
             vol_label = "High Volatility"
-        elif beta < 0.8:
+        elif abs(b) < 0.8:
             vol_label = "Low Volatility"
-        elif beta < 1.2:
+        elif abs(b) < 1.2:
             vol_label = "Moderate Volatility"
         else:
             vol_label = "High Volatility"
@@ -3825,7 +4264,7 @@ class ETFService:
                 prompt = f"""Write ONE sentence (max 120 characters) that explains what this ETF does in plain English for a beginner investor.
 
 ETF: {symbol} — {name}
-Asset Class: {asset_class}
+Asset Class: {(asset_class or '').strip() or 'Unknown'}
 Index Tracked: {index_line}
 Holdings: {holdings_count if holdings_count > 0 else 'Unknown'}
 Top Holdings: {holdings_text}

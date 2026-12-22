@@ -7,7 +7,8 @@ Operating Income, along with their sector benchmarks, then scores 1-5.
 
 Uses a two-tier cache-aside pattern:
   Tier 1 — in-memory dict (5-minute TTL)
-  Tier 2 — Supabase ``snapshot_cache`` table (24-hour TTL)
+  Tier 2 — Supabase ``snapshot_cache`` table (24-hour TTL, dropped on the report day of the
+           GrowthService build it copied — the same day ``growth_cache`` drops)
 
 Matches the iOS SnapshotItemDTO struct.
 """
@@ -22,13 +23,20 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.database import get_supabase
 from app.utils.inflight import fail_shared_future
+from app.utils.snapshot_rating import star_rating
+from app.utils.snapshot_stamp import snapshot_data_time
 from app.schemas.stock_overview import (
     SnapshotItemResponse,
     SnapshotMetricResponse,
-    snapshot_build_time,
     with_cached_build_time,
 )
 from app.services.financials_metric_gate import resolve_payment_network, score_excluded_rows
+from app.services._earnings_common import (
+    CALENDAR_UNKNOWN,
+    EarningsStamp,
+    stamp_is_persistable,
+)
+from app.services.health_check_service import earnings_stamp_passed
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +110,36 @@ def _degraded_of(key: str, value: Any) -> Optional[List[str]]:
     return list(entry[1])
 
 
+# ── Earnings stamp of a fresh build (2026-12-21, Overview deep check D2) ──
+# `_compute_with_status` notes the next-earnings stamp of the GrowthService build it copied
+# (`GrowthService.next_earnings_for`) against the snapshot it returns; the getter takes it
+# back for exactly that object and stores it in the 24h row, so the row drops on the day
+# `growth_cache` does. Kept OUT of the `(snapshot, degraded)` return: the stamp is not a
+# degradation (the report collector refuses a degraded snapshot, the Overview marks it
+# incomplete, and the stamp feeds no value), and that 2-tuple is the method's contract. No
+# entry — the stamp read failed, or a build that never asked GrowthService — reads
+# CALENDAR_UNKNOWN: the build is served and never written. Mirrors health_snapshot_service.
+_build_stamp_by_key: Dict[str, Tuple[Any, EarningsStamp]] = {}
+
+
+def _note_build_stamp(key: str, value: Any, next_earnings: EarningsStamp) -> None:
+    _build_stamp_by_key.pop(key, None)
+    _build_stamp_by_key[key] = (value, next_earnings)
+    if len(_build_stamp_by_key) > _DEGRADED_MAX_ENTRIES:
+        for _old in list(_build_stamp_by_key.keys())[
+            : len(_build_stamp_by_key) - _DEGRADED_MAX_ENTRIES
+        ]:
+            _build_stamp_by_key.pop(_old, None)
+
+
+def _take_build_stamp(key: str, value: Any) -> EarningsStamp:
+    """The stamp noted for exactly ``value`` (removed); CALENDAR_UNKNOWN when unknown."""
+    entry = _build_stamp_by_key.pop(key, None)
+    if entry is None or entry[0] is not value:
+        return CALENDAR_UNKNOWN
+    return entry[1]
+
+
 # ── In-flight deduplication ───────────────────────────────────────
 _inflight: Dict[str, asyncio.Future] = {}
 
@@ -129,8 +167,19 @@ _inflight: Dict[str, asyncio.Future] = {}
 #     `free_cash_flow_annual`, where a year FMP zero-filled is now NO point (a gap) — a v7 row
 #     could score a zero-filled newest year's 0.00 as a -100% FCF growth. The row now reads
 #     the newest year that HAS a figure, named by its own `period_label`.
-_SNAPSHOT_PAYLOAD_VERSION = 8
+# 9 (2026-12-21, Overview deep check D2; Growth is v10): the row carries the next-earnings
+#     stamp of the GrowthService build it copied (`_NEXT_EARNINGS_KEY`) and drops on report
+#     day exactly as `growth_cache` does (`earnings_stamp_passed`). A v8 row has no stamp and
+#     kept last fiscal year's YoY and FY label on the Overview card, in new reports, in chat
+#     and in the portfolio peek for up to 24h while the Financials chart showed the new year.
+_SNAPSHOT_PAYLOAD_VERSION = 9
 _VERSION_KEY = "_schema_v"
+# GrowthService's next-earnings stamp for the build this row copied ("yyyy-MM-dd" or None),
+# stored in the row JSON beside the version and popped on read the same way — not a response
+# field. Every v9 writer stores it (None included), so a v9 row WITHOUT the key was not
+# written here: it is a miss, never an unbounded 24h row.
+_NEXT_EARNINGS_KEY = "_next_earnings"
+_STAMP_MISSING = object()
 
 # GrowthService legs this card does NOT read: it scores only the newest ANNUAL point of
 # each series, so a failed quarterly statement leaves its figures exactly as a clean
@@ -327,6 +376,8 @@ class GrowthSnapshotService:
         try:
             logger.info(f"Growth snapshot cache MISS for {ticker} — computing")
             result, degraded = await self._compute_with_status(ticker)
+            # No await since the build returned: the note describes this object.
+            next_earnings = _take_build_stamp(cache_key, result)
 
             # NEVER persist a degraded build. GrowthService turns a failed FMP leg into an
             # empty series and refuses to write that build to its own 24h tier; this card
@@ -340,9 +391,19 @@ class GrowthSnapshotService:
                     "Growth snapshot NOT persisted for %s (degraded: %s) — will rebuild "
                     "after the in-memory TTL", ticker, ", ".join(degraded),
                 )
+            elif not stamp_is_persistable(next_earnings):
+                # Complete values (the stamp feeds none of them, so NOT degraded — the report
+                # may still use this card), but the row would carry no report-day bound and
+                # could keep last fiscal year after `growth_cache` dropped on report day.
+                # GrowthService refuses its own row for the same reason.
+                logger.warning(
+                    "Growth snapshot NOT persisted for %s (GrowthService's earnings stamp is "
+                    "unknown — no report-day bound for the 24h row); served from memory, "
+                    "rebuilt after the in-memory TTL", ticker,
+                )
             else:
                 asyncio.get_running_loop().run_in_executor(
-                    None, self._upsert_supabase_cache, ticker, result,
+                    None, self._upsert_supabase_cache, ticker, result, next_earnings,
                 )
 
             _cache_set(cache_key, result)
@@ -406,10 +467,27 @@ class GrowthSnapshotService:
                 return None
             json_data = dict(json_data)
             version = json_data.pop(_VERSION_KEY, 1)
+            next_earnings = json_data.pop(_NEXT_EARNINGS_KEY, _STAMP_MISSING)
             if version != _SNAPSHOT_PAYLOAD_VERSION:
                 logger.info(
                     "Growth snapshot payload v%s != v%s for %s — rebuilding",
                     version, _SNAPSHOT_PAYLOAD_VERSION, ticker,
+                )
+                return None
+            if next_earnings is _STAMP_MISSING:
+                logger.warning(
+                    "Growth snapshot Supabase row for %s carries no earnings stamp (%r) — "
+                    "not written by this version's writer; rebuilding",
+                    ticker, _NEXT_EARNINGS_KEY,
+                )
+                return None
+            # GrowthService's own report-day rule: on report day `growth_cache` and this row
+            # drop together, so the card never shows last fiscal year beside a Financials
+            # chart that already shows the new one.
+            if earnings_stamp_passed(next_earnings):
+                logger.info(
+                    "Growth snapshot Supabase STALE (past earnings %r) for %s",
+                    next_earnings, ticker,
                 )
                 return None
             # A row from before `computed_at` existed: its build time is its cached_at.
@@ -421,7 +499,18 @@ class GrowthSnapshotService:
                 raise
             return None
 
-    def _upsert_supabase_cache(self, ticker: str, result: SnapshotItemResponse) -> None:
+    def _upsert_supabase_cache(
+        self, ticker: str, result: SnapshotItemResponse, next_earnings: EarningsStamp,
+    ) -> None:
+        """Write the 24h row with the GrowthService build's next-earnings stamp. A stamp that
+        is not a date or None (CALENDAR_UNKNOWN) is refused: that row would have no
+        report-day bound (the getter already refuses it — belt and braces)."""
+        if not stamp_is_persistable(next_earnings):
+            logger.warning(
+                "Growth snapshot upsert REFUSED for %s — earnings stamp %r is not a date "
+                "(an unknown GrowthService stamp is never persisted)", ticker, next_earnings,
+            )
+            return
         try:
             self.supabase.table("snapshot_cache").upsert(
                 {
@@ -429,6 +518,7 @@ class GrowthSnapshotService:
                     "category": "Growth",
                     "response_json": {
                         **result.model_dump(), _VERSION_KEY: _SNAPSHOT_PAYLOAD_VERSION,
+                        _NEXT_EARNINGS_KEY: next_earnings,
                     },
                     "cached_at": datetime.now(timezone.utc).isoformat(),
                 },
@@ -452,12 +542,31 @@ class GrowthSnapshotService:
         Returns ``(snapshot, degraded)``. ``degraded`` carries GrowthService's own list of
         failed FMP legs for the build it served — minus the quarterly-only legs this
         card never reads (`_QUARTERLY_ONLY_LEGS`) — plus ``"no_values"`` when none of the
-        four metrics has a value (every score is then the neutral sentinel 3).
+        four metrics has a value (the card is then UNRATED: rating 0, no weighted_score,
+        as Profitability and Health rate the same case).
         `get_growth_snapshot` refuses to persist a build with a non-empty list.
+
+        The next-earnings stamp of the GrowthService build it copied is noted for the
+        returned snapshot (`_note_build_stamp`; CALENDAR_UNKNOWN when it cannot be read) —
+        it is never part of ``degraded``.
         """
         from app.services.growth_service import get_growth_service
 
-        growth, upstream_degraded = await get_growth_service().get_growth_with_status(ticker)
+        growth_service = get_growth_service()
+        growth, upstream_degraded = await growth_service.get_growth_with_status(ticker)
+        # No await since the getter returned: its stamp memo describes the build just served.
+        next_earnings: EarningsStamp
+        try:
+            next_earnings = growth_service.next_earnings_for(ticker, served=growth)
+        except Exception as e:
+            # Best effort: the stamp feeds no value, so the card is still served — only
+            # never written (an unknown stamp has no report-day bound).
+            logger.warning(
+                "[growth-snapshot-stamp-unavailable] ticker=%s step=next_earnings_for: could "
+                "not read GrowthService's earnings stamp (%s: %s) — served, NOT persisted",
+                ticker, type(e).__name__, e, exc_info=True,
+            )
+            next_earnings = CALENDAR_UNKNOWN
         upstream = [str(r) for r in upstream_degraded]
         degraded: List[str] = [r for r in upstream if r not in _QUARTERLY_ONLY_LEGS]
         if len(degraded) != len(upstream):
@@ -528,9 +637,8 @@ class GrowthSnapshotService:
         # Weighted average: Revenue 30%, EPS 30%, FCF 20%, Op Income 20% — over the
         # metrics that HAVE a value, re-normalised. An absent metric used to vote the
         # neutral sentinel 3 at full weight, dragging a 5/5 grower whose FCF YoY is n/m
-        # toward "average". Neutral 3.0 only when none has a value (that build is also
-        # flagged "no_values" above and never persisted). Stays inside [1, 5]: a weighted
-        # mean of scores that are each in [1, 5].
+        # toward "average". Stays inside [1, 5]: a weighted mean of scores that are each in
+        # [1, 5]. Stars round a half UP (`star_rating`), never Python's half-to-even.
         weighted_parts = [
             (score, weight)
             for value, score, weight in (
@@ -541,14 +649,28 @@ class GrowthSnapshotService:
             )
             if value is not None
         ]
+        weighted: Optional[float]
         if weighted_parts:
             weighted = (
                 sum(score * weight for score, weight in weighted_parts)
                 / sum(weight for _, weight in weighted_parts)
             )
+            rating = star_rating(weighted)
         else:
-            weighted = 3.0
-        rating = max(1, min(5, round(weighted)))
+            # Nothing measured (a single 10-K, a fiscal-year-end change, an annual-statements
+            # outage): no verdict. It used to be a neutral 3.0 → 3★ "Moderate" over four
+            # "—" rows, and the Overview radar plotted it at 3/5, while Profitability and
+            # Health rate the same case 0 and the portfolio radar already called it "Not
+            # rated" (2026-12-21 Overview deep check). Rating 0 is "unavailable" on every
+            # iOS build; the build is flagged "no_values" above and never persisted, and
+            # the report leaves a no_values card out of its vitals.
+            logger.info(
+                "Growth snapshot for %s: no metric has a value — rating unavailable (0), "
+                "no weighted_score, build marked no_values (served, never persisted)",
+                ticker,
+            )
+            weighted = None
+            rating = 0
 
         def _row(name: str, key: str, value: Optional[float], median: Optional[float],
                  period: Optional[str], score: int) -> SnapshotMetricResponse:
@@ -581,9 +703,15 @@ class GrowthSnapshotService:
             rating=rating,
             metrics=metrics,
             full_report_available=True,
-            weighted_score=round(weighted, 3),
-            computed_at=snapshot_build_time(),
+            weighted_score=round(weighted, 3) if weighted is not None else None,
+            # DATA age (D3, 2026-12-21): every row copies a GrowthService build that can be up
+            # to 24 h old, so the card carries that build's `as_of`, not its own build time.
+            computed_at=snapshot_data_time(
+                getattr(growth, "as_of", None), ticker=ticker, card="growth",
+            ),
         )
+        # For the getter's 24h row (`_take_build_stamp`); keyed like its cache key.
+        _note_build_stamp(f"growth_snapshot:{ticker.upper().strip()}", snapshot, next_earnings)
         return snapshot, degraded
 
 

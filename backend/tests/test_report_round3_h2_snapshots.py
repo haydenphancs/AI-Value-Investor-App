@@ -168,6 +168,11 @@ def _growth_snapshot_service(monkeypatch, growth_answer):
             response, degraded = growth_answer
             return response, list(degraded)
 
+        def next_earnings_for(self, ticker, *, served=None):
+            # Growth snapshot v9 (2026-12-21): a clean build persists only with a known
+            # stamp; None is "no pending announcement".
+            return None
+
     # Function-local import inside `_compute_with_status`: patch the SOURCE module.
     monkeypatch.setattr(gmod, "get_growth_service", lambda: _Growth())
     svc = gs.GrowthSnapshotService.__new__(gs.GrowthSnapshotService)
@@ -630,8 +635,9 @@ def test_a_pre_deploy_v4_valuation_row_is_rebuilt():
 
     # 7 since 2026-10-09 (NET-4: a listed non-lender member's Price card is peer-free);
     # 8 the same day (Earnings Yield = 1 / the card's displayed P/E); 11 since 2026-11-13
-    # (`numeric_value` / `peer_median` on each metric); 13 since 2026-12-20 (earnings stamp).
-    assert vss._SNAPSHOT_PAYLOAD_VERSION == 13
+    # (`numeric_value` / `peer_median` on each metric); 13 since 2026-12-20 (earnings stamp);
+    # 14 since 2026-12-22 (stars round a half UP, `star_rating`).
+    assert vss._SNAPSHOT_PAYLOAD_VERSION == 14
     svc = vss.ValuationSnapshotService.__new__(vss.ValuationSnapshotService)
     row = {"category": "Price", "rating": 3, "full_report_available": True, "metrics": [],
            vss._DCF_SOURCE_KEY: bool(settings.DCF_ENABLED), vss._NEXT_EARNINGS_KEY: None}

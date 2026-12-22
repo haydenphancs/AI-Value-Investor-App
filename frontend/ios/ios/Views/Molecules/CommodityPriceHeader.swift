@@ -24,8 +24,16 @@ struct CommodityPriceHeader: View {
     /// regular session.
     var extendedMove: ExtendedHoursMove? = nil
 
+    /// The day change reads as zero where it is shown ("+0.00 (+0.00%)"): a flat day asserts
+    /// no direction — neutral ink, no arrow — as the after-hours line under it treats a flat
+    /// move. It wore a green ▲ before (`HeaderMoney.readsFlat`).
+    private var readsFlat: Bool {
+        HeaderMoney.readsFlat(change: priceChange, percent: priceChangePercent)
+    }
+
     private var changeColor: Color {
         guard changeKnown else { return AppColors.textSecondary }
+        guard !readsFlat else { return AppColors.textSecondary }
         return isPositive ? AppColors.bullish : AppColors.bearish
     }
 
@@ -57,13 +65,16 @@ struct CommodityPriceHeader: View {
 
                 // Price change
                 HStack(spacing: 4) {
-                    if changeKnown {
-                        Image(systemName: arrowIcon)
-                            .font(AppTypography.iconTiny).fontWeight(.semibold)
-                            .foregroundColor(changeColor)
+                    // A flat day asserts no direction, and neither does an unknown change.
+                    if !readsFlat {
+                        if changeKnown {
+                            Image(systemName: arrowIcon)
+                                .font(AppTypography.iconTiny).fontWeight(.semibold)
+                                .foregroundColor(changeColor)
+                        }
                     }
 
-                    Text("\(priceChange) \(priceChangePercent)")
+                    Text(HeaderMoney.changeLine(change: priceChange, percent: priceChangePercent))
                         .font(AppTypography.labelSmall)
                         .fontWeight(.semibold)
                         .foregroundColor(changeColor)
@@ -85,15 +96,43 @@ struct CommodityMarketStatusBadge: View {
     var isOvernight: Bool = false
 
     var body: some View {
-        HStack(spacing: AppSpacing.xs) {
+        HStack(alignment: .top, spacing: AppSpacing.xs) {
             Circle()
                 .fill(statusColor)
                 .frame(width: 6, height: 6)
+                // Beside the first line's caption, not centred on the two-line stack.
+                .padding(.top, AppSpacing.xs)
 
-            Text(isOvernight ? "Overnight" : status.displayText)
-                .font(AppTypography.caption)
-                .foregroundColor(AppColors.textMuted)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(headline)
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.textMuted)
+
+                if let closeLine {
+                    Text(closeLine)
+                        .font(AppTypography.caption)
+                        .foregroundColor(AppColors.textMuted)
+                }
+            }
         }
+    }
+
+    /// With a dated close: "Market Closed" (or "Overnight") over the close line, the stock
+    /// header's `MarketStatusBadge` layout. Without one — a FRED screen, an older backend —
+    /// today's single line.
+    private var headline: String {
+        if isOvernight { return "Overnight" }
+        return closeLine == nil ? status.displayText : "Market Closed"
+    }
+
+    /// "Dec 18, 4:00 PM EST" (overnight: "Closed Dec 18, 4:00 PM EST"): the close the price is
+    /// from, through `MarketStatus.closeLine` — the New York date beside the server's New York
+    /// clock and label. Nil unless the server named that close (`init(backend:closedDate:…)`).
+    private var closeLine: String? {
+        guard case .closed(let date?, let time, let timezone) = status,
+              !time.isEmpty, !timezone.isEmpty else { return nil }
+        let line = MarketStatus.closeLine(date: date, time: time, timezone: timezone)
+        return isOvernight ? "Closed " + line : line
     }
 
     private var statusColor: Color {
@@ -101,7 +140,9 @@ struct CommodityMarketStatusBadge: View {
         case .open:
             return AppColors.bullish
         case .closed:
-            return AppColors.bearish
+            // Muted, as `MarketStatusBadge` colours a closed market: a closed session is not
+            // a loss, and the bearish red read as one beside a green day change.
+            return AppColors.textMuted
         case .preMarket:
             return AppColors.neutral
         case .afterHours:
@@ -122,21 +163,34 @@ struct CommodityMarketStatusBadge: View {
             marketStatus: .open
         )
 
+        // An ETF-backed metal after the bell: the fund's last close under the badge. A fixed
+        // close (Wednesday Oct 28, 2026, 4:00 PM in New York), never `Date()`: a weekend
+        // canvas would show a close that never happened.
+        CommodityPriceHeader(
+            commodityName: "Silver",
+            symbol: "SIUSD",
+            price: "$29.84",
+            priceChange: "-0.46",
+            priceChangePercent: "(-1.52%)",
+            isPositive: false,
+            marketStatus: .closed(
+                date: Calendar(identifier: .gregorian).date(from: DateComponents(
+                    timeZone: TimeZone(identifier: "America/New_York"), year: 2026, month: 10, day: 28, hour: 16))!,
+                time: "4:00 PM",
+                timezone: "EDT"
+            )
+        )
+
+        // A FRED settlement: no session close on the wire, so none is drawn. A flat day:
+        // neutral ink, no arrow.
         CommodityPriceHeader(
             commodityName: "Crude Oil WTI",
             symbol: "CLUSD",
             price: "$78.42",
-            priceChange: "-1.23",
-            priceChangePercent: "(-1.54%)",
-            isPositive: false,
-            // A fixed close (Wednesday Oct 28, 2026, 5:00 PM in New York), never `Date()`: a
-            // weekend canvas would show a close that never happened.
-            marketStatus: .closed(
-                date: Calendar(identifier: .gregorian).date(from: DateComponents(
-                    timeZone: TimeZone(identifier: "America/New_York"), year: 2026, month: 10, day: 28, hour: 17))!,
-                time: "5:00 PM",
-                timezone: "ET"
-            )
+            priceChange: "+0.00",
+            priceChangePercent: "(+0.00%)",
+            isPositive: true,
+            marketStatus: .closed(date: nil, time: "", timezone: "")
         )
     }
     .padding(.vertical)

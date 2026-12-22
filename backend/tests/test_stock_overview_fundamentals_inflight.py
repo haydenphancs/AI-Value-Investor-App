@@ -27,6 +27,8 @@ def _bundle():
         "profile": {"companyName": "Apple Inc.", "currency": "USD"},
         "key_metrics": [{"date": "2025-09-27"}],
         "stock_historical": [{"date": "2026-10-07", "close": 250.0}],
+        # Essential since 2026-12-21: a bundle without SPY is served but never cached.
+        "spy_historical": [{"date": "2026-10-07", "close": 600.0}],
         sos._SETTLED_THROUGH_KEY: current_close_cycle_start().astimezone(ET).date().isoformat(),
     }
 

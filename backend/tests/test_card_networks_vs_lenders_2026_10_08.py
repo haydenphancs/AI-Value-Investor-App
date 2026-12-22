@@ -749,7 +749,7 @@ async def test_the_fallback_still_compares_an_operating_company(monkeypatch):
     assert by["debt_to_equity"].score == 4 and by["debt_to_equity"].peer_level == "industry"
 
 
-def test_the_snapshot_payload_version_is_12_and_older_rows_rebuild():
+def test_the_snapshot_payload_version_is_13_and_older_rows_rebuild():
     """A v5 row of V is the unrated D/E-only card; a v6 row may be the first cut's (an
     unlisted lender with the three rows, or V's D/E compared with lenders); a v7 row of WU
     may carry its made-up rows (2026-10-09); a v8 row of a small Financial Services
@@ -757,16 +757,17 @@ def test_the_snapshot_payload_version_is_12_and_older_rows_rebuild():
     `numeric_value` / `peer_median` (2026-11-13: the drill-down's "Current" legend line).
     All rebuild. Mutation: leaving the version at 7 serves WU's; at 9, a row without the
     current comparison. A v10 row carries no earnings stamp (2026-11-14); a v11 row's Z may
-    divide a dollar market cap by foreign-currency liabilities (2026-12-20)."""
-    assert hs._SNAPSHOT_PAYLOAD_VERSION == 12
+    divide a dollar market cap by foreign-currency liabilities (2026-12-20); a v12 row may
+    print a negative-equity D/E as a bare "-3.50" (2026-12-21)."""
+    assert hs._SNAPSHOT_PAYLOAD_VERSION == 13
     body = SnapshotItemResponse(category="Financial Health", rating=0, metrics=[],
                                 computed_at="2026-10-08T09:15:00Z").model_dump()
     svc = hs.HealthSnapshotService.__new__(hs.HealthSnapshotService)
-    for old in (5, 6, 7, 8, 9, 10, 11):
+    for old in (5, 6, 7, 8, 9, 10, 11, 12):
         svc.supabase = sph._Supabase([sph._row({**body, hs._VERSION_KEY: old,
                                                 hs._NEXT_EARNINGS_KEY: None})[0]])
         assert svc._check_supabase_cache("V") is None, f"a v{old} row was served"
-    svc.supabase = sph._Supabase([sph._row({**body, hs._VERSION_KEY: 12,
+    svc.supabase = sph._Supabase([sph._row({**body, hs._VERSION_KEY: 13,
                                             hs._NEXT_EARNINGS_KEY: None})[0]])
     assert svc._check_supabase_cache("V") is not None
 

@@ -65,8 +65,9 @@ async def test_a_quote_that_returns_price_none_recovers_the_last_close():
     assert resp.change_known is True
     assert resp.price_change == pytest.approx(1.0)
     assert resp.price_change_percent == pytest.approx(round(1.0 / 101.0 * 100, 4))
-    # `nav` defaults to `price` and surfaces as the "NAV" key statistic — the fallback
-    # sits above it, so the row must show the recovered close, never "$0.00".
+    # The "NAV" key statistic must never read "$0.00". Since 2026-12-21 it no longer
+    # defaults to `price` at all: with no etf/info NAV it is "—" (pinned in
+    # test_overview_deepcheck_2026_12_21_b3.py).
     nav_rows = [s for s in resp.key_statistics if s.label == "NAV"]
     assert nav_rows and "0.00" not in nav_rows[0].value, nav_rows
 

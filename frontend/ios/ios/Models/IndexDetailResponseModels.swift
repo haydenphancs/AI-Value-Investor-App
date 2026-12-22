@@ -157,6 +157,11 @@ struct IndexBenchmarkSummaryDTO: nonisolated Decodable {
     let alltimeAnnualReturn: Double?
     let alltimeBenchmark: Double?
     let alltimeSinceDate: String?
+    /// "price" (an index level is a price index) | "total". Optional, read by the synthesized
+    /// decoder with `decodeIfPresent`: an older backend decodes as nil, today's wording.
+    let returnBasis: String?
+    /// "Price change only. Excludes dividends." Optional like `returnBasis`.
+    let basisNote: String?
 
     enum CodingKeys: String, CodingKey {
         case avgAnnualReturn = "avg_annual_return"
@@ -164,6 +169,8 @@ struct IndexBenchmarkSummaryDTO: nonisolated Decodable {
         case alltimeAnnualReturn = "alltime_annual_return"
         case alltimeBenchmark = "alltime_benchmark"
         case alltimeSinceDate = "alltime_since_date"
+        case returnBasis = "return_basis"
+        case basisNote = "basis_note"
     }
 }
 
@@ -475,7 +482,9 @@ extension IndexDetailResponse {
                 spBenchmark: bs.spBenchmark,
                 alltimeAnnualReturn: bs.alltimeAnnualReturn,
                 alltimeBenchmark: bs.alltimeBenchmark,
-                alltimeSinceDate: bs.alltimeSinceDate
+                alltimeSinceDate: bs.alltimeSinceDate,
+                returnBasis: bs.returnBasis,
+                basisNote: bs.basisNote
             )
         } else {
             benchmark = nil
@@ -589,7 +598,7 @@ struct IndexCoreData {
 
     var formattedPrice: String { IndexHeaderFormat.price(currentPrice) }
     var formattedChange: String {
-        changeKnown ? IndexHeaderFormat.change(priceChange) : "—"
+        changeKnown ? IndexHeaderFormat.change(priceChange, price: currentPrice) : "—"
     }
     var formattedChangePercent: String {
         changeKnown ? IndexHeaderFormat.changePercent(priceChangePercent) : ""

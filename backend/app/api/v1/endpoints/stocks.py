@@ -599,16 +599,39 @@ async def search_stocks(
 @router.get("/{ticker}")
 async def get_stock_details(ticker: str):
     """Get detailed company profile from FMP, enriched with ownership & valuation data."""
+    # Imported here, not at module top, so this route's helpers stay beside it.
+    from app.services.price_service import _positive_price
+    from app.services.stock_overview_service import (
+        ANALYST_ESTIMATE_ROWS,
+        PE_BASIS_LIVE,
+        _finite_multiple,
+        _nearest_forward_eps,
+        _utc_today_iso,
+        key_stats_currencies,
+        pe_basis,
+    )
+
     ticker = _validate_ticker(ticker)
     fmp = get_fmp_client()
+
+    async def _income_quarterly() -> Any:
+        # Wrapped, so even building the call fails into this one leg (an exception result
+        # below → no forward P/E), never the whole profile.
+        return await fmp.get_income_statement(ticker, period="quarter", limit=4)
+
     try:
-        # Fetch profile, shares float, analyst estimates, institutional ownership, and short interest in parallel
+        # Fetch profile, shares float, analyst estimates, institutional ownership, short
+        # interest and the quarterly income statements in parallel. The statements are read
+        # for their `reportedCurrency` only (the forward P/E's currency check below); it is
+        # the SAME call /quote makes, and the app fires the two routes together, so FMP's
+        # in-flight merge usually answers both with one request.
         results = await asyncio.gather(
             fmp.get_company_profile(ticker),
             fmp.get_shares_float(ticker),
-            fmp.get_analyst_estimates(ticker, period="annual", limit=5),
+            fmp.get_analyst_estimates(ticker, period="annual", limit=ANALYST_ESTIMATE_ROWS),
             fmp.get_institutional_ownership_summary(ticker),
             get_short_interest(ticker),
+            _income_quarterly(),
             return_exceptions=True,
         )
 
@@ -617,9 +640,23 @@ async def get_stock_details(ticker: str):
         analyst_est = results[2] if not isinstance(results[2], Exception) else []
         inst_summary = results[3] if not isinstance(results[3], Exception) else []
         short_data = results[4] if not isinstance(results[4], Exception) else {}
+        income_q = results[5]
 
         if not profile:
             raise HTTPException(status_code=404, detail=f"Stock {ticker} not found")
+
+        # No usable price (FMP prices a halted or delisted listing at 0; a NaN is no price
+        # either): the price AND its change are unknown — None decodes as nil, so the app's
+        # fallback header never paints "$0.00 ▲ +0.00 (+0.00%)" in green (deep check
+        # 2026-12-21). The delisting check below still reads the RAW profile.
+        raw_profile = profile
+        if _positive_price(profile.get("price")) is None:
+            logger.warning(
+                "[stock-details-no-price] %s: profile price %r is not a positive finite "
+                "number — price and day change sent as null", ticker, profile.get("price"),
+            )
+            profile = {**profile, **{k: None for k in ("price", "change", "changePercentage",
+                                                       "changesPercentage") if k in profile}}
 
         # The rule every quote follows (`price_service.profile_change_is_current`): an
         # inactive listing's change is a PAST session's move. This route is the detail
@@ -695,26 +732,41 @@ async def get_stock_details(ticker: str):
         # The "Delisted" label — this route is the detail screen's fallback when /overview
         # fails, so it carries the same four fields (all None unless a delisting is confirmed;
         # the profile is the only flag source here). Never raises; bounded wait.
-        listing = await get_delisted(ticker, profile=profile)
+        listing = await get_delisted(ticker, profile=raw_profile)
         response.update(listing.wire() if listing is not None else NULL_LISTING_FIELDS)
 
-        # Forward P/E from analyst estimates (nearest future fiscal year)
-        price = profile.get("price")
-        if analyst_est and isinstance(analyst_est, list) and price and float(price) > 0:
-            today_str = datetime.now().date().isoformat()
-            # Guard the VALUE, not just a missing key: FMP can return a row with an
-            # explicit null date (`{"date": null, ...}`). `e.get("date", "")` yields
-            # None there, and `None >= today_str` raises TypeError → the whole
-            # /stocks/{ticker} profile 502s despite every other field succeeding.
-            future_ests = [
-                e for e in analyst_est
-                if isinstance(e, dict) and isinstance(e.get("date"), str) and e["date"] >= today_str
-            ]
-            if future_ests:
-                future_ests.sort(key=lambda x: x.get("date") or "")
-                fwd_eps = future_ests[0].get("epsAvg") or future_ests[0].get("estimatedEpsAvg")
-                if fwd_eps and float(fwd_eps) > 0:
-                    response["pe_forward"] = round(float(price) / float(fwd_eps), 2)
+        # Forward P/E from analyst estimates (nearest future fiscal year), the Overview's own
+        # pick (`_nearest_forward_eps`: null dates skipped, a duplicated year deduped) — and
+        # only when the price and the estimate share a currency (deep check 2026-12-21). The
+        # estimate is in the REPORTING currency, so a USD ADR price over TWD EPS read TSM
+        # "0.84" (TM 0.06, HDB 0.14) where the Overview shows ~24. Two known currencies, an
+        # unknown trading currency, or a failed statements read (the currency cannot be
+        # checked) → no key; the app shows "--". Best effort: never fails the profile.
+        try:
+            price = _positive_price(profile.get("price"))
+            fwd_eps = _nearest_forward_eps(analyst_est, _utc_today_iso())
+            if price is not None and fwd_eps is not None and fwd_eps > 0:
+                if not isinstance(income_q, list):
+                    logger.warning(
+                        "[stock-details-pe-fwd-basis] %s: statements read failed (%s) — "
+                        "forward P/E omitted, its currency cannot be checked", ticker,
+                        type(income_q).__name__ if isinstance(income_q, BaseException)
+                        else "not a list",
+                    )
+                else:
+                    trading, statements = key_stats_currencies(profile, None, income_q)
+                    if pe_basis(trading, statements) == PE_BASIS_LIVE:
+                        pe_fwd = _finite_multiple(price / fwd_eps)
+                        if pe_fwd is not None:
+                            response["pe_forward"] = pe_fwd
+                    else:
+                        logger.info(
+                            "[stock-details-pe-fwd-basis] %s: price in %s, estimates in %s — "
+                            "forward P/E omitted", ticker, trading, statements,
+                        )
+        except Exception as e:
+            logger.warning("[stock-details-pe-fwd] %s: forward P/E omitted: %s: %s",
+                           ticker, type(e).__name__, e, exc_info=True)
 
         # Sanitise AGAIN, at the exit.
         #

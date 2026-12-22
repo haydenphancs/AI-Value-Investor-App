@@ -115,27 +115,24 @@ struct CommodityProfile {
 // MARK: - Commodity Detail Data
 /// The header's price formatting, in ONE place — shared by `CommodityDetailData` and
 /// the fast-core `CommodityCoreData`.
+///
+/// All three are `HeaderMoney`, the stock header's rule: en-US grouping, 4 places below $1
+/// (the rule this header already had, now by magnitude, so a negative oil print reads
+/// "-$37.63", not "$-37.6300"), never "+-0.00%", and the change and percent signed alike from
+/// their raw values (a flat line is drawn "+0.00 (+0.00%)", `HeaderMoney.changeLine`). The
+/// change takes the PRICE's places, like the price beside it: a sub-$1 quote's $0.0045 move
+/// reads "+0.0045", never "+0.00".
 enum CommodityHeaderFormat {
     static func price(_ value: Double) -> String {
-        // The >=100 and >=1 arms are deliberately identical; kept as written so this
-        // extraction changes no rendered string.
-        if value >= 100 {
-            return String(format: "$%.2f", value)
-        } else if value >= 1 {
-            return String(format: "$%.2f", value)
-        } else {
-            return String(format: "$%.4f", value)
-        }
+        HeaderMoney.price(value, places: HeaderMoney.places(forPrice: value))
     }
 
-    static func change(_ value: Double) -> String {
-        let sign = value >= 0 ? "+" : ""
-        return "\(sign)\(String(format: "%.2f", value))"
+    static func change(_ value: Double, price: Double) -> String {
+        HeaderMoney.signed(value, places: HeaderMoney.places(forPrice: price))
     }
 
     static func changePercent(_ value: Double) -> String {
-        let sign = value >= 0 ? "+" : ""
-        return "(\(sign)\(String(format: "%.2f", value))%)"
+        HeaderMoney.changePercent(value)
     }
 }
 
@@ -178,7 +175,7 @@ struct CommodityDetailData: Identifiable {
 
     var formattedPrice: String { CommodityHeaderFormat.price(currentPrice) }
     var formattedChange: String {
-        changeKnown ? CommodityHeaderFormat.change(priceChange) : "—"
+        changeKnown ? CommodityHeaderFormat.change(priceChange, price: currentPrice) : "—"
     }
     var formattedChangePercent: String {
         changeKnown ? CommodityHeaderFormat.changePercent(priceChangePercent) : ""
@@ -233,7 +230,8 @@ extension CommodityDetailData {
             benchmarkName: "S&P 500",
             sinceDate: "2015",
             badgeThreshold: 2,
-            windowLabel: "All-time"
+            windowLabel: "All-time",
+            returnBasis: "price"
         )
     )
 
@@ -269,7 +267,8 @@ extension CommodityDetailData {
             benchmarkName: "S&P 500",
             sinceDate: "2015",
             badgeThreshold: 2,
-            windowLabel: "All-time"
+            windowLabel: "All-time",
+            returnBasis: "price"
         )
     )
 }
@@ -332,9 +331,14 @@ enum CommodityKeyStatisticsGroup {
 }
 
 // MARK: - Commodity Performance Sample Data
+/// The server's eight windows, in its order (`commodity_service._build_performance`):
+/// "1 Month", "3 Months", "6 Months", "YTD", "1 Year", "3 Years", "5 Years", "10 Years" —
+/// so a preview lays the tiles out 3 + 3 + 2, as the live card does.
 enum CommodityPerformance {
     static let sampleGold: [PerformancePeriod] = [
         PerformancePeriod(label: "1 Month", changePercent: 3.42, vsMarketPercent: 1.8, benchmarkLabel: "S&P"),
+        PerformancePeriod(label: "3 Months", changePercent: 6.85, vsMarketPercent: 2.4, benchmarkLabel: "S&P"),
+        PerformancePeriod(label: "6 Months", changePercent: 9.12, vsMarketPercent: 4.1, benchmarkLabel: "S&P"),
         PerformancePeriod(label: "YTD", changePercent: 12.34, vsMarketPercent: 8.5, benchmarkLabel: "S&P"),
         PerformancePeriod(label: "1 Year", changePercent: 18.42, vsMarketPercent: 22.1, benchmarkLabel: "S&P"),
         PerformancePeriod(label: "3 Years", changePercent: 28.60, vsMarketPercent: 32.5, benchmarkLabel: "S&P"),
@@ -344,6 +348,8 @@ enum CommodityPerformance {
 
     static let sampleCrudeOil: [PerformancePeriod] = [
         PerformancePeriod(label: "1 Month", changePercent: -2.18, vsMarketPercent: 1.8, benchmarkLabel: "S&P"),
+        PerformancePeriod(label: "3 Months", changePercent: -3.65, vsMarketPercent: -6.2, benchmarkLabel: "S&P"),
+        PerformancePeriod(label: "6 Months", changePercent: 4.12, vsMarketPercent: -1.3, benchmarkLabel: "S&P"),
         PerformancePeriod(label: "YTD", changePercent: -5.42, vsMarketPercent: 8.5, benchmarkLabel: "S&P"),
         PerformancePeriod(label: "1 Year", changePercent: -8.32, vsMarketPercent: 22.1, benchmarkLabel: "S&P"),
         PerformancePeriod(label: "3 Years", changePercent: 12.60, vsMarketPercent: 32.5, benchmarkLabel: "S&P"),

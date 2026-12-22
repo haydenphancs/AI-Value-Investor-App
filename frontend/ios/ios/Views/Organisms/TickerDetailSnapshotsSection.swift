@@ -12,7 +12,7 @@ struct TickerDetailSnapshotsSection: View {
     var onDeepResearchTap: (() -> Void)?
     @State private var showInfoSheet: Bool = false
 
-    /// "Updated on MM/dd/yyyy ET" from the OLDEST build time among the snapshots
+    /// "Updated on MM/dd/yyyy ET" from the OLDEST data time among the snapshots
     /// (`computedAt`): the cards are only as fresh as the stalest one. It used to print the
     /// DEVICE's today, so a snapshot cached for a day still read as built today. nil when no
     /// snapshot carries a time (an older backend) — the line is then hidden, never "today".

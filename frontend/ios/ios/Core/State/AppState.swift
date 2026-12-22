@@ -882,6 +882,11 @@ final class AppState {
         // `entitlementGeneration`.
         if hasHydratedProfileOnce, previousTier != incomingTier {
             entitlementGeneration &+= 1
+            // The detail repository's plan-shaped entries (holders, the full overview), for
+            // EVERY ticker — not only a screen open right now, whose `.onChange` re-fetches its
+            // own. Cached under the old plan they kept a paid-for Congress list locked for up
+            // to a day after an upgrade, and a lapsed plan's Congress rows unlocked.
+            StockRepository.shared.dropPlanShapedEntries()
         }
         hasHydratedProfileOnce = true
 

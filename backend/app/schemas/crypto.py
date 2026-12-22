@@ -69,6 +69,10 @@ class BenchmarkSummaryResponse(BaseModel):
     alltime_annual_return: Optional[float] = None
     alltime_benchmark: Optional[float] = None
     alltime_since_date: Optional[str] = None
+    # Contract D1 (see `schemas.etf.BenchmarkSummaryResponse`): "price" | "total"; the
+    # service sends "price". No `basis_note` here: a coin pays no distributions.
+    return_basis: Optional[str] = None
+    basis_note: Optional[str] = None
 
 
 class CryptoNewsArticleResponse(BaseModel):

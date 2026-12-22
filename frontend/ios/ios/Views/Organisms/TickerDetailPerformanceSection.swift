@@ -19,47 +19,69 @@ struct TickerDetailPerformanceSection: View {
     /// The crypto card gained a "2 Years" tile (TestFlight, build 1.0 (9), BNB: *"We have 2 year
     /// for bitcoin right? Add 2 year also"*), and four tiles in a three-column grid wrap to 3 + 1
     /// with a lone tile on the second row. The rule is by COUNT, not asset class, so it also
-    /// covers the other four-tile cards: a 3-5-year-old equity, ETF or index (1M / YTD / 1Y / 3Y —
-    /// the backends omit 5Y below 1261 rows and 10Y below 2521) and a commodity with 6-12 months
-    /// of history (1M / 3M / 6M / YTD). Six tiles stay 3×2, five 3+2, eight 3+3+2, and a coin
-    /// younger than two years keeps its three in one row.
+    /// covers the other four-tile cards: a 3-5-year-old equity, ETF or index ("1 Month" / "YTD" /
+    /// "1 Year" / "3 Years" — the backends omit "5 Years" below 1261 rows and "10 Years" below
+    /// 2521) and a commodity with 6-12 months of history ("1 Month" / "3 Months" / "6 Months" /
+    /// "YTD"; its full card is those plus "1 Year" … "10 Years", eight tiles). Six tiles stay
+    /// 3×2, five 3+2, eight 3+3+2, and a coin younger than two years keeps its three in one row.
     private var columns: [GridItem] {
         let count = periods.count == 4 ? 2 : 3
         return Array(repeating: GridItem(.flexible(), spacing: AppSpacing.sm), count: count)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.lg) {
-            // Section title inside card styling
-            Text("Performance")
-                .font(AppTypography.heading)
-                .foregroundColor(AppColors.textPrimary)
+        // Nothing to show → no card at all. A stock in its first weeks after listing (no 1M
+        // window, no prior-year close, < 252 rows for the summary) and the /overview-failed
+        // fallback both arrive with no periods and no summary; the card used to draw its title
+        // over an empty grid on all five detail screens. With no `else`, the parent stack
+        // gives the missing card no spacing either.
+        if !periods.isEmpty || benchmarkSummary != nil {
+            VStack(alignment: .leading, spacing: AppSpacing.lg) {
+                // Section title inside card styling
+                Text("Performance")
+                    .font(AppTypography.heading)
+                    .foregroundColor(AppColors.textPrimary)
 
-            // Performance grid
-            LazyVGrid(columns: columns, spacing: AppSpacing.sm) {
-                ForEach(periods) { period in
-                    PerformanceItem(period: period)
+                // Performance grid
+                if !periods.isEmpty {
+                    LazyVGrid(columns: columns, spacing: AppSpacing.sm) {
+                        ForEach(periods) { period in
+                            PerformanceItem(period: period)
+                        }
+                    }
+                }
+
+                // Benchmark summary
+                if let summary = benchmarkSummary {
+                    // `divider`, not `cardBackgroundLight`: that is a SURFACE token (#EDF0F5
+                    // light / #252B3B dark), so the separator was drawn in a colour barely
+                    // distinguishable from the card itself. "Or add lines?" — the line was
+                    // there all along, just invisible. Only between two blocks: with no
+                    // tiles above it, it would underline the title.
+                    if !periods.isEmpty {
+                        Rectangle()
+                            .fill(AppColors.divider)
+                            .frame(height: 1)
+                    }
+
+                    PerformanceBenchmarkRow(summary: summary, symbol: symbol)
+                }
+
+                // The server's basis note ("Price change only. Excludes dividends."), once, at
+                // the foot of the card: the tiles above are price-only too. No note → nothing.
+                if let note = benchmarkSummary?.displayBasisNote {
+                    Text(note)
+                        .font(AppTypography.caption)
+                        .foregroundColor(AppColors.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-
-            // Benchmark summary
-            if let summary = benchmarkSummary {
-                // `divider`, not `cardBackgroundLight`: that is a SURFACE token (#EDF0F5
-                // light / #252B3B dark), so the separator was drawn in a colour barely
-                // distinguishable from the card itself. "Or add lines?" — the line was
-                // there all along, just invisible.
-                Rectangle()
-                    .fill(AppColors.divider)
-                    .frame(height: 1)
-
-                PerformanceBenchmarkRow(summary: summary, symbol: symbol)
-            }
+            .padding(AppSpacing.lg)
+            .background(
+                RoundedRectangle(cornerRadius: AppCornerRadius.large)
+                    .cardFill()
+            )
         }
-        .padding(AppSpacing.lg)
-        .background(
-            RoundedRectangle(cornerRadius: AppCornerRadius.large)
-                .cardFill()
-        )
     }
 }
 
@@ -91,6 +113,12 @@ struct PerformanceBenchmarkSummary {
     let alltimeAnnualReturn: Double?
     let alltimeBenchmark: Double?
     let alltimeSinceDate: String?
+    /// What the two columns measure: "price" (split-adjusted closes, no dividends — what every
+    /// service sends today) or "total". Nil on an older backend, which keeps today's wording.
+    let returnBasis: String?
+    /// The server's one-line note on that basis ("Price change only. Excludes dividends." on
+    /// the stock, ETF and index screens), drawn once under the card. Nil → no note.
+    let basisNote: String?
 
     init(
         avgAnnualReturn: Double,
@@ -102,7 +130,9 @@ struct PerformanceBenchmarkSummary {
         benchmarkAvailable: Bool = true,
         alltimeAnnualReturn: Double? = nil,
         alltimeBenchmark: Double? = nil,
-        alltimeSinceDate: String? = nil
+        alltimeSinceDate: String? = nil,
+        returnBasis: String? = nil,
+        basisNote: String? = nil
     ) {
         self.avgAnnualReturn = avgAnnualReturn
         self.spBenchmark = spBenchmark
@@ -114,10 +144,37 @@ struct PerformanceBenchmarkSummary {
         self.alltimeAnnualReturn = alltimeAnnualReturn
         self.alltimeBenchmark = alltimeBenchmark
         self.alltimeSinceDate = alltimeSinceDate
+        self.returnBasis = returnBasis
+        self.basisNote = basisNote
+    }
+
+    /// True when the server says the figures are PRICE change only. A dividend payer's CAGR
+    /// without its dividends is not its "return", so the card must not call it one.
+    var isPriceOnly: Bool {
+        returnBasis?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "price"
+    }
+
+    /// The caption above the table. "Average annual return" for a total-return basis and for
+    /// an older backend that does not say (its wording, unchanged).
+    var captionText: String {
+        isPriceOnly ? "Average annual price change" : "Average annual return"
+    }
+
+    /// `basisNote` when it says something; nil for absent, empty or whitespace-only.
+    var displayBasisNote: String? {
+        guard let note = basisNote?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty else {
+            return nil
+        }
+        return note
     }
 
     /// The rows the table draws, primary first. Built here rather than in the view so the
     /// "same window on both sides" rule has exactly one place to live.
+    ///
+    /// With no window label the primary row reads a neutral "Average annual" on every basis:
+    /// `captionText` sits directly above the table and already says "price change" or
+    /// "return", so repeating it here printed "Average annual price change" twice, one line
+    /// over the other, and wrapped the narrow label column. The label never says "return".
     var rows: [BenchmarkComparisonRow] {
         var out = [
             BenchmarkComparisonRow(
@@ -180,7 +237,9 @@ struct PerformanceBenchmarkRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppSpacing.md) {
-            Text("Average annual return")
+            // "Average annual price change" when the server says the figures are price-only
+            // (no dividends); an older server keeps "Average annual return".
+            Text(summary.captionText)
                 .font(AppTypography.caption)
                 .foregroundColor(AppColors.textMuted)
 
@@ -231,6 +290,44 @@ struct PerformanceBenchmarkRow: View {
             ),
             symbol: "BRK.B"
         )
+        .padding()
+    }
+    .background(AppColors.background)
+}
+
+#Preview("Price-only basis") {
+    ScrollView {
+        VStack(spacing: AppSpacing.xl) {
+            // What a current server sends for a stock / ETF: "Average annual price change"
+            // over the table and the basis note at the foot of the card.
+            TickerDetailPerformanceSection(
+                periods: PerformancePeriod.sampleData,
+                benchmarkSummary: PerformanceBenchmarkSummary(
+                    avgAnnualReturn: 9.8,
+                    spBenchmark: 11.4,
+                    benchmarkName: "S&P 500",
+                    sinceDate: "Aug 2021",
+                    windowLabel: "5-year",
+                    returnBasis: "price",
+                    basisNote: "Price change only. Excludes dividends."
+                ),
+                symbol: "KO"
+            )
+
+            // No window label (the index DTO decodes none; today's index sends no summary at
+            // all): the caption carries the basis, and the row label stays "Average annual"
+            // so the two lines never repeat each other.
+            TickerDetailPerformanceSection(
+                periods: [],
+                benchmarkSummary: PerformanceBenchmarkSummary(
+                    avgAnnualReturn: 13.1,
+                    spBenchmark: 10.5,
+                    returnBasis: "price",
+                    basisNote: "Price change only. Excludes dividends."
+                ),
+                symbol: "^NDX"
+            )
+        }
         .padding()
     }
     .background(AppColors.background)

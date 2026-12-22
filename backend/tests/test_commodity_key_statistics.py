@@ -296,7 +296,10 @@ async def test_an_upstream_failure_degrades_to_dashes_and_is_not_cached(monkeypa
     resp = await _metal_svc(fmp).get_commodity_detail("GCUSD")
     assert _stats(resp)["Open"] == "—"
     assert resp.current_price > 0, "three stat rows are not worth the screen"
-    assert M._cache_get(f"com:ohl:{M._resolve_fmp_symbol('GC')}") is None, \
+    # Any session's key (2026-12-21: the key names the session it describes,
+    # `com:ohl:{sym}:{session}`) — an exact-key lookup would pass vacuously.
+    prefix = f"com:ohl:{M._resolve_fmp_symbol('GC')}"
+    assert not [k for k in M._cache if k.startswith(prefix)], \
         "a failure must not be cached as an answer"
 
 

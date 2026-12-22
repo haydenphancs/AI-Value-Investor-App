@@ -230,6 +230,8 @@ def test_optional_backend_fields_are_optional_in_swift():
         "badge_threshold": "badgeThreshold", "window_label": "windowLabel",
         "alltime_annual_return": "alltimeAnnualReturn",
         "alltime_benchmark": "alltimeBenchmark", "alltime_since_date": "alltimeSinceDate",
+        # Contract D1 (2026-12-21): checked as soon as the iOS DTO declares them.
+        "return_basis": "returnBasis", "basis_note": "basisNote",
     }
     assert nullable, "no nullable fields found — the reflection broke, not the schema"
     for wire in nullable:

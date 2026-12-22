@@ -10,11 +10,13 @@ import asyncio
 import logging
 import math
 import time
+from bisect import bisect_left, bisect_right
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.integrations.fmp import (
     FMPClient,
+    FMPRateLimitException,
     FMPUnavailableException,
     get_fmp_client,
 )
@@ -34,7 +36,12 @@ from app.schemas.etf import (
     PerformancePeriodResponse,
     RelatedTickerResponse,
 )
-from app.services.benchmark_math import format_since, overlapping_cagrs
+from app.services.benchmark_math import (
+    _close_of as _bm_close_of,
+    _iso as _bm_iso,
+    format_since,
+    overlapping_cagrs,
+)
 from app.schemas.stock_overview import (
     CompanyProfileResponse,
     SectorIndustryResponse,
@@ -96,6 +103,16 @@ _SETTLED_THROUGH_KEY = "history_settled_through"
 # fund's genuine 200 [] key-metrics answer from a failed leg (see the fund waiver in
 # `_get_fundamentals`). A missing key (a replaced `_fetch_fundamentals`) means no waiver.
 _ANSWERED_LISTS_KEY = "_answered_lists"
+# INTERNAL key `_fetch_fundamentals` adds and `_load_fundamentals` pops, like the one above:
+# the slices whose leg failed TRANSIENTLY (a 429, a 5xx, a dropped connection — the two
+# exceptions below, or `get_shares_float`'s `SharesFloatAfterFailure`). Such a bundle is
+# served but never cached (final review 2026-12-22): a burst-limiter 429 on shares-float or
+# analyst-estimates used to pin Free Float and P/E (FWD) "—" for the whole close cycle. A
+# genuine empty answer, an unlicensed path (`FMPNotEntitledException`) or another refusal
+# is FMP's answer and still caches — retrying those would re-run the whole fan-out on
+# every view. A missing key (a replaced `_fetch_fundamentals`) means no transient failure.
+_TRANSIENT_FAILED_KEY = "_transient_failed"
+_TRANSIENT_FMP_ERRORS = (FMPRateLimitException, FMPUnavailableException)
 # INTERNAL key `_load_fundamentals` adds to a bundle it REFUSED to cache (an essential slice
 # failed): the slices' names. Never on a cached bundle; `_build_overview` reads it to mark the
 # response incomplete so a partial overview is kept by no cache tier.
@@ -524,6 +541,16 @@ def _settle_snapshot_leg(ticker: str, name: str, result: Any, incomplete: List[s
         logger.info("[overview-leg-incomplete] ticker=%s leg=%s status=%s", ticker, name,
                     ",".join(map(str, outage)))
         incomplete.append(name)
+    # A "no_values" card measured NOTHING, so it carries no verdict (deep check 2026-12-21):
+    # one that arrives rated (the Growth service's all-"—" card used to rate 2★ "Soft") is
+    # shown unrated — rating 0, the app's "—" — whatever its service sent.
+    if (isinstance(status, (list, tuple)) and "no_values" in status
+            and isinstance(getattr(card, "rating", None), int)
+            and not isinstance(card.rating, bool) and card.rating > 0
+            and hasattr(card, "model_copy")):
+        logger.warning("[overview-novalues-rated] ticker=%s leg=%s rating=%s — a card with "
+                       "no values is shown unrated", ticker, name, card.rating)
+        card = card.model_copy(update={"rating": 0, "weighted_score": None})
     return card
 
 
@@ -760,7 +787,9 @@ def _ttm_eps(income_quarterly: Any, symbol: Optional[str] = None) -> Optional[fl
     if any(v is None for v in values):
         return None
     total = sum(values)
-    return round(total, 2) if math.isfinite(total) else None
+    # `+ 0.0` folds IEEE -0.0 to 0.0: four cancelling 2-dp quarters (-0.03, -0.02, 0.02,
+    # 0.03) sum to -3.5e-18, which rounds to -0.0 and printed "EPS (TTM) -0.00".
+    return round(total, 2) + 0.0 if math.isfinite(total) else None
 
 
 def key_stats_currencies(
@@ -879,17 +908,40 @@ def quote_eps_pe(
     return out
 
 
+#: How many annual analyst-estimate rows the two Key Stats readers ask FMP for. FMP answers
+#: NEWEST-dated rows first, so `limit=5` kept the five FURTHEST fiscal years and cut the
+#: nearest one for a filer covered 5+ years out (SONY: 2031, 2031 again, 2030, 2029, 2028 —
+#: FY Mar-2027 gone, so P/E (FWD) priced off FY 2028). Still one call.
+ANALYST_ESTIMATE_ROWS = 10
+
+
 def _nearest_forward_eps(analyst_est: Any, today_iso: str) -> Optional[float]:
     """The analysts' EPS for the nearest fiscal year not yet ended — or None (0 is FMP's
-    absent). A NEGATIVE estimate is a real forecast loss (MRNA 2027: -4.90)."""
+    absent). A NEGATIVE estimate is a real forecast loss (MRNA 2027: -4.90).
+
+    FMP can send the same fiscal year twice (SONY's 2031 row): the row with MORE analysts
+    behind its EPS (`numAnalystsEps`) wins, then the first as sent; a row whose estimate is
+    absent falls through to its twin rather than reading as no estimate at all."""
     if not isinstance(analyst_est, list):
         return None
     future = [e for e in analyst_est
               if isinstance(e, dict) and isinstance(e.get("date"), str) and e["date"] >= today_iso]
     if not future:
         return None
-    nearest = min(future, key=lambda e: e["date"])
-    return _safe_float(nearest, "epsAvg") or _safe_float(nearest, "estimatedEpsAvg") or None
+    nearest_day = min(e["date"][:10] for e in future)
+    same_year = [e for e in future if e["date"][:10] == nearest_day]
+
+    def _analysts(row: Dict[str, Any]) -> float:
+        raw = row.get("numAnalystsEps")
+        n = None if isinstance(raw, bool) else _finite(raw)
+        return n if n is not None else -1.0
+
+    # `sorted` is stable: equal analyst counts keep FMP's order.
+    for row in sorted(same_year, key=_analysts, reverse=True):
+        value = _safe_float(row, "epsAvg") or _safe_float(row, "estimatedEpsAvg")
+        if value:
+            return value
+    return None
 
 
 def fund_flags(raw_profile: Any) -> Dict[str, bool]:
@@ -1024,6 +1076,132 @@ def _compute_ytd_return(prices: List[Dict], now: Optional[datetime] = None) -> O
     return ytd_return(prices, now)
 
 
+# ── One window for the stock and the S&P (deep check 2026-12-21) ──────────────
+#
+# The Performance tiles count SETTLED SESSIONS back (`_compute_return`). The S&P figure
+# beside each tile used to count the same number of rows back in SPY's OWN series, so a
+# halt, a data gap or a delisting (a stock whose rows end months before SPY's) compared two
+# different date windows: "1 Month +0.36% · S&P +0.21%" for a stock that matched the index
+# exactly. SPY is now priced on the STOCK's start and end dates (`_spy_return_over`).
+#
+# And the "5-year" average annual return used a calendar cutoff on the SERVER's date
+# (`date.today()` − 5 × 365 days, UTC in the container) while the "5 Years" tile started
+# 1,260 rows back — about a week apart, so the two "5-year" figures on one card did not
+# reconcile (JOBY: −40.41% total beside −12.3%/yr, which compounds to −48%). The summary
+# now starts on the tile's own row whenever that row IS five years back (`_five_year_cutoff`).
+
+#: The "5 Years" tile's window, in settled sessions; the summary's 5-year row starts on the
+#: same row when the series is dense.
+_FIVE_YEAR_ROWS = 1260
+#: How far that row may sit from "last bar − 5 × 365 days" and still be the five-year start.
+#: A sparse or gappy series (1,260 rows spanning far more than five years) keeps the
+#: calendar cutoff, measured from its LAST BAR, never from the server clock.
+_FIVE_YEAR_ROW_TOLERANCE_DAYS = 31
+#: How far SPY's observation may sit from the stock's start / end day and still describe the
+#: same window (a holiday, a one-day hole). Further → the tile carries no S&P figure.
+_SPY_ALIGN_TOLERANCE_DAYS = 5
+
+#: "People Also Check": the rail's length, and how many of FMP's peers are priced to fill it
+#: (`_build_related_tickers`). Two spares, so a peer with no usable quote does not shorten it.
+_PEER_RAIL_SIZE = 6
+_PEER_CANDIDATES = 8
+
+
+def _row_day(row: Any) -> Optional[Any]:
+    """The `date` of one history row as a `date`, or None."""
+    return _bm_iso(row.get("date")) if isinstance(row, dict) else None
+
+
+def _last_row_day(rows: Any) -> Optional[Any]:
+    """The newest parseable row date of a history (scanned, so order does not matter), or
+    None."""
+    if not isinstance(rows, list):
+        return None
+    days = [d for d in (_row_day(r) for r in rows) if d is not None]
+    return max(days) if days else None
+
+
+def _five_year_cutoff(stock_hist: Any) -> Optional[str]:
+    """ISO start of the benchmark's 5-year window, derived from the series — never the clock.
+
+    The "5 Years" tile's own start row (`_FIVE_YEAR_ROWS` back) when it sits within
+    `_FIVE_YEAR_ROW_TOLERANCE_DAYS` of "last bar − 5 × 365 days"; otherwise that calendar
+    date. None when no row carries a date. Pure."""
+    last_day = _last_row_day(stock_hist)
+    if last_day is None:
+        return None
+    calendar = last_day - timedelta(days=365 * 5)
+    if len(stock_hist) > _FIVE_YEAR_ROWS:
+        tile_day = _row_day(stock_hist[-(_FIVE_YEAR_ROWS + 1)])
+        if tile_day is not None and abs((tile_day - calendar).days) <= _FIVE_YEAR_ROW_TOLERANCE_DAYS:
+            return tile_day.isoformat()
+    return calendar.isoformat()
+
+
+class _DatedCloses:
+    """A history's usable closes, parsed ONCE: sorted ``days`` and their ``closes`` (a
+    positive finite close only; for a repeated date the row appearing LAST wins, as
+    `benchmark_math._observation_before` rules). Six tiles look SPY up twice each, and a
+    re-scan of 5,000 rows per lookup cost ~12 ms of event-loop time per overview."""
+
+    __slots__ = ("days", "closes")
+
+    def __init__(self, rows: Any) -> None:
+        by_day: Dict[Any, float] = {}
+        for row in rows if isinstance(rows, list) else []:
+            day = _row_day(row)
+            price = _bm_close_of(row) if day is not None else None
+            if price is not None and price > 0:
+                by_day[day] = price
+        ordered = sorted(by_day.items())
+        self.days = [d for d, _ in ordered]
+        self.closes = [p for _, p in ordered]
+
+    def at_or_before(self, day: Any) -> Optional[Tuple[float, Any]]:
+        """``(close, its_day)`` of the latest close on/before ``day``, or None."""
+        i = bisect_right(self.days, day)
+        return (self.closes[i - 1], self.days[i - 1]) if i else None
+
+
+def _spy_return_over(spy_hist: Any, start_day: Any, end_day: Any) -> Optional[float]:
+    """SPY's % return from its last close on/before ``start_day`` to its last close
+    on/before ``end_day`` — the STOCK's window. None when either day is unknown, the window
+    is empty, or SPY has no close within `_SPY_ALIGN_TOLERANCE_DAYS` of either end (a
+    figure over another window is worse than none). ``spy_hist``: rows or a parsed
+    `_DatedCloses`. Pure."""
+    if start_day is None or end_day is None or end_day <= start_day:
+        return None
+    spy = spy_hist if isinstance(spy_hist, _DatedCloses) else _DatedCloses(spy_hist)
+    start = spy.at_or_before(start_day)
+    end = spy.at_or_before(end_day)
+    if start is None or end is None or end[1] <= start[1]:
+        return None
+    if ((start_day - start[1]).days > _SPY_ALIGN_TOLERANCE_DAYS
+            or (end_day - end[1]).days > _SPY_ALIGN_TOLERANCE_DAYS):
+        return None
+    return ((end[0] - start[0]) / start[0]) * 100
+
+
+def _spy_ytd_over(spy_hist: Any, stock_hist: Any) -> Optional[float]:
+    """SPY's YTD ending on the STOCK's last session (rows after it cut), so a stock whose
+    rows stop in June is compared with the S&P's January-to-June, not its whole year. None
+    when the stock has no dated row or SPY has no close within the tolerance of it.
+    ``spy_hist``: rows or a parsed `_DatedCloses`. Pure."""
+    end_day = _last_row_day(stock_hist)
+    if end_day is None:
+        return None
+    spy = spy_hist if isinstance(spy_hist, _DatedCloses) else _DatedCloses(spy_hist)
+    last = spy.at_or_before(end_day)
+    if last is None or (end_day - last[1]).days > _SPY_ALIGN_TOLERANCE_DAYS:
+        return None
+    # The last ~13 months are all YTD reads (the previous year's last close + this year).
+    lo = bisect_left(spy.days, end_day - timedelta(days=400))
+    hi = bisect_right(spy.days, end_day)
+    cut = [{"date": d.isoformat(), "close": c}
+           for d, c in zip(spy.days[lo:hi], spy.closes[lo:hi])]
+    return _compute_ytd_return(cut)
+
+
 def _get_market_status() -> MarketStatusResponse:
     """Current session, delegated to the one holiday/half-day-aware implementation.
 
@@ -1113,8 +1291,14 @@ def _session_ohl_from_bars(bars: Any, session_iso: str, *, ticker: str = "") -> 
 
     Regular hours only: with Extended Hours on, the bars in hand start at 04:00 ET and
     the 04:00 print is not the session's Open. Daily rows (no time of day) are ignored —
-    they are the EOD source's job."""
-    from app.services.chart_helper import _filter_regular_hours
+    they are the EOD source's job.
+
+    The bell is the HALF-DAY-AWARE one (`chart_helper._session_window`): a 13:00 early
+    close ends the session at 13:00, so the 13:00-16:55 after-hours prints FMP serves on
+    such a day (2025-11-28, 2025-12-24) are not the session's Day High / Day Low. The old
+    filter (`_filter_regular_hours`) closed every day at 16:00. A bar whose stamp does not
+    parse is not a regular-hours bar."""
+    from app.services.chart_helper import _bar_minute_of_day, _session_window
 
     if not isinstance(bars, list):
         return {}
@@ -1124,7 +1308,13 @@ def _session_ohl_from_bars(bars: Any, session_iso: str, *, ticker: str = "") -> 
         and len(str(b.get("date") or "")) > 10
         and str(b.get("date"))[:10] == session_iso
     ]
-    regular = sorted(_filter_regular_hours(same_day), key=lambda b: b.get("date") or "")
+
+    def _in_session(bar: Dict[str, Any]) -> bool:
+        window = _session_window(bar.get("date"), extended_hours=False)
+        minute = _bar_minute_of_day(bar.get("date"))
+        return window is not None and minute is not None and window[0] <= minute < window[1]
+
+    regular = sorted((b for b in same_day if _in_session(b)), key=lambda b: b.get("date") or "")
     if not regular:
         return {}
     highs = [v for v in (_finite(b.get("high")) for b in regular) if v is not None and v > 0]
@@ -1135,6 +1325,42 @@ def _session_ohl_from_bars(bars: Any, session_iso: str, *, ticker: str = "") -> 
         min(lows) if lows else None,
         ticker=ticker, source="bars",
     )
+
+
+def _ohl_sessions() -> Tuple[Any, Any]:
+    """``(target, session)``: the session the Open / Day High / Day Low rows describe, and
+    today's trading session. `session_trading_date()` flips to today at 04:00 ET
+    (pre-market), but the numbers on screen still describe the LAST COMPLETED session until
+    09:30."""
+    phase = session_phase()
+    session = session_trading_date()
+    target = previous_trading_day(session) if phase == SESSION_PREMARKET else session
+    return target, session
+
+
+def ohl_target_session() -> Any:
+    """The session (a `date`) `session_ohl_for` reads its Open / Day High / Day Low from
+    right now — the KEY a caller's cache must carry. A range cached at 09:29:55 (the
+    previous session's, in pre-market) used to be served under today's labels until its
+    TTL ran out after the 09:30 open; keyed on this date it is simply a miss."""
+    return _ohl_sessions()[0]
+
+
+def overview_cache_key(
+    ticker: str, chart_range: str, interval: Optional[str], extended_hours: bool,
+    ohl_session: Optional[str] = None,
+) -> str:
+    """The key of `get_overview`'s 120 s response cache AND of its `_overview_inflight` slot.
+
+    It ends with the session the Open / Day High / Day Low rows describe
+    (`ohl_target_session`, ISO; ``ohl_session`` when the caller already read it) — final
+    review 2026-12-22: the inner `stock_ohl:` key carried it, but this outer key did not, so
+    an overview built at 09:29:55 (the PREVIOUS session's range, in pre-market) was served
+    under today's labels until 09:31:55, and a request after the bell could join a build
+    started before it. Keyed on the session, both are simply a miss from 09:30."""
+    session = ohl_session if ohl_session is not None else ohl_target_session().isoformat()
+    return (f"stock_overview:{ticker}:{chart_range}:{interval or 'default'}:"
+            f"{extended_hours}:{session}")
 
 
 async def session_ohl_for(fmp: Any, ticker: str, *, bars: Any = None) -> Dict[str, float]:
@@ -1150,11 +1376,7 @@ async def session_ohl_for(fmp: Any, ticker: str, *, bars: Any = None) -> Dict[st
       2. the session's EOD row (``historical-price-eod/full``, ≤7-day window, date-gated);
       3. one single-day 5-minute fetch while today's EOD row has not been written yet.
     """
-    phase = session_phase()
-    session = session_trading_date()
-    # `session_trading_date()` flips to today at 04:00 ET (pre-market), but the
-    # numbers on screen still describe the LAST COMPLETED session until 09:30.
-    target = previous_trading_day(session) if phase == SESSION_PREMARKET else session
+    target, session = _ohl_sessions()
     target_iso = target.isoformat()
     # The bars in hand (and the single-day rescue below) describe TODAY's
     # session; pre-market and a weekend describe an earlier one. `target ==
@@ -1248,8 +1470,12 @@ class StockOverviewService:
         """
         ticker = ticker.upper()
 
-        # Check full response cache (120s — volatile freshness window)
-        overview_key = f"stock_overview:{ticker}:{chart_range}:{interval or 'default'}:{extended_hours}"
+        # Check full response cache (120s — volatile freshness window). The key carries the
+        # Open / Day High / Day Low session (`overview_cache_key`): a pre-market build is a
+        # miss — and an in-flight slot nobody joins — from 09:30.
+        ohl_session = ohl_target_session().isoformat()
+        overview_key = overview_cache_key(
+            ticker, chart_range, interval, extended_hours, ohl_session)
         cached_full = _cache_get(overview_key, ttl=_VOLATILE_TTL)
         if cached_full is not None:
             return cached_full
@@ -1265,6 +1491,7 @@ class StockOverviewService:
             return await asyncio.shield(running)
         task = asyncio.ensure_future(self._build_overview(
             ticker, chart_range, interval, extended_hours, overview_key,
+            ohl_session=ohl_session,
         ))
         _overview_inflight[overview_key] = task
         task.add_done_callback(lambda t, key=overview_key: _overview_build_done(key, t))
@@ -1272,9 +1499,12 @@ class StockOverviewService:
 
     async def _build_overview(
         self, ticker: str, chart_range: str, interval: Optional[str], extended_hours: bool,
-        overview_key: str,
+        overview_key: str, *, ohl_session: Optional[str] = None,
     ) -> StockOverviewResponse:
-        """The body behind `get_overview`'s in-flight slot."""
+        """The body behind `get_overview`'s in-flight slot. ``ohl_session`` is the session
+        `overview_key` names (`overview_cache_key`); read here when not given."""
+        if ohl_session is None:
+            ohl_session = ohl_target_session().isoformat()
         started = time.monotonic()
         timings: Dict[str, int] = {}
         # Sections this build could not fill. A non-empty list keeps the response out of the
@@ -1343,6 +1573,9 @@ class StockOverviewService:
         if isinstance(volatile, Exception):
             logger.error(f"Volatile (quote/chart) fetch failed for {ticker}: {type(volatile).__name__}: {volatile}")
             raise volatile
+        # The chart alone failed (`_get_volatile` logged it): served with no bars, never kept.
+        if isinstance(volatile, dict) and volatile.get("chart_failed"):
+            incomplete.append("chart")
         # Session Open / Day High / Day Low, merged into a NEW dict: `price_service`
         # caches the quote row by reference and ~20 call sites share it. `_get_session_ohl`
         # never raises, but `return_exceptions=True` makes the isinstance check free.
@@ -1505,6 +1738,16 @@ class StockOverviewService:
             logger.info("[overview-not-cached] ticker=%s legs=%s", ticker,
                         ",".join(response.incomplete_sections))
             return response
+        # The bell can ring while the build runs (final review 2026-12-22): a build started
+        # in pre-market may carry the previous session's Open / Day High / Day Low (or, if the
+        # OHL leg read after the bell, today's under a pre-market key). Served to its callers,
+        # never kept — the same rule as the inner `stock_ohl:` cache. No `await` between this
+        # check and the write.
+        if ohl_target_session().isoformat() != ohl_session:
+            logger.info("[overview-session-turned] ticker=%s built for the %s session's "
+                        "Open / Day High / Day Low; the session turned mid-build — served, "
+                        "not cached", ticker, ohl_session)
+            return response
         # Cache full response for 120s (volatile freshness)
         _cache_set(overview_key, response)
         return response
@@ -1627,6 +1870,12 @@ class StockOverviewService:
             if isinstance(answered_raw, (set, frozenset, list, tuple))
             else frozenset()
         )
+        transient_raw = data.pop(_TRANSIENT_FAILED_KEY, None) if isinstance(data, dict) else None
+        transient_failed = (
+            frozenset(transient_raw)
+            if isinstance(transient_raw, (set, frozenset, list, tuple))
+            else frozenset()
+        )
 
         # Only cache a *usable* result. A transient FMP failure degrades the
         # profile call to {} (see _fetch_fundamentals' _safe/_list defaults); if
@@ -1657,10 +1906,24 @@ class StockOverviewService:
         essential = {
             "profile": profile_ok,
             "stock_historical": bool(data.get("stock_historical")),
+            # The other half of the same two cards (deep check 2026-12-21): a failed SPY leg
+            # folds to [] too, and a bundle pinned with it showed every Performance tile with
+            # no "S&P" line and the benchmark as unavailable for the whole close cycle. The
+            # next build normally finds SPY in the per-cycle `spy_hist_full:` memo.
+            "spy_historical": bool(data.get("spy_historical")),
             "key_metrics": key_metrics_ok or fund_waived,
             # A foreign filer's P/E IS this leg (`_fetch_fundamentals`): a failed one would pin
             # "—" for the whole TTL. An answered empty list is FMP's answer and is cached.
             "ratios_ttm": "ratios_ttm" in answered_lists or not _bundle_needs_provider_pe(data),
+            # Final review 2026-12-22: a TRANSIENT failure of either leg (`_TRANSIENT_FAILED_KEY`,
+            # or shares-float's own `SharesFloatAfterFailure` marker) pinned Free Float and
+            # P/E (FWD) "—" for the whole close cycle. An answered empty row / list, a non-list
+            # body or an unlicensed path is FMP's answer: those still cache.
+            "shares_float": (
+                "shares_float" not in transient_failed
+                and getattr(data.get("shares_float"), "fetch_failed", False) is not True
+            ),
+            "analyst_est": "analyst_est" not in transient_failed,
         }
         missing = [k for k, ok in essential.items() if not ok]
         if fund_waived and not missing:
@@ -1724,7 +1987,8 @@ class StockOverviewService:
             self.fmp.get_income_statement(ticker, period="annual", limit=3),     # 3
             self.fmp.get_balance_sheet(ticker, period="annual", limit=2),        # 4
             self.fmp.get_cash_flow_statement(ticker, period="annual", limit=2),  # 5
-            self.fmp.get_analyst_estimates(ticker, period="annual", limit=5),    # 6
+            self.fmp.get_analyst_estimates(                                      # 6
+                ticker, period="annual", limit=ANALYST_ESTIMATE_ROWS),
             self.fmp.get_shares_float(ticker),                                   # 7
             self.fmp.get_institutional_ownership_summary(ticker),                # 8
             self.fmp.get_income_statement(ticker, period="quarter", limit=4),    # 9
@@ -1783,6 +2047,19 @@ class StockOverviewService:
         answered_lists = frozenset(
             name for name, i in list_slices.items() if isinstance(results[i], list)
         )
+        # Legs that failed TRANSIENTLY (`_TRANSIENT_FAILED_KEY`; internal, popped by
+        # `_load_fundamentals`, which then serves this bundle uncached). `get_shares_float`
+        # never raises: it marks a 429 / 5xx / dropped connection on its empty row instead.
+        transient_failed = set()
+        if isinstance(results[6], _TRANSIENT_FMP_ERRORS):
+            transient_failed.add("analyst_est")
+        if (isinstance(results[7], _TRANSIENT_FMP_ERRORS)
+                or getattr(results[7], "fetch_failed", False) is True):
+            transient_failed.add("shares_float")
+        if transient_failed:
+            logger.warning("[fundamentals-transient-leg] %s: %s failed transiently — served, "
+                           "not cached (Free Float / P/E (FWD) read '—' and are retried next "
+                           "view)", ticker, ", ".join(sorted(transient_failed)))
 
         # FMP's TTM P/E, fetched ONLY for a filer whose statements are in another currency
         # than its price (TSM: TWD vs USD) — the Key Stats P/E for exactly those
@@ -1825,6 +2102,7 @@ class StockOverviewService:
             "ratios_ttm": ratios_ttm,
             _SETTLED_THROUGH_KEY: settled_through,
             _ANSWERED_LISTS_KEY: answered_lists,
+            _TRANSIENT_FAILED_KEY: frozenset(transient_failed),
         }
 
     def _check_fundamentals_db(self, ticker: str) -> Optional[Dict[str, Any]]:
@@ -2351,8 +2629,16 @@ class StockOverviewService:
 
         # Quote and chart are independent (the chart never reads the quote): fetched
         # CONCURRENTLY (2026-12-03) — they used to run one after the other on both the core
-        # and the full path. Same error rules as before: a failed quote degrades to `{}`, a
-        # failed chart is raised (the overview re-raises a failed volatile leg).
+        # and the full path. A failed quote degrades to `{}`.
+        #
+        # A failed chart (deep check 2026-12-21): the FULL path degrades it to NO bars and
+        # flags it (`chart_failed`), so `_build_overview` keeps the price, Key Stats,
+        # Snapshots, Performance, benchmark and peers it already has and marks the response
+        # incomplete (never cached). It used to raise, which threw all of that away for a
+        # 429 on `historical-chart/5min` and sent the app to its fallback screen. `[]`, never
+        # None: None makes `_build_full_response` slice DAILY bars under an intraday label.
+        # The core path (`fast_only`) keeps the raise — it folds the whole leg itself.
+        chart_failed = False
         if want_chart:
             quote_res, chart_res = await asyncio.gather(
                 quote_task,
@@ -2361,9 +2647,21 @@ class StockOverviewService:
                 ),
                 return_exceptions=True,
             )
-            if isinstance(chart_res, BaseException):
+            # Only an ordinary failure degrades: a cancellation (or any other non-`Exception`
+            # BaseException — KeyboardInterrupt, SystemExit) is re-raised as it came.
+            if isinstance(chart_res, BaseException) and (
+                fast_only or not isinstance(chart_res, Exception)
+            ):
                 raise chart_res
-            chart_data = chart_res
+            if isinstance(chart_res, BaseException):
+                logger.warning(
+                    "[overview-chart-unavailable] %s %s/%s: %s: %s — the overview is served "
+                    "with no chart bars and is not cached", ticker, chart_range,
+                    interval or "default", type(chart_res).__name__, chart_res,
+                )
+                chart_data, chart_failed = [], True
+            else:
+                chart_data = chart_res
         else:
             (quote_res,) = await asyncio.gather(quote_task, return_exceptions=True)
             chart_data = None  # Will be sliced from fundamental stock_historical (full path)
@@ -2371,7 +2669,10 @@ class StockOverviewService:
             raise quote_res
         quote = quote_res if not isinstance(quote_res, BaseException) else {}
 
-        return {"quote": quote, "chart_data": chart_data}
+        out: Dict[str, Any] = {"quote": quote, "chart_data": chart_data}
+        if chart_failed:
+            out["chart_failed"] = True
+        return out
 
     # ── Session Open / Day High / Day Low ─────────────────────────
 
@@ -2395,12 +2696,16 @@ class StockOverviewService:
         sym = (ticker or "").upper()
         if not sym or is_blocked_symbol(sym) or uses_coingecko_price(sym):
             return {}
-        key = f"stock_ohl:{sym}"
-        hit = _cache_get(key, ttl=_VOLATILE_TTL)
-        if hit is not None:
-            return hit
-
         try:
+            # Keyed on the session the rows DESCRIBE (`ohl_target_session`): a pre-market
+            # entry (the previous session's range) is a miss after 09:30, never today's
+            # Open / Day High / Day Low for the rest of its TTL.
+            target_iso = ohl_target_session().isoformat()
+            key = f"stock_ohl:{sym}:{target_iso}"
+            hit = _cache_get(key, ttl=_VOLATILE_TTL)
+            if hit is not None:
+                return hit
+
             bars = chart_data
             if bars is None and volatile is not None:
                 try:
@@ -2410,7 +2715,10 @@ class StockOverviewService:
                     bars = None   # the overview reports that failure itself
 
             result = await session_ohl_for(self.fmp, sym, bars=bars)
-            _cache_set(key, result)
+            # The bell can ring while the reads above run: a result read for another
+            # session than the key names is served to this caller but never cached.
+            if ohl_target_session().isoformat() == target_iso:
+                _cache_set(key, result)
             return result
         except Exception as e:
             logger.warning("[ohl-unavailable] %s: %s: %s — Open / Day High / Day Low read "
@@ -2756,7 +3064,10 @@ class StockOverviewService:
         if insider_pct is None or inst_pct is None:
             km = key_metrics[0] if key_metrics else {}
             if insider_pct is None:
-                insider_pct = _safe_float(km, "insidersPercentage")
+                # Optional, never a 0.0 default: an ABSENT insider % is unknown, and reading
+                # it as 0% derived a Free Float equal to Shares Outstanding.
+                raw_insiders = km.get("insidersPercentage") if isinstance(km, dict) else None
+                insider_pct = None if isinstance(raw_insiders, bool) else _finite(raw_insiders)
             if inst_pct is None:
                 inst_pct = _safe_float(km, "institutionPercentage") or _safe_float(km, "institutionalOwnership")
 
@@ -2856,15 +3167,14 @@ class StockOverviewService:
         days_to_cover = short_interest.get("short_ratio")
         dtc_str = f"{days_to_cover:.2f}" if days_to_cover is not None else "—"
 
-        # Free Float from shares-float endpoint (or fallback calculation)
-        if not float_shares_val and shares_out and insider_pct is not None:
-            try:
-                ins = float(insider_pct)
-                if ins < 1:
-                    ins *= 100
-                float_shares_val = shares_out * (1 - ins / 100)
-            except (ValueError, TypeError):
-                pass
+        # Free Float from shares-float endpoint (or fallback calculation). `insider_pct` is
+        # ALREADY a percent on every source (100 − freeFloat, or key metrics), so it is never
+        # rescaled: the old `< 1 → × 100` rule turned a 99.83% free float (0.17% insiders)
+        # into 17% insiders and an 830M float. Strictly between 0 and 100, or no derived
+        # float at all ("—") — 0% insiders is FMP's zero-fill, not a measured fact.
+        if (not float_shares_val and shares_out and insider_pct is not None
+                and 0 < insider_pct < 100):
+            float_shares_val = shares_out * (1 - insider_pct / 100)
         float_str = _fmt_large(float_shares_val) if float_shares_val else "—"
 
         group4 = KeyStatisticsGroupResponse(statistics=[
@@ -2882,30 +3192,39 @@ class StockOverviewService:
     def _build_performance_periods(
         self, stock_hist: List[Dict], spy_hist: List[Dict]
     ) -> List[PerformancePeriodResponse]:
+        """The Performance tiles. The stock's return counts settled sessions back; the S&P's
+        is measured over the STOCK's dates (`_spy_return_over` / `_spy_ytd_over`), so a halt,
+        a gap or a delisting never compares two different windows. Every figure is rounded
+        with `+ 0.0`, so a 1-cent dip never ships as -0.0 ("+-0.00%" on iOS)."""
         periods = []
         definitions = [
             ("1 Month", 21),
             ("YTD", None),
             ("1 Year", 252),
             ("3 Years", 756),
-            ("5 Years", 1260),
+            ("5 Years", _FIVE_YEAR_ROWS),
             ("10 Years", 2520),
         ]
+        spy = _DatedCloses(spy_hist)   # parsed once for every tile
         for label, days in definitions:
             if days is None:
                 stock_ret = _compute_ytd_return(stock_hist)
-                sp_ret = _compute_ytd_return(spy_hist)
+                sp_ret = _spy_ytd_over(spy, stock_hist) if stock_ret is not None else None
             else:
                 stock_ret = _compute_return(stock_hist, days)
-                sp_ret = _compute_return(spy_hist, days)
+                sp_ret = (
+                    _spy_return_over(spy, _row_day(stock_hist[-(days + 1)]),
+                                     _row_day(stock_hist[-1]))
+                    if stock_ret is not None else None
+                )
 
             if stock_ret is not None:
-                vs_market = round(stock_ret - (sp_ret or 0), 2) if sp_ret is not None else None
+                vs_market = round(stock_ret - sp_ret, 2) + 0.0 if sp_ret is not None else None
                 periods.append(PerformancePeriodResponse(
                     label=label,
-                    change_percent=round(stock_ret, 2),
+                    change_percent=round(stock_ret, 2) + 0.0,
                     vs_market_percent=vs_market,
-                    sp_return_percent=round(sp_ret, 2) if sp_ret is not None else None,
+                    sp_return_percent=round(sp_ret, 2) + 0.0 if sp_ret is not None else None,
                 ))
         return periods
 
@@ -3080,12 +3399,28 @@ class StockOverviewService:
         self, inc0: Dict, inc1: Dict, cf0: Dict, cf1: Dict,
         km: Dict, key_metrics: List[Dict], excluded_rows: frozenset = frozenset(),
     ) -> SnapshotItemResponse:
+        """DEGRADED fallback for the Growth card: the year-over-year values, with NO verdict.
+
+        Reached ONLY when `get_growth_snapshot` raised (see `_build_snapshots`). Like the
+        Profitability and Price fallbacks (2026-10-07) it rates nothing — `rating=0` (iOS:
+        unavailable, "—"), every `score` None, no `weighted_score` (deep check 2026-12-21).
+        It used to band a raw mean of the four growths: four "—" rows read 2★ "Soft" (the
+        mean of nothing defaulted to 0), and one tiny-base line (+36,664%) beside three
+        shrinking ones read 5★ "High" — a verdict on a card the user cannot tell from the
+        real one.
+
+        A side is read with presence, never a 0.0 default: a missing current or prior figure,
+        a prior of 0, or a current of EXACTLY 0 (FMP's zero-fill for "no figure", the
+        growth service's own rule) is no growth ("—"), never "-100.0%"."""
+        def _side(row: Dict, key: str) -> Optional[float]:
+            raw = row.get(key) if isinstance(row, dict) else None
+            return None if isinstance(raw, bool) else _finite(raw)
+
         def _yoy_growth(curr: Dict, prev: Dict, key: str) -> Optional[float]:
-            c = _safe_float(curr, key)
-            p = _safe_float(prev, key)
-            if p and p != 0:
-                return ((c - p) / abs(p)) * 100
-            return None
+            c, p = _side(curr, key), _side(prev, key)
+            if c is None or p is None or p == 0 or c == 0:
+                return None
+            return ((c - p) / abs(p)) * 100
 
         rev_growth = _yoy_growth(inc0, inc1, "revenue")
         # EPS: prefer epsDiluted from income statement, fallback to key-metrics
@@ -3100,26 +3435,13 @@ class StockOverviewService:
         fcf_growth = None if fcf_excluded else _yoy_growth(cf0, cf1, "freeCashFlow")
         op_growth = _yoy_growth(inc0, inc1, "operatingIncome")
 
-        # Rating based on average of available growths
-        growths = [g for g in [rev_growth, eps_growth, fcf_growth, op_growth] if g is not None]
-        avg_growth = sum(growths) / len(growths) if growths else 0
-
-        if avg_growth > 20:
-            rating = 5
-        elif avg_growth > 10:
-            rating = 4
-        elif avg_growth > 0:
-            rating = 3
-        elif avg_growth > -10:
-            rating = 2
-        else:
-            rating = 1
-
         def _fmt_growth(v: Optional[float]) -> str:
             if v is None:
                 return "—"
-            sign = "+" if v >= 0 else ""
-            return f"{sign}{v:.1f}%"
+            # The sign from the value AS SHOWN: -0.04 printed "-0.0%".
+            shown = round(v, 1) + 0.0
+            sign = "+" if shown >= 0 else ""
+            return f"{sign}{shown:.1f}%"
 
         metrics = [
             SnapshotMetricResponse(name="Revenue Growth (YoY)", value=_fmt_growth(rev_growth)),
@@ -3131,7 +3453,7 @@ class StockOverviewService:
             SnapshotMetricResponse(name="Operating Income Growth", value=_fmt_growth(op_growth)),
         ]
         return SnapshotItemResponse(
-            category="Growth", rating=rating, metrics=metrics,
+            category="Growth", rating=0, metrics=metrics, weighted_score=None,
             computed_at=snapshot_build_time(),
         )
 
@@ -3206,6 +3528,7 @@ class StockOverviewService:
             trailing_interest_row,
         )
         from app.services.health_check_service import _compute_z_score, altman_z_applicable
+        from app.services.health_snapshot_service import _zscore_rating
 
         # `_compute_z_score` reads the raw dicts with its OWN Optional-returning
         # `_safe_float`, so "absent" survives the trip; passing this module's 0.0-defaulted
@@ -3216,11 +3539,14 @@ class StockOverviewService:
         # (2026-12-20) it would divide dollars by TWD liabilities, so the Z is omitted. This
         # fallback fetches no TTM key metrics, and the bundle's ANNUAL ones (`km`) carry the
         # cap of the last fiscal year-end, not today's.
+        # Two decimals, as the primary card and the Health Check print and ZONE it (deep
+        # check 2026-12-21): the 1-dp default turned a 1.84 ("grey", 3) into "1.8" rated 2.
         z_score = _compute_z_score(
             bs, inc,
             statement_currency_market_cap(
                 profile, [bs, inc], None, trading_cap=market_cap, ticker=ticker,
             ),
+            ndigits=2,
             sector=sector, industry=industry,
         )
 
@@ -3229,8 +3555,18 @@ class StockOverviewService:
         # the module both stay green on a name that is only read inside a function.)
         revenue = _safe_float(inc, "revenue")
 
-        # Interest coverage
-        interest_coverage = _safe_float(fr, "interestCoverage") or _safe_float(km, "interestCoverage")
+        # Interest coverage — /stable ratios name it `interestCoverageRatio`; the legacy
+        # `interestCoverage` stays a fallback. The first FINITE value, read by presence: the
+        # old `_safe_float(...) or ...` read only the dead name (every card showed "—") and
+        # turned an honest 0.0x into "—".
+        interest_coverage: Optional[float] = None
+        for record, key in ((fr, "interestCoverageRatio"), (fr, "interestCoverage"),
+                            (km, "interestCoverageRatio"), (km, "interestCoverage")):
+            raw = record.get(key) if isinstance(record, dict) else None
+            value = None if isinstance(raw, bool) else _finite(raw)
+            if value is not None:
+                interest_coverage = value
+                break
 
         # Cash to Debt
         cash = _safe_float(bs, "cashAndCashEquivalents") or _safe_float(bs, "cashAndShortTermInvestments")
@@ -3244,20 +3580,10 @@ class StockOverviewService:
         # Asset Turnover
         asset_turnover = _safe_float(fr, "assetTurnover")
 
-        # Rating based on Z-Score
-        if z_score is not None:
-            if z_score > 3.0:
-                rating = 5
-            elif z_score > 2.5:
-                rating = 4
-            elif z_score > 1.8:
-                rating = 3
-            elif z_score > 1.0:
-                rating = 2
-            else:
-                rating = 1
-        else:
-            rating = 0  # unavailable if can't compute
+        # Rating based on Z-Score: the primary card's own zones (`_zscore_rating`), on the
+        # 2-dp value. No Z → unavailable (0); `_zscore_rating(None)` is the primary blend's
+        # neutral 3, never a reading of this company.
+        rating = _zscore_rating(z_score) if z_score is not None else 0
 
         metrics: List[SnapshotMetricResponse] = []
         # The Z row is OMITTED where the model does not apply (banks, insurers, REITs — the
@@ -3267,8 +3593,9 @@ class StockOverviewService:
             metrics.append(SnapshotMetricResponse(
                 name="Altman Z-Score",
                 # `is not None`, not truthiness: a genuine Z of exactly 0.0 is a MEASURED
-                # deep-distress reading and must not render as "no data".
-                value=f"{z_score}" if z_score is not None else "—",
+                # deep-distress reading and must not render as "no data". Two decimals,
+                # always ("1.80", never "1.8"), as the primary card prints it.
+                value=f"{z_score:.2f}" if z_score is not None else "—",
             ))
         # Interest coverage means nothing for a bank, insurer, capital-markets firm, asset
         # manager or lender (interest IS its cost of goods): the Health Check omits the row
@@ -3293,7 +3620,9 @@ class StockOverviewService:
         ):
             metrics.append(SnapshotMetricResponse(
                 name="Interest Coverage",
-                value=f"{interest_coverage:.1f}x" if interest_coverage else "—"
+                # `is not None`: a measured 0.0x is shown, not read as "no data".
+                value=(f"{round(interest_coverage, 1) + 0.0:.1f}x"
+                       if interest_coverage is not None else "—"),
             ))
         metrics += [
             SnapshotMetricResponse(name="Cash to Debt", value=f"{cash_to_debt}" if cash_to_debt else "—"),
@@ -3466,13 +3795,31 @@ class StockOverviewService:
     ) -> List[RelatedTickerResponse]:
         try:
             peers = await self.fmp.get_stock_peers(ticker)
-            peers = peers[:6]  # limit to 6
+            # Deduped (case-insensitively, FMP's order kept; never the ticker itself), then
+            # a PREFIX of `_PEER_CANDIDATES` is priced and the rail cut to `_PEER_RAIL_SIZE`
+            # AFTER the price / change filter below (deep check 2026-12-21): cutting to six
+            # first left a rail of 4-5 whenever a peer had no usable quote, though FMP had
+            # sent ten or more. The prefix bounds the cost — pricing resolves from the
+            # screener universe (one shared call) and only an off-universe symbol costs a
+            # profile read, so at most two more than before.
+            own = (ticker or "").strip().upper()
+            seen: set = set()
+            candidates: List[str] = []
+            for raw in peers if isinstance(peers, list) else []:
+                sym = raw.strip().upper() if isinstance(raw, str) else ""
+                if not sym or sym == own or sym in seen:
+                    continue
+                seen.add(sym)
+                candidates.append(sym)
+            peers = candidates[:_PEER_CANDIDATES]
             if not peers:
                 return []
 
             peer_quotes = await price_source(self).get_quotes_list(peers)
             related = []
             for q in peer_quotes:
+                if len(related) >= _PEER_RAIL_SIZE:
+                    break
                 if not isinstance(q, dict):
                     continue
                 symbol = q.get("symbol", "")
@@ -3541,8 +3888,6 @@ class StockOverviewService:
         if not stock_hist or len(stock_hist) < 252:
             return None
 
-        from datetime import date as _date
-
         label = f"stock:{ticker or '?'}"
         ipo_anchor = None
         if ipo_price_data and ipo_price_data.get("price") and ipo_price_data.get("date"):
@@ -3558,10 +3903,16 @@ class StockOverviewService:
         )
 
         # ── 5-year window (the primary row whenever the stock is old enough) ──
-        five_year_cutoff = (_date.today() - timedelta(days=365 * 5)).isoformat()
+        # From the SERIES (`_five_year_cutoff`): the "5 Years" tile's own start row when it
+        # is five years back, else "last bar − 5 × 365 days" — never the server's clock,
+        # which put this window about a week away from the tile's (deep check 2026-12-21).
+        five_year_cutoff = _five_year_cutoff(stock_hist)
 
         def _from_cutoff(rows):
-            return [p for p in (rows or []) if (p.get("date") or "")[:10] >= five_year_cutoff]
+            if five_year_cutoff is None:
+                return []
+            return [p for p in (rows or [])
+                    if isinstance(p, dict) and str(p.get("date") or "")[:10] >= five_year_cutoff]
 
         hist_5y = _from_cutoff(stock_hist)
         if len(hist_5y) >= 252:
@@ -3607,6 +3958,10 @@ class StockOverviewService:
             alltime_since_date=(
                 format_since(alltime_since, style="day") if show_alltime else None
             ),
+            # Contract D1: both columns are split-adjusted CLOSES (`benchmark_math._close_of`),
+            # no dividends reinvested — so the card says "price change", not "return".
+            return_basis="price",
+            basis_note=BenchmarkSummaryResponse.PRICE_ONLY_NOTE,
         )
 
 

@@ -847,6 +847,32 @@ def _known_text(value: Any) -> Optional[str]:
     return text if text and text.lower() != "unknown" else None
 
 
+# A leading "https://", "http://" or "//", any case, repeated ("https://https://x").
+_WEB_SCHEME_RE = re.compile(r"^(?:\s*(?:https?:)?//)+", re.IGNORECASE)
+# Any OTHER scheme ("ipfs://", "mailto:", "javascript:"); a host's ":8080" port is not one.
+_OTHER_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.\-]*:(?!\d)", re.IGNORECASE)
+
+
+def _bare_web_link(value: Any, *, symbol: str = "", field: str = "link") -> str:
+    """A CoinGecko link as the scheme-less "host/path" the app expects, or "" when there is
+    none or it is not a web address.
+
+    iOS opens every profile link as `"https://" + value`, and the curated profiles store
+    "bitcoin.org/bitcoin.pdf". A value that kept its scheme opened "https://https://…"; one
+    with another scheme ("ipfs://…") would open "https://ipfs://…", so it is dropped rather
+    than shown as a link that cannot open."""
+    if not isinstance(value, str):
+        return ""
+    text = _WEB_SCHEME_RE.sub("", value.strip(), count=1).strip().rstrip("/")
+    if text and _OTHER_SCHEME_RE.match(text):
+        logger.info(
+            "crypto profile %s: %s link %r is not a web address; left out",
+            symbol, field, value[:120],
+        )
+        return ""
+    return text
+
+
 def _max_supply_text(profile: Dict[str, Any], symbol: str) -> Optional[str]:
     """"21,000,000 BTC", "no hard cap", or None when it is not known. A curated profile writes
     None for a genuinely uncapped coin; a CoinGecko null may also mean "not measured", so there
@@ -946,13 +972,23 @@ def _fmt(value: Optional[float], decimals: int = 2) -> str:
 
 
 def _fmt_supply(value: Optional[float], symbol: str = "") -> str:
-    """Format supply numbers."""
-    if value is None:
+    """Format supply numbers: "589.25T SHIB", "19.90M BTC", "—" when unknown.
+
+    There was no T tier, so the meme coins' supplies read "589247.00B SHIB" and
+    "420690.00B PEPE" beside a Market Cap printed in T/B. A tier is also taken when the
+    one below would ROUND up to 1000 ("1.00T", never "1000.00B"). Above 1000T the figure
+    is grouped ("420,000.00T") rather than inventing a quadrillion unit. A non-finite or
+    non-numeric value is unknown, never "nan BTC".
+    """
+    if not _is_finite_number(value):
         return "—"
     suffix = f" {symbol}" if symbol else ""
-    if abs(value) >= 1_000_000_000:
+    size = abs(value)
+    if size >= 1_000_000_000_000 or round(size / 1_000_000_000, 2) >= 1000:
+        return f"{value / 1_000_000_000_000:,.2f}T{suffix}"
+    if size >= 1_000_000_000 or round(size / 1_000_000, 2) >= 1000:
         return f"{value / 1_000_000_000:.2f}B{suffix}"
-    if abs(value) >= 1_000_000:
+    if size >= 1_000_000:
         return f"{value / 1_000_000:.2f}M{suffix}"
     return f"{value:,.0f}{suffix}"
 
@@ -986,6 +1022,47 @@ def _pct(value: Optional[float]) -> str:
         return "—"
     sign = "+" if value >= 0 else ""
     return f"{sign}{value:.2f}%"
+
+
+def _is_finite_number(value: Any) -> bool:
+    """A real, finite number (never a bool, a string, NaN or Inf)."""
+    return (
+        isinstance(value, (int, float)) and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _is_live_print(value: Any) -> bool:
+    """A usable price print: a finite number above zero (never a bool, NaN or a 0.0 sentinel)."""
+    return _is_finite_number(value) and value > 0
+
+
+def _contain_live_prints(price, day_high, day_low, year_high, year_low):
+    """(day_high, day_low, year_high, year_low), each widened to contain the live prints.
+
+    The 52-week band comes from `/ohlc?days=365`, cached for 6 h (`_CG_OHLC_TTL`), and its
+    newest 4-day candle may not have closed, while the price and the 24h high/low are
+    re-read every minute. During a breakout the card showed a 52-Week High below both the
+    price and the 24h High, beside "From 52W High +3.11%": impossible by definition (the
+    commodity screen widens its band the same way). CoinGecko's 24h High can lag the price
+    too. So the 24h range is widened to the price, and the band to the price and the 24h
+    range.
+
+    Only an end that is already KNOWN (finite, > 0) is widened. A single print never builds
+    a band or a 24h range out of nothing, so an unknown end still renders "—".
+    """
+    if _is_live_print(price):
+        if _is_live_print(day_high):
+            day_high = max(day_high, price)
+        if _is_live_print(day_low):
+            day_low = min(day_low, price)
+    prints = [v for v in (price, day_high, day_low) if _is_live_print(v)]
+    if prints:
+        if _is_live_print(year_high):
+            year_high = max([year_high, *prints])
+        if _is_live_print(year_low):
+            year_low = min([year_low, *prints])
+    return day_high, day_low, year_high, year_low
 
 
 def _compute_return(prices: List[Dict], days_back: int) -> Optional[float]:
@@ -2161,7 +2238,10 @@ class CryptoService:
         spy_hist = []
         btc_hist = []
         if symbol == "BTC":
-            benchmark_label = "S&P 500"
+            # The TILE's word, printed "S&P: +x%" — the stock, ETF and commodity tiles'
+            # label. "S&P 500" made BTC's the only tile reading "S&P 500: +x%". The
+            # benchmark TABLE's column keeps its full name (`bench_name` below).
+            benchmark_label = "S&P"
             # Fetch SPY historical from FMP (cached in memory)
             spy_cache_key = f"spy_hist:{from_date}:{to_date}"
             spy_hist = _cache_get(spy_cache_key, 3600)  # 1h cache
@@ -2528,6 +2608,10 @@ class CryptoService:
                 alltime_since_date=(
                     format_since(alltime_since_iso, style="day") if _show_alltime else None
                 ),
+                # Contract D1: closes only. No `basis_note`: a coin pays no distributions
+                # (the owner's delegate's call, 2026-12-21).
+                return_basis="price",
+                basis_note=None,
             )
 
         return CryptoDetailResponse(
@@ -2693,6 +2777,16 @@ class CryptoService:
         # makes that a TypeError instead.
         max_supply_known: bool,
     ) -> List[KeyStatisticsGroupResponse]:
+        # The price is never outside its own 24h range or 52-week band (see
+        # `_contain_live_prints`); an unknown end stays unknown.
+        widened = _contain_live_prints(price, day_high, day_low, year_high, year_low)
+        if widened[2:] != (year_high, year_low):
+            logger.info(
+                "crypto %s: 52-week band %s/%s widened to %s/%s to contain the live "
+                "price and 24h range (the cached /ohlc band lags a breakout)",
+                symbol, year_high, year_low, widened[2], widened[3],
+            )
+        day_high, day_low, year_high, year_low = widened
         # None-safe on BOTH operands: either being unknown makes the ratio unknown, and
         # "0.00%" is a claim (a coin with no trading) rather than an absence. `market_cap`
         # and `volume` are Optional now, so a bare `market_cap > 0` would also TypeError.
@@ -2795,21 +2889,29 @@ class CryptoService:
         genesis = coin_data.get("genesis_date")
         launch_date = genesis if genesis else "Unknown"
 
-        # Consensus / hashing
-        hashing = coin_data.get("hashing_algorithm")
-        categories = coin_data.get("categories", []) or []
-        consensus = "Unknown"
-        if hashing:
-            consensus = f"{hashing}"
+        # Consensus. The CATEGORIES decide it; `hashing_algorithm` is only the detail of a
+        # proof-of-work coin ("Proof of Work (Scrypt)", the curated DOGE style). It used to
+        # win outright, so LTC read "Consensus: Scrypt" and BCH "Consensus: SHA-256": hash
+        # functions, not consensus mechanisms, also in the snapshot text and the AI prompt.
+        # A hash algorithm with no category is "Unknown", never a guess: CoinGecko keeps a
+        # hash on some coins that left mining (ETH's "Ethash").
+        hashing_raw = coin_data.get("hashing_algorithm")
+        hashing = hashing_raw.strip() if isinstance(hashing_raw, str) else ""
+        categories_raw = coin_data.get("categories")
+        categories = (
+            [c for c in categories_raw if isinstance(c, str)]
+            if isinstance(categories_raw, list) else []
+        )
+        is_pow = any("proof of work" in c.lower() for c in categories)
+        is_pos = any("proof of stake" in c.lower() for c in categories)
+        if is_pow and is_pos:
+            consensus = "Hybrid PoW/PoS"
+        elif is_pow:
+            consensus = f"Proof of Work ({hashing})" if hashing else "Proof of Work (PoW)"
+        elif is_pos:
+            consensus = "Proof of Stake (PoS)"
         else:
-            for cat in categories:
-                cat_lower = (cat or "").lower()
-                if "proof of stake" in cat_lower:
-                    consensus = "Proof of Stake (PoS)"
-                    break
-                elif "proof of work" in cat_lower:
-                    consensus = "Proof of Work (PoW)"
-                    break
+            consensus = "Unknown"
 
         # Blockchain: a token lives on its platform's chain. Only an explicit null platform means
         # a coin with a chain of its own; an absent field says nothing.
@@ -2826,15 +2928,24 @@ class CryptoService:
         else:
             blockchain = "Unknown"
 
-        # Links
-        links = coin_data.get("links") or {}
-        homepages = links.get("homepage") or []
+        # Links, scheme-less like the curated profiles ("bitcoin.org/bitcoin.pdf"): iOS
+        # prefixes "https://" itself. The whitepaper used to keep CoinGecko's full URL, so
+        # the row showed "https://…" and the tap opened "https://https://…" (host "https").
+        links = coin_data.get("links")
+        links = links if isinstance(links, dict) else {}
+        homepages = links.get("homepage")
+        if isinstance(homepages, str):
+            homepages = [homepages]
+        elif not isinstance(homepages, list):
+            homepages = []
         website = ""
         for hp in homepages:
-            if hp:
-                website = hp.replace("https://", "").replace("http://", "").rstrip("/")
+            website = _bare_web_link(hp, symbol=symbol, field="website")
+            if website:
                 break
-        whitepaper = links.get("whitepaper") or None
+        whitepaper = _bare_web_link(
+            links.get("whitepaper"), symbol=symbol, field="whitepaper"
+        ) or None
 
         # Max supply
         md = coin_data.get("market_data") or {}
@@ -2894,10 +3005,28 @@ class CryptoService:
             # Skip periods where the crypto doesn't have enough history
             if asset_val is None:
                 continue
+            # A NaN / Inf / non-number (CoinGecko's percentages arrive raw) is unknown: a NaN
+            # serialises as an invalid JSON token and breaks the iOS decode of the screen.
+            if not _is_finite_number(asset_val):
+                logger.warning(
+                    "crypto %s: %s return %r is not a finite number; row omitted",
+                    symbol, label, asset_val,
+                )
+                continue
+            if bench_val is not None and not _is_finite_number(bench_val):
+                logger.warning(
+                    "crypto %s: %s benchmark return %r is not a finite number; "
+                    "vs-market left empty", symbol, label, bench_val,
+                )
+                bench_val = None
 
-            asset_ret = round(asset_val, 2)
-            bench_ret = round(bench_val, 2) if bench_val is not None else None
-            vs_market = round(asset_ret - bench_ret, 2) if bench_ret is not None else None
+            # `+ 0.0` folds a rounded -0.0 into 0.0: iOS tests `>= 0` for the "+" and the
+            # green, then prints the sign bit, so -0.0 rendered a green "+-0.00%".
+            asset_ret = round(asset_val, 2) + 0.0
+            bench_ret = round(bench_val, 2) + 0.0 if bench_val is not None else None
+            vs_market = (
+                round(asset_ret - bench_ret, 2) + 0.0 if bench_ret is not None else None
+            )
 
             periods.append(PerformancePeriodResponse(
                 label=label,

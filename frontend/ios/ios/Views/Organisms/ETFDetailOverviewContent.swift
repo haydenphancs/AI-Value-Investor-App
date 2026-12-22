@@ -11,7 +11,8 @@ import SwiftUI
 struct ETFDetailOverviewContent: View {
     let etfData: ETFDetailData
     var onDeepResearchTap: (() -> Void)?
-    var onWebsiteTap: (() -> Void)?
+    /// Receives the address `ETFProfileSection`'s Website row drew (the row's one source).
+    var onWebsiteTap: ((String) -> Void)?
     var onRelatedETFTap: ((RelatedTicker) -> Void)?
 
     var body: some View {

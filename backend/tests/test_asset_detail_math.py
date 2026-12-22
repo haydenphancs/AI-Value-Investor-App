@@ -396,11 +396,15 @@ def test_commodity_performance_empty_when_latest_close_nonfinite():
 def test_commodity_performance_skips_period_with_nonfinite_past_close():
     svc = object.__new__(CommodityService)
     hist = _rows([100.0 + i for i in range(300)])
-    hist[-21]["close"] = float("inf")  # the 1M (21-back) reference is non-finite
+    # The 1 Month window's start is 21 sessions back, hist[-22] (2026-12-21: it was
+    # hist[-21], one session short — the stock/ETF/index `_compute_return` anchor).
+    hist[-22]["close"] = float("inf")
     periods = svc._build_performance(hist)
     for p in periods:
         assert math.isfinite(p.change_percent)  # nothing serializes to invalid JSON
-    assert "1M" not in [p.label for p in periods]  # that one period omitted
+    labels = [p.label for p in periods]
+    assert "1 Month" not in labels  # that one period omitted
+    assert "1 Year" in labels, "only the period whose anchor is bad may go"
 
 
 def test_commodity_performance_omits_long_horizon_on_short_history():
@@ -409,17 +413,17 @@ def test_commodity_performance_omits_long_horizon_on_short_history():
     labels = [p.label for p in svc._build_performance(hist)]
     # 10Y/5Y need 2520/1260 rows — must be OMITTED, not a clamped mislabel of the
     # ~3y (earliest-available) return under a longer horizon (the original bug).
-    assert "10Y" not in labels and "5Y" not in labels
+    assert "10 Years" not in labels and "5 Years" not in labels
     # 3Y (756) and 1Y (252) DO have enough history here, so they must still appear.
-    assert "3Y" in labels and "1Y" in labels
+    assert "3 Years" in labels and "1 Year" in labels
 
 
 def test_commodity_performance_omits_3y_when_under_three_years():
     svc = object.__new__(CommodityService)
     hist = _rows([100.0 + i for i in range(400)])  # ~1.6y: enough for 1Y, not 3Y
     labels = [p.label for p in svc._build_performance(hist)]
-    assert "1Y" in labels
-    assert "3Y" not in labels and "5Y" not in labels and "10Y" not in labels
+    assert "1 Year" in labels
+    assert "3 Years" not in labels and "5 Years" not in labels and "10 Years" not in labels
 
 
 # ─────────────────────────────────────────────────────────────────────────────

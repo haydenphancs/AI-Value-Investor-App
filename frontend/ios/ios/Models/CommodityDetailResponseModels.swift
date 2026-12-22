@@ -29,6 +29,26 @@ extension CommodityMarketStatus {
             self = .closed(date: nil, time: "", timezone: "")
         }
     }
+
+    /// The same mapping, plus the last close the server named (`market_closed_date` /
+    /// `_time` / `_timezone`, sent for the ETF-backed metals only, from the backend's
+    /// `market_status_fields()`). A closed status then carries that close, so the badge reads
+    /// "Market Closed" over "Dec 18, 4:00 PM EST", as the stock header and GLD's own ETF screen
+    /// do — never a bare "Market Closed" with no hint which close the price is from. No date,
+    /// an unreadable one, or an older backend → the dateless closed state (the FRED screens),
+    /// never a date invented on the phone.
+    init(backend: String, closedDate: String?, closedTime: String?, closedTimezone: String?) {
+        self.init(backend: backend)
+        guard case .closed = self, let raw = closedDate else { return }
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime]
+        guard let close = parser.date(from: raw) else { return }
+        // The server close's own New York clock when it names none (a half-day closes at
+        // 1:00 PM), and "ET" with no label — the stock mapping's fallbacks, never a fixed "EST".
+        let time = closedTime.flatMap { $0.isEmpty ? nil : $0 } ?? MarketStatus.closeClock(close)
+        let zone = closedTimezone.flatMap { $0.isEmpty ? nil : $0 } ?? "ET"
+        self = .closed(date: close, time: time, timezone: zone)
+    }
 }
 
 /// Light refresh slice from `GET /commodities/{symbol}/quote`.
@@ -43,6 +63,10 @@ struct CommodityQuoteResponseDTO: nonisolated Decodable {
     /// See `CommodityDetailResponseDTO.changeKnown`.
     let changeKnown: Bool?
     let marketStatus: String
+    /// See `CommodityDetailResponseDTO.marketClosedDate`.
+    let marketClosedDate: String?
+    let marketClosedTime: String?
+    let marketClosedTimezone: String?
     let chartData: [CommodityChartPointDTO]
     let keyStatisticsGroups: [KeyStatisticsGroupDTO]
     let relatedCommodities: [RelatedCommodityDTO]?
@@ -54,9 +78,19 @@ struct CommodityQuoteResponseDTO: nonisolated Decodable {
         case priceChangePercent = "price_change_percent"
         case changeKnown = "change_known"
         case marketStatus = "market_status"
+        case marketClosedDate = "market_closed_date"
+        case marketClosedTime = "market_closed_time"
+        case marketClosedTimezone = "market_closed_timezone"
         case chartData = "chart_data"
         case keyStatisticsGroups = "key_statistics_groups"
         case relatedCommodities = "related_commodities"
+    }
+
+    /// The status with its last close, for the light refresh to merge — the full response's
+    /// mapping, so a 30-second slice never strips the close line the first paint showed.
+    var resolvedMarketStatus: CommodityMarketStatus {
+        CommodityMarketStatus(backend: marketStatus, closedDate: marketClosedDate,
+                              closedTime: marketClosedTime, closedTimezone: marketClosedTimezone)
     }
 }
 
@@ -71,6 +105,13 @@ struct CommodityDetailResponseDTO: nonisolated Decodable {
     /// backends (no key) decode as known.
     let changeKnown: Bool?
     let marketStatus: String
+    /// The last real close while the market is closed — ISO-8601 instant
+    /// ("2026-12-18T16:00:00-05:00"), its New York clock ("4:00 PM") and label ("EST") — for
+    /// the ETF-backed metals only. Nil for the FRED screens, in a live session, and from an
+    /// older backend: all three Optional, so their absence decodes to today's dateless state.
+    let marketClosedDate: String?
+    let marketClosedTime: String?
+    let marketClosedTimezone: String?
     let chartData: [CommodityChartPointDTO]
     let keyStatisticsGroups: [KeyStatisticsGroupDTO]
     let performancePeriods: [PerformancePeriodDTO]
@@ -86,6 +127,9 @@ struct CommodityDetailResponseDTO: nonisolated Decodable {
         case priceChangePercent = "price_change_percent"
         case changeKnown = "change_known"
         case marketStatus = "market_status"
+        case marketClosedDate = "market_closed_date"
+        case marketClosedTime = "market_closed_time"
+        case marketClosedTimezone = "market_closed_timezone"
         case chartData = "chart_data"
         case keyStatisticsGroups = "key_statistics_groups"
         case performancePeriods = "performance_periods"
@@ -240,7 +284,9 @@ struct CommodityNewsArticleDTO: nonisolated Decodable {
 
 extension CommodityDetailResponseDTO {
     func toDisplayModel() -> CommodityDetailData {
-        let resolvedMarketStatus = CommodityMarketStatus(backend: marketStatus)
+        let resolvedMarketStatus = CommodityMarketStatus(
+            backend: marketStatus, closedDate: marketClosedDate,
+            closedTime: marketClosedTime, closedTimezone: marketClosedTimezone)
 
         let profile = commodityProfile?.toModel() ?? CommodityProfile(
             description: "",
@@ -305,6 +351,10 @@ struct CommodityCoreResponseDTO: nonisolated Decodable {
     /// See `CommodityDetailResponseDTO.changeKnown`.
     let changeKnown: Bool?
     let marketStatus: String
+    /// See `CommodityDetailResponseDTO.marketClosedDate`.
+    let marketClosedDate: String?
+    let marketClosedTime: String?
+    let marketClosedTimezone: String?
     /// Empty when the server could only have produced bars by pulling the multi-thousand
     /// row daily history. The full response fills them in a moment later.
     let chartData: [CommodityChartPointDTO]
@@ -317,6 +367,9 @@ struct CommodityCoreResponseDTO: nonisolated Decodable {
         case priceChangePercent = "price_change_percent"
         case changeKnown = "change_known"
         case marketStatus = "market_status"
+        case marketClosedDate = "market_closed_date"
+        case marketClosedTime = "market_closed_time"
+        case marketClosedTimezone = "market_closed_timezone"
         case chartData = "chart_data"
     }
 
@@ -328,7 +381,10 @@ struct CommodityCoreResponseDTO: nonisolated Decodable {
             priceChange: priceChange,
             priceChangePercent: priceChangePercent,
             changeKnown: changeKnown ?? true,
-            marketStatus: CommodityMarketStatus(backend: marketStatus),
+            // The full response's mapping, so the badge does not reformat when core is superseded.
+            marketStatus: CommodityMarketStatus(
+                backend: marketStatus, closedDate: marketClosedDate,
+                closedTime: marketClosedTime, closedTimezone: marketClosedTimezone),
             // `date` is non-optional on CommodityChartPointDTO (unlike the shared
             // StockOverviewPricePointDTO the other three screens use), so no coalescing.
             chartPricePoints: chartData.map {
@@ -365,7 +421,7 @@ struct CommodityCoreData {
 
     var formattedPrice: String { CommodityHeaderFormat.price(currentPrice) }
     var formattedChange: String {
-        changeKnown ? CommodityHeaderFormat.change(priceChange) : "—"
+        changeKnown ? CommodityHeaderFormat.change(priceChange, price: currentPrice) : "—"
     }
     var formattedChangePercent: String {
         changeKnown ? CommodityHeaderFormat.changePercent(priceChangePercent) : ""

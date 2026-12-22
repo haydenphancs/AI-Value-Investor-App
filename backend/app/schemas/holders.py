@@ -58,6 +58,12 @@ class ShareholderBreakdownSchema(BaseModel):
     # top_holders_sum / unknown) so a wrong number can be traced from the payload.
     institutions_unknown: bool = False
     institutions_source: Optional[str] = None
+    # (2026-12-21) The insider stake had nothing to read — no usable shares-float row (empty,
+    # or a fetch that failed): `insiders_percent` 0.0 is then a PLACEHOLDER, not "no insider
+    # stake". Additive, with a default (never required on the wire); no iOS build decodes it
+    # yet, so `insiders_percent` / `public_other_percent` keep their old values for the
+    # shipped Holders tab. The Overview's ownership card reads it (prints "—", scores neutral).
+    insiders_unknown: bool = False
     top_holders: List[InstitutionalHolderSchema] = []
     top_10_owners: Top10OwnersSchema = Top10OwnersSchema()
 

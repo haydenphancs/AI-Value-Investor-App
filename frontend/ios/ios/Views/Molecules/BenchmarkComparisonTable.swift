@@ -218,21 +218,30 @@ struct BenchmarkComparisonTable: View {
             .font(AppTypography.dataSmall)
             // gain/loss are the TEXT-role tokens (4.5:1 in both appearances). The *Graphic
             // variants must not appear here — see the role table in ios-swiftui.md.
-            .foregroundColor(delta >= 0 ? AppColors.gain : AppColors.loss)
+            // Coloured from the value as printed, so "+0.0" never wears the loss colour.
+            .foregroundColor(Self.oneDecimal(delta) >= 0 ? AppColors.gain : AppColors.loss)
             .lineLimit(1)
     }
 
     // MARK: - Formatting
 
+    /// `v` at the one place every cell prints, IEEE -0.0 collapsed. A CAGR in (-0.05, 0) —
+    /// the backend's `round(x, 1)` sends it as -0.0 — printed "-0.0%".
+    static func oneDecimal(_ v: Double) -> Double {
+        (v * 10).rounded() / 10 + 0.0
+    }
+
     static func percent(_ v: Double) -> String {
-        String(format: "%.1f%%", v)
+        String(format: "%.1f%%", oneDecimal(v))
     }
 
     /// Percentage points, always signed — the sign IS the message, so "+0.9" not "0.9".
-    /// A true minus sign rather than a hyphen so it aligns with the digits above it.
+    /// A true minus sign rather than a hyphen so it aligns with the digits above it. Signed
+    /// from the value as printed: a -0.04 gap reads "+0.0", never "−0.0".
     static func signedPoints(_ v: Double) -> String {
-        let magnitude = String(format: "%.1f", abs(v))
-        return (v < 0 ? "\u{2212}" : "+") + magnitude
+        let shown = oneDecimal(v)
+        let magnitude = String(format: "%.1f", abs(shown))
+        return (shown < 0 ? "\u{2212}" : "+") + magnitude
     }
 
     private func accessibilityLabel(_ row: BenchmarkComparisonRow) -> String {
@@ -242,8 +251,9 @@ struct BenchmarkComparisonTable: View {
         if let benchmark = row.benchmarkValue {
             parts.append("\(benchmarkLabel) \(Self.percent(benchmark))")
             if let delta = row.delta {
-                let word = delta >= 0 ? "ahead by" : "behind by"
-                parts.append("\(word) \(String(format: "%.1f", abs(delta))) percentage points")
+                let shown = Self.oneDecimal(delta)
+                let word = shown >= 0 ? "ahead by" : "behind by"
+                parts.append("\(word) \(String(format: "%.1f", abs(shown))) percentage points")
             }
         } else {
             parts.append("\(benchmarkLabel) unavailable")

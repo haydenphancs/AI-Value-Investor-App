@@ -2577,7 +2577,12 @@ def _fake_index_fmp():
     """A stand-in FMP client that counts calls by kind and serves plausible index data."""
     import datetime as _dt
 
-    calls = {"quote": 0, "hist": 0, "sectors": 0, "constituents": 0, "intraday": 0}
+    # `eod_window` counts the SHORT (<=10-day) EOD reads apart from the full history: since
+    # 2026-12-21 the index screen reads its proxy fund's session Open / High / Low from a
+    # 7-day EOD window (`stock_overview_service.session_ohl_for`, index-overview-01) — the
+    # same split the commodity fake above made for the metal funds.
+    calls = {"quote": 0, "hist": 0, "sectors": 0, "constituents": 0, "intraday": 0,
+             "eod_window": 0}
     today = _dt.date.today()
 
     def _rows(n=4000):
@@ -2608,6 +2613,14 @@ def _fake_index_fmp():
 
         async def get_historical_prices(self, sym, f, t):
             await self._yield()
+            try:
+                span = (_dt.date.fromisoformat(str(t)[:10])
+                        - _dt.date.fromisoformat(str(f)[:10])).days
+            except (TypeError, ValueError):
+                span = None
+            if span is not None and span <= 10:
+                calls["eod_window"] += 1
+                return _rows()
             calls["hist"] += 1
             return _rows()
 
@@ -2664,6 +2677,14 @@ def _index_svc(monkeypatch):
         return ("sector story", "macro story", [])
 
     monkeypatch.setattr(M.IndexService, "_generate_ai_stories", _stories)
+    # Pin the session clock where `session_ohl_for` reads it (and where the index builds its
+    # OHL cache key): today, regular hours, so the fake's EOD row (dated today) IS the
+    # session's row and no extra 5-minute read depends on the wall clock.
+    import datetime as _dt
+    from app.services import stock_overview_service as _sos
+
+    monkeypatch.setattr(_sos, "session_trading_date", lambda now=None: _dt.date.today())
+    monkeypatch.setattr(_sos, "session_phase", lambda now=None: _sos.SESSION_REGULAR)
     return svc, calls
 
 
@@ -2965,8 +2986,11 @@ async def test_etf_a_stale_derived_row_degrades_instead_of_500ing(monkeypatch):
         "benchmark_summary": {"benchmark_name": "S&P 500"},   # missing the numbers
         # `sma_50` is the section's payload version: WITHOUT it the row is a miss and gets
         # rebuilt (tests/test_etf_sma50_from_history.py); WITH it, this test still
-        # exercises the re-validation path it was written for.
+        # exercises the re-validation path it was written for. Since 2026-12-22 the ET
+        # year its YTD was computed for is a second version key (a missing or other year
+        # is a miss too: tests/test_overview_final_2026_12_22_etf.py).
         "sma_50": 123.0,
+        "ytd_et_year": datetime.now(ZoneInfo("America/New_York")).year,
     }
 
     resp = await svc.get_etf_detail("QQQ", chart_range="3M")
@@ -3031,7 +3055,14 @@ async def test_index_a_stale_derived_row_degrades_instead_of_500ing(monkeypatch)
     svc, _ = _index_svc(monkeypatch)
     store = _isolate_index_tier2(monkeypatch)
 
-    store["^GSPC:derived"] = {"avg_50": 6000.0}   # every other key absent
+    # Every other key absent. The bundle names the ET year its YTD was computed for
+    # (2026-12-22, backend-assets-2): without `ytd_et_year` a row is a MISS and is
+    # rebuilt, so the partial row must carry this year to reach the `.get()` reads.
+    from datetime import datetime as _datetime
+
+    from app.utils.market_hours import ET as _ET
+
+    store["^GSPC:derived"] = {"avg_50": 6000.0, "ytd_et_year": _datetime.now(_ET).year}
 
     resp = await svc.get_index_detail("^GSPC", chart_range="3M")
     assert resp.current_price > 0

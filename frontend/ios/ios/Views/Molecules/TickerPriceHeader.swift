@@ -32,8 +32,17 @@ struct TickerPriceHeader: View {
 
     @State private var priceFlashColor: Color?
 
+    /// The day change reads as zero where it is shown ("+0.00 (+0.00%)"): a flat day asserts
+    /// no direction — neutral ink, no arrow, no flash — exactly as the after-hours line under
+    /// it treats a flat move (`ExtendedHoursMove.direction`). A known 0.0 (a listing that did
+    /// not trade, a move under half a cent) wore a green ▲ and flashed green.
+    private var readsFlat: Bool {
+        HeaderMoney.readsFlat(change: priceChange, percent: priceChangePercent)
+    }
+
     private var changeColor: Color {
         guard changeKnown else { return AppColors.textSecondary }
+        guard !readsFlat else { return AppColors.textSecondary }
         return isPositive ? AppColors.bullish : AppColors.bearish
     }
 
@@ -68,14 +77,17 @@ struct TickerPriceHeader: View {
                     lastCloseLabel(delisting)
                 } else {
                     HStack(spacing: 4) {
-                        // An arrow asserts a direction; an unknown change has none.
-                        if changeKnown {
-                            Image(systemName: arrowIcon)
-                                .font(AppTypography.iconTiny).fontWeight(.semibold)
-                                .foregroundColor(changeColor)
+                        // An arrow asserts a direction; an unknown change has none, and
+                        // neither does a flat day.
+                        if !readsFlat {
+                            if changeKnown {
+                                Image(systemName: arrowIcon)
+                                    .font(AppTypography.iconTiny).fontWeight(.semibold)
+                                    .foregroundColor(changeColor)
+                            }
                         }
 
-                        Text("\(priceChange) \(priceChangePercent)")
+                        Text(HeaderMoney.changeLine(change: priceChange, percent: priceChangePercent))
                             .font(AppTypography.labelSmall)
                             .fontWeight(.semibold)
                             .foregroundColor(changeColor)
@@ -96,6 +108,7 @@ struct TickerPriceHeader: View {
             // Brief color flash on price update (green for positive, red for negative)
             guard changeKnown else { return }
             guard delisting == nil else { return }
+            guard !readsFlat else { return }
             priceFlashColor = isPositive ? AppColors.bullish : AppColors.bearish
             withAnimation(.easeOut(duration: 0.6)) {
                 priceFlashColor = nil

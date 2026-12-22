@@ -178,7 +178,7 @@ def test_stock_overview_fallback_card_omits_z_for_financials():
 
     ungated = svc._build_health_snapshot(_BANK_BS, _BANK_INC, {}, {}, {}, _BANK_MCAP)
     assert next(m for m in ungated.metrics if m.name == "Altman Z-Score").value == (
-        f"{_compute_z_score(_BANK_BS, _BANK_INC, _BANK_MCAP)}"
+        f"{_compute_z_score(_BANK_BS, _BANK_INC, _BANK_MCAP, ndigits=2):.2f}"
     )
 
 

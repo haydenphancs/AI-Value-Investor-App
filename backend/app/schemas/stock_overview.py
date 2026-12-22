@@ -144,10 +144,14 @@ class SnapshotItemResponse(BaseModel):
     # Optional, so shipped builds ignore both keys and simply show a free account no row.
     caydex_estimate_locked: Optional[bool] = None
     caydex_estimate_tier_required: Optional[str] = None
-    # When this card was BUILT (`snapshot_build_time`, ISO-8601 UTC "…Z"), 2026-10-07. A
-    # cached card keeps its build time on every tier — the Snapshots header used to print
-    # today's date over a card up to 24 h old. None only on a card built by a path that
-    # does not stamp it; iOS then shows no date. Optional and additive.
+    # When this card's DATA was built (ISO-8601 UTC "…Z"), 2026-10-07. A cached card keeps
+    # its stamp on every tier — the Snapshots header used to print today's date over a card
+    # up to 24 h old. Since 2026-12-21 (Overview deep check) Financial Health, Growth and
+    # Insiders & Ownership copy an upstream build and carry ITS `as_of`
+    # (`app.utils.snapshot_stamp.snapshot_data_time`; a future or unreadable stamp → now);
+    # Profitability, Valuation and the fallback cards carry their own build time
+    # (`snapshot_build_time`). None only on a card built by a path that does not stamp it;
+    # iOS then shows no date. Optional and additive.
     computed_at: Optional[str] = None
 
 

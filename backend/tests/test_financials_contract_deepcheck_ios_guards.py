@@ -290,7 +290,9 @@ def test_no_early_return_settle_each_tab_settles_itself():
     vm = _src(_VM)
     assert "settlePhaseTwoAfterFailedLoad" not in vm, "the early-return settle helper is back"
     phase = _block(vm, "private func runOverviewPhase(_ ticker: String) async -> Bool {")
-    branch = _block(phase, "if self.stockDetail == nil && self.stockQuote == nil {")
+    # The overview-failed fallback's refusal: since 2026-12-21 (I2a, stock-header-2) it also
+    # refuses a source priced 0 — no usable price, not only no answer.
+    branch = _block(phase, "if Self.fallbackHeaderSource(quote: self.stockQuote, detail: self.stockDetail) == nil {")
     assert "self.errorMessage = AppError.from(error).message" in branch
     assert "return false" in branch
     for flag in ("isFinancialsLoaded", "isHoldersLoaded", "isTechnicalLoaded",

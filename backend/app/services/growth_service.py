@@ -17,6 +17,7 @@ Matches the iOS GrowthSectionData struct.
 import asyncio
 import logging
 import math
+import threading
 import time
 from datetime import datetime, timezone, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -172,6 +173,100 @@ def _with_degraded(response: GrowthResponse, degraded: List[str]) -> GrowthRespo
     by every concurrent caller, and the field must describe the value each one receives.
     """
     return response.model_copy(update={"degraded": list(degraded)})
+
+
+# ── Earnings stamp of the value each key serves (2026-12-21, Overview deep check D2) ──
+# The Growth SNAPSHOT (growth_snapshot_service) copies this card's newest annual point into
+# its own 24h `snapshot_cache` row. That row checked only its age, so on report day
+# `growth_cache` dropped (`next_earnings_date`) and the Financials chart showed the new
+# fiscal year while the Overview card, new reports, chat and the portfolio peek kept last
+# year's YoY and FY label for up to a day. The snapshot now stores the stamp of the build it
+# copied and drops its row on the same day, so every value this getter puts in Tier 1 has its
+# stamp noted here — a fresh build's `next_earnings` (CALENDAR_UNKNOWN included), a Tier-2
+# row's `next_earnings_date` — and `GrowthService.next_earnings_for` reads it back. No added
+# FMP call and no added Supabase read: the stamp is the one this service already has.
+#
+# Per KEY, like `_degraded_by_key` (the getter hands out `_with_degraded` COPIES, so the
+# identity match health_check_service uses cannot work here), and each entry also holds the
+# ``as_of`` of the Tier-1 value it describes: a reader holding another build (``served=``,
+# a different ``as_of``) reads CALENDAR_UNKNOWN. No entry is CALENDAR_UNKNOWN too — the
+# snapshot then serves its build but never writes it. Written only on the event loop, in
+# lockstep with `_cache_set`; larger than the Tier-1 cap, so the memo can only lose an entry
+# Tier 1 still holds after twice as many writes.
+_stamp_by_key: Dict[str, Tuple[Optional[str], EarningsStamp]] = {}
+_STAMP_MAX_ENTRIES = 2 * _CACHE_MAX_ENTRIES
+
+
+def _note_stamp(key: str, value: Any, next_earnings: EarningsStamp) -> None:
+    """Record the earnings stamp of ``value``, the object now held in Tier 1 under ``key``.
+
+    Call it on EVERY Tier-1 write, and before resolving the in-flight future with the
+    value, so a joiner resuming after `set_result` reads the leader's stamp."""
+    _stamp_by_key.pop(key, None)
+    _stamp_by_key[key] = (getattr(value, "as_of", None), next_earnings)
+    if len(_stamp_by_key) > _STAMP_MAX_ENTRIES:
+        for _old in list(_stamp_by_key.keys())[: len(_stamp_by_key) - _STAMP_MAX_ENTRIES]:
+            _stamp_by_key.pop(_old, None)
+
+
+def _stamp_of(key: str, served: Any = None) -> EarningsStamp:
+    """The stamp noted under ``key``; CALENDAR_UNKNOWN when there is none, or when
+    ``served`` (if given) is not the build the entry describes (another ``as_of``)."""
+    entry = _stamp_by_key.get(key)
+    if entry is None:
+        return CALENDAR_UNKNOWN
+    if served is not None and getattr(served, "as_of", None) != entry[0]:
+        return CALENDAR_UNKNOWN
+    return entry[1]
+
+
+# The strict Tier-2 read runs in a worker thread and returns only the response (its callers
+# and tests rely on that signature), so it hands the row's stamp to the getter here, keyed by
+# the CACHE KEY (`growth:{T}`) and matched by IDENTITY of the returned object (the
+# health_check_service per-key pattern); the getter takes it back right after the read,
+# before the `_with_degraded` copy. One entry per key, OVERWRITTEN by every hand-off: an entry
+# the getter never takes (its task was cancelled while the thread ran, or a direct
+# `_check_supabase_cache` call) is replaced by the next Tier-2 hit of that ticker, so at most
+# one leftover exists per ticker (it was keyed by id(value) before, and a leftover then stayed
+# until 2048 others pushed it out — ~140 KB each). Two concurrent Tier-2 hits of ONE ticker:
+# the earlier reader finds the later reader's object, reads CALENDAR_UNKNOWN and logs it —
+# its snapshot is served, not persisted, and the next miss retries. The cap bounds the
+# leftovers across tickers; a live hand-off is taken on its coroutine's next loop turn, so
+# far fewer are ever pending at once.
+_tier2_stamps: Dict[str, Tuple[Any, EarningsStamp]] = {}
+_tier2_stamps_lock = threading.Lock()
+_TIER2_HAND_OFF_MAX_ENTRIES = 256
+
+
+def _hand_off_tier2_stamp(key: str, value: Any, next_earnings: EarningsStamp) -> None:
+    """Hand ``value``'s row stamp to the getter under ``key``, replacing any earlier entry."""
+    with _tier2_stamps_lock:
+        _tier2_stamps.pop(key, None)
+        _tier2_stamps[key] = (value, next_earnings)
+        evicted = []
+        if len(_tier2_stamps) > _TIER2_HAND_OFF_MAX_ENTRIES:
+            evicted = list(_tier2_stamps.keys())[
+                : len(_tier2_stamps) - _TIER2_HAND_OFF_MAX_ENTRIES
+            ]
+            for _old in evicted:
+                _tier2_stamps.pop(_old, None)
+    if evicted:
+        # Almost always a leftover; a live one evicted shows up as the getter's
+        # `[growth-tier2-stamp-missing]` warning.
+        logger.info("[growth-tier2-stamp-evicted] keys=%s (hand-off cap %d)",
+                    ",".join(evicted), _TIER2_HAND_OFF_MAX_ENTRIES)
+
+
+def _take_tier2_stamp(key: str, value: Any) -> EarningsStamp:
+    """The stamp handed off under ``key`` for exactly ``value`` (then removed);
+    CALENDAR_UNKNOWN when none, or when the entry holds another object — which is left in
+    place for the reader that handed it off."""
+    with _tier2_stamps_lock:
+        entry = _tier2_stamps.get(key)
+        if entry is None or entry[0] is not value:
+            return CALENDAR_UNKNOWN
+        del _tier2_stamps[key]
+    return entry[1]
 
 
 # ── In-flight deduplication ───────────────────────────────────────
@@ -549,6 +644,21 @@ class GrowthService:
         self.fmp = get_fmp_client()
         self.supabase = get_supabase()
 
+    def next_earnings_for(
+        self, ticker: str, *, served: Optional[GrowthResponse] = None,
+    ) -> EarningsStamp:
+        """The next-earnings stamp of the build `get_growth_with_status(ticker)` serves
+        from Tier 1: a ``yyyy-MM-dd`` string, None ("no pending announcement"), or
+        CALENDAR_UNKNOWN — the lookup failed, nothing is noted for the ticker (evicted, or a
+        value that never passed through this getter), or ``served`` is a different build.
+
+        Call it right after a STRICT `get_growth_with_status` returns, before any further
+        await, and pass the response it returned as ``served``. The Growth snapshot stores
+        the stamp in its own 24h row and drops that row on the same day `growth_cache` drops
+        (2026-12-21); it never persists a build whose stamp is CALENDAR_UNKNOWN. A stale
+        value served under ``allow_stale`` is never noted (it never enters Tier 1)."""
+        return _stamp_of(f"growth:{ticker.upper().strip()}", served)
+
     async def get_growth(self, ticker: str, *, allow_stale: bool = False) -> GrowthResponse:
         """Main entry point — two-tier cache-aside with in-flight dedup.
 
@@ -626,11 +736,21 @@ class GrowthService:
             db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker)
         if db_cached is not None:
             logger.info(f"Growth Supabase HIT for {ticker}")
+            # The row's earnings stamp, handed off by `_check_supabase_cache` for this very
+            # object — taken BEFORE the copy below, which is a new object.
+            row_stamp = _take_tier2_stamp(cache_key, db_cached)
+            if row_stamp is CALENDAR_UNKNOWN:
+                logger.warning(
+                    "[growth-tier2-stamp-missing] ticker=%s step=tier2_hit: the Supabase hit "
+                    "carried no earnings stamp hand-off — served; the Growth snapshot will "
+                    "serve its copy but not persist it", ticker,
+                )
             # Only complete builds are persisted; force the field so a stray value in a
             # hand-edited row can never mark (or un-mark) what is served.
             db_cached = _with_degraded(db_cached, [])
             _cache_set(cache_key, db_cached)
             _note_degraded(cache_key, [])
+            _note_stamp(cache_key, db_cached, row_stamp)
             return db_cached, []
 
         # ── Stale-while-revalidate (opt-in) ──
@@ -693,8 +813,9 @@ class GrowthService:
                 )
 
             _cache_set(cache_key, result)
-            # A joiner reads the memo when it resumes after set_result below.
+            # A joiner reads the memos when it resumes after set_result below.
             _note_degraded(cache_key, degraded)
+            _note_stamp(cache_key, result, next_earnings)
             # Guarded: a joiner that was cancelled before we shielded the join could have
             # already resolved this future, and a bare set_result would raise InvalidStateError.
             if not future.done():
@@ -761,7 +882,16 @@ class GrowthService:
                     )
                     return None
 
-            return self._decode_cache_entry(ticker, entry, cached_at)
+            resp = self._decode_cache_entry(ticker, entry, cached_at)
+            if resp is not None:
+                # The row's stamp travels to the getter with this very object (a passed one
+                # returned above; NULL / "" is "no pending announcement"), so the Growth
+                # snapshot copying it drops its own row on the same day (2026-12-21). Keyed
+                # like the getter's `cache_key`.
+                _hand_off_tier2_stamp(
+                    f"growth:{ticker.upper().strip()}", resp, next_earnings or None,
+                )
+            return resp
         except Exception as e:
             logger.warning(f"Growth Supabase cache check failed for {ticker}: {e}")
             return None

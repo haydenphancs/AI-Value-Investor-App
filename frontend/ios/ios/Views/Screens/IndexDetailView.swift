@@ -118,7 +118,9 @@ struct IndexDetailView: View {
                 // Error banner (shown when using fallback data)
                 if let error = viewModel.errorMessage {
                     HStack(spacing: AppSpacing.sm) {
-                        Image(systemName: "wifi.slash")
+                        // The offline glyph only for a connection failure: it used to sit
+                        // beside every error, a rate limit and an expired session included.
+                        Image(systemName: viewModel.errorIsOffline ? "wifi.slash" : "exclamationmark.triangle")
                             .font(.caption)
                         Text(error)
                             .font(AppTypography.caption)

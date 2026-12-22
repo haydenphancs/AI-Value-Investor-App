@@ -303,7 +303,8 @@ async def test_a_failed_split_lookup_withholds_the_missing_quarters_and_persists
     fetched, saved = [], []
 
     class _FMP:
-        async def get_institutional_ownership_for_quarter(self, ticker, y, q):
+        # `strict`: the quarter reads are strict since 2026-12-21 (a 429 raises).
+        async def get_institutional_ownership_for_quarter(self, ticker, y, q, strict=False):
             fetched.append((y, q))
             return {"date": f"{y}-{q * 3:02d}-30", "numberOf13Fshares": 1_000_000_000,
                     "numberOf13FsharesChange": 900_000_000, "investorsHolding": 10,
@@ -333,7 +334,7 @@ async def test_a_clean_split_lookup_still_computes_and_persists(monkeypatch):
     saved = []
 
     class _FMP:
-        async def get_institutional_ownership_for_quarter(self, ticker, y, q):
+        async def get_institutional_ownership_for_quarter(self, ticker, y, q, strict=False):
             return {"date": f"{y}-{q * 3:02d}-30", "numberOf13Fshares": 1_000_000,
                     "numberOf13FsharesChange": 100_000, "investorsHolding": 10,
                     "numberOfNewInvestors": 5, "numberOfInvestorsSold": 1}

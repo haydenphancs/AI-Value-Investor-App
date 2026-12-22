@@ -198,19 +198,22 @@ struct ETFProfile {
 // MARK: - ETF Detail Data
 /// The header's price formatting, in ONE place — shared by `ETFDetailData` and the
 /// fast-core `ETFCoreData`, which render the same header one after the other.
+///
+/// All three are `HeaderMoney`, the stock header's rule: en-US grouping, 4 places for a
+/// sub-dollar price, and the change and percent signed alike from their raw values (a flat
+/// line is drawn "+0.00 (+0.00%)", `HeaderMoney.changeLine`). The change takes the PRICE's
+/// places, as the stock header does: a $0.85 fund's $0.0045 move reads "+0.0045", never "+0.00".
 enum ETFHeaderFormat {
     static func price(_ value: Double) -> String {
-        String(format: "$%.2f", value)
+        HeaderMoney.price(value, places: HeaderMoney.places(forPrice: value))
     }
 
-    static func change(_ value: Double) -> String {
-        let sign = value >= 0 ? "+" : ""
-        return "\(sign)\(String(format: "%.2f", value))"
+    static func change(_ value: Double, price: Double) -> String {
+        HeaderMoney.signed(value, places: HeaderMoney.places(forPrice: price))
     }
 
     static func changePercent(_ value: Double) -> String {
-        let sign = value >= 0 ? "+" : ""
-        return "(\(sign)\(String(format: "%.2f", value))%)"
+        HeaderMoney.changePercent(value)
     }
 }
 
@@ -255,7 +258,7 @@ struct ETFDetailData: Identifiable {
 
     var formattedPrice: String { ETFHeaderFormat.price(currentPrice) }
     var formattedChange: String {
-        changeKnown ? ETFHeaderFormat.change(priceChange) : "—"
+        changeKnown ? ETFHeaderFormat.change(priceChange, price: currentPrice) : "—"
     }
     var formattedChangePercent: String {
         changeKnown ? ETFHeaderFormat.changePercent(priceChangePercent) : ""
@@ -392,7 +395,10 @@ extension ETFDetailData {
             website: "ssga.com"
         ),
         relatedETFs: ETFRelatedTicker.sampleData,
-        benchmarkSummary: PerformanceBenchmarkSummary(avgAnnualReturn: 11.4, spBenchmark: 10.5)
+        benchmarkSummary: PerformanceBenchmarkSummary(
+            avgAnnualReturn: 11.4, spBenchmark: 10.5,
+            returnBasis: "price", basisNote: "Price change only. Excludes dividends."
+        )
     )
 }
 

@@ -184,7 +184,9 @@ def test_ios_models_gate_sign_and_change_on_the_flag(file, model):
     block = _block(_IOS / file, model)
     assert "var changeKnown: Bool = true" in block, model
     assert "changeKnown && priceChange >= 0" in block, model
-    assert re.search(r'changeKnown \? \w+HeaderFormat\.change\(priceChange\) : "—"', block), model
+    assert re.search(r'changeKnown \? CryptoHeaderFormat\.change\(priceChange\) : "—"'
+                     r'|changeKnown \? (?:ETF|Commodity)HeaderFormat\.change\(priceChange, price: currentPrice\) : "—"',
+                     block), model
 
 
 @pytest.mark.parametrize("file, proto", [

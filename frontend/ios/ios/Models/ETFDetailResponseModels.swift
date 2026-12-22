@@ -622,7 +622,9 @@ extension ETFDetailResponseDTO {
                 benchmarkAvailable: bs.benchmarkAvailable ?? true,
                 alltimeAnnualReturn: bs.alltimeAnnualReturn,
                 alltimeBenchmark: bs.alltimeBenchmark,
-                alltimeSinceDate: bs.alltimeSinceDate
+                alltimeSinceDate: bs.alltimeSinceDate,
+                returnBasis: bs.returnBasis,
+                basisNote: bs.basisNote
             )
         } else {
             benchmark = nil
@@ -740,7 +742,7 @@ struct ETFCoreData {
 
     var formattedPrice: String { ETFHeaderFormat.price(currentPrice) }
     var formattedChange: String {
-        changeKnown ? ETFHeaderFormat.change(priceChange) : "—"
+        changeKnown ? ETFHeaderFormat.change(priceChange, price: currentPrice) : "—"
     }
     var formattedChangePercent: String {
         changeKnown ? ETFHeaderFormat.changePercent(priceChangePercent) : ""

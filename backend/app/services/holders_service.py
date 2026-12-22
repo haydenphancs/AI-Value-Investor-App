@@ -427,8 +427,21 @@ _SUPABASE_CACHE_TTL_HOURS = 24
 #:     the list and the roster, and a joint Form 4 line counts once.
 #: 8 → (2026-12-20) the insider bars and the summary card count every trade in today's shares:
 #:     a v7 row added SNDK's 88K shares sold before its split to 31K sold after it.
-_HOLDERS_PAYLOAD_VERSION = 8
+#: 9 → (2026-12-21, Overview deep check) the breakdown carries `insiders_unknown` (no usable
+#:     float row: the 0.0 insider figure is a placeholder, which the Overview's ownership card
+#:     scored as the worst case "0% insiders"); a v8 row has no flag. A build whose shares-float
+#:     read or a 13F quarter read failed transiently is no longer stored at all.
+_HOLDERS_PAYLOAD_VERSION = 9
 _VERSION_KEY = "payload_version"
+
+#: Degraded reasons of the Institutions 2-year flow (`_build_hedge_fund_smart_money`): a quarter
+#: whose positions-summary read failed transiently with no stored row to fall back on, or the
+#: split lookup that withheld the missing quarters. Either quarter reads as zero in the 2-year
+#: net — which can flip its SIGN — so the build is never stored, and the Overview's ownership
+#: card (`ownership_snapshot_service`) prints "—" for Institutional Activity.
+INST_FLOW_QUARTER_FAILED = "Inst quarter flow"
+INST_FLOW_SPLITS_FAILED = "Inst quarter splits"
+INST_FLOW_UNKNOWN_REASONS = frozenset({INST_FLOW_QUARTER_FAILED, INST_FLOW_SPLITS_FAILED})
 
 #: Below this insider block, `institutions + insiders > 100` is physically impossible
 #: (nobody double-counts a 0.1% insider stake); at or above it the overlap is REAL — at a
@@ -519,6 +532,24 @@ def _insiders_pct_from_profile(profile: Dict[str, Any]) -> float:
     if 0 < insiders_pct < 1.0:
         insiders_pct *= 100.0
     return max(0.0, min(100.0, insiders_pct))
+
+
+def _insiders_pct_unknown(profile: Dict[str, Any]) -> bool:
+    """True when `_insiders_pct_from_profile` had nothing to READ, so its figure is a
+    placeholder: no ``freeFloat`` in (0, 100] and no ``insidersPercentage`` in (0, 100] — an
+    empty or failed shares-float row, or a freeFloat above 100 that clamps to "0%". A
+    freeFloat of exactly 100 is a real reading (no insider stake). Same branches as
+    `_insiders_pct_from_profile` (2026-12-21: the Overview's ownership card scored this 0.0 as
+    the worst case "0% insiders" and printed a Public & Other that absorbed their stake)."""
+    if not isinstance(profile, dict):
+        return True
+    free_float = _safe_float(profile, "freeFloat", 0.0)
+    if free_float > 0:
+        return free_float > 100.0
+    insiders_pct = _safe_float(profile, "insidersPercentage", 0.0)
+    if 0 < insiders_pct < 1.0:
+        insiders_pct *= 100.0
+    return not (0.0 < insiders_pct <= 100.0)
 
 
 def _float_stamps(row: Any) -> Dict[str, Any]:
@@ -1062,6 +1093,17 @@ class HoldersService:
             return val
 
         shares_float = _unwrap(shares_float, "Shares float", {}, critical=True)
+        if getattr(shares_float, "fetch_failed", False):
+            # `FMPClient.get_shares_float` folds a 429 / 5xx into an EMPTY row flagged
+            # `fetch_failed` (it never raises, so the `_unwrap` branch above could not see
+            # it). That empty row reads "insiders own 0%" — fit to serve as unknown
+            # (`insiders_unknown`), never to pin for 24 h (2026-12-21 deep check).
+            logger.warning(
+                "Shares float fetch failed for %s (transient: %s) — insider %% unknown, "
+                "build not persisted", ticker, getattr(shares_float, "reason", ""),
+            )
+            if "Shares float" not in degraded:
+                degraded.append("Shares float")
         quote_data = _unwrap(quote_data, "Quote", {}, critical=True)
         institutional_holders = _unwrap(
             institutional_holders, "Institutional holders", [], critical=True
@@ -1266,7 +1308,7 @@ class HoldersService:
             insider_trading, monthly_prices, daily_prices, symbol=ticker, close_on=close_on,
             splits=insider_splits or (),
         )
-        hedge_sm = await self._build_hedge_fund_smart_money(ticker, daily_prices)
+        hedge_sm = await self._build_hedge_fund_smart_money(ticker, daily_prices, degraded)
         congress_sm = self._build_congress_smart_money(
             senate_for_ticker, house_for_ticker, monthly_prices, daily_prices
         )
@@ -1540,6 +1582,18 @@ class HoldersService:
         # ── Derive ownership percentages ──────────────────────────
         # Insiders: from shares-float endpoint (freeFloat %)
         insiders_pct = _insiders_pct_from_profile(profile)
+        # Nothing to read (an empty or failed float row): the 0.0 above is a placeholder.
+        # Flagged for the Overview's ownership card, which prints "—" and scores it neutral;
+        # the floats keep today's values for the shipped Holders tab (see the schema).
+        insiders_unknown = _insiders_pct_unknown(profile)
+        if insiders_unknown:
+            logger.warning(
+                "[holders-insiders-unknown] %s: no usable freeFloat / insidersPercentage in the "
+                "shares-float row (%s) — insider %% unknown (0.0 placeholder)",
+                ticker or "?",
+                "fetch failed" if getattr(profile, "fetch_failed", False)
+                else ("empty row" if not profile else "unusable values"),
+            )
 
         # Institutional %: the positions-summary aggregate, gated for plausibility and
         # walked down a numeric fallback chain. It used to be taken verbatim and clamped
@@ -1614,6 +1668,7 @@ class HoldersService:
             public_other_percent=round(public_other_pct, 1),
             institutions_unknown=institutions_unknown,
             institutions_source=institutions_source,
+            insiders_unknown=insiders_unknown,
             top_holders=top_holders,
             top_10_owners=Top10OwnersSchema(
                 institutions=top_10_institutions,
@@ -3092,12 +3147,57 @@ class HoldersService:
             qtr_prices[(y, q)] = dp.price  # last wins (sorted oldest-first)
         return qtr_prices
 
+    @staticmethod
+    def _first_bar_after(
+        daily_prices: Optional[List[DailyPricePointSchema]],
+        day: Any,
+    ) -> Optional[str]:
+        """The stock's first bar (ISO date) when EVERY bar in ``daily_prices`` is after ``day``.
+
+        ``None`` = not proven: no bars, a bar on or before ``day``, an unparseable ``day``,
+        or ANY bar whose date does not parse (that unreadable bar could be the one inside the
+        window, so it never gets skipped). Order-independent: the earliest bar is found, never
+        assumed to be ``daily_prices[0]``. Used to tell a NEW LISTING from a failed split
+        lookup in `_build_hedge_fund_smart_money`.
+        """
+        try:
+            cutoff = date.fromisoformat(str(day)[:10])
+        except (TypeError, ValueError):
+            return None
+        first: Optional[date] = None
+        for dp in daily_prices or []:
+            raw = getattr(dp, "date", None)
+            if not isinstance(raw, str):
+                return None
+            try:
+                bar = date.fromisoformat(raw[:10])
+            except ValueError:
+                return None
+            if first is None or bar < first:
+                first = bar
+        if first is None or first <= cutoff:
+            return None
+        return first.isoformat()
+
     async def _build_hedge_fund_smart_money(
         self,
         ticker: str,
         daily_prices: Optional[List[DailyPricePointSchema]] = None,
+        degraded: Optional[List[str]] = None,
     ) -> SmartMoneyDataSchema:
         """Build hedge fund smart money with incremental quarterly DB store.
+
+        ``degraded`` (the Holders build's list, as `_issuer_cik` takes it): gets
+        `INST_FLOW_QUARTER_FAILED` when a quarter's read failed TRANSIENTLY with no stored row
+        to fall back on, and `INST_FLOW_SPLITS_FAILED` when the split lookup withheld the
+        missing quarters — either quarter reads as zero in the 2-year net (which can flip its
+        sign), so the build must not be pinned for 24 h (2026-12-21 deep check). "FMP has no
+        row" (a quarter before the IPO) is an answer, not a failure: nothing is added. Nor
+        is a split lookup that found no bars because the stock FIRST TRADED after the split
+        window (an IPO / spin-off / de-SPAC listed after the newest target quarter, proven by
+        this build's own ``daily_prices``): there is no split to restate and no 13F quarter
+        to read, so the quarters render as no-activity and the build stays storable
+        (2026-12-22 final review — the degrade had fired on every build of such a stock).
 
         NAMING: "hedge fund" / ``hedge_fund_*`` / the ``hedge_fund_quarters`` table
         here = FMP 13F institutional-ownership data. The UI labels it "Institutions"
@@ -3165,7 +3265,32 @@ class HoldersService:
                 await corporate_actions_source(self).get_split_rows(ticker, *_win)
                 if _win else []
             )
-            if split_rows is None:
+            # A NEW LISTING is not a failed lookup (2026-12-22 final review). A stock that
+            # first traded after the window's last day has fewer than two bars in it, so
+            # `get_split_rows` answers None ("could not look") on EVERY build until the next
+            # 13F quarter settles past the listing — up to ~4.5 months in which the Holders
+            # build was never stored, the Overview ownership card printed "—" and was never
+            # cached, and the overview stayed `incomplete`. Proven only by this build's own
+            # non-empty price series (every bar parses and the earliest is after the window):
+            # an empty or unreadable series, or any bar inside the window, keeps FAIL CLOSED.
+            _listed_on = (
+                HoldersService._first_bar_after(daily_prices, _win[1])
+                if split_rows is None and _win else None
+            )
+            if _listed_on is not None:
+                # Every missing quarter ended before the listing: no split to restate, no 13F
+                # position to read. The quarters stay withheld (no-activity, as before the
+                # degrade existed), nothing is persisted, no FMP quarter read is spent, and
+                # the build is NOT marked degraded.
+                logger.info(
+                    "hedge_fund_quarters: [new_listing] %s first traded %s, after the split "
+                    "window %s — no split to restate; %d missing quarter(s) (%s) ended before "
+                    "the listing and are shown as no-activity; build NOT degraded",
+                    ticker, _listed_on, _win, len(missing),
+                    ", ".join(f"{y}Q{q}" for y, q in missing),
+                )
+                missing = []
+            elif split_rows is None:
                 # FAIL CLOSED. `None` is "could not look" (see `get_split_rows`), and
                 # `or []` turned it into ratio 1.0 for every quarter — so a 10:1 split
                 # quarter booked institutions as buyers of ~9x their position, and the
@@ -3174,21 +3299,52 @@ class HoldersService:
                 # no-activity), nothing is written, and the next call re-derives.
                 logger.warning(
                     "hedge_fund_quarters: split lookup FAILED for %s over %s — %d missing "
-                    "quarter(s) withheld (%s), not computed and not persisted",
+                    "quarter(s) withheld (%s), not computed and not persisted; build "
+                    "marked degraded (%s)",
                     ticker, _win, len(missing),
-                    ", ".join(f"{y}Q{q}" for y, q in missing),
+                    ", ".join(f"{y}Q{q}" for y, q in missing), INST_FLOW_SPLITS_FAILED,
                 )
+                # The withheld quarters read as zero in the 2-year net: the Holders build
+                # that carries it must not be stored for 24 h either.
+                if degraded is not None and INST_FLOW_SPLITS_FAILED not in degraded:
+                    degraded.append(INST_FLOW_SPLITS_FAILED)
                 missing = []
             split_ratios = HoldersService._quarter_split_ratios(split_rows or [], missing)
+            # STRICT reads: a 429 / 5xx RAISES (instead of reading as "FMP has no row"), so a
+            # lost quarter is told apart from a quarter with no 13F data at all.
             fmp_results = await asyncio.gather(
                 *[
                     self.fmp.get_institutional_ownership_for_quarter(
-                        ticker, y, q
+                        ticker, y, q, strict=True
                     )
                     for y, q in missing
-                ]
+                ],
+                return_exceptions=True,
             )
+            lost_quarters: List[str] = []
             for (y, q), data in zip(missing, fmp_results):
+                if isinstance(data, BaseException) and not isinstance(data, Exception):
+                    # A cancelled read (CancelledError is a BaseException): never folded into
+                    # a quarter — the cancellation is the caller's.
+                    raise data
+                if isinstance(data, Exception):
+                    fallback = stale_volatile.get((y, q))
+                    if fallback is not None:
+                        logger.warning(
+                            "hedge_fund_quarters: FMP read FAILED for %s %sQ%s (%s: %s) — "
+                            "reusing the persisted row (computed_at=%s)",
+                            ticker, y, q, type(data).__name__, data,
+                            fallback.get("computed_at"),
+                        )
+                        existing[(y, q)] = fallback
+                    else:
+                        logger.warning(
+                            "hedge_fund_quarters: FMP read FAILED for %s %sQ%s (%s: %s) and "
+                            "no stored row — the quarter is missing from the 2-year net",
+                            ticker, y, q, type(data).__name__, data,
+                        )
+                        lost_quarters.append(f"{y}Q{q}")
+                    continue
                 if data is None:
                     # FMP gave us nothing for this quarter. If we deliberately
                     # dropped a persisted row to force-refresh it, restore that
@@ -3220,6 +3376,16 @@ class HoldersService:
                 }
                 new_rows.append(row)
                 existing[(y, q)] = row
+
+            if lost_quarters:
+                logger.warning(
+                    "hedge_fund_quarters: %s lost %d quarter(s) to a transient failure (%s) — "
+                    "the 2-year Institutions net is partial; build marked degraded (%s)",
+                    ticker, len(lost_quarters), ", ".join(lost_quarters),
+                    INST_FLOW_QUARTER_FAILED,
+                )
+                if degraded is not None and INST_FLOW_QUARTER_FAILED not in degraded:
+                    degraded.append(INST_FLOW_QUARTER_FAILED)
 
         # 4. Persist new rows in background
         if new_rows:

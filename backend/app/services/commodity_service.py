@@ -6,6 +6,7 @@ CLUSD (Crude Oil WTI), NGUSD (Natural Gas), etc.
 """
 
 import asyncio
+import bisect
 import logging
 import math
 import time
@@ -83,7 +84,31 @@ _DERIVED_TTL = 43_200    # 12h — performance / benchmark / daily key stats, al
 # is ADDED that the response reads: a bundle persisted by the previous build lacks it,
 # and `.get()` would render "—" for the new rows for up to 12h after a deploy.
 # v2 (2026-10-01): `high_52w` / `low_52w` / `ma_50` / `last_date` for the FRED rows.
-_DERIVED_SHAPE = "v2"
+# v3 (2026-12-21): Performance tiles measure N sessions (was N-1), carry the sibling
+# screens' labels ("1 Month" … "10 Years") and a per-tile S&P line; `avg_volume_30d` needs
+# a real 30-session window. A v2 row holds the old numbers under the old labels.
+_DERIVED_SHAPE = "v3"
+
+# A Performance tile's S&P line compares the SAME DATES, not the same row count: a FRED
+# series (WTI, Henry Hub) ends ~5 business days before SPY, so `spy[-(days+1)]..spy[-1]`
+# would measure a different window. Each end is SPY's close on or before the commodity
+# row's date, and it is refused when that close is more than this many days earlier (a hole
+# in either series would otherwise pair windows that do not match).
+_SP_ANCHOR_MAX_GAP_DAYS = 7
+# The tile's S&P line reads "S&P: +x%", the stock / ETF screens' word (their iOS mappers
+# default `benchmarkLabel` to "S&P"); never the schema's longer "S&P 500" default.
+_PERFORMANCE_BENCHMARK_LABEL = "S&P"
+
+# "Avg. Volume (30D)" promises 30 sessions. The measured mean is kept only when the last 30
+# settled rows hold at least this many usable volumes; otherwise it is None and the screen
+# falls back to the profile figure under an unqualified "Avg. Volume" label.
+_AVG_VOLUME_WINDOW = 30
+_AVG_VOLUME_MIN_SESSIONS = 20
+
+# A derived bundle built while SPY's history failed has no S&P line anywhere. Kept this
+# long in memory only (never Tier 2), so the next request after it retries the benchmark
+# instead of serving a comparison-less card until the next close cycle.
+_DERIVED_NO_BENCHMARK_TTL = 300
 
 # 52-week range from daily settlements: the trailing 365 calendar days ending at the last
 # row. A series that does not reach back that far (within the gap) has no 52-week range —
@@ -140,6 +165,76 @@ def _trailing_year_range(historical: List[Dict]) -> tuple:
         return (None, None)
     window = [c for d, c in dated if d >= start]
     return (min(window), max(window))
+
+
+def _row_date(row: Any) -> Optional[date]:
+    """The ISO date of a history row, or None for a non-dict / missing / malformed date."""
+    if not isinstance(row, dict):
+        return None
+    try:
+        return date.fromisoformat(str(row.get("date") or "")[:10])
+    except ValueError:
+        return None
+
+
+def _dated_close_series(rows: Optional[List[Dict]]) -> tuple:
+    """``(days, closes)``: the positive, finite closes sorted by date, as two parallel lists
+    for `bisect`. Malformed rows (non-dict, bad date, NaN/zero/negative close) are skipped."""
+    pairs: List[tuple] = []
+    for row in rows or []:
+        day = _row_date(row)
+        if day is None:
+            continue
+        close = _finite_or_none(row.get("close"))
+        if close is None or close <= 0:
+            continue
+        pairs.append((day, close))
+    pairs.sort(key=lambda dc: dc[0])
+    return [d for d, _ in pairs], [c for _, c in pairs]
+
+
+def _close_at_or_before(series: tuple, day: Optional[date]) -> Optional[tuple]:
+    """``(index, close)`` of the latest entry dated on or before ``day``, or None when there
+    is none or it sits more than `_SP_ANCHOR_MAX_GAP_DAYS` before ``day``."""
+    days, closes = series
+    if day is None or not days:
+        return None
+    i = bisect.bisect_right(days, day) - 1
+    if i < 0 or (day - days[i]).days > _SP_ANCHOR_MAX_GAP_DAYS:
+        return None
+    return i, closes[i]
+
+
+def _sp_window_return(
+    series: tuple, start_day: Optional[date], end_day: Optional[date],
+) -> Optional[float]:
+    """The S&P's % return between its closes on or before ``start_day`` and ``end_day``, or
+    None when either end is unanchored or both resolve to the same session (no window)."""
+    if start_day is None or end_day is None or start_day >= end_day:
+        return None
+    start, end = _close_at_or_before(series, start_day), _close_at_or_before(series, end_day)
+    if start is None or end is None or start[0] >= end[0]:
+        return None
+    # The siblings' exact expression (`_compute_return`), so a metal fund's S&P line is
+    # the ETF screen's to the last bit, not merely to the rounding.
+    ret = ((end[1] - start[1]) / start[1]) * 100
+    return ret if math.isfinite(ret) else None
+
+
+def _sp_ytd_return(
+    series: tuple, end_day: Optional[date], now: Optional[datetime],
+) -> Optional[float]:
+    """The S&P's YTD as of the commodity's own last date (the one shared `ytd_return`
+    definition, fed only the SPY closes on or before ``end_day``)."""
+    if end_day is None or _close_at_or_before(series, end_day) is None:
+        return None
+    days, closes = series
+    upto = bisect.bisect_right(days, end_day)
+    ret = ytd_return(
+        [{"date": d.isoformat(), "close": c} for d, c in zip(days[:upto], closes[:upto])],
+        now,
+    )
+    return ret if ret is not None and math.isfinite(ret) else None
 
 
 def _settled_cutoff_date(now: Optional[datetime] = None) -> str:
@@ -240,6 +335,46 @@ def _commodity_market_status(symbol: str = "") -> str:
     if weekday == 4 and hour >= 17:  # Friday after the 5pm ET close
         return "Market Closed"
     return "Market Open"
+
+
+_NO_MARKET_CLOSE: Dict[str, Optional[str]] = {
+    "market_closed_date": None,
+    "market_closed_time": None,
+    "market_closed_timezone": None,
+}
+
+
+def _commodity_market_closed_fields(
+    symbol: str, status: str, now: Optional[datetime] = None,
+) -> Dict[str, Optional[str]]:
+    """The fund's LAST REAL CLOSE for a closed ETF-backed metal screen, else all None.
+
+    GC/SI/PL/PA show GLD/SLV/PPLT/PALL's price, and those funds' own ETF screens say which
+    close it is ("Closed Dec 18, 4:00 PM EST", from `market_status_fields()`); the metal
+    screen said only "Market Closed". Sent only while ``status`` (this screen's own badge
+    string) reads closed, and only when the shared helper agrees — so a boundary instant
+    never pairs a live badge with a close stamp. A FRED series (WTI, Henry Hub) has no
+    session close at all: its "As Of" row dates the print, so it stays dateless.
+    """
+    if (status != "Market Closed" or not symbol
+            or _source_of(symbol) != _COMMODITY_SOURCE_ETF or not _get_meta(symbol)):
+        return dict(_NO_MARKET_CLOSE)
+    try:
+        from app.utils.market_hours import WIRE_STATUS_CLOSED, market_status_fields
+        fields = market_status_fields(now)
+    except Exception as e:
+        logger.warning(
+            "Commodity %s: last-close stamp unavailable (%s: %s) — the closed badge "
+            "goes out without its close line", symbol, type(e).__name__, e,
+        )
+        return dict(_NO_MARKET_CLOSE)
+    if fields.get("status") != WIRE_STATUS_CLOSED or not fields.get("date"):
+        return dict(_NO_MARKET_CLOSE)
+    return {
+        "market_closed_date": fields.get("date"),
+        "market_closed_time": fields.get("time"),
+        "market_closed_timezone": fields.get("timezone"),
+    }
 
 
 # ── Commodity metadata ────────────────────────────────────────────
@@ -491,6 +626,60 @@ def etf_ref_for(symbol: str) -> Optional[str]:
     return meta.get("ref") or None
 
 
+# ── Day High / Day Low contain the live price (2026-12-22, backend-assets-1) ──
+#
+# A metal fund's session range (`_get_session_ohl`) is the max/min of its COMPLETED
+# 5-minute bars, cached `_QUOTE_TTL`, while the header price is the profile quote — ahead
+# of the newest bar even when both are fresh. On a new intraday high the screen showed the
+# price ABOVE its own Day High in one payload. `crypto_service._contain_live_prints` and
+# the index screen widen for the same reason; restricted to regular hours, when the price
+# and the range describe the SAME session (pre-market shows the previous session's range;
+# an after-hours print is not part of the regular session's range).
+
+
+def _is_live_print(value: Any) -> bool:
+    """A usable price print: a finite number above zero (never a bool, NaN or a 0 sentinel)."""
+    return (
+        isinstance(value, (int, float)) and not isinstance(value, bool)
+        and math.isfinite(value) and value > 0
+    )
+
+
+def _contain_price_in_day_range(price: Any, day_high: Any, day_low: Any) -> tuple:
+    """`(day_high, day_low)` widened to contain `price`. Pure; no clock.
+
+    Only an end that is already KNOWN (finite, > 0) is widened: a single print never
+    builds a range out of nothing, so an unknown end (0 / None, rendered "—") stays
+    unknown. A non-finite or non-positive price widens nothing.
+    """
+    if not _is_live_print(price):
+        return day_high, day_low
+    if _is_live_print(day_high):
+        day_high = max(day_high, price)
+    if _is_live_print(day_low):
+        day_low = min(day_low, price)
+    return day_high, day_low
+
+
+def _session_range_is_live(label: str) -> bool:
+    """True only while the session Open / High / Low describe TODAY's regular session —
+    read through `stock_overview_service`'s own clock bindings, the ones `session_ohl_for`
+    and `_get_session_ohl`'s key read. Never raises: a failed clock read widens nothing."""
+    try:
+        from app.services import stock_overview_service as _sos
+
+        return (
+            _sos.session_phase() == _sos.SESSION_REGULAR
+            and _sos.ohl_target_session() == _sos.session_trading_date()
+        )
+    except Exception as e:
+        logger.warning(
+            "[ohl-widen-skipped] %s: session clock failed (%s: %s) — Day High / Day Low "
+            "shown as cached, not widened to the live price", label, type(e).__name__, e,
+        )
+        return False
+
+
 
 def _normalized_published_at(article: Dict[str, Any]) -> str:
     """FMP's publishedDate as a true UTC instant, falling back to the raw string.
@@ -671,6 +860,9 @@ class CommodityService:
                 volume=_finite_or_none(row.get("volume")),
             ))
 
+        # The full build's pairing: one status string, and the close stamp derived FROM it
+        # (no I/O), so first paint already says which close a closed metal shows.
+        market_status = _commodity_market_status(fmp_symbol)
         return CommodityCoreResponse(
             symbol=symbol,
             name=commodity_name,
@@ -678,7 +870,8 @@ class CommodityService:
             price_change=round(change, 2),
             price_change_percent=round(change_pct, 2),
             change_known=change_known,
-            market_status=_commodity_market_status(fmp_symbol),
+            market_status=market_status,
+            **_commodity_market_closed_fields(fmp_symbol, market_status),
             chart_data=chart_data,
         )
 
@@ -730,6 +923,11 @@ class CommodityService:
             price_change_percent=full.price_change_percent,
             change_known=full.change_known,
             market_status=full.market_status,
+            # Projected with the badge it belongs to — never recomputed here, or a refresh
+            # at a boundary instant could pair one build's status with another's stamp.
+            market_closed_date=full.market_closed_date,
+            market_closed_time=full.market_closed_time,
+            market_closed_timezone=full.market_closed_timezone,
             # Bars only when the caller asked for a range — the 30s loop skips them on a
             # daily chart, where nothing below the last candle can have moved.
             chart_data=full.chart_data if chart_range else [],
@@ -882,14 +1080,33 @@ class CommodityService:
         """
         if _source_of(fmp_symbol) != _COMMODITY_SOURCE_ETF:
             return {}
-        key = f"com:ohl:{fmp_symbol}"
+        ref = _ref_of(fmp_symbol)
+        try:
+            from app.services import stock_overview_service as _sos
+
+            # Keyed on the SESSION the three rows describe — the same rule, read through
+            # the same clock bindings, as `session_ohl_for`: pre-market describes the
+            # previous trading day, everything else today's session. A session-blind key
+            # served the previous day's range (cached at 09:29) under the live badge after
+            # 09:30 — "a T-1 row must never be printed under today's labels" (2026-12-21).
+            _session = _sos.session_trading_date()
+            _target = (
+                _sos.previous_trading_day(_session)
+                if _sos.session_phase() == _sos.SESSION_PREMARKET else _session
+            )
+            key = f"com:ohl:{fmp_symbol}:{_target.isoformat()}"
+        except Exception as e:
+            logger.warning(
+                "[ohl-unavailable] commodity %s (%s): session clock failed (%s: %s) — Open / "
+                "Day High / Day Low read as unknown for this request",
+                fmp_symbol, ref, type(e).__name__, e,
+            )
+            return {}
         hit = _cache_get(key)
         if hit is not None:
             return hit
-        ref = _ref_of(fmp_symbol)
         try:
-            from app.services.stock_overview_service import session_ohl_for
-            result = await session_ohl_for(self.fmp, ref)
+            result = await _sos.session_ohl_for(self.fmp, ref)
         except Exception as e:
             logger.warning(
                 "[ohl-unavailable] commodity %s (%s): %s: %s — Open / Day High / Day Low "
@@ -1087,14 +1304,22 @@ class CommodityService:
         the LIVE price, and persisting it would put a stale price in Tier 2 — the one
         thing this design refuses to do.
         """
-        key = f"com:derived:{_DERIVED_SHAPE}:{fmp_symbol}"
+        # The ET YEAR is part of BOTH keys: the bundle bakes in the YTD tile, and a close
+        # cycle is not a calendar year. A bundle written Dec 31 after 18:00 ET stays inside
+        # its close cycle until Jan 1 18:00 ET, so without the year every viewer on New
+        # Year's Day read last year's whole return under "YTD" (2026-12-21 deep check).
+        # The same instant feeds the YTD math below, so the key's year and the tile's year
+        # cannot straddle midnight.
+        now = datetime.now(timezone.utc)
+        et_year = now.astimezone(ET).year
+        key = f"com:derived:{_DERIVED_SHAPE}:{et_year}:{fmp_symbol}"
         cached = _cache_get_settled(key)
         if cached is not None:
             return cached
 
         # The version sits BEFORE the section name: readers (and tests) recognise a derived
         # row by its `:derived` suffix.
-        tier2_key = f"{fmp_symbol}:{_DERIVED_SHAPE}:derived"
+        tier2_key = f"{fmp_symbol}:{_DERIVED_SHAPE}:{et_year}:derived"
         db = await asyncio.to_thread(self._tier2_get, tier2_key)
         if db is not None:
             logger.info("Commodity derived tier-2 HIT for %s", fmp_symbol)
@@ -1107,7 +1332,7 @@ class CommodityService:
         # Settled bars only: the in-progress session would otherwise be the end anchor
         # of every return and the newest term of both moving averages, persisted 12h.
         historical, spy_hist = _settled_bars(historical), _settled_bars(spy_hist)
-        derived = self._derive_from_history(historical, spy_hist)
+        derived = self._derive_from_history(historical, spy_hist, now=now)
 
         # Degradation gate: a history that failed or came back empty yields a bundle of
         # nulls. Persisting it would pin an empty Performance card and a blank 200-day
@@ -1120,6 +1345,19 @@ class CommodityService:
             )
             return derived
 
+        # Second gate: SPY's history failed (`_get_spy_history` folds a 429 / timeout into
+        # []; SPY's own series is never genuinely empty). The bundle is usable but has no
+        # S&P line on any tile and no benchmark row; persisting it would pin that until the
+        # next close cycle (~72h over a weekend). Memory only, briefly, then retry.
+        if not spy_hist:
+            logger.warning(
+                "Commodity derived for %s built WITHOUT the S&P benchmark (SPY history "
+                "empty/failed) — kept %ds in memory only, not persisted",
+                fmp_symbol, _DERIVED_NO_BENCHMARK_TTL,
+            )
+            _cache_set(key, derived, _DERIVED_NO_BENCHMARK_TTL)
+            return derived
+
         _cache_set(key, derived, _DERIVED_TTL)
         await asyncio.to_thread(
             self._tier2_put, tier2_key, fmp_symbol, "derived", derived
@@ -1130,8 +1368,12 @@ class CommodityService:
         self,
         historical: List[Dict[str, Any]],
         spy_hist: Optional[List[Dict[str, Any]]] = None,
+        now: Optional[datetime] = None,
     ) -> Dict[str, Any]:
-        """Pure: daily history -> the JSON-serialisable scalars every section needs."""
+        """Pure: daily history -> the JSON-serialisable scalars every section needs.
+
+        ``now`` is the instant whose ET year the YTD tile measures (the caller's cache key
+        carries the same year); None = the build time."""
         closes = [p.get("close", 0) for p in historical if p.get("close")]
         ma_200 = sum(closes[-200:]) / 200 if len(closes) >= 200 else None
         ma_50 = sum(closes[-50:]) / 50 if len(closes) >= 50 else None
@@ -1146,16 +1388,28 @@ class CommodityService:
             None,
         )
 
+        # The mean of the last 30 settled sessions' volumes — the figure the screen labels
+        # "Avg. Volume (30D)". Only finite, positive volumes count (a NaN token, a zero or a
+        # negative is not a session's volume), and a window holding fewer than
+        # `_AVG_VOLUME_MIN_SESSIONS` of them is None: three volumes averaged is not a 30-day
+        # figure. A FRED series carries no volume at all, so it is always None there.
         avg_volume_30d = None
-        volumes_30d = [
-            p.get("volume") or 0 for p in historical[-30:] if p.get("volume")
-        ]
-        if volumes_30d:
+        volumes_30d = []
+        for p in historical[-_AVG_VOLUME_WINDOW:]:
+            v = _finite_or_none(p.get("volume")) if isinstance(p, dict) else None
+            if v is not None and v > 0:
+                volumes_30d.append(v)
+        if (len(historical) >= _AVG_VOLUME_WINDOW
+                and len(volumes_30d) >= _AVG_VOLUME_MIN_SESSIONS):
             avg_volume_30d = sum(volumes_30d) / len(volumes_30d)
 
         # `_build_performance` baselines off `historical[-1].close`, never the live quote,
         # so its output is a pure function of the history and is safe to persist verbatim.
-        performance = [p.model_dump() for p in self._build_performance(historical)]
+        # The S&P line is SPY's settled closes on the commodity's own dates — same story.
+        performance = [
+            p.model_dump()
+            for p in self._build_performance(historical, now=now, spy_hist=spy_hist)
+        ]
 
         # ── Benchmark baseline: the SHARED window, not the commodity's own start ──
         #
@@ -1527,6 +1781,9 @@ class CommodityService:
         # decode on iOS (or 500s via Starlette allow_nan=False). Coerce to finite.
         from app.services.chart_helper import _finite_or_none
         price = _finite_or_none(quote.get("price")) or 0
+        # The live quote's own print, before any last-close fallback below: only a live
+        # print may widen today's Day High / Day Low (backend-assets-1).
+        price_is_live = price > 0
         _raw_change = _finite_or_none(quote.get("change"))
         change = _raw_change or 0
         change_known = _raw_change is not None
@@ -1579,6 +1836,25 @@ class CommodityService:
             change_known = True
         day_high = quote.get("dayHigh") or 0
         day_low = quote.get("dayLow") or 0
+        # A metal fund's cached session range lags the live print (completed 5-minute
+        # bars): widen a KNOWN end to the price, only while both describe today's regular
+        # session (`_contain_price_in_day_range`, backend-assets-1). An unknown end (0)
+        # stays "—"; a last-close fallback price widens nothing; a FRED series has no
+        # session range at all (`_get_session_ohl` answers `{}` for it).
+        if (
+            price_is_live and session_ohl
+            and _source_of(fmp_symbol) == _COMMODITY_SOURCE_ETF
+            and (day_high or day_low)
+            and _session_range_is_live(f"commodity {fmp_symbol}")
+        ):
+            widened = _contain_price_in_day_range(price, day_high, day_low)
+            if widened != (day_high, day_low):
+                logger.info(
+                    "commodity %s: session Day High/Low %s/%s widened to %s/%s to contain "
+                    "the live price %s (the cached range lags the newest print)",
+                    fmp_symbol, day_high, day_low, widened[0], widened[1], price,
+                )
+            day_high, day_low = widened
         year_high = quote.get("yearHigh") or 0
         year_low = quote.get("yearLow") or 0
         volume = quote.get("volume") or 0
@@ -1642,12 +1918,22 @@ class CommodityService:
         unit_abbrev = _UNIT_ABBREV.get(meta.get("unit", ""), "")
         price_per_unit = _fmt(price) + unit_abbrev if price else "—"
 
-        # Avg volume: compute from historical if FMP quote returns 0
-        # FMP often omits avgVolume on futures; fall back to the 30-day mean carried in
-        # the cached `derived` bundle rather than re-scanning the raw history, which on a
-        # Tier-2 hit was never fetched.
-        if not avg_volume:
-            avg_volume = derived.get("avg_volume_30d") or 0
+        # Avg volume: the MEASURED 30-session mean of the fund's settled bars (carried in
+        # the `derived` bundle) is the only figure that may wear "(30D)". It used to be the
+        # fallback, and the row printed the profile's `averageVolume` under "(30D)" — the
+        # same field the stock screen calls "(3M)" and the ETF screen plain "Avg. Volume";
+        # at most one of those windows can be true. The profile figure is now the fallback,
+        # under the ETF screen's unqualified label (2026-12-21 deep check).
+        _measured_avg_volume = _finite_or_none(derived.get("avg_volume_30d"))
+        if _measured_avg_volume is not None and _measured_avg_volume > 0:
+            avg_volume, avg_volume_label = _measured_avg_volume, "Avg. Volume (30D)"
+        else:
+            _profile_avg_volume = _finite_or_none(avg_volume)
+            avg_volume = (
+                _profile_avg_volume
+                if _profile_avg_volume is not None and _profile_avg_volume > 0 else 0
+            )
+            avg_volume_label = "Avg. Volume"
 
         if _source_of(fmp_symbol) == _COMMODITY_SOURCE_FRED:
             key_statistics_groups = self._fred_key_statistics(
@@ -1670,7 +1956,7 @@ class CommodityService:
                     KeyStatisticItem(label="52-Week Low", value=_fmt(year_low)),
                     KeyStatisticItem(label="200-Day Avg", value=_fmt(ma_200)),
                     KeyStatisticItem(label="Volume", value=_fmt_vol(volume)),
-                    KeyStatisticItem(label="Avg. Volume (30D)", value=_fmt_vol(avg_volume)),
+                    KeyStatisticItem(label=avg_volume_label, value=_fmt_vol(avg_volume)),
                 ]),
             ]
 
@@ -1797,6 +2083,10 @@ class CommodityService:
                     ),
                     window_label="All-time",
                     benchmark_available=sp_cagr is not None,
+                    # Contract D1: closes only. No `basis_note`: a commodity pays no
+                    # distributions (the owner's delegate's call, 2026-12-21).
+                    return_basis="price",
+                    basis_note=None,
                 )
             else:
                 logger.warning(
@@ -1805,6 +2095,9 @@ class CommodityService:
                     fmp_symbol, _bench_base.get("close"), _bench_base.get("date"), price,
                 )
 
+        # One status string, and the close stamp derived FROM it, so the two can never
+        # disagree inside one response (see `_commodity_market_closed_fields`).
+        market_status = _commodity_market_status(fmp_symbol)
         return CommodityDetailResponse(
             symbol=fmp_symbol,
             name=commodity_name,
@@ -1812,7 +2105,8 @@ class CommodityService:
             price_change=change,
             price_change_percent=change_pct,
             change_known=change_known,
-            market_status=_commodity_market_status(fmp_symbol),
+            market_status=market_status,
+            **_commodity_market_closed_fields(fmp_symbol, market_status),
             chart_data=chart_data,
             key_statistics_groups=key_statistics_groups,
             performance_periods=performance_periods,
@@ -1863,12 +2157,29 @@ class CommodityService:
 
     def _build_performance(
         self, historical: List[Dict], now: Optional[datetime] = None,
+        *, spy_hist: Optional[List[Dict]] = None,
     ) -> List[PerformancePeriodResponse]:
+        """The Performance tiles, in the stock / ETF / index screens' style.
+
+        * Labels are theirs ("1 Month" … "10 Years"); the commodity keeps its two extra
+          windows as "3 Months" / "6 Months" (dropping them would remove data).
+        * A window of N sessions ends at the last settled close and starts N sessions
+          earlier, ``historical[-(N + 1)]`` — the siblings' `_compute_return`. This used to
+          start at ``historical[-N]``, one session short, so Gold (GLD's price) and the GLD
+          ETF screen disagreed by one session's move on every tile.
+        * Each tile carries the S&P's return over the SAME DATES (`_sp_window_return`) and
+          the difference; None — no S&P line — when SPY cannot anchor both ends. The line
+          is named "S&P", the stock / ETF tiles' word (their iOS mappers default to it):
+          the schema's "S&P 500" default printed "S&P 500: +x%", which wraps a three-digit
+          return onto two lines in the small phone's three-column tile.
+        * Every figure is ``round(x, 2) + 0.0``: a return in (−0.005 %, 0) rounds to −0.0,
+          which printed as a green "+-0.00%".
+        """
         from app.services.chart_helper import _finite_or_none
 
         periods = [
-            ("1M", 21), ("3M", 63), ("6M", 126), ("YTD", None),
-            ("1Y", 252), ("3Y", 756), ("5Y", 1260), ("10Y", 2520),
+            ("1 Month", 21), ("3 Months", 63), ("6 Months", 126), ("YTD", None),
+            ("1 Year", 252), ("3 Years", 756), ("5 Years", 1260), ("10 Years", 2520),
         ]
         result = []
         if not historical:
@@ -1882,6 +2193,9 @@ class CommodityService:
         if not current_close or current_close <= 0:
             return result
 
+        spy_series = _dated_close_series(spy_hist) if spy_hist else None
+        end_day = _row_date(historical[-1])
+
         for label, days in periods:
             if label == "YTD":
                 # From the previous year's last close, in the ET year — the one shared
@@ -1891,21 +2205,34 @@ class CommodityService:
                 change_pct = ytd_return(historical, now)
                 if change_pct is None:
                     continue
+                sp_ret = _sp_ytd_return(spy_series, end_day, now) if spy_series else None
             else:
                 # Not enough history to cover the window: OMIT the period rather than
-                # clamp idx to 0 and mislabel a shorter return under the longer horizon
-                # (e.g. a ~3y-old commodity's "10Y" figure). Matches the index helper.
-                if len(historical) < days:
+                # clamp to the oldest row and mislabel a shorter return under the longer
+                # horizon (e.g. a ~3y-old commodity's "10 Years" figure). Same guard and
+                # anchor as the stock / ETF / index `_compute_return`.
+                if len(historical) <= days:
                     continue
-                idx = len(historical) - days
-                past_close = _finite_or_none(historical[idx].get("close"))
+                start_row = historical[-(days + 1)]
+                past_close = _finite_or_none(start_row.get("close"))
                 if not past_close or past_close <= 0:
                     continue
                 change_pct = ((current_close - past_close) / past_close) * 100
+                sp_ret = (
+                    _sp_window_return(spy_series, _row_date(start_row), end_day)
+                    if spy_series else None
+                )
+            if not math.isfinite(change_pct):
+                continue
 
             result.append(PerformancePeriodResponse(
                 label=label,
-                change_percent=round(change_pct, 2),
+                change_percent=round(change_pct, 2) + 0.0,
+                sp_return_percent=round(sp_ret, 2) + 0.0 if sp_ret is not None else None,
+                vs_market_percent=(
+                    round(change_pct - sp_ret, 2) + 0.0 if sp_ret is not None else None
+                ),
+                benchmark_label=_PERFORMANCE_BENCHMARK_LABEL,
             ))
 
         return result

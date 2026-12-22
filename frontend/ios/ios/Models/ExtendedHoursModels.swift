@@ -344,8 +344,9 @@ struct ExtendedHoursMove: Equatable {
     /// The move as the header shows it: exactly zero is neither up nor down.
     var direction: Direction {
         // Compared at display precision: a $0.004 move reads "+0.00 (+0.00%)", which must
-        // not wear a gain colour (4 places below $1, as `formattedChange` prints).
-        let halfUnit = price < 1 ? 0.00005 : 0.005
+        // not wear a gain colour (4 places below $1, as `formattedChange` prints —
+        // `HeaderMoney.places(forPrice:)`).
+        let halfUnit = HeaderMoney.places(forPrice: price) == 4 ? 0.00005 : 0.005
         if abs(change) < halfUnit { return .flat }
         return change > 0 ? .up : .down
     }
@@ -355,25 +356,19 @@ struct ExtendedHoursMove: Equatable {
     /// "After hours" / "Pre-market" / "Overnight".
     var label: String { session.spokenName }
 
+    /// The header's own money rule (`HeaderMoney`): a sub-dollar print keeps its cents' meaning
+    /// at 4 places below $1, as the stock header above it does, and the grouping is en-US
+    /// whatever the phone's region. This was a `NumberFormatter` on the phone's locale, so on a
+    /// German phone the line under "$183.38" read "182,20 $".
     var formattedPrice: String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .currency
-        formatter.currencySymbol = "$"
-        // A sub-dollar fund keeps its cents' meaning: 4 places below $1, as the header does
-        // for a penny stock.
-        let places = price < 1 ? 4 : 2
-        formatter.minimumFractionDigits = places
-        formatter.maximumFractionDigits = places
-        return formatter.string(from: NSNumber(value: price)) ?? String(format: "$%.\(places)f", price)
+        HeaderMoney.price(price, places: HeaderMoney.places(forPrice: price))
     }
 
     /// "+1.18" / "-1.18" — the header's own day-change format ("+3.17 (+1.76%)"), so the two
-    /// lines read alike. Signed from the magnitude, so a rounded -0.00 can never print.
+    /// lines read alike. A flat move prints zero, so a rounded -0.00 can never print.
     var formattedChange: String {
-        let places = price < 1 ? 4 : 2
-        guard direction != .flat else { return "+" + String(format: "%.\(places)f", 0.0) }
-        let sign = change > 0 ? "+" : "-"
-        return sign + String(format: "%.\(places)f", abs(change))
+        let places = HeaderMoney.places(forPrice: price)
+        return HeaderMoney.signed(direction == .flat ? 0 : change, places: places)
     }
 
     /// "+0.64%" / "-0.64%".

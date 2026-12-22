@@ -20,8 +20,15 @@ struct CryptoPriceHeader: View {
     /// direction — neutral colour, no arrow. Defaults `true` for callers without the flag.
     var changeKnown: Bool = true
 
+    /// The 24h change reads as zero where it is shown ("+0.00 (+0.00%)"): a flat day asserts
+    /// no direction — neutral ink, no arrow. It wore a green ▲ before (`HeaderMoney.readsFlat`).
+    private var readsFlat: Bool {
+        HeaderMoney.readsFlat(change: priceChange, percent: priceChangePercent)
+    }
+
     private var changeColor: Color {
         guard changeKnown else { return AppColors.textSecondary }
+        guard !readsFlat else { return AppColors.textSecondary }
         return isPositive ? AppColors.bullish : AppColors.bearish
     }
 
@@ -50,13 +57,16 @@ struct CryptoPriceHeader: View {
 
                 // Price change
                 HStack(spacing: 4) {
-                    if changeKnown {
-                        Image(systemName: arrowIcon)
-                            .font(AppTypography.iconTiny).fontWeight(.semibold)
-                            .foregroundColor(changeColor)
+                    // A flat day asserts no direction, and neither does an unknown change.
+                    if !readsFlat {
+                        if changeKnown {
+                            Image(systemName: arrowIcon)
+                                .font(AppTypography.iconTiny).fontWeight(.semibold)
+                                .foregroundColor(changeColor)
+                        }
                     }
 
-                    Text("\(priceChange) \(priceChangePercent)")
+                    Text(HeaderMoney.changeLine(change: priceChange, percent: priceChangePercent))
                         .font(AppTypography.labelSmall)
                         .fontWeight(.semibold)
                         .foregroundColor(changeColor)

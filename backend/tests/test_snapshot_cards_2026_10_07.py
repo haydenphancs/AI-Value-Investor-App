@@ -452,7 +452,8 @@ def test_valuation_cache_hit_keeps_the_original_build_time(monkeypatch):
     # 8 (2026-10-09): Earnings Yield = 1 / the card's displayed P/E.
     # 11 (2026-11-13): `numeric_value` / `peer_median` on each metric.
     # 13 (2026-12-20): the row carries the next-earnings stamp.
-    assert payload["response_json"][vss._VERSION_KEY] == vss._SNAPSHOT_PAYLOAD_VERSION == 13
+    # 14 (2026-12-22): stars round a half UP (`star_rating`).
+    assert payload["response_json"][vss._VERSION_KEY] == vss._SNAPSHOT_PAYLOAD_VERSION == 14
     assert payload["response_json"]["computed_at"] == "2026-10-07T10:00:00Z"
     assert payload["response_json"]["metrics"][0]["peer_level"] is None   # the key travels
 
@@ -518,15 +519,17 @@ def test_growth_and_ownership_rows_without_the_key_take_their_cached_at():
     body.pop("computed_at")
     for mod, cls, category in ((gs, gs.GrowthSnapshotService, "Growth"),
                                (os_, os_.OwnershipSnapshotService, "Insiders & Ownership")):
+        # A growth row carries Growth's next-earnings stamp since v9 (2026-12-21).
+        stamp = {gs._NEXT_EARNINGS_KEY: None} if mod is gs else {}
         row, cached_at = _row({**body, "category": category,
-                               mod._VERSION_KEY: mod._SNAPSHOT_PAYLOAD_VERSION})
+                               mod._VERSION_KEY: mod._SNAPSHOT_PAYLOAD_VERSION, **stamp})
         svc = cls.__new__(cls)
         svc.supabase = _Supabase([row])
         got = svc._check_supabase_cache("KO")
         assert got is not None and got.computed_at == snapshot_build_time(cached_at), mod
         # ...and a row that carries one keeps it
         row, _ = _row({**body, "category": category, "computed_at": "2026-10-01T00:00:00Z",
-                       mod._VERSION_KEY: mod._SNAPSHOT_PAYLOAD_VERSION})
+                       mod._VERSION_KEY: mod._SNAPSHOT_PAYLOAD_VERSION, **stamp})
         svc.supabase = _Supabase([row])
         assert svc._check_supabase_cache("KO").computed_at == "2026-10-01T00:00:00Z"
 

@@ -2249,20 +2249,58 @@ class FMPClient:
 
     # ── Shares float ────────────────────────────────────────────────
 
+    class SharesFloatAfterFailure(dict):
+        """An EMPTY shares-float row that remembers it is the product of a TRANSIENT failed
+        fetch (429 / 5xx / network) — the dict twin of `EmptyAfterFailure`.
+
+        Every caller keeps reading it as today's ``{}`` ("no float row"). The Holders build,
+        which pins its result in a 24 h cache, checks ``fetch_failed`` and marks the build
+        degraded: a 429 here used to read as "insiders own 0%" and was stored for a day
+        (2026-12-21 Overview deep check). Duck-typed on purpose (``getattr(row,
+        "fetch_failed", False)``), so a caller's own fake client needs no new parameter."""
+
+        fetch_failed = True
+
+        def __init__(self, reason: str = ""):
+            super().__init__()
+            # REDACTED at construction, as `EmptyAfterFailure` does: the reason may echo the
+            # request URL, apikey included.
+            self.reason = redact_secrets(reason)
+
     async def get_shares_float(
         self, ticker: str
     ) -> Dict[str, Any]:
-        """Get shares float data (freeFloat %, float shares, outstanding)."""
+        """Get shares float data (freeFloat %, float shares, outstanding).
+
+        ``{}`` when FMP has no usable row; on a TRANSIENT failure (429, 5xx, network) an
+        empty `SharesFloatAfterFailure` (``fetch_failed``), so a caller that caches can tell
+        "could not read" from "no row". Any other failure is ``{}`` and logged."""
         try:
             data = await self._make_request(
                 "shares-float",
                 params={"symbol": ticker.upper()},
             )
             if isinstance(data, list) and data:
-                return data[0]
+                first = data[0]
+                if isinstance(first, dict):
+                    return first
+                logger.warning(
+                    "Shares float for %s: first row is a %s, not an object — no float row",
+                    ticker, type(first).__name__,
+                )
+                return {}
             return data if isinstance(data, dict) else {}
+        except (FMPRateLimitException, FMPUnavailableException) as e:
+            logger.warning(
+                "Shares float request failed for %s (transient, %s: %s) — empty row marked "
+                "fetch_failed", ticker, type(e).__name__, redact_secrets(e),
+            )
+            return FMPClient.SharesFloatAfterFailure(f"{type(e).__name__}: {e}")
         except Exception as e:
-            logger.warning(f"Shares float request failed for {ticker}: {e}")
+            logger.warning(
+                "Shares float request failed for %s: %s: %s", ticker, type(e).__name__,
+                redact_secrets(e),
+            )
             return {}
 
     # ── Institutional ownership summary ─────────────────────────────
@@ -2385,11 +2423,15 @@ class FMPClient:
                 return data[0]
             return data if isinstance(data, dict) else None
         except (FMPRateLimitException, FMPUnavailableException):
-            # `strict` callers (the Holders plausibility rescue) need to tell a transient
-            # failure apart from "FMP has no row", because they decide whether the build
-            # may be pinned in a 24h cache. The default keeps folding to None: the
-            # 8-quarter history gather and the hedge-fund flow builder await this without
-            # `return_exceptions` and must not 500 the tab on one 429.
+            # `strict` callers need to tell a transient failure apart from "FMP has no
+            # row", because they decide whether the build may be pinned in a 24h cache:
+            # the Holders plausibility rescue (prior-quarter summary) and the hedge-fund
+            # flow builder (`holders_service._build_hedge_fund_smart_money`, whose
+            # per-quarter reads are gathered with `return_exceptions=True`, so a lost
+            # quarter is named rather than read as "no 13F data"). The default keeps
+            # folding to None for the rest: the Holders build's main gather (the current
+            # quarter's aggregate, an optional source) and the hydrate script
+            # `scripts/hydrate_hedge_fund_flow.py`.
             if strict:
                 raise
             logger.warning(
@@ -3166,26 +3208,60 @@ class FMPClient:
     # ── Stock peers ────────────────────────────────────────────────
 
     async def get_stock_peers(self, ticker: str) -> List[str]:
-        """Get peer stock symbols for a given ticker."""
+        """Get peer stock symbols for a given ticker: stripped, upper-cased, in FMP's order,
+        without the ticker itself or a repeat.
+
+        Each row is read on its own (2026-12-21 Overview deep check): only `data[0]` used to
+        be checked, so ONE row with a null or missing `symbol` (or a non-object row) raised
+        inside the comprehension and the broad handler turned the WHOLE rail into ``[]``. A
+        malformed row is now skipped and counted in a warning; the outer handler is left for
+        real transport failures."""
         try:
             data = await self._make_request(
                 "stock-peers", params={"symbol": ticker.upper()}
             )
-            if isinstance(data, list) and data:
-                # Stable API returns list of {symbol, companyName, ...}
-                if isinstance(data[0], dict) and "symbol" in data[0]:
-                    return [
-                        d["symbol"]
-                        for d in data
-                        if d.get("symbol", "").upper() != ticker.upper()
-                    ]
-                # Legacy format fallback
-                peers = data[0].get("peersList", [])
-                return [p for p in peers if p.upper() != ticker.upper()]
-            return []
         except Exception as e:
-            logger.warning(f"Stock peers failed for {ticker}: {e}")
+            logger.warning(
+                "Stock peers failed for %s: %s: %s", ticker, type(e).__name__,
+                redact_secrets(e),
+            )
             return []
+        if not isinstance(data, list) or not data:
+            return []
+
+        own = ticker.strip().upper()
+        candidates: List[Any] = []
+        malformed = 0
+        for row in data:
+            if not isinstance(row, dict):
+                malformed += 1
+            elif isinstance(row.get("peersList"), list):
+                # Legacy format: one object holding the whole list (its own `symbol` is
+                # the asked ticker, skipped below anyway)
+                candidates.extend(row["peersList"])
+            elif "symbol" in row:
+                # Stable API: a list of {symbol, companyName, ...}
+                candidates.append(row.get("symbol"))
+            else:
+                malformed += 1
+
+        peers: List[str] = []
+        seen: Set[str] = set()
+        for raw in candidates:
+            if not isinstance(raw, str) or not raw.strip():
+                malformed += 1
+                continue
+            sym = raw.strip().upper()
+            if sym == own or sym in seen:
+                continue
+            seen.add(sym)
+            peers.append(sym)
+        if malformed:
+            logger.warning(
+                "Stock peers for %s: skipped %d malformed row(s) (kept %d peer(s))",
+                ticker, malformed, len(peers),
+            )
+        return peers
 
     # ── Key executives & press releases (both entitled) ────────────
     #

@@ -283,7 +283,8 @@ def test_the_snapshot_cache_round_trips_the_row_numbers_and_rebuilds_v6():
     svc._upsert_supabase_cache("MCD", snap, None)
     (written,) = svc.supabase.upserts
     stored = json.loads(json.dumps(written["response_json"], allow_nan=False))
-    assert stored[ps._VERSION_KEY] == ps._SNAPSHOT_PAYLOAD_VERSION == 8
+    # 9 since 2026-12-22: stars round a half UP (`star_rating`).
+    assert stored[ps._VERSION_KEY] == ps._SNAPSHOT_PAYLOAD_VERSION == 9
 
     svc.supabase = _SnapshotCacheTable([
         {"response_json": dict(stored), "cached_at": written["cached_at"]}])

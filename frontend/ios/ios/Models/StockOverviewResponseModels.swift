@@ -219,16 +219,18 @@ struct TickerCoreData {
               first.isFinite, last.isFinite else { return true }
         return last >= first
     }
-    var formattedPrice: String { String(format: "$%.2f", currentPrice) }
+    /// `HeaderMoney`, exactly as `TickerDetailData` formats it: a core that printed "$0.30"
+    /// and a full model that printed "$0.3062" would visibly reformat mid-swap.
+    var formattedPrice: String {
+        HeaderMoney.price(currentPrice, places: HeaderMoney.places(forPrice: currentPrice))
+    }
     var formattedChange: String {
         guard changeKnown else { return "—" }
-        let sign = priceChange >= 0 ? "+" : ""
-        return "\(sign)\(String(format: "%.2f", priceChange))"
+        return HeaderMoney.signed(priceChange, places: HeaderMoney.places(forPrice: currentPrice))
     }
     var formattedChangePercent: String {
         guard changeKnown else { return "" }
-        let sign = priceChangePercent >= 0 ? "+" : ""
-        return "(\(sign)\(String(format: "%.2f", priceChangePercent))%)"
+        return HeaderMoney.changePercent(priceChangePercent)
     }
 }
 
@@ -478,7 +480,9 @@ extension StockOverviewResponseDTO {
                 benchmarkAvailable: $0.benchmarkAvailable ?? true,
                 alltimeAnnualReturn: $0.alltimeAnnualReturn,
                 alltimeBenchmark: $0.alltimeBenchmark,
-                alltimeSinceDate: $0.alltimeSinceDate
+                alltimeSinceDate: $0.alltimeSinceDate,
+                returnBasis: $0.returnBasis,
+                basisNote: $0.basisNote
             )
         }
 

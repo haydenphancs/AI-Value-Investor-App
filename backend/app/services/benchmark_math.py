@@ -122,7 +122,9 @@ def cagr_between(
     if years < min_years:
         return None
 
-    return round(((ep / sp) ** (1 / years) - 1) * 100, 1)
+    # `+ 0.0` folds IEEE -0.0 to 0.0: a CAGR of -0.04% rounds to -0.0, which iOS printed as
+    # "-0.0%" beside a "+0.0%" for the same flat window (deep check 2026-12-21).
+    return round(((ep / sp) ** (1 / years) - 1) * 100, 1) + 0.0
 
 
 def _bounds(rows: List[Dict[str, Any]],

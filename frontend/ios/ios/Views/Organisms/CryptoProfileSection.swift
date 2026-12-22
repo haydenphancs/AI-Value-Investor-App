@@ -67,7 +67,9 @@ struct CryptoProfileSection: View {
 
                 // Info rows
                 CompanyProfileRow(label: "Symbol", value: profile.symbol)
-                CompanyProfileRow(label: "Launch Date", value: profile.formattedLaunchDate)
+                // A curated coin sends "January 3, 2009", a CoinGecko one the raw "2009-01-03":
+                // one style either way (the formatter is idempotent, so a model-side pass is safe).
+                CompanyProfileRow(label: "Launch Date", value: ProfileDateFormat.display(profile.formattedLaunchDate))
                 CompanyProfileRow(label: "Consensus", value: profile.consensusMechanism)
                 CompanyProfileRow(label: "Blockchain", value: profile.blockchain)
 
@@ -76,54 +78,13 @@ struct CryptoProfileSection: View {
                     .fill(AppColors.cardBackgroundLight)
                     .frame(height: 1)
 
-                // Website
-                HStack {
-                    Text("Website")
-                        .font(AppTypography.labelSmall)
-                        .foregroundColor(AppColors.textSecondary)
+                // Website — a link only when it is a real address; a coin with no homepage
+                // sends "", which is plain "—" rather than an arrow that opens `https://`.
+                CompanyProfileLinkRow(label: "Website", value: profile.website, onTap: onWebsiteTap)
 
-                    Spacer()
-
-                    Button(action: {
-                        onWebsiteTap?()
-                    }) {
-                        HStack(spacing: AppSpacing.xs) {
-                            Text(profile.website)
-                                .font(AppTypography.labelSmallEmphasis)
-                                .foregroundColor(AppColors.primaryBlue)
-
-                            Image(systemName: "arrow.up.right")
-                                .font(AppTypography.iconTiny).fontWeight(.semibold)
-                                .foregroundColor(AppColors.primaryBlue)
-                        }
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                }
-
-                // Whitepaper (if available)
-                if let whitepaper = profile.whitepaper {
-                    HStack {
-                        Text("Whitepaper")
-                            .font(AppTypography.labelSmall)
-                            .foregroundColor(AppColors.textSecondary)
-
-                        Spacer()
-
-                        Button(action: {
-                            onWhitepaperTap?()
-                        }) {
-                            HStack(spacing: AppSpacing.xs) {
-                                Text(whitepaper)
-                                    .font(AppTypography.labelSmallEmphasis)
-                                    .foregroundColor(AppColors.primaryBlue)
-
-                                Image(systemName: "arrow.up.right")
-                                    .font(AppTypography.iconTiny).fontWeight(.semibold)
-                                    .foregroundColor(AppColors.primaryBlue)
-                            }
-                        }
-                        .buttonStyle(PlainButtonStyle())
-                    }
+                // Whitepaper: an optional row, so one that is not a real address is hidden.
+                if let whitepaper = profile.whitepaper, profileLinkURL(whitepaper) != nil {
+                    CompanyProfileLinkRow(label: "Whitepaper", value: whitepaper, onTap: onWhitepaperTap)
                 }
             }
         }

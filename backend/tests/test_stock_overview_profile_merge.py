@@ -304,7 +304,8 @@ async def test_a_cancelled_caller_does_not_cancel_the_build(monkeypatch):
     caller.cancel()
     with pytest.raises(asyncio.CancelledError):
         await caller
-    key = "stock_overview:AAPL:3M:1day:False"
+    # The key carries the Open / Day High / Day Low session (final review 2026-12-22).
+    key = sos.overview_cache_key("AAPL", "3M", "1day", False)
     assert key in sos._overview_inflight, "the build outlives its caller"
     release.set()
     for _ in range(300):
@@ -313,7 +314,8 @@ async def test_a_cancelled_caller_does_not_cancel_the_build(monkeypatch):
         await asyncio.sleep(0.01)
     await _drain_profile_writes()
     assert wrote.is_set()
-    assert sos._cache_get("stock_overview:AAPL:3M:1day:False", ttl=sos._VOLATILE_TTL) is not None
+    assert sos._cache_get(sos.overview_cache_key("AAPL", "3M", "1day", False),
+                          ttl=sos._VOLATILE_TTL) is not None
 
 
 @pytest.mark.asyncio

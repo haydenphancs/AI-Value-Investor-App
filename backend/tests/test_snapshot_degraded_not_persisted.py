@@ -134,6 +134,11 @@ class _FakeGrowthService:
     async def get_growth_with_status(self, ticker):
         return self.response, list(self.degraded)
 
+    def next_earnings_for(self, ticker, *, served=None):
+        # Since growth snapshot v9 (2026-12-21) a build persists only with a known stamp;
+        # None is "no pending announcement" (a plain 24h row).
+        return None
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("response,degraded,should_persist", [

@@ -212,6 +212,25 @@ class TickerDetailViewModel: ObservableObject {
     private var overviewTask: Task<Bool, Never>?
     /// True once the latest overview phase built `tickerData` (the overview or its fallback).
     private var isOverviewLoaded = false
+    /// Raised by `refresh()` (pull-to-refresh) for the one `loadTickerData()` call it makes, and
+    /// lowered by that call: a pull that JOINS a load still in flight re-fetches the overview.
+    private var refreshWantsOverview = false
+    /// `tickerData` is a LIVE overview (`applyOverview`), not the overview-failed fallback. A
+    /// later failed refresh keeps such a model on screen instead of replacing it with the
+    /// fallback's partial one (`runOverviewPhase`).
+    private var tickerDataIsLiveOverview = false
+    /// A conservative lower bound on when the header's price was read upstream: a request's
+    /// start, less the cache ages that may sit in front of it (`headerReadSlack…`). Decides
+    /// whether the header already holds the last regular close (`catchUpHeaderAfterBell`).
+    private var headerPriceAsOf: Date?
+    /// The same bound for the Key Statistics on screen (the overview's or the fallback's):
+    /// the poll patches their session figures only while they belong to the session that is
+    /// open (`patchingSessionKeyStatistics`).
+    private var keyStatisticsAsOf: Date?
+    /// The session the rows describe (`MarketHoursUtil.numbersSessionDay`) whose Key Statistics
+    /// re-fetch the poll already started (`refetchSessionKeyStatisticsIfNeeded`): one per
+    /// session per screen, whatever its outcome, so a failed one is never re-sent every tick.
+    private var keyStatisticsRefetchSession: Date?
     /// The load's tab group reached the report warm while the overview had failed: a later
     /// successful overview retry fires it (`startOverviewPhase`).
     private var reportPrewarmAwaitsOverview = false
@@ -453,6 +472,11 @@ class TickerDetailViewModel: ObservableObject {
     // MARK: - Public Methods
 
     func loadTickerData() {
+        // One-shot: raised by `refresh()` (pull-to-refresh) for the call it makes right after,
+        // so only that call re-fetches the overview when it joins a load in flight. The
+        // screen's `.task` on every re-appear and the failure card's Retry never raise it.
+        let wantsOverview = refreshWantsOverview
+        refreshWantsOverview = false
         // In parallel with the first core read, so the after-hours line paints with the
         // header rather than a round trip after it. A delisted listing stops it in
         // `startLivePriceUpdates`; the move itself is never shown for one.
@@ -474,6 +498,13 @@ class TickerDetailViewModel: ObservableObject {
             // nothing until holders / technical finished — up to a minute.
             if errorMessage != nil, overviewTask == nil {
                 print("🔁 TickerDetailVM: overview failed while the tabs still load — retrying the overview only")
+                _ = startOverviewPhase(tickerSymbol)
+            } else if wantsOverview, overviewTask == nil {
+                // Pull-to-refresh after the overview landed, while the slow tabs still run:
+                // `refresh()` has already dropped the cached overview, and joining alone would
+                // re-request nothing for the header, Key Statistics or the chart. Same safe
+                // path as the retry above: the overview writes only through `applyOverview`.
+                log.info("pull-to-refresh joins the load in flight for \(self.tickerSymbol, privacy: .public) — re-fetching the overview alone")
                 _ = startOverviewPhase(tickerSymbol)
             } else {
                 print("⏳ TickerDetailVM: load already in flight — joining it")
@@ -593,11 +624,21 @@ class TickerDetailViewModel: ObservableObject {
             let coreInterval = self.chartSettings.selectedInterval
             let ext = self.chartSettings.showExtendedHours && self.chartSettings.selectedInterval.isIntraday
             let coreRequestedAt = Date()
-            guard let core = try? await self.stockRepository.getStockOverviewCore(
-                ticker: ticker, range: coreRange.rawValue,
-                interval: coreInterval.rawValue,
-                extendedHours: ext
-            ) else { return }
+            let core: StockOverviewCoreResponseDTO
+            do {
+                core = try await self.stockRepository.getStockOverviewCore(
+                    ticker: ticker, range: coreRange.rawValue,
+                    interval: coreInterval.rawValue,
+                    extendedHours: ext
+                )
+            } catch {
+                // Advisory: the full overview still owns the chart and the error state. But a
+                // failure is LOGGED — a decode failure here (contract drift) cost every stock
+                // screen its instant first paint with nothing in the logs to say why.
+                guard !Task.isCancelled, !AppError.from(error).isCancellation else { return }
+                self.log.error("overview core failed for \(ticker, privacy: .public) (range \(coreRange.rawValue, privacy: .public), interval \(coreInterval.rawValue, privacy: .public)): \(String(describing: error), privacy: .public)")
+                return
+            }
             if self.tickerData == nil {
                 let coreData = core.toCoreData()
                 self.coreData = coreData
@@ -633,6 +674,7 @@ class TickerDetailViewModel: ObservableObject {
             // Captured BEFORE the request: an account change in flight voids the save.
             let snapshotEpoch = self.snapshotStore.epoch
             let plan = AppActions.shared.currentEntitlementStamp
+            let overviewRequestedAt = Date()
             let fetch: RepositoryFetch<StockOverviewResponseDTO>
             do {
                 fetch = try await self.stockRepository.fetchStockOverview(
@@ -652,39 +694,61 @@ class TickerDetailViewModel: ObservableObject {
             }
             let response = fetch.value
             await self.applyOverview(response, ticker: ticker, requested: requestedStamp)
+            self.noteLiveOverviewApplied(requestedAt: overviewRequestedAt, fetchedAt: fetch.capturedAt)
             self.keepSnapshot(.overview(response), fetch, plan: plan, epoch: snapshotEpoch, ticker: ticker)
             self.log.debug("overview loaded for \(ticker, privacy: .public)")
         } catch {
             // The fallback below owns the chart from here; a later refresh must not keep
             // bars because of this load's first paint.
             self.firstPaintChartStamp = nil
-            self.log.error("overview failed for \(ticker, privacy: .public), falling back to separate calls: \(String(describing: error), privacy: .public)")
-            // Fallback: use existing separate API calls + sample data for missing sections
-            await withTaskGroup(of: Void.self) { group in
-                group.addTask { await self.fetchStockDetail(ticker) }
-                group.addTask { await self.fetchStockQuote(ticker) }
+            if self.tickerData != nil, self.tickerDataIsLiveOverview {
+                // A pull-to-refresh or a re-appear failed while a COMPLETE live overview is on
+                // screen: keep it. The fallback is a partial model (no performance, snapshots,
+                // peers or benchmark; Open / Day High / Day Low "--"), so replacing a good
+                // screen with it lost half the tab with nothing saying the refresh failed. The
+                // quote poll below keeps the header moving.
+                self.log.warning("overview refresh failed for \(ticker, privacy: .public) — keeping the live overview on screen: \(String(describing: error), privacy: .public)")
+            } else {
+                self.log.error("overview failed for \(ticker, privacy: .public), falling back to separate calls: \(String(describing: error), privacy: .public)")
+                // Only THIS attempt's answers may build the model: a quote or profile left by
+                // an earlier fallback (whose fetches below may fail now) would put an old price
+                // back on the header under a clock-derived "Market Open" badge.
+                self.stockQuote = nil
+                self.stockDetail = nil
+                let fallbackRequestedAt = Date()
+                // Fallback: use existing separate API calls + sample data for missing sections
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask { await self.fetchStockDetail(ticker) }
+                    group.addTask { await self.fetchStockQuote(ticker) }
+                }
+                // No finite, positive price from either source (both failed, or FMP prices a
+                // halted / delisted listing at 0): there is no header to draw — building one
+                // anyway painted "$0.00 ▲ +0.00 (+0.00%)" in green as this company's quote.
+                // Surface the failure instead (the header's failure card + Retry). The tabs
+                // are NOT settled here: each tab fetch is running on its own and settles its
+                // own flags (marking them failed here showed Holders / Technical as failed
+                // while their fetches were still running, or had already succeeded).
+                if Self.fallbackHeaderSource(quote: self.stockQuote, detail: self.stockDetail) == nil {
+                    self.errorMessage = AppError.from(error).message
+                    self.log.error("fallback yielded no usable price for \(ticker, privacy: .public) (quote price \(String(describing: self.stockQuote?.price), privacy: .public), profile price \(String(describing: self.stockDetail?.price), privacy: .public)) — surfacing the load error")
+                    self.isLoading = false
+                    return false
+                }
+                // Carries the bars already on screen (core's, already stamped and absorbed),
+                // so this is not a new chart write; the fetch below is.
+                self.tickerData = self.buildTickerDetailData()
+                self.tickerDataIsLiveOverview = false
+                // Both reads may be cache hits: the quote's 120 s client entry on top of the
+                // server's own cache.
+                let fallbackAsOf = fallbackRequestedAt.addingTimeInterval(-Self.headerReadSlackCachedSeconds)
+                self.headerPriceAsOf = fallbackAsOf
+                self.keyStatisticsAsOf = fallbackAsOf
+                // Live (if partial) figures now own the tab: the snapshot overview leaves.
+                self.dropSnapshotPaint(.overview)
+                self.log.debug("built fallback detail for \(ticker, privacy: .public): stockDetail=\(self.stockDetail != nil), stockQuote=\(self.stockQuote != nil)")
+                // Fetch real chart data for the fallback path
+                await self.fetchChartData(ticker, range: self.selectedChartRange)
             }
-            // If BOTH fallback sources also came back empty there is no real
-            // data to render — building a TickerDetailData anyway would paint a
-            // page of zeros as though they were this company's actual numbers.
-            // Surface the failure instead (the header's failure card + Retry). The tabs
-            // are NOT settled here: each tab fetch is running on its own and settles its
-            // own flags (marking them failed here showed Holders / Technical as failed
-            // while their fetches were still running, or had already succeeded).
-            if self.stockDetail == nil && self.stockQuote == nil {
-                self.errorMessage = AppError.from(error).message
-                self.log.error("fallback yielded NO data for \(ticker, privacy: .public) — surfacing the load error")
-                self.isLoading = false
-                return false
-            }
-            // Carries the bars already on screen (core's, already stamped and absorbed),
-            // so this is not a new chart write; the fetch below is.
-            self.tickerData = self.buildTickerDetailData()
-            // Live (if partial) figures now own the tab: the snapshot overview leaves.
-            self.dropSnapshotPaint(.overview)
-            self.log.debug("built fallback detail for \(ticker, privacy: .public): stockDetail=\(self.stockDetail != nil), stockQuote=\(self.stockQuote != nil)")
-            // Fetch real chart data for the fallback path
-            await self.fetchChartData(ticker, range: self.selectedChartRange)
         }
 
         // Show UI immediately — price/chart/overview are ready
@@ -814,6 +878,14 @@ class TickerDetailViewModel: ObservableObject {
             while !Task.isCancelled {
                 guard let self = self else { break }
                 guard MarketHoursUtil.isMarketActive() else {
+                    // Key Statistics from an older session than the one the rows describe now
+                    // (a pre-market load brought back on Saturday or after 20:00): the same
+                    // once-per-session re-fetch `pollQuotePrice` starts inside the window.
+                    self.refetchSessionKeyStatisticsIfNeeded()
+                    // No session: the poll sleeps, so this is the only thing that moves the
+                    // header past the bell (the final close, the closed badge). A no-op once
+                    // the header holds that close.
+                    await self.catchUpHeaderAfterBell()
                     try? await Task.sleep(nanoseconds: 60_000_000_000)
                     continue
                 }
@@ -847,9 +919,16 @@ class TickerDetailViewModel: ObservableObject {
             return
         }
         do {
+            // Key Statistics from an older session than the one the rows describe now (a
+            // pre-market load carries the LAST session's Open / Day High / Day Low / Volume) are
+            // never patched below, and nothing else re-reads them while the screen stays up:
+            // one overview re-fetch per session. Before the quote read, so a failed read does
+            // not hold it back.
+            refetchSessionKeyStatisticsIfNeeded()
             // maxAge 0 — this poll IS the freshness mechanism. Served from the default
             // 120s quote cache it advanced the header price at most once every two
             // minutes while presenting as a 15-second live feed.
+            let readStartedAt = Date()
             let quote = try await stockRepository.getStockQuote(ticker: tickerSymbol, maxAge: 0)
             // The quote can report the delisting itself: a screen opened before the backend
             // confirmed it (the first view lost its short wait) picks the label up here.
@@ -860,6 +939,13 @@ class TickerDetailViewModel: ObservableObject {
             // After the await: the overview may have landed delisted while this poll was in
             // flight. Nothing below — the price, the "Market Open" heal — may then run.
             guard let shown = self.tickerData, shown.delisting == nil, let price = quote.price else { return }
+            // A non-finite or non-positive print is no price: never "$0.00" on the header.
+            guard price.isFinite, price > 0 else {
+                log.warning("REST poll for \(self.tickerSymbol, privacy: .public) carried no usable price (\(price)) — header kept")
+                return
+            }
+            // The header now holds this read (the server's quote cache sits in front of it).
+            self.headerPriceAsOf = readStartedAt.addingTimeInterval(-Self.headerReadSlackQuoteSeconds)
             var data = shown
 
             data.currentPrice = price
@@ -873,8 +959,9 @@ class TickerDetailViewModel: ObservableObject {
                 data.changeKnown = true
             }
             // A live tick is proof the session is on: heal the badge the last fetch left
-            // behind (see `MarketHoursUtil.liveSessionStatus`). Never the other way —
-            // "closed" is only ever written by a fetch that carries the close stamp.
+            // behind (see `MarketHoursUtil.liveSessionStatus`). Never the other way here —
+            // "closed" is written by a fetch that carries the close stamp, or once no session
+            // is on by the after-bell catch-up (`catchUpHeaderAfterBell`).
             if let live = MarketHoursUtil.liveSessionStatus() {
                 data.marketStatus = live
             }
@@ -903,15 +990,97 @@ class TickerDetailViewModel: ObservableObject {
                 data.chartPricePoints[lastIndex] = updatedPoint
             }
 
+            // Day High / Day Low / Volume follow the tape while the session they were fetched
+            // in is open: the header used to climb above a "Day High" frozen at load time.
+            var keyStatisticsMoved = false
+            if let patched = Self.patchingSessionKeyStatistics(
+                data, quote: quote, price: price, statisticsAsOf: self.keyStatisticsAsOf, now: Date()
+            ) {
+                data = patched
+                keyStatisticsMoved = true
+            }
+
             // Every `tickerData` write re-renders the whole screen, chart included; a quiet
             // tape answers the same quote tick after tick. Write only what someone would see.
-            guard Self.pollChangesWhatIsShown(from: shown, to: data) else { return }
+            guard keyStatisticsMoved || Self.pollChangesWhatIsShown(from: shown, to: data) else { return }
             self.tickerData = data
             log.debug("REST poll updated \(self.tickerSymbol, privacy: .public) price to \(price)")
         } catch {
             guard !Task.isCancelled else { return }
             log.error("REST poll failed for \(self.tickerSymbol, privacy: .public): \(String(describing: error), privacy: .public)")
         }
+    }
+
+    /// Starts the ONE overview re-fetch a session allows when the Key Statistics on screen are
+    /// not from the session the rows describe now (`sessionKeyStatisticsRefetchDue`). A screen
+    /// loaded before about 09:34 ET and left open kept the previous session's Open / Day High /
+    /// Day Low / Volume under today's labels all session, beside a live "Market Open" header
+    /// (final review 2026-12-22, ios-viewmodels-1); one brought back after the bell, or on a
+    /// weekend, from a load before the session it now sits behind kept them too. Called by the
+    /// 15 s poll (`pollQuotePrice`) and by the loop's 60 s tick outside the active window.
+    ///
+    /// The path a pull-to-refresh takes when it joins a load: this ticker's client cache is
+    /// dropped (an entry stored before the open would replay the last session's figures), then
+    /// the overview phase ALONE, which writes only through `applyOverview` and stamps the
+    /// statistics through `noteLiveOverviewApplied`. Never `loadTickerData()`: the Financials
+    /// fetchers and the news pager are left as they are. The session is spent BEFORE the fetch
+    /// starts: a failure keeps the live overview on screen (`runOverviewPhase`), is logged, and
+    /// waits for the next load. A phase already in flight (a re-appear, the header's Retry) is
+    /// not doubled and spends nothing: it stamps its own statistics, judged on the next tick.
+    private func refetchSessionKeyStatisticsIfNeeded(now: Date = Date()) {
+        guard !Task.isCancelled, isScreenVisible, delisting == nil, tickerData != nil else { return }
+        guard let session = Self.sessionKeyStatisticsRefetchDue(statisticsAsOf: keyStatisticsAsOf, now: now) else { return }
+        guard keyStatisticsRefetchSession != session, overviewTask == nil else { return }
+        keyStatisticsRefetchSession = session
+        let stampedAt: String = keyStatisticsAsOf.map { String(describing: $0) } ?? "never"
+        log.warning("[keystats-session-refetch] \(self.tickerSymbol, privacy: .public): Key Statistics stamped \(stampedAt, privacy: .public) are not from the session the rows describe now (\(String(describing: session), privacy: .public)) — re-fetching the overview once")
+        stockRepository.invalidate(symbol: tickerSymbol)
+        let phase: Task<Bool, Never> = startOverviewPhase(tickerSymbol)
+        Task { [weak self] in
+            let built: Bool = await phase.value
+            guard let self else { return }
+            if Self.sessionKeyStatisticsRefetchDue(statisticsAsOf: self.keyStatisticsAsOf, now: Date()) == session {
+                self.log.warning("[keystats-session-refetch] \(self.tickerSymbol, privacy: .public): the re-fetch (built: \(built)) left Key Statistics that are not this session's — kept until the next load")
+            }
+            // The phase re-arms the poll when it lands (`runOverviewPhase`). A screen left while
+            // it ran had stopped it (`onDisappear`): stop it again, never a poll behind a push.
+            if !self.isScreenVisible {
+                self.stopLivePriceUpdates()
+            }
+        }
+    }
+
+    /// The session the Key Statistics rows describe now (`MarketHoursUtil.numbersSessionDay`,
+    /// the Swift copy of the backend's `ohl_target_session`: today from the 09:30 open, else the
+    /// last completed session, until the next open) when the statistics on screen must be
+    /// re-fetched for it, else nil. It is also the once-per-session key the caller keeps.
+    ///  - Regular session open: only from `headerReadSlackCachedSeconds` after the open (an
+    ///    overview read from then on is stamped inside it, `noteLiveOverviewApplied`), and when
+    ///    the statistics are not stamped inside THIS open session — the session test
+    ///    `patchingSessionKeyStatistics` makes, so a re-fetch always hands the poll figures it
+    ///    patches: no stamp, a pre-market stamp (the backend fills those rows from the LAST
+    ///    completed session), an after-hours or overnight one, or an earlier day's session.
+    ///  - Otherwise (pre-market, after hours, overnight, a weekend, a holiday, a half-day
+    ///    afternoon): when the session of the stamp (a lower bound on the read) is not the one
+    ///    the rows describe now — a pre-market load brought back after the bell, an evening
+    ///    load brought back after the next close (final review 2026-12-22, collateral of
+    ///    ios-viewmodels-1). That session does not move before the next open, so a re-fetch's
+    ///    own stamp always falls in it and the trigger goes quiet.
+    static func sessionKeyStatisticsRefetchDue(statisticsAsOf: Date?, now: Date) -> Date? {
+        let session: Date = MarketHoursUtil.numbersSessionDay(at: now)
+        guard MarketHoursUtil.isRegularSessionOpen(at: now) else {
+            guard let asOf = statisticsAsOf else { return session }
+            guard MarketHoursUtil.numbersSessionDay(at: asOf) == session else { return session }
+            return nil
+        }
+        let settled: Date = now.addingTimeInterval(-headerReadSlackCachedSeconds)
+        guard MarketHoursUtil.isRegularSessionOpen(at: settled) else { return nil }
+        let close: Date = MarketHoursUtil.lastRegularClose(before: now)
+        guard MarketHoursUtil.lastRegularClose(before: settled) == close else { return nil }
+        guard let asOf = statisticsAsOf else { return session }
+        guard MarketHoursUtil.isRegularSessionOpen(at: asOf) else { return session }
+        guard MarketHoursUtil.lastRegularClose(before: asOf) == close else { return session }
+        return nil
     }
 
     /// What the 15 s poll can change on screen: the header (price, change, change %, the
@@ -983,8 +1152,8 @@ class TickerDetailViewModel: ObservableObject {
             self.stockDetail = detail
             print("✅ TickerDetailVM: Got stock detail for \(ticker) — price: \(detail.price ?? 0)")
         } catch {
-            print("⚠️ TickerDetailVM: Failed to fetch stock detail for \(ticker): \(error)")
-            // Non-fatal: we'll use sample data
+            // Non-fatal on its own: the quote may still carry a price (`fallbackHeaderSource`).
+            log.warning("fallback profile read failed for \(ticker, privacy: .public): \(String(describing: error), privacy: .public)")
         }
     }
 
@@ -994,7 +1163,8 @@ class TickerDetailViewModel: ObservableObject {
             self.stockQuote = quote
             print("✅ TickerDetailVM: Got quote for \(ticker) — price: \(quote.price ?? 0)")
         } catch {
-            print("⚠️ TickerDetailVM: Failed to fetch quote for \(ticker): \(error)")
+            // Non-fatal on its own: the profile may still carry a price (`fallbackHeaderSource`).
+            log.warning("fallback quote read failed for \(ticker, privacy: .public): \(String(describing: error), privacy: .public)")
         }
     }
 
@@ -1613,6 +1783,7 @@ class TickerDetailViewModel: ObservableObject {
         let requested = selectedChartStamp
         let snapshotEpoch = snapshotStore.epoch
         let plan = AppActions.shared.currentEntitlementStamp
+        let requestedAt = Date()
         do {
             let fetch = try await stockRepository.fetchStockOverview(
                 ticker: ticker, range: requested.range.rawValue,
@@ -1631,6 +1802,7 @@ class TickerDetailViewModel: ObservableObject {
             // label on screen (and stop the poll) while this request is in flight.
             let hadDelisting = delisting != nil
             await applyOverview(response, ticker: ticker, requested: requested, keepBarsOnScreen: true)
+            noteLiveOverviewApplied(requestedAt: requestedAt, fetchedAt: fetch.capturedAt)
             keepSnapshot(.overview(response), fetch, plan: plan, epoch: snapshotEpoch, ticker: ticker)
             log.info("overview refreshed after an entitlement change for \(ticker, privacy: .public)")
             // `applyOverview` does not touch the poll, and only `loadTickerData()` re-arms after
@@ -2341,6 +2513,9 @@ class TickerDetailViewModel: ObservableObject {
         // still in flight (`isNewsLoading`, until its first page is placed): that page takes the
         // mark, and a second request would double it.
         let joinsLoad = loadTask.map { !$0.isCancelled } ?? false
+        // A pull that joins a load in flight re-fetches the overview too (the cache entry was
+        // just dropped): joining alone re-requested nothing for the header or Key Statistics.
+        refreshWantsOverview = true
         loadTickerData()
         if joinsLoad, !isNewsLoading {
             await fetchStockNews(tickerSymbol)
@@ -2427,10 +2602,16 @@ class TickerDetailViewModel: ObservableObject {
     }
 
     func handleWebsiteTap() {
-        // Prefer API data for website
-        let website = stockDetail?.website ?? tickerData?.companyProfile.website
-        guard let site = website,
-              let url = URL(string: site.hasPrefix("http") ? site : "https://\(site)") else { return }
+        // The address the Website row SHOWS: the live model's (the overview, or its fallback,
+        // whose profile is `stockDetail`'s), else the on-device snapshot's while that paints
+        // the tab — the tap used to read only the live model, so on a snapshot paint it did
+        // nothing at all. `profileLinkURL` refuses a placeholder ("N/A" opened https://N/A)
+        // and an empty or host-less string.
+        let shown = tickerData?.companyProfile.website ?? snapshotOverview?.companyProfile.website
+        guard let url = profileLinkURL(shown) else {
+            log.warning("website tap for \(self.tickerSymbol, privacy: .public): no usable address (\(shown ?? "none", privacy: .public)) — nothing opened")
+            return
+        }
         openExternal(url, into: &browserLink)
     }
 
@@ -2700,9 +2881,13 @@ class TickerDetailViewModel: ObservableObject {
     // MARK: - Build TickerDetailData from API
 
     private func buildTickerDetailData() -> TickerDetailData {
-        let price = stockQuote?.price ?? stockDetail?.price ?? 0
-        let rawChange = stockQuote?.change ?? stockDetail?.change
-        let rawChangePercent = stockQuote?.changePercent ?? stockDetail?.changePercent
+        // The first source with a finite, positive price, and the change from THAT source
+        // (`fallbackHeaderSource`). `runOverviewPhase` builds only when one exists, so the
+        // `?? 0` below is never drawn.
+        let header = Self.fallbackHeaderSource(quote: stockQuote, detail: stockDetail)
+        let price = header?.price ?? 0
+        let rawChange = header?.change
+        let rawChangePercent = header?.changePercent
         let change = rawChange ?? 0
         let changePercent = rawChangePercent ?? 0
         // Same `*_known` rule as the overview payload: neither source carried a change →
@@ -3305,7 +3490,9 @@ class TickerDetailViewModel: ObservableObject {
             let sign = bench.avgAnnualReturn >= 0 ? "+" : ""
             let window = [bench.windowLabel, bench.sinceDate.map { "since \($0)" }]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
-            var line = "Avg Annual Return\(window.isEmpty ? "" : " (\(window))"): "
+            // Price-only CAGR (split-adjusted closes, no dividends) — worded like the card
+            // ("Average annual price change", 2026-12-21), so Cay AI never calls it a return.
+            var line = "Avg Annual Price Change, excl. dividends\(window.isEmpty ? "" : " (\(window))"): "
                 + "\(sign)\(String(format: "%.1f", bench.avgAnnualReturn))%"
             // `spBenchmark` is a placeholder 0.0 when the benchmark could not be measured.
             if bench.benchmarkAvailable {
@@ -3737,5 +3924,311 @@ class TickerDetailViewModel: ObservableObject {
         let names = parts.map(Self.snapshotContextName).joined(separator: ", ")
         let label = AccountSnapshotPolicy.updatedLabel(savedAt: oldest)
         return "Not live: \(names) above come from this device's last load of the screen (\(label)), not a fresh answer. If you quote them, say how old they are."
+    }
+}
+
+// MARK: - The header after the bell, the session's Key Statistics, the fallback's price
+//
+// Overview deep check 2026-12-21. Kept in one extension, apart from the chart and news code.
+
+extension TickerDetailViewModel {
+
+    /// The official closing print reaches the quote a few minutes after the bell (the closing
+    /// auction). Until a read made this long after the last regular close lands, the header is
+    /// not known to hold that close (`catchUpHeaderAfterBell`).
+    static let closeSettleSeconds: TimeInterval = 300
+    /// The server's quote cache (`price_service._QUOTE_TTL`, 30 s) in front of a `maxAge: 0`
+    /// quote read: its price may be that much older than the request.
+    static let headerReadSlackQuoteSeconds: TimeInterval = 30
+    /// The client cache (`CacheTTL.volatile`, 120 s) plus the server's own (120 s) in front of an
+    /// overview read, or of the fallback's cached quote / profile reads.
+    static let headerReadSlackCachedSeconds: TimeInterval = 240
+
+    // MARK: Live overview bookkeeping
+
+    /// A live overview is on screen (`applyOverview`, from the load or the plan-change refresh):
+    /// a later failed refresh keeps it, and its Key Statistics date from this answer. Its price
+    /// does too, unless `applyOverview` kept a newer header (the poll's, read after this cached
+    /// answer was: the same `fetchedAt < headerPriceAsOf` test it makes) — lowering the stamp
+    /// then would let the next re-open within the cache TTL step the price back.
+    private func noteLiveOverviewApplied(requestedAt: Date, fetchedAt: Date) {
+        tickerDataIsLiveOverview = true
+        let earliest: Date = min(requestedAt, fetchedAt)
+        let asOf: Date = earliest.addingTimeInterval(-Self.headerReadSlackCachedSeconds)
+        keyStatisticsAsOf = asOf
+        if let shownAsOf = headerPriceAsOf, fetchedAt < shownAsOf {
+            return
+        }
+        headerPriceAsOf = asOf
+    }
+
+    // MARK: The header after the bell
+
+    /// Outside the active window (the poll loop's `!isMarketActive()` branch, so also on the
+    /// first tick after `didBecomeActive`). The 15 s poll sleeps there, so nothing else moved
+    /// the header past the bell: on a half-day it stopped at 13:00 on a pre-auction print under
+    /// "Market Open"; a screen brought back on Saturday kept Friday 15:30's price and badge; one
+    /// loaded Monday night and reopened Tuesday night kept Monday's close.
+    ///
+    /// Until the header holds a price read at least `closeSettleSeconds` after the last regular
+    /// close (`headerPriceAsOf`), one quote read a minute (this loop's period) brings it that
+    /// close. The badge then names the close: a live status (no session is on) always, an older
+    /// day's close only beside the price that goes with the newer one. A failed read is logged and
+    /// retried on the next tick. A no-op, with no request, once the header holds the close.
+    private func catchUpHeaderAfterBell() async {
+        guard delisting == nil, let shown = tickerData else { return }
+        let startedAt: Date = Date()
+        // The loop's check and this one straddle 04:00: a session is on, the poll owns the header.
+        guard MarketHoursUtil.liveSessionStatus(at: startedAt) == nil else { return }
+        let close: Date = MarketHoursUtil.lastRegularClose(before: startedAt)
+        let needsRead: Bool = Self.headerNeedsCloseRead(priceAsOf: headerPriceAsOf, close: close)
+        let badgeIsStale: Bool = Self.badgeNeedsClose(shown.marketStatus, close: close)
+        guard needsRead || badgeIsStale else { return }
+
+        var quoteRead: StockQuote?
+        if needsRead {
+            do {
+                let quote = try await stockRepository.getStockQuote(ticker: tickerSymbol, maxAge: 0)
+                if let delisted = quote.delisting {
+                    applyDelistingFromPoll(delisted)
+                    return
+                }
+                if Self.finitePositive(quote.price) != nil {
+                    quoteRead = quote
+                } else {
+                    log.warning("after-bell quote for \(self.tickerSymbol, privacy: .public) carried no usable price (\(String(describing: quote.price), privacy: .public)) — retrying next minute")
+                }
+            } catch {
+                guard !Task.isCancelled, !AppError.from(error).isCancellation else { return }
+                log.error("after-bell quote failed for \(self.tickerSymbol, privacy: .public): \(String(describing: error), privacy: .public) — retrying next minute")
+            }
+        }
+
+        // After the await: what is on screen now (an overview may have landed meanwhile).
+        guard !Task.isCancelled, let current = tickerData, current.delisting == nil else { return }
+        var data = current
+        if let quote = quoteRead, let price = Self.finitePositive(quote.price) {
+            let priceMoved: Bool = price != current.currentPrice
+            data.currentPrice = price
+            let change: Double? = Self.finiteOrNil(quote.change)
+            let changePercent: Double? = Self.finiteOrNil(quote.changePercent)
+            if let change {
+                data.priceChange = change
+            }
+            if let changePercent {
+                data.priceChangePercent = changePercent
+            }
+            if change != nil || changePercent != nil {
+                data.changeKnown = true
+            } else if priceMoved {
+                // A change measured to the OLD price must not stand beside the close: "—".
+                data.changeKnown = false
+            }
+            headerPriceAsOf = startedAt.addingTimeInterval(-Self.headerReadSlackQuoteSeconds)
+        }
+        let liveBadge: Bool = Self.isLiveStatus(data.marketStatus)
+        if Self.badgeNeedsClose(data.marketStatus, close: close), liveBadge || quoteRead != nil {
+            data.marketStatus = MarketStatus.lastRegularClosed(before: startedAt)
+        }
+        guard Self.pollChangesWhatIsShown(from: current, to: data) else { return }
+        tickerData = data
+        log.info("after-bell catch-up for \(self.tickerSymbol, privacy: .public): price \(data.currentPrice), badge \(data.marketStatus.displayText, privacy: .public)")
+    }
+
+    /// The header does not yet hold the regular close at `close`: no read of it landed at least
+    /// `closeSettleSeconds` after that bell. nil (never read) needs one.
+    static func headerNeedsCloseRead(priceAsOf: Date?, close: Date) -> Bool {
+        guard let asOf = priceAsOf else { return true }
+        let settled: Date = close.addingTimeInterval(closeSettleSeconds)
+        return asOf < settled
+    }
+
+    /// `status` does not name the regular close at `close` (or a later one): a live status the
+    /// last tick left (open / pre-market / after-hours), or an older day's close. A minute of
+    /// tolerance absorbs a server close stamp a few seconds off this clock's.
+    static func badgeNeedsClose(_ status: MarketStatus, close: Date) -> Bool {
+        if case .closed(let date, _, _) = status {
+            let earliest: Date = close.addingTimeInterval(-60)
+            return date < earliest
+        }
+        return true
+    }
+
+    /// A session status (open, pre-market, after-hours), as opposed to a closed one.
+    static func isLiveStatus(_ status: MarketStatus) -> Bool {
+        if case .closed = status { return false }
+        return true
+    }
+
+    // MARK: The fallback's price
+
+    /// The overview-failed fallback's header: the first source with a finite, POSITIVE price —
+    /// the quote, then the profile — and the day change from THAT source only (a change from the
+    /// other one is measured to a different price). nil when neither has one: FMP prices a halted
+    /// or delisted listing at 0, and the fallback then refuses (the failure card) rather than
+    /// paint "$0.00 ▲ +0.00 (+0.00%)" in green as this company's quote.
+    static func fallbackHeaderSource(
+        quote: StockQuote?, detail: StockDetail?
+    ) -> (price: Double, change: Double?, changePercent: Double?)? {
+        if let price = finitePositive(quote?.price) {
+            return (price, finiteOrNil(quote?.change), finiteOrNil(quote?.changePercent))
+        }
+        if let price = finitePositive(detail?.price) {
+            return (price, finiteOrNil(detail?.change), finiteOrNil(detail?.changePercent))
+        }
+        return nil
+    }
+
+    static func finitePositive(_ value: Double?) -> Double? {
+        guard let value, value.isFinite, value > 0 else { return nil }
+        return value
+    }
+
+    static func finiteOrNil(_ value: Double?) -> Double? {
+        guard let value, value.isFinite else { return nil }
+        return value
+    }
+
+    // MARK: The session's Key Statistics
+
+    /// The poll's tick on the Key Statistics, or nil when nothing on them changes. "Day High" /
+    /// "Day Low" widen to the polled price (and to the quote's own high / low, when it sends
+    /// them); "Volume" takes the quote's volume once it has grown (the overview reads the same
+    /// profile volume); "Open" is filled from the quote's own open only where the overview had a
+    /// dash. Only while the regular session the statistics were fetched in is still open
+    /// (`statisticsAsOf`, already a conservative bound): a pre-market load carries the LAST
+    /// session's figures, and widening those with today's price would mix two sessions. A dash
+    /// otherwise stays a dash — a single price is never shown as the day's range — and a value
+    /// that cannot be read back is left as it is.
+    static func patchingSessionKeyStatistics(
+        _ data: TickerDetailData, quote: StockQuote, price: Double, statisticsAsOf: Date?, now: Date
+    ) -> TickerDetailData? {
+        guard finitePositive(price) != nil, let asOf = statisticsAsOf else { return nil }
+        guard MarketHoursUtil.isRegularSessionOpen(at: now) else { return nil }
+        guard MarketHoursUtil.isRegularSessionOpen(at: asOf) else { return nil }
+        let sessionNow: Date = MarketHoursUtil.lastRegularClose(before: now)
+        let sessionOfStatistics: Date = MarketHoursUtil.lastRegularClose(before: asOf)
+        guard sessionNow == sessionOfStatistics else { return nil }
+
+        let grouped: [KeyStatistic] = data.keyStatisticsGroups.flatMap { $0.statistics }
+        let all: [KeyStatistic] = data.keyStatistics + grouped
+        func shown(_ label: String) -> String? { all.first(where: { $0.label == label })?.value }
+
+        var updates: [String: String] = [:]
+        if let value = filledOpen(shown: shown("Open"), quoteOpen: quote.open) {
+            updates["Open"] = value
+        }
+        if let value = widenedHigh(shown: shown("Day High"), price: price, quoteHigh: quote.high) {
+            updates["Day High"] = value
+        }
+        if let value = widenedLow(shown: shown("Day Low"), price: price, quoteLow: quote.low) {
+            updates["Day Low"] = value
+        }
+        if let value = grownVolume(shown: shown("Volume"), quoteVolume: quote.volume) {
+            updates["Volume"] = value
+        }
+        guard !updates.isEmpty else { return nil }
+
+        func patched(_ stat: KeyStatistic) -> KeyStatistic {
+            guard let value = updates[stat.label], value != stat.value else { return stat }
+            return KeyStatistic(label: stat.label, value: value,
+                                isHighlighted: stat.isHighlighted, colorState: stat.colorState)
+        }
+        let flat: [KeyStatistic] = data.keyStatistics.map(patched)
+        var groups: [KeyStatisticsGroup] = []
+        for group in data.keyStatisticsGroups {
+            let touched: Bool = group.statistics.contains { updates[$0.label] != nil }
+            groups.append(touched ? KeyStatisticsGroup(statistics: group.statistics.map(patched)) : group)
+        }
+        return TickerDetailData(
+            symbol: data.symbol,
+            companyName: data.companyName,
+            currentPrice: data.currentPrice,
+            priceChange: data.priceChange,
+            priceChangePercent: data.priceChangePercent,
+            changeKnown: data.changeKnown,
+            marketStatus: data.marketStatus,
+            chartPricePoints: data.chartPricePoints,
+            keyStatistics: flat,
+            keyStatisticsGroups: groups,
+            performancePeriods: data.performancePeriods,
+            snapshots: data.snapshots,
+            sectorIndustry: data.sectorIndustry,
+            companyProfile: data.companyProfile,
+            relatedTickers: data.relatedTickers,
+            benchmarkSummary: data.benchmarkSummary,
+            delisting: data.delisting
+        )
+    }
+
+    /// "Open" from the quote's own open, only where the overview had none. nil = unchanged.
+    static func filledOpen(shown: String?, quoteOpen: Double?) -> String? {
+        guard let shown, keyStatPrice(shown) == nil, let open = finitePositive(quoteOpen) else { return nil }
+        let value: String = String(format: "%.2f", open)
+        return value == shown ? nil : value
+    }
+
+    /// "Day High" widened to the price (and the quote's own high). nil = unchanged; a dash stays.
+    static func widenedHigh(shown: String?, price: Double, quoteHigh: Double?) -> String? {
+        guard let shown, let shownHigh = keyStatPrice(shown) else { return nil }
+        var high: Double = max(shownHigh, price)
+        if let quoted = finitePositive(quoteHigh) {
+            high = max(high, quoted)
+        }
+        let value: String = String(format: "%.2f", high)
+        return value == shown ? nil : value
+    }
+
+    /// "Day Low" widened to the price (and the quote's own low). nil = unchanged; a dash stays.
+    static func widenedLow(shown: String?, price: Double, quoteLow: Double?) -> String? {
+        guard let shown, let shownLow = keyStatPrice(shown) else { return nil }
+        var low: Double = min(shownLow, price)
+        if let quoted = finitePositive(quoteLow) {
+            low = min(low, quoted)
+        }
+        let value: String = String(format: "%.2f", low)
+        return value == shown ? nil : value
+    }
+
+    /// "Volume" from the quote's, once it is larger than the one shown (a session's volume only
+    /// grows; a smaller one is a lagging read). nil = unchanged; a dash stays.
+    static func grownVolume(shown: String?, quoteVolume: Double?) -> String? {
+        guard let shown, let shownVolume = keyStatVolume(shown),
+              let volume = finitePositive(quoteVolume), volume > shownVolume else { return nil }
+        let value: String = formatKeyStatVolume(volume)
+        return value == shown ? nil : value
+    }
+
+    /// A Key Statistics price as the overview writes it ("101.50"), else nil ("—", "--", text).
+    static func keyStatPrice(_ text: String) -> Double? {
+        let cleaned: String = text.replacingOccurrences(of: ",", with: "")
+            .replacingOccurrences(of: "$", with: "")
+            .trimmingCharacters(in: .whitespaces)
+        return finitePositive(Double(cleaned))
+    }
+
+    /// A Key Statistics volume as the overview writes it ("12.34M", "512.3K", "940"), else nil.
+    static func keyStatVolume(_ text: String) -> Double? {
+        var cleaned: String = text.replacingOccurrences(of: ",", with: "")
+            .trimmingCharacters(in: .whitespaces)
+        var scale: Double = 1
+        if cleaned.hasSuffix("B") {
+            scale = 1_000_000_000
+        } else if cleaned.hasSuffix("M") {
+            scale = 1_000_000
+        } else if cleaned.hasSuffix("K") {
+            scale = 1_000
+        }
+        if scale > 1 { cleaned.removeLast() }
+        guard let number = finitePositive(Double(cleaned)) else { return nil }
+        return number * scale
+    }
+
+    /// The overview's own volume format (backend `_fmt_large`): "1.23B", "12.34M", "512.3K", "940".
+    static func formatKeyStatVolume(_ value: Double) -> String {
+        if value >= 1_000_000_000 { return String(format: "%.2fB", value / 1_000_000_000) }
+        if value >= 1_000_000 { return String(format: "%.2fM", value / 1_000_000) }
+        if value >= 1_000 { return String(format: "%.1fK", value / 1_000) }
+        return String(format: "%.0f", value)
     }
 }

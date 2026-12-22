@@ -385,7 +385,7 @@ def test_earnings_stamp_passed(stamp, today, passed):
     assert hc.earnings_stamp_passed(stamp, today=today) is passed
 
 
-def _snapshot_row(version: int = 12, stamp: Any = None, *, with_stamp: bool = True,
+def _snapshot_row(version: int = 13, stamp: Any = None, *, with_stamp: bool = True,
                   age: timedelta = timedelta(hours=2)) -> Dict[str, Any]:
     body = SnapshotItemResponse(category="Financial Health", rating=4, metrics=[],
                                 computed_at="2026-11-14T09:15:00Z").model_dump()
@@ -417,10 +417,11 @@ def test_a_snapshot_row_past_its_stamp_is_a_miss(stamp, served):
     assert (got is not None) is served
 
 
-@pytest.mark.parametrize("version", [10, 11])
+@pytest.mark.parametrize("version", [10, 11, 12])
 def test_an_older_row_is_a_miss_even_with_a_future_stamp(version):
-    """Mutation: leaving the version at 11 serves it (a v11 Z may mix two currencies)."""
-    assert hs._SNAPSHOT_PAYLOAD_VERSION == 12
+    """Mutation: leaving the version at 11 serves it (a v11 Z may mix two currencies); at 12,
+    a v12 row printing a negative-equity D/E as a bare "-3.50" (2026-12-21)."""
+    assert hs._SNAPSHOT_PAYLOAD_VERSION == 13
     got = _snapshot_reader([_snapshot_row(version=version, stamp=_FAR_FUTURE)]
                            )._check_supabase_cache("TEST")
     assert got is None
@@ -440,7 +441,7 @@ def test_the_real_writer_stores_the_stamp_and_the_reader_admits_it():
     svc._upsert_supabase_cache("TEST", snap, _FAR_FUTURE)
     (written,) = svc.supabase.upserts
     assert written["response_json"][hs._NEXT_EARNINGS_KEY] == _FAR_FUTURE
-    assert written["response_json"][hs._VERSION_KEY] == 12
+    assert written["response_json"][hs._VERSION_KEY] == 13
     svc.supabase = _Rows([{"response_json": dict(written["response_json"]),
                            "cached_at": written["cached_at"]}])
     assert svc._check_supabase_cache("TEST") is not None
@@ -711,3 +712,89 @@ def test_an_older_health_check_row_is_a_miss(monkeypatch):
         row["response_json"]["payload_version"] = version
         svc.supabase = _Rows([row])
         assert (svc._check_supabase_cache("TEST") is not None) is served, version
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════
+# 5. Negative shareholders' equity (2026-12-21 Overview deep check, payload v13)
+# ══════════════════════════════════════════════════════════════════════════════════════
+# The Health Check emits D/E = round(debt / equity, 2) < 0 with status "negative"
+# ("Negative shareholder equity."). The snapshot printed it as a bare "-3.50" — "less than no
+# debt" on a lower-is-better ratio — while its own fallback printed "—" for the same company.
+# Both paths now print `_NEG_EQUITY_TEXT`, score the row 2 and carry no number.
+
+
+def _neg_equity_health() -> HealthCheckResponse:
+    return HealthCheckResponse(
+        symbol="TEST", overall_rating="fair", passed_count=2, total_count=4,
+        metrics=[
+            _hc_metric("debt_to_equity", -3.5, None, status="negative"),
+            _hc_metric("current_ratio", 1.5, 1.4),
+            _hc_metric("quick_ratio", 1.2, 1.0),
+            _hc_metric("altman_z_score", 4.21, status="positive"),
+        ],
+        degraded=[],
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_health_checks_negative_de_reads_neg_equity_not_a_negative_ratio(monkeypatch):
+    """Mutation: dropping the negative-D/E branch prints "-3.50" with numeric_value -3.5."""
+    svc = _snapshot_service(monkeypatch, _FakeHC(_neg_equity_health()))
+    snap, degraded = await svc._compute_with_status("TEST")
+    de = _rows_by_key(snap)["debt_to_equity"]
+    assert de.value == hs._NEG_EQUITY_TEXT == "Neg. equity"
+    assert not de.value.lstrip().startswith(("-", "−")), "a bare negative ratio is printed"
+    assert de.name == "Debt-to-Equity"
+    assert de.score == 2
+    assert de.numeric_value is None and de.peer_median is None and de.peer_level is None
+    assert degraded == []
+    # The row still counts as scored (it is not "N/M"): the card keeps its verdict.
+    assert snap.rating >= 1 and snap.weighted_score is not None
+
+
+@pytest.mark.asyncio
+async def test_the_fallback_prints_the_same_neg_equity_row_and_scores_it(monkeypatch):
+    """Health Check down, equity −100 against debt 350: the same words and score 2, and the
+    2 votes in the fallback's pass mean. Mutation: leaving `de_score` out of the pass list
+    keeps pass_rating at its neutral 3 (weighted 0.4·Z + 1.8, not 0.4·Z + 1.2)."""
+    bs = {**_BS, "totalStockholdersEquity": -100.0, "totalDebt": 350.0}
+    svc = _snapshot_service(monkeypatch, _FakeHC(RuntimeError("hc down")),
+                            fmp=_fallback_fmp(bs=bs))
+    snap, _degraded = await svc._compute_with_status("TEST")
+    rows = _rows_by_key(snap)
+    de = rows["debt_to_equity"]
+    assert (de.value, de.score, de.numeric_value, de.peer_median) == (
+        hs._NEG_EQUITY_TEXT, 2, None, None)
+    z = rows["altman_z"]
+    assert z.score is not None
+    # No peers (`_NoPeers`): CR / QR / IC carry no fallback score, so D/E's 2 is the whole
+    # pass mean. Two scored rows (Z + D/E) → the card is rated.
+    assert snap.weighted_score == round(0.4 * z.score + 0.6 * 2, 3)
+    assert snap.rating >= 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("over,why", [
+    ({"totalStockholdersEquity": 0.0, "totalEquity": None, "totalDebt": 350.0},
+     "zero equity: no ratio at all, never 'negative'"),
+    ({"totalStockholdersEquity": -100.0, "totalDebt": 0.0},
+     "no debt against negative equity: the Health Check never forces that row"),
+    ({"totalStockholdersEquity": -100.0, "totalDebt": None}, "unknown debt"),
+])
+async def test_the_fallback_keeps_a_dash_where_no_negative_ratio_exists(monkeypatch, over, why):
+    svc = _snapshot_service(monkeypatch, _FakeHC(RuntimeError("hc down")),
+                            fmp=_fallback_fmp(bs={**_BS, **over}))
+    snap, _ = await svc._compute_with_status("TEST")
+    de = _rows_by_key(snap)["debt_to_equity"]
+    assert (de.value, de.score, de.numeric_value) == ("—", None, None), why
+
+
+@pytest.mark.asyncio
+async def test_a_positive_de_is_printed_exactly_as_before(monkeypatch):
+    """Anti-vacuity control: a healthy balance sheet keeps its number on both paths."""
+    svc = _snapshot_service(monkeypatch, _FakeHC(_clean_health()))
+    snap, _ = await svc._compute_with_status("TEST")
+    assert _rows_by_key(snap)["debt_to_equity"].value == "0.50"
+    rows = await _fallback_card(monkeypatch)
+    assert rows["debt_to_equity"].value == "0.75"          # 300 / 400
+    assert rows["debt_to_equity"].numeric_value == 0.75

@@ -47,9 +47,11 @@ def _overview_z(bs=None, inc=None, mcap=_MCAP):
 
 
 def test_the_two_services_agree_on_the_same_inputs():
-    """The whole point of sharing: no drift."""
+    """The whole point of sharing: no drift. Two decimals, as the primary card and the
+    Health Check print it (deep check 2026-12-21: the fallback's 1-dp default printed and
+    ZONED a rounder value than the card it stands in for)."""
     value, _ = _overview_z()
-    assert value == f"{_compute_z_score(_BS, _INC, _MCAP)}"
+    assert value == f"{_compute_z_score(_BS, _INC, _MCAP, ndigits=2):.2f}"
 
 
 def test_a_healthy_company_still_scores_in_the_safe_zone():

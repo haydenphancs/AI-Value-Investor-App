@@ -749,11 +749,14 @@ async def test_snapshot_rating_is_weighted_over_present_metrics_only(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_snapshot_with_nothing_measured_is_neutral_and_flagged(monkeypatch):
+async def test_snapshot_with_nothing_measured_is_unrated_and_flagged(monkeypatch):
+    # 2026-12-21 (Overview deep check): nothing measured is UNRATED — rating 0, no
+    # weighted_score — as Profitability and Health rate it. It was a neutral 3.0 → 3★
+    # "Moderate" over four "—" rows, plotted at 3/5 on the Overview radar.
     snap, degraded = await _snapshot(
         monkeypatch, _growth([_pt("2025", None)], [], [], []),
     )
-    assert snap.weighted_score == 3.0 and snap.rating == 3
+    assert snap.rating == 0 and snap.weighted_score is None
     assert "no_values" in degraded
     assert all(m.score is None and m.value == "—" for m in snap.metrics)
 
@@ -766,10 +769,12 @@ def test_snapshot_cache_rows_from_before_the_fix_are_rebuilt():
     body = SnapshotItemResponse(category="Growth", rating=4, metrics=[]).model_dump()
     svc.supabase = _FakeTable([_row(body)])
     assert svc._check_supabase_cache("TEST") is None
-    svc.supabase = _FakeTable([_row({**body, "_schema_v": gs._SNAPSHOT_PAYLOAD_VERSION})])
+    # Since v9 (2026-12-21) every row carries Growth's next-earnings stamp (None = no bound).
+    svc.supabase = _FakeTable([_row({**body, "_schema_v": gs._SNAPSHOT_PAYLOAD_VERSION,
+                                     "_next_earnings": None})])
     assert svc._check_supabase_cache("TEST").rating == 4
 
     table = _FakeTable([])
     svc.supabase = table
-    svc._upsert_supabase_cache("TEST", SnapshotItemResponse(**body))
+    svc._upsert_supabase_cache("TEST", SnapshotItemResponse(**body), None)
     assert table.upserted[0]["response_json"]["_schema_v"] == gs._SNAPSHOT_PAYLOAD_VERSION

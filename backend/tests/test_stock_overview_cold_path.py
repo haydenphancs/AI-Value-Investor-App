@@ -31,13 +31,19 @@ from app.utils.market_hours import ET
 from test_stock_overview_event_loop import _service
 from test_stock_overview_unknown_symbol import _stub_everything_empty
 
-_KEY = "stock_overview:ORCL:3M:1day:False"
+def _key() -> str:
+    # The overview key carries the Open / Day High / Day Low session since the final
+    # review of 2026-12-22 (`overview_cache_key`); read at use time, never at import.
+    return sos.overview_cache_key("ORCL", "3M", "1day", False)
 
 
 def _usable_bundle():
     return {
         "profile": {"companyName": "Oracle", "country": "US", "currency": "USD"},
         "stock_historical": [{"date": "2026-12-01", "close": 200.0}],
+        # Essential since the deep check of 2026-12-21: a bundle with no SPY history is
+        # served but never cached (the Performance "S&P" lines and the benchmark need it).
+        "spy_historical": [{"date": "2026-12-01", "close": 600.0}],
         "key_metrics": [{"date": "2026-05-31"}],
         "ratios_ttm": [],
         sos._ANSWERED_LISTS_KEY: {"key_metrics", "ratios_ttm"},
@@ -203,7 +209,11 @@ async def test_quote_and_chart_are_fetched_concurrently(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_failed_quote_degrades_and_a_failed_chart_raises(monkeypatch):
+async def test_a_failed_quote_degrades_and_a_failed_chart_degrades_too(monkeypatch):
+    """Renamed 2026-12-21: on the FULL path a failed chart no longer raises (that threw away
+    the whole overview for one 429 on the 5-minute bars) — it comes back as no bars, flagged
+    `chart_failed` so the overview is marked incomplete and never cached. The core path
+    (`fast_only`) still raises: it folds the whole leg itself."""
     svc = _service()
 
     async def _bad_quote(ticker):
@@ -225,8 +235,10 @@ async def test_a_failed_quote_degrades_and_a_failed_chart_raises(monkeypatch):
 
     monkeypatch.setattr(sos, "price_source", lambda *a, **k: _Quotes(_good_quote))
     monkeypatch.setattr("app.services.chart_helper.fetch_chart_data", _bad_chart)
+    out = await svc._get_volatile("ORCL", "1D", None, False)
+    assert out == {"quote": {"price": 1.0}, "chart_data": [], "chart_failed": True}
     with pytest.raises(RuntimeError, match="chart down"):
-        await svc._get_volatile("ORCL", "1D", None, False)
+        await svc._get_volatile("ORCL", "1D", None, False, fast_only=True)
 
 
 # ── 4-7. the overview build ──────────────────────────────────────────────────
@@ -323,7 +335,7 @@ async def test_concurrent_identical_overviews_share_one_build(monkeypatch):
     ra, rb, _ = await asyncio.gather(a, b, other)
     assert ra is rb
     assert builds == ["ORCL", "ORCL"], "one build per key (3M shared, 1Y its own)"
-    assert _KEY not in sos._overview_inflight
+    assert _key() not in sos._overview_inflight
 
 
 @pytest.mark.asyncio
@@ -342,8 +354,8 @@ async def test_a_failed_build_reaches_every_waiter_and_frees_the_slot(monkeypatc
     release.set()
     results = await asyncio.gather(a, b, return_exceptions=True)
     assert all(isinstance(r, RuntimeError) for r in results)
-    assert _KEY not in sos._overview_inflight
-    assert sos._cache_get(_KEY, ttl=sos._VOLATILE_TTL) is None
+    assert _key() not in sos._overview_inflight
+    assert sos._cache_get(_key(), ttl=sos._VOLATILE_TTL) is None
 
 
 @pytest.mark.asyncio
@@ -353,7 +365,7 @@ async def test_a_slot_left_by_another_loop_is_not_joined(monkeypatch):
     other_loop = asyncio.new_event_loop()
     try:
         stale = other_loop.create_future()
-        monkeypatch.setitem(sos._overview_inflight, _KEY, stale)
+        monkeypatch.setitem(sos._overview_inflight, _key(), stale)
         resp = await asyncio.wait_for(svc.get_overview("ORCL", "3M", "1day", False), 3)
         assert resp.current_price == 300.0
     finally:
@@ -373,7 +385,7 @@ async def test_a_raising_snapshot_leg_is_reported_and_never_cached(monkeypatch):
     )
     resp = await svc.get_overview("ORCL", "3M", "1day", False)
     assert resp.incomplete_sections == ["health"]
-    assert sos._cache_get(_KEY, ttl=sos._VOLATILE_TTL) is None
+    assert sos._cache_get(_key(), ttl=sos._VOLATILE_TTL) is None
 
 
 @pytest.mark.asyncio
@@ -382,7 +394,7 @@ async def test_a_clean_build_is_cached_with_no_incomplete_sections(monkeypatch):
     _priced(monkeypatch, svc)
     resp = await svc.get_overview("ORCL", "3M", "1day", False)
     assert resp.incomplete_sections is None
-    assert sos._cache_get(_KEY, ttl=sos._VOLATILE_TTL) is resp
+    assert sos._cache_get(_key(), ttl=sos._VOLATILE_TTL) is resp
 
 
 @pytest.mark.asyncio
@@ -404,7 +416,7 @@ async def test_an_unavailable_estimate_is_reported_and_never_cached(monkeypatch)
     monkeypatch.setattr(svc, "_build_full_response", _with_unavailable)
     resp = await svc.get_overview("ORCL", "3M", "1day", False)
     assert resp.incomplete_sections == ["fair_value_estimate"]
-    assert sos._cache_get(_KEY, ttl=sos._VOLATILE_TTL) is None
+    assert sos._cache_get(_key(), ttl=sos._VOLATILE_TTL) is None
 
 
 @pytest.mark.asyncio
@@ -420,7 +432,7 @@ async def test_a_slow_short_interest_read_is_bounded(monkeypatch):
     monkeypatch.setattr("app.integrations.finra_short_interest.get_short_interest", _slow)
     resp = await asyncio.wait_for(svc.get_overview("ORCL", "3M", "1day", False), 2)
     assert resp.incomplete_sections == ["short_interest"]
-    assert sos._cache_get(_KEY, ttl=sos._VOLATILE_TTL) is None
+    assert sos._cache_get(_key(), ttl=sos._VOLATILE_TTL) is None
     release.set()
     await asyncio.sleep(0.02)
 
@@ -467,7 +479,7 @@ async def test_a_degraded_snapshot_card_marks_the_overview_incomplete(
                         lambda: _status_double(getter, ["income"]))
     resp = await svc.get_overview("ORCL", "3M", "1day", False)
     assert resp.incomplete_sections == [leg]
-    assert sos._cache_get(_KEY, ttl=sos._VOLATILE_TTL) is None
+    assert sos._cache_get(_key(), ttl=sos._VOLATILE_TTL) is None
 
 
 @pytest.mark.asyncio
@@ -482,7 +494,7 @@ async def test_a_stale_ownership_card_marks_the_overview_incomplete(monkeypatch)
     resp = await svc.get_overview("ORCL", "3M", "1day", False)
     assert asked == [{"allow_stale": True}]
     assert resp.incomplete_sections == ["ownership"]
-    assert sos._cache_get(_KEY, ttl=sos._VOLATILE_TTL) is None
+    assert sos._cache_get(_key(), ttl=sos._VOLATILE_TTL) is None
 
 
 @pytest.mark.asyncio
@@ -495,7 +507,7 @@ async def test_a_funds_permanent_no_values_card_keeps_the_overview_cacheable(mon
     )
     resp = await svc.get_overview("ORCL", "3M", "1day", False)
     assert resp.incomplete_sections is None
-    assert sos._cache_get(_KEY, ttl=sos._VOLATILE_TTL) is resp
+    assert sos._cache_get(_key(), ttl=sos._VOLATILE_TTL) is resp
 
 
 @pytest.mark.asyncio
@@ -518,7 +530,7 @@ async def test_an_uncached_fundamentals_bundle_marks_the_overview_incomplete(mon
     })
     resp = await svc.get_overview("ORCL", "3M", "1day", False)
     assert resp.incomplete_sections == ["fundamentals"]
-    assert sos._cache_get(_KEY, ttl=sos._VOLATILE_TTL) is None
+    assert sos._cache_get(_key(), ttl=sos._VOLATILE_TTL) is None
 
 
 @pytest.mark.asyncio

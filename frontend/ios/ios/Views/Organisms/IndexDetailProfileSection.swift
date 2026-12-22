@@ -75,7 +75,7 @@ struct IndexDetailProfileSection: View {
                 CompanyProfileRow(label: "Exchange", value: profile.exchange)
                 CompanyProfileRow(label: "Index Constituents", value: profile.formattedConstituents)
                 CompanyProfileRow(label: "Weighting", value: profile.weightingMethodology)
-                CompanyProfileRow(label: "Fund Inception", value: profile.inceptionDate)
+                CompanyProfileRow(label: "Fund Inception", value: ProfileDateFormat.display(profile.inceptionDate))
                 CompanyProfileRow(label: "Fund Sponsor", value: profile.indexProvider)
 
                 // Divider
@@ -83,29 +83,9 @@ struct IndexDetailProfileSection: View {
                     .fill(AppColors.cardBackgroundLight)
                     .frame(height: 1)
 
-                // Website
-                HStack {
-                    Text("Website")
-                        .font(AppTypography.labelSmall)
-                        .foregroundColor(AppColors.textSecondary)
-
-                    Spacer()
-
-                    Button(action: {
-                        onWebsiteTap?()
-                    }) {
-                        HStack(spacing: AppSpacing.xs) {
-                            Text(profile.website)
-                                .font(AppTypography.labelSmallEmphasis)
-                                .foregroundColor(AppColors.primaryBlue)
-
-                            Image(systemName: "arrow.up.right")
-                                .font(AppTypography.iconTiny).fontWeight(.semibold)
-                                .foregroundColor(AppColors.primaryBlue)
-                        }
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                }
+                // Website — a link only when it is a real address; an index outside the
+                // curated table sends "", which is plain "—" rather than a bare `https://`.
+                CompanyProfileLinkRow(label: "Website", value: profile.website, onTap: onWebsiteTap)
             }
         }
         .padding(AppSpacing.lg)

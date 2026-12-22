@@ -269,9 +269,12 @@ enum UpdatesChatFocus {
 
 extension SuggestionChip {
     /// Starter chips for a chat opened from the Updates tab. Deterministic templates — no
-    /// model call — about the feed the user is looking at. `subject` is the tab's title
-    /// ("ORCL", "ETH"); nil for the Market feed. Every chip is a question the grounded chat
+    /// model call — about the feed the user is looking at. `subject` is what the question
+    /// calls the feed (`NewsFilterTab.chatQuestionSubject`: "ORCL", "BTC", "the S&P 500");
+    /// nil for the Market feed. Every chip is a question the grounded chat
     /// can answer from the card, the headlines, the News Tone card (every window) or its tools.
+    /// "Is news on…", not "Is the news on…": with "the Nasdaq Composite" the longer form was
+    /// wider than the chip row on a 375-pt iPhone (tests/test_ios_market_subject_name.py).
     static func forUpdates(subject: String?, focus: UpdatesChatFocus) -> [SuggestionChip] {
         let texts: [String]
         if let raw = subject?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
@@ -280,7 +283,7 @@ extension SuggestionChip {
             case .card:
                 texts = ["Why is \(t) moving?",
                          "What does this news mean for \(t)?",
-                         "Is the news on \(t) getting better or worse?",
+                         "Is news on \(t) getting better or worse?",
                          "What should I watch next for \(t)?"]
             }
         } else {
@@ -293,6 +296,23 @@ extension SuggestionChip {
             }
         }
         return texts.map { SuggestionChip(text: $0, type: .question) }
+    }
+}
+
+extension NewsFilterTab {
+    /// What an Updates question calls this feed. A stock or a fund keeps its ticker ("ORCL");
+    /// a coin is its bare symbol ("BTC", never the stored pair "BTCUSD"); an index or a
+    /// commodity is its plain name ("the S&P 500", "gold"), never its data code ("^GSPC",
+    /// "GCUSD"), which landed in the user's own question bubble and the chat's history title
+    /// (2026-12-22). Read from `scope`, the data key; the chat itself stays grounded on it
+    /// (`chatReferenceId`).
+    var chatQuestionSubject: String {
+        switch assetType?.lowercased() {
+        case "index": return MarketSubjectName.indexQuestionSubject(scope)
+        case "commodity": return MarketSubjectName.commodityQuestionSubject(scope)
+        case "crypto": return CryptoSymbol.bare(scope)
+        default: return title
+        }
     }
 }
 

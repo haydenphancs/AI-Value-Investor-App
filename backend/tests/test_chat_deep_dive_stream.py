@@ -12,6 +12,8 @@ No network, no Supabase, no Gemini.
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -20,22 +22,84 @@ from app.api.v1.endpoints.chat import _replay_cached_answer
 from app.services.chat_service import ChatService
 
 
-# The two prompts the app actually ships on its AI Analyst buttons.
-_CRYPTO_TAP = ("Give me a comprehensive Deep Analysis of BTCUSD. Analyze the current price "
+# The prompts the app actually ships on its AI Analyst buttons, read back out of the Swift by
+# `test_the_pinned_prompts_are_the_shipped_ones`. The question names what the user sees: the
+# bare coin ("BTC", the chat grounded on the pair "BTCUSD"), the index by name ("the S&P 500",
+# `MarketSubjectName`; "this index" for one it cannot name), never the route code (2026-12-22).
+_CRYPTO_TAP = ("Give me a comprehensive Deep Analysis of BTC. Analyze the current price "
                "action, market position, key risks, and outlook.")
-_INDEX_TAP = ("Give me a comprehensive Market Deep Dive of ^GSPC. Analyze the current "
-              "valuation, breadth and sector rotation, and the macro risks.")
+_INDEX_TAP = ("Give me a comprehensive Market Deep Dive of the S&P 500. Analyze the current "
+              "valuation, breadth and sector rotation, and the macro risks. Include what to "
+              "watch this week.")
+_INDEX_TAP_UNNAMED = _INDEX_TAP.replace("the S&P 500", "this index")
+# What an installed build from before 2026-12-22 still sends: the route code.
+_INDEX_TAP_FIELD = _INDEX_TAP.replace("the S&P 500", "^GSPC")
 _ETF_TAP = ("Give me a comprehensive Deep Analysis of SPY. Cover what it holds, how "
             "concentrated it is, cost, how it has tracked its benchmark, and the key risks.")
 
 
 @pytest.mark.parametrize("prompt,symbol", [
-    (_CRYPTO_TAP, "BTCUSD"), (_INDEX_TAP, "^GSPC"), (_ETF_TAP, "SPY"),
+    (_CRYPTO_TAP, "BTCUSD"), (_INDEX_TAP, "^GSPC"), (_INDEX_TAP_UNNAMED, "^GSPC"),
+    (_INDEX_TAP_FIELD, "^GSPC"), (_ETF_TAP, "SPY"),
 ])
 def test_every_shipped_button_prompt_is_recognised(prompt, symbol):
     """If a button's wording drifts out of the trigger set, it silently loses both the cache
     and the structured format — with no error anywhere. Pin the shipped strings."""
     assert ChatService._is_deep_dive_request(False, symbol, prompt) is True
+
+
+_SCREENS = Path(__file__).resolve().parents[2] / "frontend" / "ios" / "ios" / "Views" / "Screens"
+# screen -> (the interpolation in its seed, what it reads as for the pinned example, the pin)
+_SHIPPED_SEEDS = {
+    "CryptoDetailView.swift": (r"\(cryptoSymbol)", "BTC", _CRYPTO_TAP),
+    "IndexDetailView.swift": (
+        r"\(MarketSubjectName.indexQuestionSubject(indexSymbol))", "the S&P 500", _INDEX_TAP,
+    ),
+    "ETFDetailView.swift": (r"\(etfSymbol)", "SPY", _ETF_TAP),
+}
+
+
+@pytest.mark.parametrize("screen", sorted(_SHIPPED_SEEDS))
+def test_the_pinned_prompts_are_the_shipped_ones(screen):
+    """The pins above drifted once (the index pin lost a sentence, the crypto one kept the
+    pair after the screen moved to the bare coin). Read each button's one seed out of its
+    screen, whole-line comments dropped, and require the pin to be it, word for word."""
+    code = "\n".join(
+        line for line in (_SCREENS / screen).read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("//")
+    )
+    seeds = re.findall(r'firstMessage:\s*"(Give me a comprehensive [^"\n]*)"\s*[,)]', code)
+    # One seed, and the literal is the whole argument: nothing is glued on after it with `+`.
+    assert len(seeds) == 1, (screen, seeds)
+    assert code.count("Give me a comprehensive") == 1, screen
+    token, reads_as, pinned = _SHIPPED_SEEDS[screen]
+    assert token in seeds[0], (screen, seeds[0])
+    assert seeds[0].replace(token, reads_as) == pinned
+
+
+def test_the_crypto_seed_reads_the_bare_coin():
+    """The crypto pin reads `\\(cryptoSymbol)` as "BTC". That holds only while the screen keeps
+    the BARE coin: Home opens it with "BTCUSD", and without the normalisation every crypto chip
+    and this seed would say "Deep Analysis of BTCUSD" with the pin still green."""
+    from test_ios_chat_starters_guards import _code, _decl_block
+
+    code = re.sub(r"(?<!:)//.*$", "", _code(_SCREENS / "CryptoDetailView.swift"), flags=re.M)
+    squash = lambda t: re.sub(r"\s+", "", t)  # noqa: E731
+    assert re.search(r"\blet\s+cryptoSymbol\s*:\s*String\b", code), "a `var` could be re-set later"
+    sets = [squash(v) for v in re.findall(r"self\.cryptoSymbol\s*=\s*([^\n]+)", code)]
+    assert sets == ["CryptoSymbol.bare(cryptoSymbol)"], sets
+    assert "self.cryptoSymbol=CryptoSymbol.bare(cryptoSymbol)" in squash(_decl_block(code, "init(cryptoSymbol:"))
+    # The chips take the same bare coin ("What moved BTC this week?"), and `bare` strips only a
+    # TRAILING "USD": a global replace would also rewrite a coin whose code holds USD inside.
+    chips = squash(_decl_block(code, "private var rotatingAISuggestions"))
+    assert "detailStarters(for:.crypto,symbol:cryptoSymbol)" in chips, chips
+    assert code.count("detailStarters(") == 1, "a second fill could pass the pair"
+    helper = _code(_SCREENS.parents[1] / "Core" / "Utilities" / "CryptoSymbol.swift")
+    bare = squash(_decl_block(helper, "static func bare("))
+    assert bare == (
+        '{lets=symbol.trimmingCharacters(in:.whitespacesAndNewlines).uppercased()'
+        'guards.count>3,s.hasSuffix("USD")else{returns}returnString(s.dropLast(3))}'
+    ), bare
 
 
 def test_an_ordinary_question_is_not_a_deep_dive():

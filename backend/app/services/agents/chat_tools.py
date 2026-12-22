@@ -9,6 +9,7 @@ becomes an inline widget; analyst / sentiment results only inform the model's an
 Handlers take an svc argument (a ChatService) rather than importing it, to avoid a circular import.
 """
 
+import functools
 import inspect
 import logging
 import re
@@ -19,7 +20,7 @@ from google.genai import types
 
 from app.config import settings
 from app.services._analyst_common import analyst_estimates_available, analyst_section_available
-from app.services.chat_security import sanitize_symbol
+from app.services.chat_security import normalize_text, sanitize_symbol
 from app.services.entitlements import congress_holders_unlocked
 
 logger = logging.getLogger(__name__)
@@ -1162,6 +1163,80 @@ def _accepts_keyword(fn: Any, name: str) -> bool:
     return name in params or any(p.kind is p.VAR_KEYWORD for p in params.values())
 
 
+# A commodity's futures root, its name, and the words the model may pass for it as a "ticker".
+# Since 2026-12-22 the questions name the commodity ("What moved gold recently?"), not its code
+# (GCUSD), so `get_ticker_news` may be called with "GOLD", "natural gas", "XAGUSD" or "OIL". On
+# the equity path those were other things: "GOLD" is Barrick Mining and "CL" Colgate-Palmolive,
+# whose headlines were then told as gold's and crude oil's; "SILVER" and "OIL" found no feed
+# ("no news"), and "XAGUSD" went to the crypto feed. On a COMMODITY screen a commodity's word now
+# reads that commodity's own feed (its pair, "SIUSD"), with a `resolved_as` note.
+# Keyed by root; the name is what the note calls it (the app's own words,
+# `news_cache_service._COMMODITY_SUBJECTS`, pinned by tests/test_chat_asset_awareness.py).
+_COMMODITY_SCREEN_ALIASES: Dict[str, Tuple[str, frozenset]] = {
+    "GC": ("gold", frozenset({"GC", "GOLD", "XAU", "XAUUSD", "GOLDUSD"})),
+    "SI": ("silver", frozenset({"SI", "SILVER", "XAG", "XAGUSD", "SILVERUSD"})),
+    "CL": ("crude oil", frozenset({
+        "CL", "CRUDE", "CRUDEOIL", "OIL", "WTI", "CRUDEUSD", "CRUDEOILUSD", "OILUSD", "WTIUSD",
+    })),
+    "NG": ("natural gas", frozenset({"NG", "NATGAS", "NATURALGAS", "NATGASUSD", "NATURALGASUSD"})),
+    "PL": ("platinum", frozenset({"PL", "PLATINUM", "XPT", "XPTUSD", "PLATINUMUSD"})),
+    "PA": ("palladium", frozenset({"PA", "PALLADIUM", "XPD", "XPDUSD", "PALLADIUMUSD"})),
+    "HG": ("copper", frozenset({"HG", "COPPER", "COPPERUSD"})),
+}
+# The aliases that may also be a listed company's or fund's ticker: every root ("CL" is
+# Colgate-Palmolive, "NG" NovaGold) plus "GOLD" (Barrick Mining) and "WTI" (W&T Offshore). They
+# mean the commodity only on that commodity's OWN screen, where its note tells the model the
+# company's own news was not read. On another commodity's screen they keep their listing, with a
+# note that they were not read as the commodity.
+_COMMODITY_TICKER_COLLISIONS = frozenset({*_COMMODITY_SCREEN_ALIASES, "GOLD", "WTI"})
+_COMMODITY_ALIAS_ROOT: Dict[str, str] = {
+    alias: root for root, (_, aliases) in _COMMODITY_SCREEN_ALIASES.items() for alias in aliases
+}
+_ALIAS_KEY_DROP_RE = re.compile(r"[\s_-]+")
+# A pair's separator: "GC-USD", "GC.USD" and "GC/USD" are the pair "GCUSD".
+_PAIR_SEPARATOR_RE = re.compile(r"[./]+")
+# The longest alias ("NATURALGASUSD"). A longer key is no commodity's word.
+_ALIAS_KEY_MAX = max(len(alias) for alias in _COMMODITY_ALIAS_ROOT)
+
+
+def _commodity_root(symbol: str) -> str:
+    """"GC" for a commodity's pair ("GCUSD") or its root ("GC"); "" for anything else."""
+    root = symbol[:-3] if len(symbol) > 3 and symbol.endswith("USD") else symbol
+    return root if root in _COMMODITY_SCREEN_ALIASES else ""
+
+
+@functools.lru_cache(maxsize=32)
+def _symbol_of(raw: str) -> Optional[str]:
+    """`sanitize_symbol(raw)`, kept per argument: on a commodity screen one tool call asks for the alias
+    key up to four times, and each read normalized the whole argument again, about three times
+    production's work on a long one (2026-12-22). A pure function of the string, so a kept answer is
+    the same answer."""
+    return sanitize_symbol(raw)
+
+
+def _commodity_alias_key(args: Any) -> str:
+    """The model's ticker argument as an alias-table key: normalized, upper case, with spaces,
+    hyphens and underscores dropped ("natural gas" → "NATURALGAS"), so a name `sanitize_symbol`
+    refuses for its space still matches. A symbol-shaped argument is read exactly as
+    `sanitize_symbol` reads it for the fetch, so "GOLD" padded out with spaces is still GOLD, and
+    gold on the gold screen, never Barrick (2026-12-22). Any other argument must be at most 64
+    characters, and what is left no longer than the longest alias: "gold" padded with spaces and
+    then other text is no key, never read as gold. It is only ever looked up in the closed table,
+    never sent on."""
+    if not isinstance(args, dict):
+        return ""
+    raw = args.get("ticker") or args.get("symbol")
+    if not isinstance(raw, str):
+        return ""
+    symbol = _symbol_of(raw)
+    if symbol:
+        return _ALIAS_KEY_DROP_RE.sub("", symbol)
+    if len(raw) > 64:
+        return ""
+    key = _ALIAS_KEY_DROP_RE.sub("", normalize_text(raw)).upper()
+    return key if len(key) <= _ALIAS_KEY_MAX else ""
+
+
 def build_chat_tool_handlers(
     svc: Any,
     screen_symbol: Optional[str] = None,
@@ -1202,6 +1277,37 @@ def build_chat_tool_handlers(
     # bare form must still canonicalise to the pair, or the chart leg would serve the
     # Grayscale trust's quote beside a Bitcoin base card.
     screen_is_equity = bool(screen) and (screen_asset_type or "").strip().upper() != "CRYPTO"
+    # On a COMMODITY screen the model naming a commodity ("GOLD", "natural gas", "SILVER") means
+    # that commodity, read through its own feed (`_COMMODITY_SCREEN_ALIASES`). A word that is
+    # also a listed ticker ("GOLD", "CL") means the commodity only on its OWN screen. Off the
+    # commodity screens nothing changes: a company the user names there stays that company.
+    on_commodity_screen = (screen_asset_type or "").strip().upper() == "COMMODITY"
+    screen_root = _commodity_root(screen) if on_commodity_screen else ""
+
+    def _commodity_read(args: Any) -> Optional[Tuple[str, str, bool, str]]:
+        """(symbol to read, the commodity's name, its own screen?, the alias key) when the
+        argument names a commodity this screen reads that way; else None."""
+        if not on_commodity_screen:
+            return None
+        key = _commodity_alias_key(args)
+        root = _COMMODITY_ALIAS_ROOT.get(key)
+        if root is None:
+            return None
+        own = root == screen_root
+        if not own and key in _COMMODITY_TICKER_COLLISIONS:
+            return None
+        return (screen if own else f"{root}USD"), _COMMODITY_SCREEN_ALIASES[root][0], own, key
+
+    def _commodity_pair(args: Any) -> str:
+        """"GCUSD" when, on a commodity screen, the argument is a commodity's own pair written with
+        a separator ("GC-USD", "gc usd", "GC_USD", "GC.USD"); else "". The pair is that commodity on
+        every path, so it is read as the pair with no note. Before 2026-12-22 "GC-USD" went to the
+        crypto feed and "GC USD" was refused."""
+        if not on_commodity_screen:
+            return ""
+        key = _PAIR_SEPARATOR_RE.sub("", _commodity_alias_key(args))
+        # Longer than a root, so `_commodity_root` holds only for a root + "USD".
+        return key if len(key) > 3 and _commodity_root(key) else ""
 
     # `ChatService._chat_symbol` resolves a bare coin ticker ("BTC") to the pair the data
     # path prices ("BTCUSD"); without it the card served the Grayscale ETF's quote under a
@@ -1243,7 +1349,10 @@ def build_chat_tool_handlers(
     screen_coin = crypto_base_symbol(screen) if screen and not screen_is_equity else ""
 
     def _resolve(args: Dict[str, Any]) -> tuple:
-        raw = sanitize_symbol(args.get("ticker") or args.get("symbol"))
+        commodity = _commodity_read(args)
+        if commodity is not None:
+            return commodity[0], True
+        raw = _commodity_pair(args) or sanitize_symbol(args.get("ticker") or args.get("symbol"))
         if raw is None:
             return None, False
         if screen_is_equity and raw == screen:
@@ -1258,6 +1367,34 @@ def build_chat_tool_handlers(
     def _read_as(args: Dict[str, Any], sym: str, result: Any) -> Any:
         # A coin read for a ticker that is not the screen's own coin: say so, or the Dash coin's
         # news is told as DoorDash's (NASDAQ: DASH).
+        commodity = _commodity_read(args)
+        if commodity is not None and sym == commodity[0] and isinstance(result, dict):
+            # A commodity's word read as that commodity: say so, or a user who meant the company
+            # listed as "GOLD" gets gold's headlines as Barrick's.
+            target, name, own, key = commodity
+            logger.info("chat tool: %s read as %s on the %s screen", key, target, screen)
+            note = f"{target}: {key} was read as {name}"
+            note += f" because this is the {name} screen." if own else "."
+            if key in _COMMODITY_TICKER_COLLISIONS:
+                note += (
+                    f" If the user meant a company listed under the ticker {key}, say that what you "
+                    f"found is about {name}, never give it as the company's, and say the company's "
+                    "own news was not read here."
+                )
+            return {**result, "resolved_as": note}
+        key = _commodity_alias_key(args) if commodity is None and on_commodity_screen else ""
+        other = _COMMODITY_ALIAS_ROOT.get(key) if key in _COMMODITY_TICKER_COLLISIONS else None
+        if other is not None and other != screen_root and isinstance(result, dict):
+            # Another commodity's root or listed word ("CL" on the gold screen) kept its listing
+            # (Colgate-Palmolive): say so, or its headlines are told as crude oil's. And name the
+            # call that does read that commodity (its pair, "CLUSD", a commodity on every path),
+            # or the model tells the user its news could not be read when one call reads it.
+            name = _COMMODITY_SCREEN_ALIASES[other][0]
+            return {**result, "resolved_as": (
+                f"{sym}: {sym} was read as the company or fund listed under that ticker, not as "
+                f"{name}. To read {name}'s news, call get_ticker_news with {other}USD; never give "
+                "these results as its news."
+            )}
         raw = sanitize_symbol(args.get("ticker") or args.get("symbol"))
         if (not screen_coin or not isinstance(result, dict) or raw not in SYMBOL_TO_COINGECKO_ID
                 or raw == screen_coin or sym != f"{raw}USD"):
@@ -1341,7 +1478,7 @@ def build_chat_tool_handlers(
         if sym is None:
             return _invalid(args)
         if on_equity:
-            return await svc._fetch_ticker_news_data(sym, is_crypto=False)
+            return _read_as(args, sym, await svc._fetch_ticker_news_data(sym, is_crypto=False))
         return _read_as(args, sym, await svc._fetch_ticker_news_data(sym))
 
     async def _why(args: Dict[str, Any]) -> Dict[str, Any]:

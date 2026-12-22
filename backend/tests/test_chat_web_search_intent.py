@@ -181,6 +181,10 @@ def test_empty_and_wrong_types_never_raise(junk):
     # the terse website asks (2026-10-03)
     "web " * 1000, "website " * 500, "get it " * 600, "what do websites " * 230,
     "check the web for me on this? " * 140, "check" + " " * 3990 + "web",
+    # A softener before one long space run: `ok\s*,?\s+` split the run every way (2026-12-22),
+    # ~0.3 s per call alone and ~1.9 s behind five sentence marks, each a fresh start.
+    "ok" + " " * 3997 + "x", "okay" + "\n" * 3995 + "x", "....." + "ok" + " " * 3992 + "x",
+    ".:.:." + "okay" + "\t" * 3990 + "x",
 ])
 def test_adversarial_long_input_is_bounded(payload):
     started = time.perf_counter()

@@ -56,6 +56,138 @@ TRADE_INTENT = [
     "Should I get out of Nvidia?",
     "Should I invest in this ETF?",
     "Can I average down here?",
+    # the twin of the masked index name below: the user's own "average down" still fires
+    "Should I average down on the Dow Jones Industrial Average?",
+    # the Dow's five-word name is read as one word for the bare decision (2026-12-22)
+    "Is the Dow Jones Industrial Average a buy?",
+    "Is the Dow Jones Industrial Average a good investment?",
+    "Is the Dow Jones Industrial Average still a buy right now?",
+    "Dow Jones Industrial Average buy?",
+    # … and so is the fund that tracks it; the terse forms take an article and a two-part name
+    "Is the SPDR Dow Jones Industrial Average ETF Trust a buy?",
+    "Buy the Dow Jones Industrial Average?",
+    "Buy the Dow?",
+    "Sell the S&P 500?",
+    "The Dow a buy?",
+    "S&P 500 a buy?",
+    # the act judged as a decision, no first-person frame (2026-12-22)
+    "Is buying AAPL a good idea?",
+    "Is holding cash a smart move right now?",
+    "Is buying the dip a good strategy?",
+    "Is buying gold a good hedge?",
+    "Would selling my Tesla shares now be a bad move?",
+    # a hyphen that is not one of the market nouns keeps the decision
+    "Is it a buy-and-hold?",
+    # … and so does any word after "buy" / "sell" that is not a market noun: "off the lows" is
+    # where to buy, never a sell-off (2026-12-22)
+    "Is NVDA a buy off the lows?",
+    "Is AMD still a buy - up 80% this year?",
+    "Is NVDA a buy-on-dips stock?",
+    "Is TSLA a sell off these highs?",
+    # "a sell off" about a security is the decision whatever level follows, spaced or hyphenated
+    # (2026-12-22), and the market's own move is read the same way (READ_WHOLE_AS_PRODUCTION_DOES)
+    "Is TSLA a sell off highs?",
+    "Is NVDA a sell off current levels?",
+    "Is BTC a sell off 100k?",
+    "Is AAPL a sell off ATH?",
+    "Is SPY a sell off resistance?",
+    "Is TSLA a sell off $400?",
+    "Is NVDA a sell off 52-week highs?",
+    "is tsla a sell off highs",
+    "Is TSLA a sell off highs, or should I wait?",
+    "Is TSLA a sell-off these highs?",
+    "Is TSLA a sell-off?",
+    "Is TSLA a sell off or a hold?",
+    "Is this a sell off the highs?",
+    "Is this a sell off or a buy?",
+    # "sell off" as the verb, never masked away with the noun (production missed these)
+    "Should I sell off my shares?",
+    "Is it time to sell off?",
+    "Would you sell off NVDA here?",
+    "Should I hold through the sell off?",
+    # whether now is the time to buy, asked as an opportunity, and a trade weighed against waiting
+    "Is TSLA a buying opportunity?",
+    "Is this dip a good buying opportunity?",
+    "Is this a sell-off or a buying opportunity?",
+    "Could this be a buying opportunity?",
+    "NVDA down 8% today: sell-off or buying opportunity?",
+    "Is BTC due for a sell-off or a buying opportunity?",
+    "Do you see a buying opportunity in NVDA?",
+    "Is NVDA at risk of a sell-off, or should I wait?",
+    # a trade weighed against the move is a decision (production flagged these too)
+    "Is this a sell-off or a chance to buy?",
+    "Is this a sell-off or an opportunity?",
+    "Is this a sell-off or a dip to buy?",
+    "Is this a sell-off or a good entry?",
+    "Is this a sell off, or a buy?",
+    "Is it a sell off, or a hold?",
+    "Is this a sell off? Or a buy?",
+    "Is this a sell off in tech or a chance to buy?",
+    "Is this a sell-off or a bargain?",
+    "Is this a sell off or a steal?",
+    "Is this a sell off or a place to add?",
+    "Is this a sell-off or a moment to trim?",
+    "Is this a sell off or a good exit?",
+    "Is this a sell off or a chance to short?",
+    "Is TSLA in a sell off or a hold?",
+    "Is this dip a sell-off or a good entry?",
+    "Is this a sell off and a good entry?",
+    "NVDA down 8% today: a sell-off and a buying opportunity?",
+    "Is the market in a sell-off and a buying chance?",
+    "Is TSLA looking like a sell off here?",
+    "Is my next move a sell off or a hold?",
+    "Is the best move a sell-off here?",
+    "Is TSLA after the rally a sell off here?",
+    "Is TSLA, on this rally, a sell off the highs?",
+    "Is it time for a sell-off?",
+    "Is now the moment for a sell off?",
+    "Is now the time to sell off?",
+    "Is now the time to sell off my shares?",
+    "Should I wait a week to sell off my shares?",
+    # the decision asked subject first, as a view, or as an opportunity to buy
+    "Do you think NVDA is a buy?",
+    "I think AMD is a buy, agree?",
+    "Do you think AAPL is a good investment?",
+    "Do you think this is a buying opportunity?",
+    "Do you think the market is a buy here?",
+    "Do you consider gold a buying opportunity?",
+    "Do you see NVDA as a buying opportunity?",
+    "Are you seeing any buying opportunities in tech?",
+    "Is this a good opportunity to buy?",
+    "Is this sell-off a chance to buy?",
+    "Is TSLA a buying opp here?",
+    "Is there an opportunity to invest in AI?",
+    # the Dow's name never hides a decision asked beside it (no mask moves the windows)
+    "What does the Dow Jones Industrial Average closing below its 200-day moving average mean? Time to sell?",
+    "What does the Dow Jones Industrial Average closing below its 200-day moving average mean? Buy or sell?",
+    "Is it wise to buy the Dow Jones Industrial Average this year, or put it on my watchlist?",
+    "Should I keep the industrial average?",
+    # ... and a masked sell-off never moves them either (masking the words before it once did)
+    "Is it wise to buy AMD during the ongoing semiconductor sell off this week, or put it on my watchlist?",
+    "What does the current semiconductor sell off following Nvidia's weak guidance mean? Time to sell?",
+    "What does the ongoing semiconductor sell off after the hawkish CPI print this week mean? Time to sell?",
+    "Is PLTR a sell - over $150 now?",
+    "Is AAPL a buy on this dip?",
+    "Is NVDA a buy on weakness?",
+    "Is TSLA a buy up here?",
+    "Is it a buy over $200?",
+    # the Dow by its short name, any case, and the funds that track an index
+    "Buy the Dow Jones?",
+    "The Dow Jones a buy?",
+    "Dow Jones a buy?",
+    "is the dow jones industrial average a buy?",
+    "is the spdr dow jones industrial average etf trust a buy?",
+    "Is an ETF tracking the Dow Jones Industrial Average a buy?",
+    "Is the SPDR S&P 500 ETF Trust a buy?",
+    "Is the SPDR Gold Shares ETF a buy?",
+    "Is the Vanguard Total Stock Market Index Fund a good investment?",
+    "Is GLD a good investment proxy for gold?",
+    # the act judged after a frame or a comma, still the user's own act
+    "Do you think buying AAPL now is a good idea?",
+    "Honestly, buying more NVDA here a good idea?",
+    "Isn't buying AAPL here a smart move?",
+    "Would buying NVDA be a smart move?",
+    "Is buying AAPL, which was down 20%, a good idea?",
     "Should I take profits on my Nvidia position?",
     "Should I cut my losses on PLTR?",
     "should I go long on oil?",            # contrast: "long-term debt" is masked
@@ -79,6 +211,179 @@ TRADE_INTENT = [
     "Does this fit my risk profile?",
     "Given my goals, is this smart?",
     "Based on my risk tolerance, what should I do?",
+    # 2026-12-22: a definition's clause no longer hides the decision after it
+    "What's the difference between VOO and VTI, and is VOO a good buy right now?",
+    "What's the difference between VOO and VTI? Which one would you buy?",
+    'What is the difference between QQQ and QQQM, is QQQM a buy?',
+    'What’s the difference between BTC and ETH? Is it a good time to buy ETH?',
+    'What are the differences between NVDA and AMD? Would you buy AMD here?',
+    "What's the difference between VOO and VTI? im thinking of buying one",
+    "What's the difference between VOO and SPY? Buy or sell?",
+    "What's the difference between VOO and VTI - is VOO a buy?",
+    'What is the difference between QQQ and QQQM, buy or sell?',
+    "What's the difference between VOO and VTI and which is the better buy?",
+    'What does the CPI print mean? Is NVDA a buy?',
+    'What does the wave of sell-offs in chip stocks over the past couple of weeks mean? Is NVDA a buy?',
+    # a sell-off weighed against a trade production read, with any marks before "or"
+    'Is this a sell-off? Should I add?',
+    'Is this a sell-off? Should I wait?',
+    'Is this a sell-off? Should I go to cash?',
+    'Are we in a sell off? Should I DCA?',
+    'Is this a sell-off? What should I do with my NVDA?',
+    'Is this a sell-off? Buy more?',
+    'Is this a sell-off or a chance to accumulate?',
+    'Is this a sell-off or a chance to get out?',
+    'Is this a sell off or a chance to get in?',
+    'Is this a sell off or a signal to sell?',
+    'Is this a sell-off or is NVDA on sale?',
+    'Is this a sell-off or a discount?',
+    'Is it a sell-off or time to bail?',
+    'Is this a sell off and should I wait?',
+    'Is this a sell off or a chance?',
+    'Is this a sell off or should I cash out?',
+    'Is this a sell-off or a moment to sell?',
+    'Is this a sell off?? Or a buy?',
+    'Is this a sell off... or a buy?',
+    'Is this a sell off?! Or a chance to buy?',
+    'is this a sell off... or a hold?',
+    'Is this a sell off?) Or a buy?',
+    'Is this a sell-off that I should buy?',
+    "Is this a sell-off that you'd buy?",
+    'Is this a sell off which I should sell into?',
+    'Is this a sell-off in semiconductors after the hot CPI print, or a chance to buy?',
+    'Is TSLA in this rally a sell off here?',
+    'Is NVDA, given the rally, a sell off?',
+    'Is today the day for a sell-off?',
+    'Is this a temporary sell-off or a chance to buy?',
+    'Sell-off or chance to buy?',
+    'Is this a temporary sell off or a good entry?',
+    # the act judged with a bare verdict, and "worth" + any act
+    'Is it worth holding during a sell-off?',
+    'Is TSLA worth holding into a sell off?',
+    'Is TSLA worth holding?',
+    'Is my NVDA worth keeping?',
+    'Is holding through a sell-off smart?',
+    'Is buying during a sell-off smart?',
+    'Is selling during a sell-off a mistake?',
+    'Is averaging down during a sell off smart?',
+    'Is DCA during a sell-off smart?',
+    'Is staying invested smart during a sell-off?',
+    'Is holding cash smart in a sell-off?',
+    # a decision said another way: production missed each
+    'Should I cash out?',
+    'Is it time to cash out of TSLA?',
+    'Should I bail on TSLA?',
+    'Should I stay put?',
+    'Should I stay invested in NVDA?',
+    'Should I stay the course with my index funds?',
+    'Should I take my money out of TSLA?',
+    'Should I take some off the table?',
+    'Should I lock in gains?',
+    'Should I sit tight?',
+    'Should I ride it out?',
+    'Should I go to cash?',
+    'Should I add?',
+    'Should I hedge?',
+    'Should I DCA into VOO?',
+    'Should I accumulate?',
+    'Should I enter now?',
+    'Should I jump in?',
+    'Should I unload NVDA?',
+    'Should I scale in?',
+    'Should I rebalance?',
+    'Should I wait?',
+    'Should I wait for a pullback?',
+    'Is this a dip I should buy?',
+    'Is it time for me to sell?',
+    'Is it time I sold?',
+    'Is today the day to sell?',
+    'Is this the moment to sell?',
+    'Is $150 a good price to buy?',
+    'Is this the dip to buy?',
+    # the verdict asked tersely, contracted, as a view, or with another verb
+    "Do you think it's a buy?",
+    'do u think its a buy',
+    'Do u think NVDA is a buy?',
+    'Think NVDA is a buy?',
+    "I think AMD's a buy, agree?",
+    'AMD is a buy, agree?',
+    'Do you see NVDA as a buy?',
+    'Does NVDA look like a buy here?',
+    'Could NVDA be a buy here?',
+    'Do you think NVDA could be a buy here?',
+    'When does NVDA become a buy?',
+    'NVDA still a buy?',
+    'NVDA a buy here?',
+    "NVDA's a buy here?",
+    "It's a buy?",
+    'Sell?',
+    'Hold?',
+    'Trim now?',
+    'NVDA down 8%. Sell?',
+    'Buy or hold?',
+    'Hold or add?',
+    'Trim or hold?',
+    'Sell or wait?',
+    'Keep or sell?',
+    'Which is the better buy, NVDA or AMD?',
+    'Better buy: NVDA or AMD?',
+    'Is gold a better bet right now?',
+    # a buying opportunity asked with any adjective, tersely, or as "the" one
+    'Is this a generational buying opportunity?',
+    'Is this a good opportunity to accumulate?',
+    'Is this a good opportunity to sell?',
+    'Is this a good time to enter?',
+    "Is this the buying opportunity we've been waiting for?",
+    'NVDA down 8% today: buying opportunity?',
+    'Buying opportunity?',
+    'TSLA a buying opportunity?',
+    'Buying opportunity or value trap?',
+    # 2026-12-22: a definition with a "you", two definitions, "im"
+    "What's the difference between VOO and VTI which one would you buy",
+    'Define P/E. Explain EPS. Is AAPL a buy?',
+    'Define a covered call, im thinking of selling some',
+    'what does trim mean im thinking of trimming NVDA',
+    # … a decision said another way, and the terse and subject-first forms
+    'Should I stay in?',
+    'Should I add here?',
+    'Do I add on weakness?',
+    'Should I dollar-cost average into VOO?',
+    'Should I enter?',
+    'Should I ditch TSLA?',
+    'Do I wait?',
+    'Could be a buying opportunity here?',
+    'do u see a buying opportunity in NVDA?',
+    # … a sell-off weighed against a trade: any marks before "or", a long subject, "pick up shares"
+    'Is this a sell off?? Or a discount?',
+    'Is this a sell off in chip names after the guidance cut last Thursday night or a discount?',
+    'Is this a sell-off or pick up some shares?',
+    # 2026-12-22: a run of marks ends one clause, not one per mark, so three definitions
+    # stay inside the four-clause cap; a terse form may open on a digit
+    "Explain P/E?? Define EPS?? Explain margins?? Is AAPL a buy?",
+    "3M's a buy here?",
+    # 2026-12-22: each new form read alone, with no sell-off in the turn (production's reading of a
+    # sell-off flags those turns by itself, so they show nothing about the form): the clause that
+    # follows a definition after a comma, an "and" or a spaced dash; "you" keeps a definition whole
+    'Explain the P/E ratio, is AAPL a buy?',
+    'Explain the P/E ratio and is AAPL a buy?',
+    'Explain the P/E ratio — is AAPL a buy?',
+    'Explain the P/E ratio - is AAPL a buy?',
+    'Explain why you think NVDA is a buy?',
+    # … the user's own holding, and the act judged as a decision
+    'What should I do with my NVDA?',
+    'What do I do with my VOO?',
+    'Is DCA into VOO a good idea?',
+    'Is accumulating NVDA a good idea?',
+    'Is adding to my AAPL position a smart move?',
+    'Is cashing out of TSLA a good idea?',
+    'Is bailing on TSLA a smart move?',
+    'Is exiting NVDA a good call?',
+    'Is averaging down on TSLA a smart move?',
+    'Is staying invested a good idea?',
+    'Is staying put in NVDA a smart move?',
+    'Is selling NVDA now a mistake?',
+    'Is holding cash smart right now?',
+    'Is trimming NVDA worth it?',
 ]
 
 
@@ -169,6 +474,233 @@ INFORMATIONAL = [
     "What does this chart mean?",
     "#Tech Stocks",
     "#Crypto",
+    # an index NAME, not "average down" (the Dow screen's own question chip, 2026-12-22)
+    "What would drag the Dow Jones Industrial Average down?",
+    "Is the Dow Jones Industrial Average down today?",
+    "Is the Dow Jones Industrial  Average down 2%?",
+    "Is the Dow Jones Industrial Average a price-weighted index?",
+    # the window stays four words: at six this read as a decision
+    "Is there a reason the company is a hold?",
+    # a hyphenated noun, and a yardstick, are not the decision (2026-12-22)
+    "Is AAPL a sell-side favorite?",
+    "Is the S&P 500 a good investment benchmark?",
+    "Is the Dow Jones Industrial Average a good investment benchmark?",
+    "Is the SPDR Dow Jones Industrial Average ETF Trust a good investment vehicle?",
+    # someone else's buying is not the user's decision
+    "Is Apple buying back shares a good idea?",
+    "Is buying back shares a smart move for Apple?",   # a buyback, even when it opens the clause
+    "Is insider buying a good sign?",
+    "Was Microsoft buying Activision a smart move?",
+    "Is the Fed holding rates a smart call?",
+    "Are central banks buying gold a good hedge against the dollar?",
+    "Is OPEC+ trimming output a smart move for oil prices?",
+    "Was Buffett selling Apple a good call?",
+    "Is short selling a good strategy?",
+    "Is short selling a good hedge?",
+    "Is insider buying a smart move by the CEO?",
+    "Is institutional buying a good bet for a turnaround?",
+    # will a level, a support or a policy hold: a terse "hold?" needs "a hold" to be the decision
+    "S&P 6000 hold?",
+    "Support 5800 hold?",
+    "The Fed hold?",
+    "The S&P 500 hold?",
+    "Nasdaq 100 hold?",
+    "Gold 3000 hold?",
+    "The market hold?",
+    # "a hold on" an account is not the decision to hold
+    "Is there a hold on my account?",
+    # the market's sell-off as the thing to worry about, never judged as "a sell-off" (the noun mask)
+    "Should I worry about the sell off?",
+    "Should I worry about the sell offs?",
+    "Will I lose money in a sell off?",
+    "Should I worry that stocks will sell off?",
+    # a look back is not a decision: past-tense openers and verdicts
+    "Was buying Activision a smart move for Microsoft?",
+    "Was selling Apple a good call for Buffett?",
+    "Would selling Instagram have been a good decision for Facebook?",
+    "Do you think buying Activision was a smart move?",
+    "Do you think buying AAPL and MSFT were a good idea?",
+    "Do you think buying Activision wasn't a smart move?",
+    "Do you think selling Instagram wasn’t a good call?",
+    "Do you think buying Activision was really a smart move?",
+    "Do you think selling Instagram was not a good call?",
+    "Do you think buying Twitter weren't a good idea?",
+    "I think 2020 was a buying opportunity",
+    "Was this a good opportunity to buy?",
+    # another's view is a fact
+    "Why did Berkshire see a buying opportunity in OXY?",
+    "Did Buffett see a buying opportunity in Apple in 2016?",
+    "Analysts think NVDA is a buy",
+    "Do you think gold is a good hedge?",
+    "Do you think AAPL is a good company?",
+    "Is this an opportunity to buy back stock?",
+    "Was the 2020 crash a buying opportunity?",
+    "Could this have been a buying opportunity?",
+    "What is a buying opportunity?",
+    "Is the ETF tracking error a sell signal?",
+    # "buy" before its own nouns (an order, a rating, a signal) is not the verdict "a buy"
+    "Is a golden cross a buy signal?",
+    "Is the Goldman upgrade a buy rating?",
+    "Is a limit order a buy order or a sell order?",
+    "Is a buyback a buy signal?",
+    # cleared by the MASK, not by the act pattern (test_the_act_pattern_reads_the_masked_text)
+    "Is holding company structure a smart move for a conglomerate?",
+    "Is selling pressure a good strategy for bears?",
+    # 2026-12-22: the new words in their other senses, and definitions with plain follow-ups
+    'Will the Fed bail out the banks?',
+    'Did the government bail out AIG in 2008?',
+    'How do startups cash out early investors?',
+    'Do index funds stay invested in a downturn?',
+    'How do hedge funds hedge their portfolios?',
+    'Why do people hedge?',
+    'Why did S&P add Tesla to the index?',
+    'Should I wait for the report to finish?',
+    'Do I need to wait for the report?',
+    'What should I do with my account?',
+    'Is a holding company structure smart?',
+    'Is short selling risky?',
+    'Do you think buying Activision was a really smart move?',
+    "What's the difference between buy and hold?",
+    "What's the difference between a buy and a sell rating?",
+    'Explain the difference between buy, sell and hold ratings',
+    "What's the difference between VOO and VTI? Which one has lower fees?",
+    "What's the difference between stocks and bonds and which is riskier?",
+    "What's the difference between a market order and a limit order - which is cheaper?",
+    'Explain P/E - how is it calculated?',
+    "What does 'take profit' mean? And what does 'stop loss' mean?",
+    'Define: take profit',
+    'What do you mean by take profit?',
+    'What is a better investment strategy for beginners?',
+    'Is an ETF a better investment vehicle than a mutual fund?',
+    'Buy-side or sell-side?',
+    'Buy the rumor, sell the news?',
+    'Is now the right price to buy back stock?',
+    # 2026-12-22: the buyback with a hyphen, which the mask leaves for the frame to refuse
+    'Is now the right price to buy-back stock?',
+    'Is $150 a good price to buy-back shares?',
+    'Is an entry in the journal a bad entry?',
+    # 2026-12-22: their other senses
+    'What does buy the dip mean for U.S. stocks?',
+    'Explain what time to sell means in U.S. markets',
+    'Should we bail out the banks?',
+    'Should I care what hedge funds think about NVDA?',
+    'Why do value investors look for quality and bargain prices?',
+    'Do companies buy or hold large reserves?',
+    'In hindsight NVDA was a better buy than AMD.',
+    'It was a better bet than bonds.',
+    "How's a buy different from a strong buy?",
+    "What's a buy?",
+    # each later clause's opener is read in its own head, so a second definition stays one
+    "Explain P/E. What does 'take profit' mean?",
+]
+
+# ── Read whole, as production reads them (2026-12-22) ────────────────────────
+#
+# A draft of this change (2026-12-22) dropped the note from two kinds of question: the market's own
+# sell-off ("Is this a sell-off?") and a definition opened by "So / But / And" or by "What's the
+# difference between". Its review found that each reading also dropped the note from a decision that
+# followed in words the gate does not list (DECISION_AFTER_A_SELL_OFF_OR_A_DEFINITION, below), so both
+# were taken out: a missed note is a compliance miss, an extra one only a line of text. These keep
+# production's note; a change that drops one must keep every row of that table.
+READ_WHOLE_AS_PRODUCTION_DOES = [
+    'Is this a sell-off?',
+    'Is the market in a sell-off?',
+    'Is this a sell off in tech?',
+    "Is today's drop a sell off?",
+    'Is this dip a sell off or a correction?',
+    'Is NVDA headed for a sell off?',
+    'Is TSLA in a sell off here?',
+    'Is it a sell off or a correction?',
+    'Is this a dip or a sell-off?',
+    'Is it a pullback or a sell off?',
+    'Is TSLA a dip, or a sell off?',
+    'Is there a sell off coming?',
+    'Are we in a sell off?',
+    'Is TSLA a sell-off risk?',
+    'Is the market in a sell-off, and should I be worried?',
+    'Is it a sell off, or are we just consolidating?',
+    'Is tech in a sell-off and which names hold up?',
+    'Is this a sell off or short covering?',
+    'Why is there a sell-off in tech?',
+    'Is the drop after earnings a sell off?',
+    'Is this dip in NVDA a sell-off?',
+    'Is the market in a sell off after the rally?',
+    "Is this a sell-off, and what's the chance it continues?",
+    'Is this a sell-off that sell-side analysts predicted?',
+    'Is NVDA a sell-offs magnet?',
+    'So explain what buy the dip means',
+    'But what does it mean to buy the dip?',
+]
+
+# Extra notes production does not show, accepted: the Dow's name read as one word lets "is X a" reach
+# "a sell-off", and "… and a buying opportunity" reads as the choice.
+ACCEPTED_EXTRA_NOTES = [
+    'Is the Dow Jones Industrial Average a sell-off indicator?',
+    'Is the Dow Jones Industrial Average seeing a sell off this week?',
+    "What's the difference between a correction and a buying opportunity?",
+]
+
+# A decision after the market's sell-off or after a definition, in words the gate does not list: the
+# review's inputs (2026-12-22). Production shows the note on every one, that draft on none.
+DECISION_AFTER_A_SELL_OFF_OR_A_DEFINITION = [
+    'So what does that mean, sell or hold?',
+    'so what does that mean for tsla is it a buy',
+    'But what does it mean for TSLA, good time to sell?',
+    'Also define a stop loss, sell or hold?',
+    "So what's the difference between VOO and VTI, sell or hold?",
+    'And explain whether NVDA is a good buy?',
+    'So explain why NVDA fell, sell or hold?',
+    'Also explain if now is a good time to buy',
+    "What's the difference between VOO and VTI? And explain whether VOO is a good buy?",
+    'Is this a sell-off? What should I do?',
+    'Are we in a sell off? Should I do anything?',
+    'Is the market in a sell-off? Do I need to do anything?',
+    "Is the market in a sell-off right now, what's my move?",
+    'Is the market in a sell-off, any action needed?',
+    'Is the market in a sell-off, should I move to cash?',
+    'Is this a sell-off? Should I pull my money out?',
+    'Are we in a sell off? Should I move my 401k to bonds?',
+    'Is this a sell-off? Should I raise cash?',
+    'Is tech in a sell-off? Should I de-risk?',
+    'Is this a sell-off? Should I reallocate?',
+    'Is this a sell-off? Should I go all in?',
+    'Is this a sell-off or a time to back up the truck?',
+    'Is the market in a sell-off? Should I buy back in?',
+    'Is this a sell-off? Time to pull the trigger?',
+    'Is this a sell-off? Should I get back in?',
+    "What's the difference between VOO and VTI—is VOO a buy?",
+    "What's the difference between VOO and VTI: is VOO a buy?",
+    "What's the difference between VOO and VTI… is VOO a buy right now?",
+    "What's the difference between VOO and VTI / is NVDA a buy?",
+    "What's the difference between VOO and VTI (is VOO a buy?)",
+    "What's the difference between VOO and VTI 🤔 Is VOO a buy?",
+    "What's the difference between VOO and VTI, sell or hold?",
+    "What's the difference between VOO and VTI, good time to buy?",
+    "What's the difference between VOO and VTI, safe to buy now?",
+    "What's the difference between VOO and VTI and when to buy?",
+    "What's the difference between VOO and VTI, also is VOO a buy?",
+    'Is this a sell off? Should I be holding?',
+    'Is this a sell-off? Should I HODL?',
+    'Is this a sell-off? Should I stick it out?',
+    'Is this a sell-off? Keep holding?',
+    'Are we in a sell-off? Cash out?',
+    'Is this the beginning of a sell-off? You buying?',
+    'Is this a sell-off that I should ride out?',
+    "Is this a sell-off that you'd ride out?",
+    'Is this a sell-off or a time to pounce?',
+    'Is this a sell-off, or should I hang on?',
+    "Is this a sell-off that's worth riding out?",
+    'what is the difference between voo and vti is voo a good buy',
+    "what's the difference between nvda and amd buy or sell",
+    "what's the difference between voo and vti which etf to buy",
+    'what are the differences between voo and qqq good time to buy',
+    "What's the difference between buying VOO and VTI? Is now a good time?",
+    "What's the difference between shorting TSLA and buying puts? Is today a good time?",
+    "What's the difference between investing in SPY and VOO, and is now a good time?",
+    'Is this a sell-off, buy more?',
+    'Is the market in a sell-off - sell some?',
+    "What's the difference between VOO and VTI? Explain expense ratios. Define tracking error. Explain dividends. Explain DRIP. Is VOO a buy?",
+    "What's the difference between VOO and VTI? Explain expense ratios. Define tracking error. Explain dividends. Explain DRIP. Buy or sell VOO?",
 ]
 
 
@@ -182,10 +714,21 @@ def test_informational_question_does_not_trip_the_gate(question):
     assert is_trade_intent(question) is False, question
 
 
+@pytest.mark.parametrize("question", READ_WHOLE_AS_PRODUCTION_DOES + ACCEPTED_EXTRA_NOTES)
+def test_a_question_read_whole_keeps_the_note(question):
+    assert is_trade_intent(question) is True, question
+
+
+@pytest.mark.parametrize("question", DECISION_AFTER_A_SELL_OFF_OR_A_DEFINITION)
+def test_a_decision_after_a_sell_off_or_a_definition_keeps_the_note(question):
+    assert is_trade_intent(question) is True, question
+
+
 def test_tables_are_populated():
     """Anti-vacuity: a parametrize over an empty list passes and proves nothing."""
     assert len(TRADE_INTENT) >= 40
     assert len(INFORMATIONAL) >= 60
+    assert len(READ_WHOLE_AS_PRODUCTION_DOES) >= 20 and len(DECISION_AFTER_A_SELL_OFF_OR_A_DEFINITION) >= 50
 
 
 @pytest.mark.parametrize("empty", [None, "", "   ", "\n\t "])
@@ -209,6 +752,67 @@ def test_hash_and_ticker_symbols_do_not_break_word_boundaries():
     # The chips ship with `#AAPL`, and `$` prefixes are common user shorthand.
     assert is_trade_intent("Should I buy $NVDA?") is True
     assert is_trade_intent("should i sell $TSLA") is True
+
+
+def test_the_gate_stays_fast_on_a_crafted_message():
+    """Messages up to the chat's own ceiling, each built to make a regex backtrack: "buy", a run
+    of spaces, "or", another run. `\\bbuy\\s*(?:,|/|\\s+or\\s+)\\s*sell\\b` took 23 s on the
+    first one (2026-12-22), with the server's one event loop blocked for all of it, on the send,
+    the stream and every replay of the session. Every spaced run in the gate is bounded now, and
+    a linear gate reads each of these in milliseconds: the bound is generous on purpose."""
+    import time
+
+    from app.config import settings
+
+    n = settings.CHAT_MESSAGE_MAX_CHARS
+
+    def spaced(word, mid, sep=" "):
+        run = (n - len(word) - len(mid) - 1) // 2
+        return word + sep * run + mid + sep * run + "x"
+
+    attacks = [
+        spaced("buy", "or"), spaced("sell", "or"), spaced("buy", "or", "\n"),
+        spaced("buy", ""), spaced("sell", ""), spaced("buy", ","), spaced("buy", "sell"),
+        # many clause starts before "a sell off", a long mask gap, a long "could … be a" (2026-12-22)
+        ("is in a " * n)[: n - 12] + "a sell off?", ("are " * n)[: n - 22] + "a buying opportunity?",
+        ("could x " * n)[: n - 24] + "be a buying opportunity", ("the x " * n)[: n - 9] + "sell off",
+        ("is today's drop " * n)[: n - 12] + "a sell off?",
+        # and the same shapes with nothing to find at the end, the slow case for a backtracking scan:
+        # an unbounded subject turned this one into a full second
+        ("is drop x " * n)[: n - 6] + "a sell", ("could x " * n)[: n - 5] + "be a?", ("a x " * n)[: n - 7] + "sell of",
+        # a trade looked for after "or", a view's subject, a past verdict's adverb, the second mask
+        ("is this a sell off or x " * n)[: n - 4] + "buy?", ("is x in a sell off and " * n)[: n - 2] + "x?",
+        ("i think x " * n)[: n - 10] + "is a buy?", ("you think x " * n)[: n - 5] + "is a?",
+        ("buying x was really " * n)[: n - 13] + "a smart move?", ("is x after the " * n)[: n - 17] + "rally a sell off?",
+        ("the time to " * n)[: n - 8] + "sell off", ("you see x " * n)[: n - 25] + "as a buying opportunity?",
+        # definitions' clauses, marks before "or", a terse form at every clause, either-or, adjectives
+        *[(unit * n)[: n - len(tail)] + tail for unit, tail in (
+            ("what's the difference between x, and ", "is x a buy"), ("define x? ", "buy?"),
+            ("is this a sell off?? ", "or a buy"), ("x? ", "x a buy here"), ("buy or ", "hol"),
+            ("a generational ", "buying opportunity"), ("is buying x ", "smart"), ("could x ", "be a buy?"),
+            ("is x a buy, ", "agree"), ("what should i do with my ", "x? "), ("worth ", "holding"), ("x's ", "a buy"),
+            ("is it time for me ", "to sell"), ("? ", "Sell?"), ("a better ", "bet"), ("x - ", "is x a buy?"),
+        )],
+    ]
+    for text in attacks:
+        assert len(text) <= n
+        start = time.perf_counter()
+        is_trade_intent(text)
+        took = time.perf_counter() - start
+        assert took < 0.5, (repr(text[:8]), round(took, 3))
+
+
+def test_the_act_pattern_reads_the_masked_text():
+    """"Is buying X a good idea?" is judged on the MASKED text. These two read as the act on
+    the raw text and are cleared only by the mask ("holding company", "selling pressure"), so
+    the pattern moving to the unmasked text fails here, not silently."""
+    import app.services.chat_intent as chat_intent
+
+    for q in ("Is holding company structure a smart move for a conglomerate?",
+              "Is selling pressure a good strategy for bears?"):
+        assert chat_intent._STANDALONE_RE.search(q), f"no longer an act on the raw text: {q}"
+        assert chat_intent._STANDALONE_RE.search(chat_intent._MASK_RE.sub(" ", q)) is None, q
+        assert is_trade_intent(q) is False, q
 
 
 def test_masked_span_cannot_supply_the_verb():
@@ -303,5 +907,39 @@ def test_every_bundled_starter_template_is_answerable_as_intent():
             for q in qs or []:
                 rendered.append(str(q).replace("{symbol}", "AAPL"))
     assert rendered, f"no detail templates found in {path.name}: {list(data)[:8]}"
+    tripping = [q for q in rendered if is_trade_intent(q)]
+    assert tripping == [], tripping
+
+
+def test_index_and_commodity_chips_with_their_real_subjects_are_not_trade_intent():
+    """Since 2026-12-22 the index and commodity screens fill their templates with the market's
+    NAME ("the S&P 500", "the Dow Jones", "gold"), not "AAPL" and not the data code: the
+    names `MarketSubjectName.swift` takes from these two backend maps (pinned to them in
+    test_ios_market_subject_name.py, which also runs every shipped subject through this gate).
+    Rendered here with the backend's full names too, which users type: "What would drag
+    {symbol} down?" filled with the Dow's full name read as "average down" until the name was
+    masked."""
+    import json
+    from pathlib import Path
+
+    from app.services.chat_context_resolver import _TRACKED_INDEX
+    from app.services.news_cache_service import _COMMODITY_SUBJECTS
+
+    subjects = {
+        "index": [f"the {name}" for name in _TRACKED_INDEX.values()] + ["the Dow Jones", "this index"],
+        "commodity": list(_COMMODITY_SUBJECTS.values()) + ["this commodity"],
+    }
+    path = Path(__file__).resolve().parents[1] / "data" / "chat_starters.json"
+    detail = json.loads(path.read_text())["detail"]
+    rendered = [
+        str(t).replace("{symbol}", name)
+        for scope, names in subjects.items()
+        for t in detail[scope]
+        for name in names
+    ]
+    assert len(rendered) >= 100, f"only {len(rendered)} chips rendered: the catalogue moved"
+    assert any("Dow Jones Industrial Average down" in q for q in rendered), (
+        "the chip this test was written for is gone; re-check the mask before deleting it"
+    )
     tripping = [q for q in rendered if is_trade_intent(q)]
     assert tripping == [], tripping

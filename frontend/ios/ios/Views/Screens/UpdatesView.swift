@@ -624,7 +624,7 @@ struct UpdatesView: View {
             contextType: .updatesScope,
             referenceId: tab.chatReferenceId,
             starterChips: SuggestionChip.forUpdates(
-                subject: tab.isMarketTab ? nil : tab.title,
+                subject: tab.isMarketTab ? nil : tab.chatQuestionSubject,
                 focus: focus
             )
         )

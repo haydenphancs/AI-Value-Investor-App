@@ -40,8 +40,14 @@ struct IndexDetailView: View {
     /// Read HERE rather than in the ViewModel: `ChatStartersStore` is `@Observable`, and
     /// only a read inside a `View` body registers the dependency that redraws the row when
     /// the day's fetch lands. Falls back to the ViewModel's fixed set if the store is cold.
+    ///
+    /// The question names the index ("the S&P 500"), never its data code: a chip reading
+    /// "What does ^GSPC actually measure?" put "^GSPC" in the user's own bubble and the
+    /// chat's history title. The chat is still grounded on `indexSymbol`.
     private var rotatingAISuggestions: [IndexAISuggestion] {
-        let rotated = ChatStartersStore.shared.detailStarters(for: .index, symbol: indexSymbol)
+        let rotated = ChatStartersStore.shared.detailStarters(
+            for: .index, symbol: MarketSubjectName.indexQuestionSubject(indexSymbol)
+        )
         guard !rotated.isEmpty else { return viewModel.aiSuggestions }
         return rotated.map { IndexAISuggestion(text: $0) }
     }
@@ -336,7 +342,7 @@ struct IndexDetailView: View {
                         // Always presents. `false` means an earlier answer is still running: the
                         // chat opens on it with this question waiting in the input.
                         _ = chatViewModel.startNewConversation(
-                            firstMessage: "Give me a comprehensive Market Deep Dive of \(indexSymbol). Analyze the current valuation, breadth and sector rotation, and the macro risks. Include what to watch this week.",
+                            firstMessage: "Give me a comprehensive Market Deep Dive of \(MarketSubjectName.indexQuestionSubject(indexSymbol)). Analyze the current valuation, breadth and sector rotation, and the macro risks. Include what to watch this week.",
                             stockId: indexSymbol,
                             context: viewModel.contextForCurrentTab,
                             contextType: .index,

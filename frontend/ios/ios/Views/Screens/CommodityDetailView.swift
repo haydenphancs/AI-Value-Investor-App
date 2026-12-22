@@ -40,8 +40,14 @@ struct CommodityDetailView: View {
     /// Read HERE rather than in the ViewModel: `ChatStartersStore` is `@Observable`, and
     /// only a read inside a `View` body registers the dependency that redraws the row when
     /// the day's fetch lands. Falls back to the ViewModel's fixed set if the store is cold.
+    ///
+    /// The question names the commodity ("gold"), never its data code: a chip reading
+    /// "What is contango, and does GCUSD suffer from it?" put "GCUSD" in the user's own
+    /// bubble and the chat's history title. The chat is still grounded on `commoditySymbol`.
     private var rotatingAISuggestions: [CommodityAISuggestion] {
-        let rotated = ChatStartersStore.shared.detailStarters(for: .commodity, symbol: commoditySymbol)
+        let rotated = ChatStartersStore.shared.detailStarters(
+            for: .commodity, symbol: MarketSubjectName.commodityQuestionSubject(commoditySymbol)
+        )
         guard !rotated.isEmpty else { return viewModel.aiSuggestions }
         return rotated.map { CommodityAISuggestion(text: $0) }
     }

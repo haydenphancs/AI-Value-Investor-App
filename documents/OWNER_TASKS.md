@@ -154,7 +154,7 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
   1. ✅ Backend deployed 2026-12-19 with the setting empty (off).
   2. **Do not submit 1.05 (18): it has no update screen.** Archive 1.05 (19) from `main`, upload it, and pick build 19 on the 1.05 page. The setting sees only "1.05", never the build, so 1.05 (18) users could never be told apart.
   3. Release it to everyone at once (phased release off). Wait until the App Store offers 1.05 for download, then 1 to 2 weeks. `app_version` in `analytics_events` shows who is still on an old one.
-  4. Set `MIN_SUPPORTED_APP_VERSION=1.05`. 1.0-1.04 then show "Please update Caydex in the App Store" where a screen fails to load (no button). Sign out, account deletion, finished purchases and the widgets keep working there. Rollback: empty the setting.
+  4. Set `MIN_SUPPORTED_APP_VERSION=1.05`. 1.0-1.04 then show "Caydex has a new version. Open the App Store, search Caydex and tap Update." where a screen fails to load (no button). Sign out, account deletion, finished purchases and the widgets keep working there. Rollback: empty the setting.
   5. Later releases: raise it only for an important one, and only after that version can be downloaded. Until then everyone below it is locked out with nothing to install.
 - [ ] **Getting found: website basics, App Store screenshots, rating request, share links (2026-12-18; PUSHED and deployed as 37acfe67).** Your "Start building". No switch, no migration.
   1. ✅ Done 2026-12-18: the robots file, the sitemap and the new landing page are live.

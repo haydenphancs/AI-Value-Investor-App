@@ -77,6 +77,9 @@ def test_an_older_app_is_refused_before_the_route_runs(client, monkeypatch, vers
     body = response.json()
     assert body["error_code"] == "APP_UPDATE_REQUIRED"
     assert "App Store" in body["user_message"]
+    # 1.0-1.04 draw it as plain text: the steps, never a link that cannot be tapped.
+    assert "tap Update" in body["user_message"]
+    assert "http" not in body["user_message"] and "itms" not in body["user_message"]
     assert body["details"] == {"minimum_version": "1.05"}
     assert set(body) == {"error_code", "message", "user_message", "action", "details"}
     assert client.reached == []  # nothing ran, so nothing was charged

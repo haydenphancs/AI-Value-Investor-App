@@ -461,10 +461,10 @@ class ErrorCode(str, Enum):
 
 # Default user-facing copy per code. Endpoints can override per-call.
 _USER_MESSAGES: Dict[ErrorCode, str] = {
-    # Versions 1.0-1.04 show this sentence beside a "Try Again" button, so it must say what to do.
+    # Versions 1.0-1.04 show this as plain text (a Home banner, an error toast) with no button and
+    # no tappable link, so it spells out the steps. Keep it short and free of URLs.
     ErrorCode.APP_UPDATE_REQUIRED: (
-        "This version of Caydex is no longer supported. "
-        "Please update Caydex in the App Store to continue."
+        "Caydex has a new version. Open the App Store, search Caydex and tap Update."
     ),
     # Marketing worker API — no human reads these; the strings are for the worker's log.
     ErrorCode.MARKETING_NOT_FOUND: "Marketing run or asset not found.",

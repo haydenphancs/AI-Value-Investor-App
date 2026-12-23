@@ -845,6 +845,22 @@ class TickerDetailViewModel: ObservableObject {
         if keepShownBars {
             display.chartPricePoints = shownBars
             self.tickerData = display
+        } else if (response.incompleteSections ?? []).contains("chart") && display.chartPricePoints.isEmpty {
+            // The server could not read this range's bars (`incomplete_sections` holds "chart":
+            // an FMP 429 / 5xx on the chart read, every other section filled). That empty write
+            // is a FAILED load, not "No chart data": the placeholder says "Couldn't load this
+            // range", and one `/chart` re-read (the route a range tap uses) tries again off the
+            // load's path; a failure keeps the note, bars replace it (OV-COMPAT-1, 2026-12-22).
+            // No `noteChartFetched`: nothing was fetched. A changed selection already gets its
+            // catch-up fetch below, and re-reading the OLD range would land over it.
+            self.tickerData = display
+            self.recordChartWrite([], stamp: requestedStamp, failed: true)
+            if !selectionChanged {
+                let range: ChartTimeRange = requestedStamp.range
+                Task { [weak self] in
+                    await self?.fetchChartData(ticker, range: range)
+                }
+            }
         } else {
             self.tickerData = display
             self.recordChartWrite(display.chartPricePoints, stamp: requestedStamp)

@@ -76,13 +76,35 @@ struct ProfitabilityChartView: View {
     /// in size (|v| > `extremeValuePct`) AND outside the pooled robust fence
     /// (`ChartDomain.robust`). The fence alone pins ordinary values whenever the company
     /// and benchmark lines sit in separate clusters; the size test alone would pin a
-    /// loss-maker whose whole history is below −100%.
+    /// loss-maker whose whole history is below −100%. An extreme value beyond
+    /// `newestAnchorLimit` is left out too, fence or not (2026-12-21, PP-IOS-1).
     private var axisValues: [Double] {
         let finite = allValues.filter { $0.isFinite }
         let fence = ChartDomain.robust(
             finite, includeZero: true, headroomFraction: 0, fallback: 0...1
         )
+        let limit: Double = newestAnchorLimit
         return finite.filter { abs($0) <= Self.extremeValuePct || fence.contains($0) }
+            // 2026-12-21 (PP-IOS-1): an extreme value must ALSO sit within reach of the
+            // newest period's own scale (`newestAnchorLimit`) to set the axis.
+            .filter { abs($0) <= limit }
+    }
+
+    /// 2026-12-21 (PP-IOS-1): how far past the NEWEST company value a value may sit and
+    /// still set the axis — the Profit Power card's rule. The pooled fence alone stops
+    /// working once tiny-revenue periods are a quarter of the values (its q1 is then one of
+    /// them): JOBY's 2025 operating, net and FCF margins sat in the top 4% of the plot.
+    private static let newestAnchorFactor: Double = 10
+
+    /// `newestAnchorFactor` × max(`extremeValuePct`, |newest company value|); +∞ with no
+    /// company value. A value beyond it is drawn pinned with its true number
+    /// (`offScaleMarks`), and the value rows keep printing it. An outlier IN the newest
+    /// period keeps meeting the fence, and ordinary data never comes near the limit.
+    private var newestAnchorLimit: Double {
+        guard let newest: Double = points.last(where: { $0.company?.isFinite == true })?.company else {
+            return .infinity
+        }
+        return Self.newestAnchorFactor * Swift.max(Self.extremeValuePct, abs(newest))
     }
 
     /// The y a value is DRAWN at: clamped into `yDomain`; nil for a non-finite value

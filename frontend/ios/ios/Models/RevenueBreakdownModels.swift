@@ -80,9 +80,10 @@ struct CostItem: Identifiable {
     /// cost is not "0%" of nothing.
     func percentage(of total: Double) -> Double {
         guard total > 0 else { return .nan }
-        let pct = (value / total) * 100
-        // Cap to prevent display overflow in edge cases.
-        return min(max(pct, -999), 999)
+        // 2026-12-21 (RB-IOS-1): no ±999 clamp. JOBY's 704M OpEx is 1,319% of its 53M revenue
+        // and the clamp printed "999%" — a false figure. `PercentShare.string` keeps a large
+        // share narrow instead ("1.3k%").
+        return (value / total) * 100
     }
 
     var formattedValue: String {
@@ -115,6 +116,12 @@ enum PercentShare {
         if magnitude < 1 {
             return String(format: "%.1f%%", pct)
         }
+        if magnitude >= 1000 {
+            // 2026-12-21 (RB-IOS-1): a share of 1,000% or more (a pre-revenue company's costs)
+            // prints compact — "1.3k%", "-1.7k%" — so the legend's "(…)" stays narrow and the
+            // figure stays true. Below 1,000% the output is unchanged.
+            return CompactNumberFormat.percentString(pct)
+        }
         return String(format: "%.0f%%", pct)
     }
 }
@@ -141,6 +148,22 @@ struct RevenueBreakdownData {
     /// Intel's own product groups count in both. The segments stay as Intel reported them;
     /// this is the bridge from their sum down to revenue. nil ⇒ the stack IS the revenue.
     let intersegmentEliminations: Double?
+    /// 2026-12-21 (FIN-X-1 / FIN-STATE-3 / RB-IOS-4): true when the segment feed FAILED for this
+    /// build (the server's `degraded` holds "segmentation_unavailable"), so the one Total Revenue
+    /// bar is an OUTAGE, not the company's answer (the owner's "under 50% coverage → Total
+    /// Revenue only" state reads the same and is a statement about the company). The view model
+    /// keeps a snapshot card, offers Try Again and drops the mix line from the chat context;
+    /// the card shows `segmentsUnavailableNote`. Never set for "earnings_calendar_unavailable"
+    /// (freshness only) or "income_statement_empty" / "revenue_unreported" (company state).
+    let segmentsUnavailable: Bool
+
+    /// The card's muted line while `segmentsUnavailable` is set.
+    static let segmentsUnavailableNote: String =
+        "Segment detail is temporarily unavailable, so only total revenue is shown."
+    /// The chat context's line in place of the "Revenue mix" line while `segmentsUnavailable`
+    /// is set — the backend chat tool's own wording (`chat_financials_tool`, "incomplete").
+    static let segmentsUnavailableContextLine: String =
+        "Segment detail did not load in this build; only total revenue is shown."
 
     init(tickerSymbol: String,
          fiscalYear: String,
@@ -151,7 +174,8 @@ struct RevenueBreakdownData {
          reportedNetIncome: Double? = nil,
          reportedRevenue: Double? = nil,
          otherExpense: Double? = nil,
-         intersegmentEliminations: Double? = nil) {
+         intersegmentEliminations: Double? = nil,
+         segmentsUnavailable: Bool = false) {
         self.tickerSymbol = tickerSymbol
         self.fiscalYear = fiscalYear
         self.revenueSources = revenueSources
@@ -162,6 +186,7 @@ struct RevenueBreakdownData {
         self.reportedRevenue = reportedRevenue
         self.otherExpense = otherExpense
         self.intersegmentEliminations = intersegmentEliminations
+        self.segmentsUnavailable = segmentsUnavailable
     }
 
     // MARK: - Computed Properties
@@ -279,8 +304,9 @@ struct RevenueBreakdownData {
     /// NON-credit cost. A credit is income, not a cost, so it is not stacked here — it rises
     /// in its own green lane beside this one (`creditItems`, `creditStepTop`). The cost lane
     /// on its own can therefore end BELOW net income (an operating loss rescued by other
-    /// income or a tax benefit), and the chart sizes itself from this rather than
-    /// `totalCosts`, whose credits are netted in. Same expression as the floor in
+    /// income or a tax benefit), and the chart's FLOOR sizes itself from this (never its
+    /// top: the lane hangs DOWN from the revenue top, so nothing is drawn at this level above
+    /// zero; 2026-12-21, RB-IOS-3) rather than `totalCosts`, whose credits are netted in. Same expression as the floor in
     /// `RevenueBreakdownChartView.chartBottomValue` (pinned equal by a test).
     var drawnWaterfallTotal: Double {
         waterfallItems.filter { !$0.isCredit }.reduce(0) { $0 + $1.value }
@@ -415,8 +441,9 @@ struct RevenueBreakdownData {
     /// with no positive revenue: "Net Loss -480M (0%)" contradicted the amount beside it.
     func netProfitPercentage() -> Double {
         guard revenueBasis > 0 else { return .nan }
-        let pct = (netProfit / revenueBasis) * 100
-        return min(max(pct, -999), 999) // Cap to prevent display overflow
+        // 2026-12-21 (RB-IOS-1): no ±999 clamp — JOBY's net loss is −1,741% of revenue, not
+        // "−999%". `PercentShare.string` prints it compact ("-1.7k%").
+        return (netProfit / revenueBasis) * 100
     }
 
     /// Net margin, formatted the same way every other share on the card is.

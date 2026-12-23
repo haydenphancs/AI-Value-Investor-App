@@ -33,7 +33,11 @@ from app.services._earnings_common import (
     EarningsStamp,
     stamp_is_persistable,
 )
-from app.services.health_check_service import earnings_stamp_passed
+from app.services.health_check_service import (
+    TTM_INCOME_FETCH_LIMIT,
+    earnings_stamp_passed,
+    ttm_income_rows,
+)
 from app.schemas.stock_overview import (
     SnapshotItemResponse,
     SnapshotMetricResponse,
@@ -119,7 +123,12 @@ _CACHE_TTL = 300  # 5 minutes
 #     "Neg. equity" (score 2, no number) on both paths. A v12 row printed the Health Check's
 #     bare "-3.50" — "less than no debt" on a lower-is-better ratio — where the fallback
 #     printed "—" for the same company. Stars also round a half UP (`star_rating`).
-_SNAPSHOT_PAYLOAD_VERSION = 13
+# 14 (2026-12-21, Financials deep check; the Health Check is v13): the TTM income behind the
+#     Altman Z is one row per period end, four consecutive quarters or two half-years
+#     (`ttm_income_rows`). A v13 row may carry a Z summed over a repeated quarter (Q3 twice,
+#     no Q4) or a gap, and the rating it moved — copied from the Health Check or the
+#     fallback's own; and the Health Check's D/E, current and quick ratio rows changed.
+_SNAPSHOT_PAYLOAD_VERSION = 14
 _VERSION_KEY = "_schema_v"
 # The Health Check build's next-earnings stamp ("yyyy-MM-dd" or None), stored in the row
 # JSON beside the version and popped on read the same way — not a response field. Every
@@ -364,13 +373,14 @@ def _safe_float(record: Dict[str, Any], key: str) -> Optional[float]:
         return None
 
 
-def _sum_ttm_income(quarterly: List[Dict[str, Any]]) -> Dict[str, float]:
-    """Sum the last 4 quarters of income-statement records into a TTM dict.
+def _sum_ttm_income(quarterly: List[Dict[str, Any]], *, ticker: str = "") -> Dict[str, float]:
+    """Sum the trailing twelve months of income-statement records into a TTM dict.
 
     FMP returns quarterly statements newest-first when sorted by date desc,
-    but we re-sort here defensively. Skips a field if any of the last 4
-    quarters is missing it (rather than partial-summing 2 or 3 quarters,
-    which would understate the TTM number and silently corrupt ratios).
+    but we re-sort here defensively. Skips a field if any of the TTM rows
+    (four quarters, or a half-year filer's two halves) is missing it (rather
+    than partial-summing 2 or 3 quarters, which would understate the TTM
+    number and silently corrupt ratios).
 
     🔴 That last sentence used to be false. Below four quarters the function fell back to
     `sorted_q = quarterly[:4]` — which is the SAME records, minus the sort — under the
@@ -391,16 +401,11 @@ def _sum_ttm_income(quarterly: List[Dict[str, Any]]) -> Dict[str, float]:
             type(quarterly).__name__,
         )
         return {}
-    quarterly = [r for r in quarterly if isinstance(r, dict)]
-    if not quarterly:
-        return {}
-    sorted_q = sorted(quarterly, key=lambda r: r.get("date") or "", reverse=True)[:4]
-    if len(sorted_q) < 4:
-        logger.warning(
-            "health_snapshot TTM: need 4 quarters, got %d — omitting the TTM totals "
-            "rather than publishing a partial-period sum as trailing-twelve-month",
-            len(sorted_q),
-        )
+    # The Health Check's rows (2026-12-21, HC-B-4): one row per period end; four
+    # consecutive quarters, or a half-year filer's two halves — never a repeated quarter
+    # counted twice or a gap summed as twelve months (`ttm_income_rows` logs why not).
+    sorted_q = ttm_income_rows(quarterly, ticker=ticker)
+    if not sorted_q:
         return {}
     summed: Dict[str, float] = {}
     for field in (
@@ -420,8 +425,8 @@ def _sum_ttm_income(quarterly: List[Dict[str, Any]]) -> Dict[str, float]:
             # A partial sum would understate a TTM flow figure, so the field is dropped —
             # but dropping it SILENTLY is how a downstream `or 0` fabricated a zero EBIT.
             logger.warning(
-                "health_snapshot TTM: %r missing in at least one of the last 4 quarters "
-                "— field omitted from the TTM sum", field,
+                "health_snapshot TTM: %r missing in at least one of the last %d rows "
+                "— field omitted from the TTM sum", field, len(sorted_q),
             )
     return summed
 
@@ -776,7 +781,8 @@ class HealthSnapshotService:
         never part of ``degraded``.
 
         Income-statement fields (operatingIncome, interestExpense, revenue)
-        are summed across the last 4 quarters to get TTM values. The balance
+        are summed over the trailing twelve months (four quarters, or a half-year filer's
+        two halves: `ttm_income_rows`) to get TTM values. The balance
         sheet itself is a snapshot — the latest quarterly filing is used so
         ratios like Quick Ratio and Debt-to-Equity reflect current state
         rather than the prior fiscal year-end.
@@ -891,10 +897,12 @@ class HealthSnapshotService:
             # gathered beside it on every cache miss: three FMP calls per build for
             # nothing. Each failed leg (but a permanent FMPNotEntitledException) degrades
             # the build. `bs` is a point-in-time figure (latest quarter); `inc` a flow,
-            # summed over 4 quarters for TTM.
+            # summed over the trailing twelve months (`ttm_income_rows`).
             legs = await asyncio.gather(
                 self.fmp.get_balance_sheet(ticker, period="quarter", limit=1),
-                self.fmp.get_income_statement(ticker, period="quarter", limit=4),
+                self.fmp.get_income_statement(
+                    ticker, period="quarter", limit=TTM_INCOME_FETCH_LIMIT,
+                ),
                 self.fmp.get_company_profile(ticker),
                 return_exceptions=True,
             )
@@ -915,7 +923,7 @@ class HealthSnapshotService:
             bs = bs_raw[0] if isinstance(bs_raw, list) and bs_raw else {}
             if not isinstance(bs, dict):
                 bs = {}
-            inc = _sum_ttm_income(inc_raw) if isinstance(inc_raw, list) else {}
+            inc = _sum_ttm_income(inc_raw, ticker=ticker) if isinstance(inc_raw, list) else {}
             profile = {}
             if isinstance(profile_raw, dict):
                 profile = profile_raw
@@ -933,7 +941,9 @@ class HealthSnapshotService:
             # The Z's market cap must be in the statements' currency. Only a filer whose
             # two currencies differ needs FMP's key-metrics cap, so only it costs a call.
             km_raw: Any = None
-            z_rows = [bs, *(inc_raw if isinstance(inc_raw, list) else [])]
+            # Only the rows the TTM sums: an older row in another currency (fetched for the
+            # cadence check) must not refuse the cap (2026-12-21).
+            z_rows = [bs, *(ttm_income_rows(inc_raw, ticker=ticker) or [])]
             if currencies_differ(profile, z_rows) and altman_z_applicable(
                 profile.get("sector"), profile.get("industry"),
             ):

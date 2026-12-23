@@ -228,16 +228,35 @@ def test_52_53_week_year_ends_get_one_label_per_fiscal_year(with_fiscal_year):
     assert [p["_match_period"] for p in points] == ["2019", "2020", "2021", "2022"]
 
 
-def test_a_remaining_duplicate_annual_label_keeps_the_latest_row(caplog):
+def test_a_remaining_duplicate_annual_label_keeps_the_full_year_over_a_stub(caplog):
+    # 2026-12-21 (GROWTH-B-1, decided for both charts): a fiscal-year-end change leaves a
+    # six-month transition row (Jul-Dec 2024) under the same "2024" label as the full June
+    # year. The full year is the year's figure — the row the Growth chart draws for 2024
+    # (`period_labels.preferred_annual_row`); this pin used to keep the latest-dated row,
+    # which let the stub stand for the year.
     income = [
         _annual_row("2024-06-30", "2024", revenue=100.0, net=5.0),
-        _annual_row("2024-12-31", "2024", revenue=100.0, net=9.0),   # restated / FYE change
+        _annual_row("2024-12-31", "2024", revenue=100.0, net=9.0),   # six-month FYE-change stub
         _annual_row("2025-12-31", "2025", revenue=100.0, net=11.0),
     ]
     with caplog.at_level(logging.WARNING, logger=pp.logger.name):
         points = _build_margin_points(income, [], is_quarterly=False, ticker="DUP")
     assert [p["period"] for p in points] == ["2024", "2025"]
-    assert points[0]["net_margin"] == 9.0, "the LATEST-dated 2024 row wins"
+    assert points[0]["net_margin"] == 5.0, "the full June year wins over the 184-day stub"
+    assert "duplicate annual period" in caplog.text
+
+
+def test_a_duplicate_annual_label_of_two_full_years_keeps_the_latest_row(caplog):
+    # Neither row is a stub (366 days apart, a mislabelled fiscal year): the latest-dated wins.
+    income = [
+        _annual_row("2023-12-31", "2024", revenue=100.0, net=5.0),
+        _annual_row("2024-12-31", "2024", revenue=100.0, net=9.0),
+        _annual_row("2025-12-31", "2025", revenue=100.0, net=11.0),
+    ]
+    with caplog.at_level(logging.WARNING, logger=pp.logger.name):
+        points = _build_margin_points(income, [], is_quarterly=False, ticker="DUP")
+    assert [p["period"] for p in points] == ["2024", "2025"]
+    assert points[0]["net_margin"] == 9.0, "two full years: the LATEST-dated 2024 row wins"
     assert "duplicate annual period" in caplog.text
 
 

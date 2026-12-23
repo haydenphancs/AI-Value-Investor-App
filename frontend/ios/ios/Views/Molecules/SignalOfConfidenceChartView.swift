@@ -16,8 +16,38 @@ struct SignalOfConfidenceChartView: View {
     /// False when every yield is a 0.0 placeholder (`SignalOfConfidenceSummary.yieldsKnown`):
     /// the Yield view's dividend and buyback cells then read "—", never "0.00%".
     var yieldsKnown: Bool = true
+    /// 2026-12-21 (SOC-IOS-1): the ISO code every dividend / buyback AMOUNT is in
+    /// (`SignalOfConfidenceSectionData.reportingCurrency`), never converted: the Capital
+    /// view's cells and axis read "TWD 130B" for TSM, never "$130B". nil keeps "$".
+    var reportingCurrency: String? = nil
+    /// 2026-12-21 (FIN-STATE-2): the SEC check on FMP's buyback figure could not run for this
+    /// build (it can be employee tax withholding — INTC's "$617M of buybacks"). The figure is
+    /// then never drawn as a buyback: zero-height bars in place, "—" cells, and it never sizes
+    /// the axis. Dividends and the share count are unaffected. Defaults to false.
+    var buybacksUnchecked: Bool = false
 
     private var yieldsUnknownInView: Bool { viewType == .yield && !yieldsKnown }
+
+    /// The buyback figure this view draws for `point`: 0 while the figure is unchecked (see
+    /// `buybacksUnchecked`), so the bar keeps its place in the category order.
+    private func shownBuyback(_ point: SignalOfConfidenceDataPoint) -> Double {
+        guard !buybacksUnchecked else { return 0 }
+        return viewType == .yield ? point.buybackYield : point.buybackAmount
+    }
+
+    /// True when the dividend cell under this bar prints "—": a quarter with no cash-flow
+    /// figures, or the Yield view while every yield is a 0.0 placeholder. The bar then plots
+    /// a stand-in 0, and Swift Charts reads a mark's plotted value to VoiceOver, so such a
+    /// bar is hidden from it (2026-12-22): a stand-in is never read out as a measured zero.
+    private func dividendWithheld(_ point: SignalOfConfidenceDataPoint) -> Bool {
+        !point.cashFlowReported || yieldsUnknownInView
+    }
+
+    /// The buyback twin of `dividendWithheld`, also true for every quarter while the buyback
+    /// figure is unchecked (`shownBuyback` draws 0 then, and the cell prints "—").
+    private func buybackWithheld(_ point: SignalOfConfidenceDataPoint) -> Bool {
+        dividendWithheld(point) || buybacksUnchecked
+    }
 
     // Chart configuration
     private let chartHeight: CGFloat = 280
@@ -33,9 +63,9 @@ struct SignalOfConfidenceChartView: View {
     private var barTotals: [Double] {
         switch viewType {
         case .yield:
-            return dataPoints.map { $0.dividendYield + $0.buybackYield }
+            return dataPoints.map { $0.dividendYield + shownBuyback($0) }
         case .capital:
-            return dataPoints.map { $0.dividendAmount + $0.buybackAmount }
+            return dataPoints.map { $0.dividendAmount + shownBuyback($0) }
         }
     }
 
@@ -46,12 +76,16 @@ struct SignalOfConfidenceChartView: View {
     /// `ForEach(id: \.self)`, and a zero denominator in the shares normaliser.
     private var hasCapitalReturn: Bool { barTotals.contains { $0 > 0 } }
 
-    /// Every quarter has cash-flow figures and none returned a dollar: the bar band is empty
-    /// on purpose, and says so (`noCapitalReturnNote`). Decided from the CASH in both views
-    /// (`SignalOfConfidenceScale.returnedNothing`) — a rounded or unpriced 0.00% yield is
-    /// not "no dividends or buybacks".
-    private var returnedNothing: Bool {
-        SignalOfConfidenceScale.returnedNothing(dataPoints)
+    /// Every quarter has cash-flow figures and none returned a dollar, AND this view has no
+    /// bar to draw: the bar band is empty on purpose, and says so (`noCapitalReturnNote`).
+    /// The cash rule is `SignalOfConfidenceScale.returnedNothing` — a rounded or unpriced
+    /// 0.00% yield is not "no dividends or buybacks". 2026-12-21 (SOC-IOS-2): the empty-band
+    /// half is new. A payer that stopped one to three quarters before the window still has
+    /// real trailing-12-month YIELD bars (INTC-shaped: 1.60% / 1.07% / 0.53%), and the note
+    /// sat on top of them with no "0%" under them. One rule for every view
+    /// (`SignalOfConfidenceScale.showsNothingReturned`).
+    private var showsNothingReturned: Bool {
+        SignalOfConfidenceScale.showsNothingReturned(dataPoints, viewType: viewType)
     }
 
     /// Y domain for the stacked bars — always starts at 0 (bars grow from the
@@ -86,10 +120,34 @@ struct SignalOfConfidenceChartView: View {
         return (max(lo - pad, 0), hi + pad)
     }
 
-    // Grid line values (3 interior lines). Distinct by construction, so they
-    // stay valid `ForEach(id: \.self)` identities.
+    /// ONE tick list for the gridlines AND the left-axis labels (2026-12-21, SOC-IOS-4), each
+    /// snapped to the number `formatLeftAxisValue` prints (`ChartDomain.snappedTicks`, the
+    /// rule of the report's twins): the gridlines sat at ¼ ½ ¾ of the domain while a VStack
+    /// spread "0.9 / 0.6 / 0.3 × top" evenly, 11-21pt off their own values, naming no line.
+    /// Distinct by construction, so they stay valid `ForEach(id: \.self)` identities.
+    ///
+    /// When no bar has height the domain is synthetic (it only keeps the scale
+    /// non-degenerate), so a tick would invent gradations that describe nothing: only the
+    /// baseline is left — and not even that when nothing was returned, where
+    /// `noCapitalReturnNote` says what the empty band means. The shares line (right axis)
+    /// is still real.
     private var gridValues: [Double] {
-        ChartDomain.gridValues(in: barDomain, count: 3)
+        guard hasCapitalReturn else { return showsNothingReturned ? [] : [0] }
+        let yieldView: Bool = viewType == .yield
+        return ChartDomain.snappedTicks(in: barDomain, plotHeight: Double(chartHeight)) { magnitude in
+            yieldView ? 0.1 : Self.capitalLabelStep(magnitude)
+        }
+    }
+
+    /// The step `SignalOfConfidenceFormat.money(millions:)` prints an amount (millions) at —
+    /// its own tier tests: 0.1M below $9.95M, whole millions, 0.1B from $999.5M, whole
+    /// billions from $10B and 0.1T from $999.5B — so a tick at $1,478M never reads "$1.5B".
+    private static func capitalLabelStep(_ magnitude: Double) -> Double {
+        if magnitude >= 999_500 { return 100_000 }
+        if magnitude >= 10_000 { return 1_000 }
+        if magnitude >= 999.5 { return 100 }
+        if magnitude >= 9.95 { return 1 }
+        return 0.1
     }
 
     /// Total height of x-axis + data label rows below the chart
@@ -119,7 +177,10 @@ struct SignalOfConfidenceChartView: View {
 
     private var chartBody: some View {
         HStack(alignment: .top, spacing: 0) {
-            // Left Y-axis labels (fixed, never scrolls)
+            // Left Y-axis labels (fixed, never scrolls). Sized to its labels, like the
+            // report twins' column (2026-12-21, SOC-IOS-4): a label is never shrunk or cut,
+            // and "TWD 130B" is wider than the old fixed 30pt. `yAxisWidth` is the floor,
+            // so a short or blank axis keeps today's width.
             VStack(spacing: 0) {
                 leftYAxisLabels
 
@@ -127,7 +188,8 @@ struct SignalOfConfidenceChartView: View {
                 Spacer()
                     .frame(height: belowChartHeight)
             }
-            .frame(width: yAxisWidth)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(minWidth: yAxisWidth, alignment: .trailing)
 
             // Scrollable chart + x-axis + data labels area
             GeometryReader { geometry in
@@ -213,18 +275,20 @@ struct SignalOfConfidenceChartView: View {
                 .foregroundStyle(AppColors.confidenceDividends)
                 .cornerRadius(3)
                 .position(by: .value("Type", "Dividends"))
+                .accessibilityHidden(dividendWithheld(dataPoint))
             }
 
             // Buyback bars
             ForEach(dataPoints) { dataPoint in
                 BarMark(
                     x: .value("Period", dataPoint.period),
-                    y: .value("Buybacks", viewType == .yield ? dataPoint.buybackYield : dataPoint.buybackAmount),
+                    y: .value("Buybacks", shownBuyback(dataPoint)),
                     width: .fixed(barWidth)
                 )
                 .foregroundStyle(AppColors.confidenceBuybacks)
                 .cornerRadius(3)
                 .position(by: .value("Type", "Buybacks"))
+                .accessibilityHidden(buybackWithheld(dataPoint))
             }
 
             // Shares outstanding line. Only quarters that actually REPORTED a share
@@ -276,51 +340,13 @@ struct SignalOfConfidenceChartView: View {
 
     // MARK: - Y-Axis Labels
 
+    /// The bar axis (dividends + buybacks): one label per `gridValues` tick, each centred on
+    /// its own gridline by the shared atom (2026-12-21, SOC-IOS-4). The blanking lives in
+    /// `gridValues` — no tick off a synthetic domain, no baseline under the note — and a
+    /// Yield view whose cash was real but rounds to 0.00% keeps its "0%".
     private var leftYAxisLabels: some View {
-        // The bar axis measures dividends + buybacks. When no bar has height the
-        // domain is synthetic (needed to keep the scale non-degenerate), so printing
-        // "0.9% / 0.6% / 0.3%" off it would invent gradations that describe nothing:
-        // the ticks go. When the company returned no CASH at all (`returnedNothing`)
-        // the baseline goes too — `noCapitalReturnNote` says what the empty band
-        // means, and the shares-outstanding line (right axis) is still real.
-        VStack {
-            Text(hasCapitalReturn ? formatLeftAxisValue(maxBarValue * 0.9) : "")
-                .font(AppTypography.caption)
-                .foregroundColor(AppColors.textMuted)
-                // "2.0%" is wider than the axis column and wrapped onto two lines
-                // ("2.0" over "%"); shrink instead of wrapping.
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-
-            Spacer()
-
-            Text(hasCapitalReturn ? formatLeftAxisValue(maxBarValue * 0.6) : "")
-                .font(AppTypography.caption)
-                .foregroundColor(AppColors.textMuted)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-
-            Spacer()
-
-            Text(hasCapitalReturn ? formatLeftAxisValue(maxBarValue * 0.3) : "")
-                .font(AppTypography.caption)
-                .foregroundColor(AppColors.textMuted)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-
-            Spacer()
-
-            // The baseline goes too when nothing was returned: a lone "$0" under an empty
-            // band read as a scale with nothing on it. The band's note says what it means.
-            // Only then — a Yield view whose cash was real but rounds to 0.00% keeps its "0%".
-            Text(returnedNothing ? "" : (viewType == .yield ? "0%" : "$0"))
-                .font(AppTypography.caption)
-                .foregroundColor(AppColors.textMuted)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-        }
-        .frame(height: chartHeight)
-        .padding(.trailing, AppSpacing.xs)
+        ChartTickLabels(ticks: gridValues, domain: barDomain, height: chartHeight, label: formatLeftAxisValue)
+            .padding(.trailing, AppSpacing.xs)
     }
 
     /// Says what an empty bar band means when every quarter has cash-flow figures and none
@@ -329,7 +355,7 @@ struct SignalOfConfidenceChartView: View {
     /// height), where the bars would be. Not hit-testable, so the chart still scrolls.
     @ViewBuilder
     private var noCapitalReturnNote: some View {
-        if returnedNothing {
+        if showsNothingReturned {
             Text("No dividends or buybacks in these quarters")
                 .font(AppTypography.caption)
                 .foregroundColor(AppColors.textSecondary)
@@ -518,8 +544,9 @@ struct SignalOfConfidenceChartView: View {
             let columnWidth = chartWidth / CGFloat(dataPoints.count)
 
             ForEach(Array(dataPoints.enumerated()), id: \.offset) { index, dataPoint in
-                // "—" for a quarter with no cash-flow filing on record (see dividendLabels).
-                Text(dataPoint.cashFlowReported
+                // "—" for a quarter with no cash-flow filing on record (see dividendLabels), and
+                // for every quarter while the buyback figure is unchecked (FIN-STATE-2).
+                Text(dataPoint.cashFlowReported && !buybacksUnchecked
                      ? (viewType == .yield
                         ? String(format: "%.2f%%", dataPoint.buybackYield)
                         : formatLargeNumber(dataPoint.buybackAmount))
@@ -596,7 +623,9 @@ struct SignalOfConfidenceChartView: View {
     private func formatLeftAxisValue(_ value: Double) -> String {
         switch viewType {
         case .yield:
-            return String(format: "%.1f%%", value)
+            // The baseline keeps the "0%" it always read, now that it is a snapped tick
+            // (2026-12-21, SOC-IOS-4); every other tick prints its one decimal.
+            return value == 0 ? "0%" : String(format: "%.1f%%", value)
         case .capital:
             return formatLargeNumber(value)
         }
@@ -614,11 +643,12 @@ struct SignalOfConfidenceChartView: View {
         }
     }
 
-    /// Amounts arrive in USD millions. ONE rule shared with `CapitalAllocationMiniChart`:
-    /// this used `$%.0fB`, so $1,499M / $1,500M read "$1B" / "$2B" here and "$1.5B" in the
-    /// report for the same quarter.
+    /// Amounts arrive in millions of the statements' currency. ONE rule shared with
+    /// `CapitalAllocationMiniChart`: this used `$%.0fB`, so $1,499M / $1,500M read "$1B" /
+    /// "$2B" here and "$1.5B" in the report for the same quarter. 2026-12-21 (SOC-IOS-1):
+    /// labelled in `reportingCurrency` ("TWD 130B"), never converted; nil or USD keeps "$".
     private func formatLargeNumber(_ number: Double) -> String {
-        SignalOfConfidenceFormat.money(millions: number)
+        SignalOfConfidenceFormat.money(millions: number, currency: reportingCurrency)
     }
 }
 
@@ -697,6 +727,32 @@ struct SignalOfConfidenceChartView: View {
     .background(AppColors.background)
 }
 
+#Preview("Stopped paying before the window; foreign filer") {
+    ScrollView {
+        VStack(spacing: AppSpacing.xl) {
+            // Yield: the trailing-12-month bars still hold the last payments, so they keep
+            // their snapped ticks and "0%" baseline, and no "nothing returned" note.
+            SignalOfConfidenceChartView(
+                dataPoints: SignalOfConfidenceChartPreviewData.stoppedBeforeWindow,
+                viewType: .yield
+            )
+            // Capital: every quarter's cash is a measured zero, so the note shows.
+            SignalOfConfidenceChartView(
+                dataPoints: SignalOfConfidenceChartPreviewData.stoppedBeforeWindow,
+                viewType: .capital
+            )
+            // A filer reporting in TWD: cells and axis carry the code, never "$".
+            SignalOfConfidenceChartView(
+                dataPoints: SignalOfConfidenceSectionData.sampleData.dataPoints,
+                viewType: .capital,
+                reportingCurrency: "TWD"
+            )
+        }
+        .padding()
+    }
+    .background(AppColors.background)
+}
+
 /// Preview-only points (sample shapes, not market data).
 private enum SignalOfConfidenceChartPreviewData {
     static var newestSharesMissing: [SignalOfConfidenceDataPoint] {
@@ -726,5 +782,26 @@ private enum SignalOfConfidenceChartPreviewData {
                 marketCap: point.marketCap
             )
         }
+    }
+
+    /// A payer whose last dividend settled just before the window (INTC-shaped sample
+    /// values): every quarter's cash is $0, but the first three trailing-12-month yields
+    /// still include the last payments.
+    static var stoppedBeforeWindow: [SignalOfConfidenceDataPoint] {
+        let periods: [String] = ["Q4 '24", "Q1 '25", "Q2 '25", "Q3 '25", "Q4 '25", "Q1 '26", "Q2 '26", "Q3 '26"]
+        let yields: [Double] = [1.60, 1.07, 0.53, 0, 0, 0, 0, 0]
+        var points: [SignalOfConfidenceDataPoint] = []
+        for index in periods.indices {
+            points.append(SignalOfConfidenceDataPoint(
+                period: periods[index],
+                dividendYield: yields[index],
+                buybackYield: 0,
+                dividendAmount: 0,
+                buybackAmount: 0,
+                sharesOutstanding: 4_300,
+                marketCap: 90_000
+            ))
+        }
+        return points
     }
 }

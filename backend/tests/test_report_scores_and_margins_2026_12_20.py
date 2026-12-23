@@ -109,9 +109,21 @@ def test_malformed_rows_and_labels_are_skipped_and_one_bad_row_is_not_contagious
     assert growth_rows_at_a_loss(None, income, None) == frozenset()
 
 
-def test_a_restated_year_reads_the_latest_dated_row_and_zero_filled_fcf_is_no_level():
-    older = {**_inc(2025, eps=-1.0), "date": "2025-06-30"}
-    assert growth_rows_at_a_loss(_ROWS, [older, _inc(2025, eps=0.5)], [_cf(2025, 0)]) == frozenset()
+def test_a_restated_year_reads_the_restatement_and_zero_filled_fcf_is_no_level():
+    # 2026-12-21: a restatement keeps its period end, and FMP lists it first for that date
+    # (`period_labels.preferred_annual_row`, the row the Growth chart keeps).
+    original = _inc(2025, eps=-1.0)
+    assert growth_rows_at_a_loss(_ROWS, [_inc(2025, eps=0.5), original], [_cf(2025, 0)]) == frozenset()
+
+
+def test_a_fiscal_year_end_stub_never_stands_for_the_year():
+    # 2026-12-21: two FY2025 rows six months apart are a June year and a six-month
+    # transition period (no full year ends 184 days after another one): the year's level
+    # is the full year's, the row the Growth chart draws for 2025 (was the latest-dated).
+    june = {**_inc(2025, eps=-1.0), "date": "2025-06-30"}
+    stub = _inc(2025, eps=0.5)
+    assert growth_rows_at_a_loss(_ROWS, [june, stub], []) == {"eps_growth"}
+    assert growth_rows_at_a_loss(_ROWS, [stub, june], []) == {"eps_growth"}
 
 
 # ── Health: the grey zone ────────────────────────────────────────────────────

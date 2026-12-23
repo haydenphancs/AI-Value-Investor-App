@@ -119,20 +119,25 @@ struct ReportRevenueEngineSection: View {
         return VStack(alignment: .leading, spacing: AppSpacing.sm) {
             // Top row: Role badge + Revenue
             HStack(alignment: .center) {
-                // Role badge
-                HStack(spacing: AppSpacing.xs) {
-                    Text(role.rawValue.uppercased())
-                        .font(AppTypography.caption)
-                        .foregroundColor(role.color)
+                // Role badge. 2026-12-21 (RPTFIN-1): a catch-all row ("Other", "Unallocated",
+                // an XBRL placeholder such as "All Other") takes `.unassigned` and draws NO
+                // badge — never an empty capsule, never "UNALLOCATED · CORE BUSINESS" — as the
+                // Financials tab draws those rows grey with no role.
+                if role.showsBadge {
+                    HStack(spacing: AppSpacing.xs) {
+                        Text(role.rawValue.uppercased())
+                            .font(AppTypography.caption)
+                            .foregroundColor(role.color)
+                    }
+                    .padding(.horizontal, AppSpacing.sm)
+                    .padding(.vertical, AppSpacing.xs)
+                    // Opaque, not `role.color.opacity(0.15)`: gain/loss/primaryBlue on their own
+                    // tint fail AA in light (test_ios_theme_parity §6c).
+                    .background(
+                        Capsule()
+                            .fill(AppColors.cardBackgroundLight)
+                    )
                 }
-                .padding(.horizontal, AppSpacing.sm)
-                .padding(.vertical, AppSpacing.xs)
-                // Opaque, not `role.color.opacity(0.15)`: gain/loss/primaryBlue on their own
-                // tint fail AA in light (test_ios_theme_parity §6c).
-                .background(
-                    Capsule()
-                        .fill(AppColors.cardBackgroundLight)
-                )
 
                 Spacer()
 

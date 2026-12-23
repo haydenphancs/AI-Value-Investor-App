@@ -41,11 +41,14 @@ from app.services._earnings_common import (
     EarningsStamp,
     stamp_is_persistable,
 )
+from app.utils.currency import currency_code
 from app.utils.period_labels import (
     annual_benchmark_key,
     annual_fiscal_year,
     calendar_quarter_label,
     extract_year as _extract_year,
+    newest_filing_per_date,
+    preferred_annual_row,
     quarterly_period_label,
 )
 from app.schemas.growth import GrowthDataPointSchema, GrowthResponse
@@ -112,7 +115,13 @@ _CACHE_TTL = 300  # 5 minutes
 #     chat-only operating cash flow and capital expenditure series and `series_not_meaningful`;
 #     an FCF row FMP zero-filled is a GAP (no point, and the next year's YoY is None), never
 #     0.00 with a -100% YoY. A v8 row carries the zero point and none of the new series.
-_GROWTH_PAYLOAD_VERSION = 9
+# 10 (2026-12-21, Financials deep check): one bar per period label (a restated row or a
+#     fiscal-year-end stub drew two bars with one label); no YoY across a reporting-currency
+#     change or between a six-month and a three-month period; half-year rows say so
+#     (`covers_six_months`) and draw no peer value; `reporting_currency`; a statement leg FMP
+#     answered with something other than a list is a failed (degraded) leg, never an empty
+#     series persisted for 24 h; a -0.0 YoY is 0.0. A v9 row carries the duplicate bars.
+_GROWTH_PAYLOAD_VERSION = 10
 _VERSION_KEY = "payload_version"
 
 
@@ -309,7 +318,9 @@ def _safe_float(record: Dict[str, Any], key: str) -> Optional[float]:
         return None
     try:
         result = float(val)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
+        # OverflowError: a JSON integer too large for a float (2026-12-21) — one bad cell is
+        # no reading, never a failed build for the whole card.
         return None
     return result if math.isfinite(result) else None
 
@@ -332,7 +343,9 @@ def _compute_yoy(current: Optional[float], previous: Optional[float]) -> Optiona
     """
     if current is None or previous is None or previous == 0:
         return None
-    result = round((current - previous) / abs(previous) * 100, 2)
+    # `+ 0.0` turns a rounded -0.0 into 0.0 (2026-12-21): a decline under 0.005% printed a
+    # green "-0.0%" in the app.
+    result = round((current - previous) / abs(previous) * 100, 2) + 0.0
     return result if math.isfinite(result) else None
 
 
@@ -482,6 +495,92 @@ def _quarterly_join_key(record: Dict[str, Any]) -> str:
 Reading = Callable[[float], Optional[float]]
 
 
+# A half-year filer (BHP, many UK / Australian filers) reaches FMP's quarterly statements as
+# "quarters" six months apart. Two six-month gaps in a row mark them — one gap alone is a
+# quarterly filer with a missing quarter — and the first row of such a run that follows a
+# three-month gap is still a quarter. A run with a row labelled Q1 or Q3 is a quarterly filer
+# with missing rows (a half-year never ends there). The same dates rule as the chat tool's
+# `_half_year_items` (2026-12-21).
+_HALF_YEAR_GAP_DAYS = (150, 215)
+_QUARTER_GAP_MAX_DAYS = 135
+
+
+def _six_month_period_ends(records: List[Dict[str, Any]]) -> set:
+    """The period ends (datetimes) of the quarterly rows that cover SIX months."""
+    labels: Dict[datetime, set] = {}
+    for rec in records:
+        end = _period_end(rec)
+        if end is not None:
+            labels.setdefault(end, set()).add(str(rec.get("period") or "").strip().upper())
+    days = sorted(labels)
+    low, high = _HALF_YEAR_GAP_DAYS
+
+    def _gap(a: datetime, b: datetime) -> int:
+        span = (b - a).days
+        return 2 if low <= span <= high else 1 if span <= _QUARTER_GAP_MAX_DAYS else 0
+
+    gaps = [_gap(a, b) for a, b in zip(days, days[1:])]
+    half: set = set()
+    for i in range(len(gaps) - 1):
+        if gaps[i] == 2 and gaps[i + 1] == 2:
+            window = list(days[i + 1:i + 3])
+            if i == 0 or gaps[i - 1] != 1:
+                window.insert(0, days[i])
+            if any(labels[d] & {"Q1", "Q3"} for d in window):
+                continue
+            half.update(window)
+    return half
+
+
+def _currency_changed(rec: Dict[str, Any], prev_rec: Optional[Dict[str, Any]]) -> Optional[Tuple[str, str]]:
+    """(old, new) when both rows state a reporting currency and they differ, else None. A
+    missing or unreadable code on either side changes nothing (never a guess)."""
+    if prev_rec is None:
+        return None
+    new, old = currency_code(rec.get("reportedCurrency")), currency_code(prev_rec.get("reportedCurrency"))
+    return (old, new) if new and old and new != old else None
+
+
+def _merge_same_label(
+    results: List[Dict[str, Any]], all_rows: List[Dict[str, Any]], is_quarterly: bool,
+    *, ticker: str, metric_key: str,
+) -> List[Dict[str, Any]]:
+    """ONE point per period label (2026-12-21). FMP can send a restated row beside the
+    original (same period end) or, after a fiscal-year-end change, two periods with one
+    label; each drew its own bar under the same label, and iOS keys a bar on its label.
+
+    Annual: `preferred_annual_row` (a full year over a transition stub, then the latest-dated,
+    then the first row FMP lists for a date — its restatement). Quarterly: the latest-dated,
+    then the first listed. The kept point keeps its own YoY. One WARNING per call."""
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for point in results:
+        groups.setdefault(point["period"], []).append(point)
+    if all(len(members) == 1 for members in groups.values()):
+        return results
+    keep: set = set()
+    for label, members in groups.items():
+        if len(members) == 1:
+            keep.add(id(members[0]))
+            continue
+        if is_quarterly:
+            winner = max(
+                enumerate(members),
+                key=lambda item: (item[1]["_end"] or datetime.min, -item[0]),
+            )[1]
+        else:
+            chosen = preferred_annual_row([m["_rec"] for m in members], all_rows)
+            winner = next(m for m in members if m["_rec"] is chosen)
+        keep.add(id(winner))
+    merged = [label for label, members in groups.items() if len(members) > 1]
+    logger.warning(
+        "growth %s %s %s: %d period label(s) carried more than one statement row (%s) — "
+        "one bar kept per label (a restatement or a fiscal-year-end change)",
+        ticker or "?", metric_key, "quarterly" if is_quarterly else "annual",
+        len(merged), ", ".join(merged),
+    )
+    return [p for p in results if id(p) in keep]
+
+
 def _read(record: Optional[Dict[str, Any]], metric_key: str,
           reading: Optional[Reading]) -> Optional[float]:
     """The charted value of ``metric_key`` in ``record``: ``_safe_float``, then ``reading``
@@ -500,6 +599,7 @@ def _compute_growth_points(
     is_quarterly: bool,
     *,
     reading: Optional[Reading] = None,
+    ticker: str = "",
 ) -> List[Dict[str, Any]]:
     """
     Compute YoY growth data points from sorted income statement records.
@@ -515,11 +615,25 @@ def _compute_growth_points(
     a blank base never sends the comparison to an older row. Without it every value is
     charted as filed (every income-statement series).
 
-    Returns list of dicts with period, value, yoy_change_percent.
+    2026-12-21: one point per period label (`_merge_same_label`); no YoY across a change of
+    reporting currency, nor between a six-month and a three-month quarterly row; a six-month
+    row says so (`covers_six_months`) and joins no peer value.
+
+    Returns list of dicts with period, value, yoy_change_percent, covers_six_months.
     """
     records = _as_list(records)
     if not records:
         return []
+    # One row per period end: an original and its amendment share a date; the newest filing
+    # wins (`newest_filing_per_date`, the rule Earnings and Profit Power read too).
+    unique = newest_filing_per_date(records)
+    if len(unique) < len(records):
+        logger.warning(
+            "growth %s %s %s: %d repeated statement row(s) for one period end dropped (the "
+            "newest filing is kept)", ticker or "?", metric_key,
+            "quarterly" if is_quarterly else "annual", len(records) - len(unique),
+        )
+    records = unique
 
     # Sort by date ascending (oldest first)
     sorted_recs = sorted(records, key=_sort_key_date)
@@ -533,6 +647,7 @@ def _compute_growth_points(
             end = _period_end(rec)
             if end is not None:
                 by_period.setdefault(rec.get("period") or "", []).append((end, rec))
+        six_month_ends = _six_month_period_ends(sorted_recs)
 
         for rec in sorted_recs:
             period = rec.get("period") or ""
@@ -555,17 +670,43 @@ def _compute_growth_points(
                 if end is not None else None
             )
             prev_val = _read(prev_rec, metric_key, reading)
+            yoy = _compute_yoy(current_val, prev_val)
+            six_months = end is not None and end in six_month_ends
+            prev_end = _period_end(prev_rec) if prev_rec is not None else None
+            if yoy is not None and prev_end is not None and six_months != (prev_end in six_month_ends):
+                # A half-year against a quarter (a filer that changed its cadence) is no
+                # growth figure: one side covers twice the time of the other.
+                logger.warning(
+                    "growth quarterly %s %s: %s covers %s months and its year-ago row %s "
+                    "covers %s — null YoY rather than comparing periods of different length",
+                    ticker or "?", metric_key, rec.get("date"),
+                    "six" if six_months else "three", prev_rec.get("date"),
+                    "three" if six_months else "six",
+                )
+                yoy = None
+            changed = _currency_changed(rec, prev_rec)
+            if yoy is not None and changed:
+                logger.warning(
+                    "[growth-currency-change] %s metric=%s %s->%s at %s: null YoY (no figure "
+                    "in one currency is compared with one in another)",
+                    ticker or "?", metric_key, changed[0], changed[1], rec.get("date"),
+                )
+                yoy = None
 
             results.append({
                 # period = fiscal label for DISPLAY; _match_period = the CALENDAR
                 # quarter the period ends in (the benchmark join key) — see
-                # `_quarterly_join_key`.
+                # `_quarterly_join_key`. A six-month row joins NO peer value: the stored
+                # medians are three-month quarters.
                 "period": quarterly_period_label(rec, use_fiscal_year=True),
-                "_match_period": _quarterly_join_key(rec),
+                "_match_period": "" if six_months else _quarterly_join_key(rec),
                 "value": current_val,
-                "yoy_change_percent": _compute_yoy(current_val, prev_val),
+                "yoy_change_percent": yoy,
+                "covers_six_months": True if six_months else None,
                 "cal_year": cal_year,
                 "quarter": period,
+                "_end": end,
+                "_rec": rec,
             })
     else:
         # Annual: every year with a finite value gets a bar, the OLDEST included (a
@@ -603,6 +744,15 @@ def _compute_growth_points(
                         )
                     else:
                         yoy = _compute_yoy(current_val, _read(prev_rec, metric_key, reading))
+                        changed = _currency_changed(rec, prev_rec)
+                        if yoy is not None and changed:
+                            logger.warning(
+                                "[growth-currency-change] %s metric=%s %s->%s at %s: null "
+                                "YoY (no figure in one currency is compared with one in "
+                                "another)", ticker or "?", metric_key, changed[0], changed[1],
+                                rec.get("date"),
+                            )
+                            yoy = None
 
             results.append({
                 # period = FISCAL year for display; _match_period = the benchmark join
@@ -612,11 +762,54 @@ def _compute_growth_points(
                 "_match_period": annual_benchmark_key(rec) or _extract_year(rec),
                 "value": current_val,
                 "yoy_change_percent": yoy,
+                "covers_six_months": None,
                 "cal_year": _extract_year(rec),
                 "quarter": None,
+                "_end": end,
+                "_rec": rec,
             })
 
+    results = _merge_same_label(
+        results, sorted_recs, is_quarterly, ticker=ticker, metric_key=metric_key,
+    )
+    for point in results:
+        point.pop("_end", None)
+        point.pop("_rec", None)
     return results
+
+
+# The income fields the four income-statement charts read; the cash-flow chart reads FCF.
+_CHARTED_INCOME_FIELDS = ("epsDiluted", "revenue", "netIncome", "operatingIncome")
+
+
+def _reporting_currency(
+    ticker: str, income_rows: List[Any], cashflow_rows: List[Any],
+) -> Optional[str]:
+    """The ONE reporting currency of the statement rows behind the charted points
+    (2026-12-21), or None: no row states a readable code, or the rows state more than one (a
+    company that changed currency — its YoY across the change is already null). Never
+    defaulted to USD: the app captions a non-USD code, and None keeps today's wording."""
+    codes = set()
+    for rows, fields, reading in (
+        (income_rows, _CHARTED_INCOME_FIELDS, None),
+        (cashflow_rows, ("freeCashFlow",), free_cash_flow_reading),
+    ):
+        for rec in rows:
+            if not isinstance(rec, dict):
+                continue
+            if not any(_read(rec, field, reading) is not None for field in fields):
+                continue
+            code = currency_code(rec.get("reportedCurrency"))
+            if code:
+                codes.add(code)
+    if len(codes) == 1:
+        return next(iter(codes))
+    if len(codes) > 1:
+        logger.info(
+            "[growth-currency-mixed] %s: the charted rows state %s — no reporting currency "
+            "is named", ticker, "/".join(sorted(codes)),
+        )
+    return None
 
 
 def _log_positive_capex(ticker: str, span: str, records: Any) -> None:
@@ -1080,6 +1273,26 @@ class GrowthService:
             quarterly_cashflow = []
             degraded.append("quarterly_cashflow")
 
+        # A statement leg FMP answered with something other than a list (a 200 error object,
+        # null) is a FAILED leg too (2026-12-21): read as "no rows" it emptied the series
+        # and the build was persisted for 24 h. A genuine [] (a new listing) is not one.
+        def _list_leg(leg: Any, name: str) -> List[Any]:
+            if isinstance(leg, list):
+                return leg
+            logger.warning(
+                "[growth-leg-not-a-list] ticker=%s step=%s: answered %s, not a list — "
+                "treated as a failed leg; served from memory, not persisted",
+                ticker, name, type(leg).__name__,
+            )
+            if name not in degraded:
+                degraded.append(name)
+            return []
+
+        annual_income = _list_leg(annual_income, "annual_income")
+        quarterly_income = _list_leg(quarterly_income, "quarterly_income")
+        annual_cashflow = _list_leg(annual_cashflow, "annual_cashflow")
+        quarterly_cashflow = _list_leg(quarterly_cashflow, "quarterly_cashflow")
+
         # Phase 2: get sector from profile (normalize to canonical name for benchmark lookup)
         raw_sector = profile.get("sector", "") if isinstance(profile, dict) else ""
         sector = _normalize_sector(raw_sector)
@@ -1090,42 +1303,42 @@ class GrowthService:
 
         # Phase 3: compute target ticker's YoY growth for the 5 charted metrics (+2 chat-only)
         # EPS & Revenue (from income statement)
-        eps_annual_points = _compute_growth_points(annual_income, "epsDiluted", is_quarterly=False)
-        eps_quarterly_points = _compute_growth_points(quarterly_income, "epsDiluted", is_quarterly=True)
-        rev_annual_points = _compute_growth_points(annual_income, "revenue", is_quarterly=False)
-        rev_quarterly_points = _compute_growth_points(quarterly_income, "revenue", is_quarterly=True)
+        eps_annual_points = _compute_growth_points(annual_income, "epsDiluted", is_quarterly=False, ticker=ticker)
+        eps_quarterly_points = _compute_growth_points(quarterly_income, "epsDiluted", is_quarterly=True, ticker=ticker)
+        rev_annual_points = _compute_growth_points(annual_income, "revenue", is_quarterly=False, ticker=ticker)
+        rev_quarterly_points = _compute_growth_points(quarterly_income, "revenue", is_quarterly=True, ticker=ticker)
         # Net Income & Operating Income (from income statement)
-        ni_annual_points = _compute_growth_points(annual_income, "netIncome", is_quarterly=False)
-        ni_quarterly_points = _compute_growth_points(quarterly_income, "netIncome", is_quarterly=True)
-        op_annual_points = _compute_growth_points(annual_income, "operatingIncome", is_quarterly=False)
-        op_quarterly_points = _compute_growth_points(quarterly_income, "operatingIncome", is_quarterly=True)
+        ni_annual_points = _compute_growth_points(annual_income, "netIncome", is_quarterly=False, ticker=ticker)
+        ni_quarterly_points = _compute_growth_points(quarterly_income, "netIncome", is_quarterly=True, ticker=ticker)
+        op_annual_points = _compute_growth_points(annual_income, "operatingIncome", is_quarterly=False, ticker=ticker)
+        op_quarterly_points = _compute_growth_points(quarterly_income, "operatingIncome", is_quarterly=True, ticker=ticker)
         # Free Cash Flow (from cash flow statement). FMP zero-fills a cash-flow statement it
         # does not have: that 0 is no point (a gap), never 0.00 with a -100% YoY (owner
         # decision 2026-11-14, "Fix it too").
         fcf_annual_points = _compute_growth_points(
-            annual_cashflow, "freeCashFlow", is_quarterly=False, reading=free_cash_flow_reading,
+            annual_cashflow, "freeCashFlow", is_quarterly=False, reading=free_cash_flow_reading, ticker=ticker,
         )
         fcf_quarterly_points = _compute_growth_points(
-            quarterly_cashflow, "freeCashFlow", is_quarterly=True, reading=free_cash_flow_reading,
+            quarterly_cashflow, "freeCashFlow", is_quarterly=True, reading=free_cash_flow_reading, ticker=ticker,
         )
         # Chat-only (2026-11-14, "Yes, add capex"): operating cash flow and capital
         # expenditure from the SAME cash-flow rows — no new FMP call, no peer median, no chart.
         # Capex is the cash SPENT (FMP files it negative); a positive row is no reading, logged.
         ocf_annual_points = _compute_growth_points(
             annual_cashflow, "operatingCashFlow", is_quarterly=False,
-            reading=operating_cash_flow_reading,
+            reading=operating_cash_flow_reading, ticker=ticker,
         )
         ocf_quarterly_points = _compute_growth_points(
             quarterly_cashflow, "operatingCashFlow", is_quarterly=True,
-            reading=operating_cash_flow_reading,
+            reading=operating_cash_flow_reading, ticker=ticker,
         )
         capex_annual_points = _compute_growth_points(
             annual_cashflow, "capitalExpenditure", is_quarterly=False,
-            reading=capital_expenditure_reading,
+            reading=capital_expenditure_reading, ticker=ticker,
         )
         capex_quarterly_points = _compute_growth_points(
             quarterly_cashflow, "capitalExpenditure", is_quarterly=True,
-            reading=capital_expenditure_reading,
+            reading=capital_expenditure_reading, ticker=ticker,
         )
         _log_positive_capex(ticker, "annual", annual_cashflow)
         _log_positive_capex(ticker, "quarterly", quarterly_cashflow)
@@ -1232,6 +1445,7 @@ class GrowthService:
                     period=p["period"],
                     value=p["value"],
                     yoy_change_percent=p["yoy_change_percent"],
+                    covers_six_months=p.get("covers_six_months"),
                     sector_average_yoy=_peer(metric_benchmarks, p),
                     # sector_average_qoq stays None: no client reads a QoQ peer value,
                     # and its lookup's failure used to degrade the whole build.
@@ -1261,6 +1475,11 @@ class GrowthService:
         response = GrowthResponse(
             symbol=ticker,
             industry=industry or None,
+            reporting_currency=_reporting_currency(
+                ticker,
+                [*annual_income, *quarterly_income],
+                [*annual_cashflow, *quarterly_cashflow],
+            ),
             eps_annual=_to_schemas(eps_annual_points, "eps_yoy", benchmarks_annual),
             eps_quarterly=_to_schemas(eps_quarterly_points, "eps_yoy", benchmarks_quarterly),
             revenue_annual=_to_schemas(rev_annual_points, "revenue_yoy", benchmarks_annual),

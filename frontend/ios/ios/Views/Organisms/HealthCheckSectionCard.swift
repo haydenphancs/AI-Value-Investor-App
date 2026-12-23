@@ -17,6 +17,10 @@ struct HealthCheckSectionCard: View {
     /// company's own, but no "vs industry / vs sector" median backs them, so a muted line
     /// says so. Defaults to false, so a caller that does not pass it keeps today's card.
     var peerComparisonUnavailable: Bool = false
+    /// 2026-12-21 (FIN-STATE-1 / HC-IOS-1): the build lost a company DATA leg (or its profile,
+    /// HC-IOS-2) upstream, so the badge rates only the rows drawn — "[2/2] Excellent" where the
+    /// full build reads "[2/7] Caution". A muted line says so. Defaults to false.
+    var isDegraded: Bool = false
 
     // MARK: - State
 
@@ -32,6 +36,13 @@ struct HealthCheckSectionCard: View {
             // The peer lookup failed: say why no metric shows a "vs" median.
             if peerComparisonUnavailable {
                 PeerComparisonUnavailableNote()
+                    .padding(.horizontal, AppSpacing.lg)
+            }
+
+            // 2026-12-21 (FIN-STATE-1 / HC-IOS-1): a partial build — the rating is not the
+            // full score, so it never reads as a complete verdict.
+            if isDegraded {
+                partialDataNote
                     .padding(.horizontal, AppSpacing.lg)
             }
 
@@ -87,6 +98,24 @@ struct HealthCheckSectionCard: View {
         .padding(.horizontal, AppSpacing.lg)
     }
 
+    // MARK: - Partial Data Note
+
+    /// 2026-12-21 (FIN-STATE-1 / HC-IOS-1): Growth's partial-data line, worded for the rating.
+    private var partialDataNote: some View {
+        HStack(alignment: .firstTextBaseline, spacing: AppSpacing.xs) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(AppTypography.iconXS)
+                .foregroundColor(AppColors.caution)
+                .accessibilityHidden(true)
+            Text("Some health metrics are temporarily unavailable, so the rating covers only the metrics shown.")
+                .font(AppTypography.caption)
+                .foregroundColor(AppColors.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
     // MARK: - Metrics Section
 
     private var metricsSection: some View {
@@ -132,6 +161,14 @@ struct HealthCheckSectionCard: View {
                     healthCheckData: HealthCheckSectionData.sampleNegativeEquity,
                     onDetailTapped: {},
                     peerComparisonUnavailable: true
+                )
+
+                // 2026-12-21: `degraded: ["profile"]` — no peer medians and a partial rating.
+                HealthCheckSectionCard(
+                    healthCheckData: HealthCheckSectionData.sampleApple,
+                    onDetailTapped: {},
+                    peerComparisonUnavailable: true,
+                    isDegraded: true
                 )
             }
             .padding()

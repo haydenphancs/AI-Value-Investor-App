@@ -94,6 +94,14 @@ struct ProfitPowerSectionCard: View {
         currentDataPoints.contains(where: { $0.sectorAverageNetMargin != nil })
     }
 
+    /// 2026-12-21 (PP-IOS-3): whether the chart draws `type`'s company line for the period on
+    /// screen — a finite value at any point, the test `ProfitPowerChartView` plots a vertex
+    /// by. A bank, insurer or broker has no gross or FCF margin by design, and the legend
+    /// listed both anyway.
+    private func drawsCompanyLine(_ type: ProfitMarginType) -> Bool {
+        currentDataPoints.contains { $0.margin(for: type)?.isFinite == true }
+    }
+
     // MARK: - Body
 
     var body: some View {
@@ -124,13 +132,21 @@ struct ProfitPowerSectionCard: View {
             )
             .padding(.top, AppSpacing.sm)
 
-            // Legend
-            ProfitPowerLegendView(
-                peerWord: peerWord,
-                showsPeerLine: currentDataPoints.contains { $0.sectorAverageNetMargin != nil }
-            )
-                .frame(maxWidth: .infinity)
-                .padding(.top, AppSpacing.md)
+            // Legend: only the lines the chart draws, and none under its empty state
+            // (2026-12-21, PP-IOS-3) — four coloured series were listed beneath "Margin data
+            // isn't available". `hasCompanyMargins` is the chart's own test for that state.
+            if hasCompanyMargins(displayedPeriod) {
+                ProfitPowerLegendView(
+                    peerWord: peerWord,
+                    showsPeerLine: currentDataPoints.contains { $0.sectorAverageNetMargin != nil },
+                    showsGross: drawsCompanyLine(.grossMargin),
+                    showsOperating: drawsCompanyLine(.operatingMargin),
+                    showsFCF: drawsCompanyLine(.fcfMargin),
+                    showsNet: drawsCompanyLine(.netMargin)
+                )
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, AppSpacing.md)
+            }
 
             // The peer lookup failed AND this tab draws no median: say why it is missing.
             if peerComparisonUnavailable && !drawsPeerLine {

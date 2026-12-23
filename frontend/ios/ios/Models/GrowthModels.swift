@@ -68,6 +68,12 @@ struct GrowthDataPoint: Identifiable, Equatable, Hashable {
     // Kept Optional so the chart shows a GAP / "—" rather than fabricating a flat +0.0%.
     let yoyChangePercent: Double?   // Year-over-Year change percentage (nil = n/m)
     let sectorAverageYoY: Double?   // Sector average YoY (nil = no benchmark)
+    /// 2026-12-21 (GROWTH-I-1 / GROWTH-I-4): true on a QUARTERLY point that covers six months
+    /// (a half-year filer such as BHP reaches the quarterly statements as "quarters" six months
+    /// apart; wire `covers_six_months`). The server gives such a point no peer value and no
+    /// YoY against a three-month row. Defaulted so every memberwise init still compiles;
+    /// equality and hashing stay keyed on `period`.
+    var coversSixMonths: Bool = false
 
     static func == (lhs: GrowthDataPoint, rhs: GrowthDataPoint) -> Bool {
         lhs.period == rhs.period
@@ -77,21 +83,29 @@ struct GrowthDataPoint: Identifiable, Equatable, Hashable {
         hasher.combine(period)
     }
 
+    /// 2026-12-21 (GROWTH-I-6): the YoY AS `formattedYoY` PRINTS IT — rounded to two decimals,
+    /// then + 0.0, so -0.004 is +0.0 ("0.00%"), never "-0.00%", and its sign (the colour, the
+    /// up/down verdict) is the printed figure's, never the raw value's. nil = not meaningful.
+    var shownYoY: Double? {
+        guard let yoy = yoyChangePercent, yoy.isFinite else { return nil }
+        return (yoy * 100).rounded() / 100 + 0.0
+    }
+
     /// nil when the YoY is "not meaningful" — callers must not treat an absent
     /// value as growth. `(yoy ?? 0) >= 0` used to report a nil as POSITIVE,
     /// undoing the nil-preservation the DTO mapper deliberately does.
     var isPositiveYoY: Bool? {
-        yoyChangePercent.map { $0 >= 0 }
+        shownYoY.map { $0 >= 0 }
     }
 
     var formattedYoY: String {
-        yoyChangePercent.map { String(format: "%.2f%%", $0) } ?? "—"
+        shownYoY.map { String(format: "%.2f%%", $0) } ?? "—"
     }
 
     /// Muted (neither bullish nor bearish) when the YoY is not meaningful —
     /// this used to paint a nil bullish green.
     var yoyColor: Color {
-        guard let yoy = yoyChangePercent else { return AppColors.textMuted }
+        guard let yoy = shownYoY else { return AppColors.textMuted }
         return yoy >= 0 ? AppColors.bullish : AppColors.bearish
     }
 
@@ -99,18 +113,19 @@ struct GrowthDataPoint: Identifiable, Equatable, Hashable {
         formatLargeNumber(value)
     }
 
+    /// 2026-12-21 (GROWTH-I-6): the chart's own rule (`GrowthChartView.formatLargeNumber`), so
+    /// the report sheet's header names a bar exactly as the bar is labelled. Below 1,000 the
+    /// value is per share (EPS): cents, rounded first so a tiny negative never prints "-0.00";
+    /// above it the shared `CompactNumberFormat` (this copy printed "10.6B" over a bar the
+    /// chart labels "11B", and "-0.00" for a -0.001 EPS).
     private func formatLargeNumber(_ number: Double) -> String {
-        let absNumber = abs(number)
-        if absNumber >= 1_000_000_000_000 {
-            return String(format: "%.1fT", number / 1_000_000_000_000)
-        } else if absNumber >= 1_000_000_000 {
-            return String(format: "%.1fB", number / 1_000_000_000)
-        } else if absNumber >= 1_000_000 {
-            return String(format: "%.1fM", number / 1_000_000)
-        } else if absNumber >= 1_000 {
-            return String(format: "%.1fK", number / 1_000)
+        guard number.isFinite else { return "—" }
+        if number == 0 { return "0" }
+        if abs(number) < 1_000 {
+            let cents: Double = (number * 100).rounded() / 100
+            return String(format: "%.2f", cents == 0 ? 0 : cents)
         }
-        return String(format: "%.2f", number)
+        return CompactNumberFormat.string(number)
     }
 }
 
@@ -158,6 +173,11 @@ struct GrowthSectionData {
     /// their old wording. A `var` with a default so every existing init still compiles;
     /// the repository mapper assigns it after construction.
     var peerGroupLevels: [String: String] = [:]
+    /// 2026-12-21 (GROWTH-I-1): the ONE ISO code the charted statement rows are filed in (wire
+    /// `reporting_currency`: TSM "TWD", BABA "CNY"), never converted. nil — unknown, mixed, an
+    /// older backend, a device-cached payload or a report frozen before the field — leaves the
+    /// figures unlabelled, as before. Assigned by the repository mapper, like `peerGroupLevels`.
+    var reportingCurrency: String? = nil
 
     func dataPoints(for metric: GrowthMetricType, period: GrowthPeriodType) -> [GrowthDataPoint] {
         switch (metric, period) {
@@ -243,6 +263,37 @@ extension GrowthSectionData {
         let period: GrowthPeriodType = hasPoints(metric, .annual, minimum: minimum) ? .annual : .quarterly
         return (metric, period)
     }
+
+    /// 2026-12-21 (GROWTH-I-10): the period to show after switching to `metric` — `current` when
+    /// that metric has `minimum` points there, else the first period that does (Annual first),
+    /// else `current` (the honest "No data" state). The report sheet kept Annual for a recent
+    /// IPO's one-row EPS and drew a single bar while the tab card fell back to Quarterly.
+    func period(keeping current: GrowthPeriodType, for metric: GrowthMetricType, minimum: Int = 1) -> GrowthPeriodType {
+        let periods: [GrowthPeriodType] = periodsWithData(for: metric, minimum: minimum)
+        return periods.contains(current) ? current : (periods.first ?? current)
+    }
+
+    /// 2026-12-21 (GROWTH-I-1): the card's and the sheet's ONE muted caption for a non-USD
+    /// filer — "Figures in TWD, as reported, not converted" — so TSM's "3.8T" never reads as
+    /// dollars. nil for US dollars or no readable code. A caption, not a prefix on every bar:
+    /// "TWD 3.8T" in six columns collides on the small phone. `fallbackCurrency` is for the
+    /// report sheet only (`revenueEngine.reportingCurrency`), used when this payload carries no
+    /// code — a report frozen before the field existed.
+    func currencyCaption(fallbackCurrency: String? = nil) -> String? {
+        let code: String? = ReportRevenueEngineData.currencyCode(reportingCurrency)
+            ?? ReportRevenueEngineData.currencyCode(fallbackCurrency)
+        guard let code, code != "USD" else { return nil }
+        return "Figures in \(code), as reported, not converted"
+    }
+
+    /// 2026-12-21 (GROWTH-I-1 / GROWTH-I-4): true when a point of the series covers six months
+    /// (a half-year filer on the Quarterly toggle, `GrowthDataPoint.coversSixMonths`): the view
+    /// then shows `sixMonthPeriodsCaption`, so "Q2 '25" never reads as one quarter.
+    func hasSixMonthPeriods(for metric: GrowthMetricType, period: GrowthPeriodType) -> Bool {
+        dataPoints(for: metric, period: period).contains { $0.coversSixMonths }
+    }
+
+    static let sixMonthPeriodsCaption: String = "Six-month periods: the company reports every half-year."
 }
 
 // MARK: - Sample Data

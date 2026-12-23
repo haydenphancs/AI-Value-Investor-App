@@ -55,7 +55,12 @@ from app.services.sec_concept_service import get_sec_concept_service
 from app.utils.currency import currency_code
 from app.utils.inflight import fail_shared_future
 from app.integrations.fmp import FMPNotEntitledException, get_fmp_client
-from app.utils.market_cap_currency import currencies_differ, statement_currency_rate
+from app.utils.market_cap_currency import (
+    currencies_differ,
+    statement_currencies,
+    statement_currency_rate,
+    trading_currency,
+)
 from app.utils.period_labels import annual_fiscal_year, quarterly_period_label
 from app.schemas.signal_of_confidence import (
     AnnualDividendSchema,
@@ -205,7 +210,16 @@ logger = logging.getLogger(__name__)
 #:     as quarters (2x) or a growing quarterly filer with two missing quarters as halves.
 #: 19: the first half of a filer that has just left quarterly reports is read as six months before
 #:     its annual statement exists (`_opens_after_last_close`); a v18 row may hold it x4.
-_PAYLOAD_VERSION = 19
+#: 20 → (2026-12-21, Financials deep check) the response says what currency its amounts are
+#:     in (`reporting_currency`, `dividend_info.per_share_currency`) — a v19 row of TSM drew
+#:     TWD 130B as "$130B"; yields that were never measured (no displayed quarter with cash,
+#:     or a market-cap outage on the newest measured quarter) are `yields_known: false`, not
+#:     0.0% "Low"; a failed profile no longer lets a foreign filer's cash divide a dollar cap;
+#:     the buyback verdict is graded on the share change as printed (+0.04% read "Diluting
+#:     (Mild)" beside "0.0%"); each point says when its share count is an estimate
+#:     (`shares_estimated`) and the summary names the change's window
+#:     (`share_count_change_from` / `_to`).
+_PAYLOAD_VERSION = 20
 
 #: A verdict whose yield is unknown (`yields_known` False). Not "Low": that is a reading.
 _VERDICT_UNKNOWN = "N/A"
@@ -520,15 +534,52 @@ def _as_list(payload: Any) -> List[Dict[str, Any]]:
     return []
 
 
-def _build_market_cap_lookup(records: List[Dict[str, Any]]) -> Dict[str, float]:
-    """``{yyyy-MM-dd: marketCap}`` from FMP's historical-market-capitalization."""
+def _build_market_cap_lookup(
+    records: List[Dict[str, Any]], ticker: str = "",
+) -> Dict[str, float]:
+    """``{yyyy-MM-dd: marketCap}`` from FMP's historical-market-capitalization.
+
+    A row whose date is not a string (an epoch int, a list) is skipped and counted
+    (2026-12-21, SOC-B-5): slicing it raised TypeError and failed the whole build, though
+    this leg is best-effort (a missing day falls back to the current cap)."""
     lookup: Dict[str, float] = {}
+    bad_dates = 0
     for rec in records:
-        d = (rec.get("date") or "")[:10]
+        if not isinstance(rec, dict):
+            continue
+        raw = rec.get("date")
+        if raw is None or raw == "":
+            continue
+        if not isinstance(raw, str):
+            bad_dates += 1
+            continue
+        d = raw[:10]
         mc = _safe_float(rec, "marketCap")
         if d and mc is not None and mc > 0:
             lookup[d] = mc
+    if bad_dates:
+        logger.warning(
+            "[soc-mcap-bad-date] ticker=%s step=historical_market_cap: %d row(s) with a "
+            "non-string date skipped", ticker or "?", bad_dates,
+        )
     return lookup
+
+
+def _printed_share_change(pct: Any) -> float:
+    """``pct`` as the app prints a share-count change: one decimal, half away from zero
+    (`SignalOfConfidenceFormat.roundedShareCountChange`, Swift's `.rounded()`), ``-0.0``
+    folded to ``0.0``. A non-number or non-finite value comes back as it was (as a float when
+    it is one) so the ladder reads it as before."""
+    try:
+        value = float(pct)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(value):
+        return value
+    scaled = abs(value) * 10
+    floor = math.floor(scaled)
+    rounded = (floor + (1 if scaled - floor >= 0.5 else 0)) / 10
+    return math.copysign(rounded, value) + 0.0
 
 
 def _market_cap_on(date_str: str, lookup: Dict[str, float]) -> Optional[float]:
@@ -1196,6 +1247,9 @@ class SignalOfConfidenceService:
                 f"— per-quarter yields fall back to the current market cap"
             )
             hist_mcap_raw = []
+        # A FAILED profile leg (2026-12-21, SOC-B-2) leaves the trading currency unknown,
+        # which `_statement_currency_cap_rate` must not read as "same currency".
+        profile_failed = isinstance(profile_raw, Exception)
         if isinstance(profile_raw, Exception):
             logger.warning(
                 "[soc-profile-unavailable] %s: %s: %s — the payer verdict falls back to "
@@ -1371,7 +1425,7 @@ class SignalOfConfidenceService:
         current_market_cap = _positive_finite(quote_data, "marketCap") or _positive_finite(
             profile, "marketCap", "mktCap"
         )
-        mcap_by_date = _build_market_cap_lookup(hist_mcap_raw)
+        mcap_by_date = _build_market_cap_lookup(hist_mcap_raw, ticker=ticker)
 
         # Both caps above are in the trading currency (USD for an ADR); the cash they divide
         # is in the statements'. Put the caps in the statements' currency, or — with no safe
@@ -1380,8 +1434,11 @@ class SignalOfConfidenceService:
         # currency's move since.
         quarterly_cashflow = self._newest_currency_run(ticker, quarterly_cashflow)
         cap_rate, cap_rate_failed = await self._statement_currency_cap_rate(
-            ticker, profile, quarterly_cashflow
+            ticker, profile, quarterly_cashflow,
+            profile_failed=profile_failed, quote=quote_data,
         )
+        # What the amounts are in (2026-12-21, SOC-B-1): labelled, never converted.
+        reporting_currency = self._reporting_currency(ticker, quarterly_cashflow)
         yields_known = cap_rate is not None
         if cap_rate_failed:
             degraded.append("market_cap")
@@ -1525,6 +1582,37 @@ class SignalOfConfidenceService:
         ):
             degraded.append("cash_flow_row")
 
+        # Yields that were never MEASURED are unknown, not 0.0% "Low" (2026-12-21, SOC-IOS-3
+        # / SOC-IOS-7): no displayed quarter has a cash-flow row (an empty, stale or failed
+        # statement — the report drops this section for the same build), or the newest
+        # measured quarter could not be priced and there is no current cap to fall back to.
+        # The card then dashes its yields and keeps only a dilution verdict, as for a filer
+        # with no safe currency rate; the degraded reasons above are unchanged.
+        missing_for_yields = set(diag.missing_cash_flow_periods)
+        measured_cash = [dp for dp in data_points if _cash_known(dp, missing_for_yields)]
+        if yields_known and data_points and not measured_cash:
+            logger.warning(
+                "[soc-yields-unmeasured] ticker=%s step=summary: none of the %d displayed "
+                "quarters has a cash-flow row — yields unknown, verdicts from the share count "
+                "alone", ticker, len(data_points),
+            )
+            yields_known = False
+        elif (
+            yields_known and current_market_cap is None and measured_cash
+            and measured_cash[-1].period in set(diag.unpriced_periods)
+        ):
+            logger.warning(
+                "[soc-yields-unpriced] ticker=%s step=summary: the newest measured quarter %s "
+                "has no market cap and there is no current cap — yields unknown, verdicts "
+                "from the share count alone", ticker, measured_cash[-1].period,
+            )
+            yields_known = False
+        # Points whose share count is the chart-only EPS estimate say so (SOC-B-4).
+        estimated_periods = set(diag.estimated_share_periods)
+        for dp in data_points:
+            if dp.period in estimated_periods:
+                dp.shares_estimated = True
+
         # Phase 3: build trailing-12-month summary
         missing_cf = set(diag.missing_cash_flow_periods)
         fallback_x4 = set(diag.ttm_fallback_periods)
@@ -1592,6 +1680,7 @@ class SignalOfConfidenceService:
             data_points=data_points,
             summary=summary,
             dividend_info=dividend_info,
+            reporting_currency=reporting_currency,
             degraded=list(degraded),
         )
 
@@ -1654,8 +1743,24 @@ class SignalOfConfidenceService:
             return run if kept else quarterly_cashflow
         return quarterly_cashflow
 
+    @staticmethod
+    def _reporting_currency(ticker: str, quarterly_cashflow: List[Any]) -> Optional[str]:
+        """The one ISO code of the cash-flow rows the chart reads (`_rows_the_chart_reads`),
+        or None when none says or they disagree (logged)."""
+        rows = _rows_the_chart_reads([r for r in quarterly_cashflow if isinstance(r, dict)])
+        codes = statement_currencies(rows)
+        if len(codes) == 1:
+            return next(iter(codes))
+        if codes:
+            logger.info(
+                "[soc-currency-mixed] ticker=%s: the charted cash-flow rows report in %s — "
+                "no single currency label", ticker, ", ".join(sorted(codes)),
+            )
+        return None
+
     async def _statement_currency_cap_rate(
         self, ticker: str, profile: Dict[str, Any], quarterly_cashflow: List[Any],
+        *, profile_failed: bool = False, quote: Any = None,
     ) -> Tuple[Optional[float], bool]:
         """``(rate, failed)``: what a trading-currency market cap is multiplied by to be in the
         currency of the cash-flow rows the yields are summed from.
@@ -1670,6 +1775,26 @@ class SignalOfConfidenceService:
         # Only the rows the yields can read: an older currency change must not cost them.
         rows.sort(key=lambda r: str(r.get("date") or ""), reverse=True)
         rows = rows[:_BUYBACK_CHECK_WINDOW_ROWS]
+        # A profile that FAILED says nothing about the trading currency (2026-12-21,
+        # SOC-B-2): the quote's code stands in when it has one; with neither, a filer whose
+        # statements are in one non-USD code cannot be priced in it — no yield (the build is
+        # already degraded by the profile). A profile that ANSWERED without a currency keeps
+        # the same-currency reading, as before.
+        if trading_currency(profile) is None:
+            quote_row = quote if isinstance(quote, dict) else {}
+            if trading_currency(quote_row) is not None:
+                profile = {"currency": quote_row.get("currency"),
+                           "marketCap": quote_row.get("marketCap")}
+            elif profile_failed:
+                codes = statement_currencies(rows)
+                if len(codes) == 1 and codes != {"USD"}:
+                    logger.warning(
+                        "[soc-currency-unknown] ticker=%s step=profile: the profile failed and "
+                        "the statements are in %s — the trading currency is unknown, so no "
+                        "yield is published; this build is served from memory only",
+                        ticker, next(iter(codes)),
+                    )
+                    return None, True
         if not currencies_differ(profile, rows):
             return 1.0, False
         failed = False
@@ -2257,6 +2382,23 @@ class SignalOfConfidenceService:
                 if raw is not None and abs(raw / count - 1.0) <= _SHARES_ESTIMATE_BAND:
                     return raw
             return None
+        return None
+
+    @classmethod
+    def _per_share_currency(
+        cls, annual_ratios: Any, years: List[str], ticker: str = "",
+    ) -> Optional[str]:
+        """The one ``reportedCurrency`` of the annual ratio rows behind ``years`` (the per-share
+        dividends shown), or None when none says or they disagree (2026-12-21, SOC-IOS-1)."""
+        by_year = cls._annual_rows_by_year(annual_ratios)
+        codes = statement_currencies([by_year[y] for y in years if y in by_year])
+        if len(codes) == 1:
+            return next(iter(codes))
+        if codes:
+            logger.info(
+                "[soc-per-share-currency-mixed] ticker=%s: the per-share dividends are in %s "
+                "— no single currency label", ticker or "?", ", ".join(sorted(codes)),
+            )
         return None
 
     @staticmethod
@@ -3220,12 +3362,16 @@ class SignalOfConfidenceService:
             and dp.period not in estimated
         ]
         share_count_change_known = len(measured) >= 2
+        change_from: Optional[str] = None
+        change_to: Optional[str] = None
         if share_count_change_known:
             oldest_shares = measured[0].shares_outstanding
             newest_shares = measured[-1].shares_outstanding
             share_count_change = round(
                 (newest_shares - oldest_shares) / oldest_shares * 100, 2
             )
+            # The window the change is measured over: reported counts only (2026-12-21).
+            change_from, change_to = measured[0].period, measured[-1].period
         else:
             share_count_change = 0.0
 
@@ -3233,6 +3379,8 @@ class SignalOfConfidenceService:
             return SignalOfConfidenceSummarySchema(
                 share_count_change=share_count_change,
                 share_count_change_known=share_count_change_known,
+                share_count_change_from=change_from,
+                share_count_change_to=change_to,
                 buyback_status=self._buyback_verdict_without_yield(share_count_change),
                 yields_known=False,
             )
@@ -3243,6 +3391,8 @@ class SignalOfConfidenceService:
             buyback_yield=t12m_bb_yield,
             share_count_change=share_count_change,
             share_count_change_known=share_count_change_known,
+            share_count_change_from=change_from,
+            share_count_change_to=change_to,
             buyback_status=self._classify_buyback(t12m_bb_yield, share_count_change),
         )
 
@@ -3259,10 +3409,15 @@ class SignalOfConfidenceService:
         is empty — which is every non-payer, including AMZN, BRK-B and NFLX, three of
         the largest repurchasers on the market — so their buyback verdict was computed
         and then thrown away. The report's fallback then asserted a flat "Low".
+
+        The share change is graded AS PRINTED (2026-12-21, SOC-IOS-5): one decimal, half away
+        from zero (`_printed_share_change`) — a +0.04% change read "Diluting (Mild)" beside a
+        card that prints "0.0%".
         """
-        if share_count_change > 2.0:
+        printed = _printed_share_change(share_count_change)
+        if printed > 2.0:
             return "Diluting"
-        if share_count_change > 0:
+        if printed > 0:
             return "Diluting (Mild)"
         if t12m_buyback_yield < 1.0:
             return "Low"
@@ -3275,8 +3430,9 @@ class SignalOfConfidenceService:
     @classmethod
     def _buyback_verdict_without_yield(cls, share_count_change: float) -> str:
         """The verdict when the buyback yield is unknown: dilution rests on the share count
-        alone and stands; every other step of the ladder needs the yield."""
-        if share_count_change > 0:
+        alone and stands; every other step of the ladder needs the yield. Graded as printed,
+        like `_classify_buyback`."""
+        if _printed_share_change(share_count_change) > 0:
             return cls._classify_buyback(0.0, share_count_change)
         return _VERDICT_UNKNOWN
 
@@ -3840,6 +3996,9 @@ class SignalOfConfidenceService:
             annual_dividends=annual,
             dividend_per_share=annual[-1].per_share if annual else None,
             dividend_per_share_year=annual[-1].year if annual else None,
+            per_share_currency=self._per_share_currency(
+                annual_ratios, [a.year for a in annual], ticker,
+            ),
             dividend_growth_pct=growth_pct,
             dividend_growth_years=growth_years,
             avg_yield_window=avg_yield_window,

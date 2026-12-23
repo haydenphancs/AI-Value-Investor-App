@@ -545,19 +545,20 @@ def test_payload_version_is_12_and_older_rows_are_rebuilt():
     with lenders, or carries WU's made-up liquidity rows: rebuilt too; so is a v9 row
     (2026-10-21), which compared a small Financial Services industry's P/E and D/E with the
     bank-dominated sector median; so is a v10 row (2026-11-14), whose quick-ratio insight
-    used its own bands; so is a v11 row (2026-12-20), whose Z may mix two currencies; a v12
-    row is served. Mutation: leaving the version at 9 serves
+    used its own bands; so is a v11 row (2026-12-20), whose Z may mix two currencies; so is
+    a v12 row (2026-12-21), whose Z may sum a repeated quarter and whose D/E may trust a
+    lagging ratio; a v13 row is served. Mutation: leaving the version at 9 serves
     those."""
-    assert hc._HC_PAYLOAD_VERSION == 12
+    assert hc._HC_PAYLOAD_VERSION == 13
     bank_row = {"type": "current_ratio", "value": 0.3, "comparison_value": 1.4,
                 "percent_difference": -78.6, "gauge_position": 0.11, "status": "negative",
                 "insight_text": "sector average. Constrained liquidity position.",
                 "highlighted_value": "79%", "highlighted_label": "well below"}
     svc = hc.HealthCheckService.__new__(hc.HealthCheckService)
-    for old in (4, 5, 6, 7, 8, 9, 10, 11):
+    for old in (4, 5, 6, 7, 8, 9, 10, 11, 12):
         svc.supabase = _Rows([_cached_row(old, [bank_row])])
         assert svc._check_supabase_cache("C") is None, f"a v{old} row was served"
-    svc.supabase = _Rows([_cached_row(12, [dict(bank_row, type="pe_ratio",
+    svc.supabase = _Rows([_cached_row(13, [dict(bank_row, type="pe_ratio",
                                                peer_level="industry")])])
     served = svc._check_supabase_cache("C")
     assert served is not None and served.metrics[0].peer_level == "industry"

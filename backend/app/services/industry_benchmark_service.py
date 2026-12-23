@@ -564,11 +564,18 @@ _TTM_METRICS: Dict[str, Tuple[str, Optional[str], bool, Optional[float]]] = {
     "fcf_margin":        ("compute", None,                     False, None),
     "roe":               ("k", "returnOnEquityTTM",            False, None),
     "roa":               ("k", "returnOnAssetsTTM",            False, None),
-    "current_ratio":     ("r", "currentRatioTTM",              False, None),
-    "quick_ratio":       ("r", "quickRatioTTM",                False, None),
+    # Liquidity ratios positive-only and D/E negatives dropped (2026-12-21) — the fiscal
+    # rule (`METRIC_CONFIGS`): a 0 CR/QR is FMP's fill; debt over negative equity biased the
+    # D/E median low. A debt-free D/E of 0 stays (`_TTM_DROP_NEGATIVE`, not positive-only).
+    "current_ratio":     ("r", "currentRatioTTM",              True,  None),
+    "quick_ratio":       ("r", "quickRatioTTM",                True,  None),
     "debt_to_equity":    ("r", "debtToEquityRatioTTM",         False, None),
     "interest_coverage": ("r", "interestCoverageRatioTTM",     True,  100.0),
 }
+
+# Metrics whose NEGATIVE values are left out of the median while a 0 is kept (the fiscal
+# `drop_negative`): a negative D/E is debt over negative equity, not low leverage.
+_TTM_DROP_NEGATIVE = frozenset({"debt_to_equity"})
 
 # Margins that count only beside a positive TTM revenue per share, never as an exact 0
 # (`revenue_backed_margin`: FMP answers 0 for a company with no revenue — a third of
@@ -1978,6 +1985,8 @@ class IndustryBenchmarkService:
         v = [x for x in values if x is not None]
         if positive_only:
             v = [x for x in v if x > 0]
+        if metric in _TTM_DROP_NEGATIVE:
+            v = [x for x in v if x >= 0]
         if cap is not None:
             v = [min(x, cap) for x in v]
         if len(v) < MIN_SAMPLE_SIZE:

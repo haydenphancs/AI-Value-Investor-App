@@ -61,6 +61,7 @@ from app.services.financials_metric_gate import (  # noqa: F401  (re-exported na
 from app.services.sector_benchmark_lookup import get_sector_benchmark_lookup, lookup_failed
 from app.services.sector_benchmark_service import _normalize_sector
 from app.utils.market_cap_currency import statement_currency_market_cap
+from app.utils.period_labels import newest_filing_per_date
 
 logger = logging.getLogger(__name__)
 
@@ -135,7 +136,17 @@ _CACHE_TTL = 300  # 5 minutes
 # 12 (2026-12-20): the Altman Z's market cap is in the statements' currency
 #     (`app.utils.market_cap_currency`). A v11 row of a non-USD filer divided a US-dollar cap
 #     by local-currency liabilities: BABA read 1.65 "Distress" for 2.89 "Grey Zone".
-_HC_PAYLOAD_VERSION = 12
+# 13 (2026-12-21, Financials deep check): (a) the TTM income behind the Altman Z is one row
+#     per period end, four consecutive quarters or a half-year filer's two halves
+#     (`ttm_income_rows`) — a v12 row may hold a Z summed over a repeated quarter or a gap;
+#     (b) a balance sheet whose equity is negative makes the D/E row the negative-equity row
+#     even when the ratios-TTM leg lags it with a positive ratio (a v12 row read "Very
+#     conservative leverage" beside ROE "N/M … equity is negative"), and an undefined D/E
+#     (zero equity, zero ratio; or negative equity with no debt) is omitted; (c) a current or
+#     quick ratio of 0 or below (FMP's fill) is omitted, never "Constrained liquidity";
+#     (d) a row judged without peers is judged at the value it prints, in words that agree
+#     with its colour (CR 1.30 read "Healthy" in amber; IC 1.996 "2.0 … Thin" under "2.00").
+_HC_PAYLOAD_VERSION = 13
 _HC_VERSION_KEY = "payload_version"
 
 # ── Fund-shaped empty builds (2026-10-01) ─────────────────────────────────────────
@@ -414,8 +425,9 @@ _STATUS_THRESHOLDS = {
 #   debt_to_equity 0.05 — a near debt-free peer group (D/E is not positive_only either);
 #       a D/E of 0.5 against 0.04 read "12.5x well above. Significantly leveraged vs
 #       peers", where 0.5 is moderate leverage on any absolute reading.
-# P/E, current and quick ratio medians are positive_only and never plausibly this close
-# to zero, so they keep the bare non-positive rule. Normal medians are untouched.
+# P/E, current and quick ratio medians are positive_only (current and quick since
+# 2026-12-21: a 0 is FMP's fill, never a reading) and never plausibly this close to zero,
+# so they keep the bare non-positive rule. Normal medians are untouched.
 _MIN_USABLE_MEDIAN: Dict[str, float] = {
     "roe": 0.02,
     "interest_coverage": 1.0,
@@ -858,8 +870,62 @@ def _generate_zscore_insight(
         )
 
 
-def _sum_ttm_income(quarterly: List[Dict[str, Any]]) -> Dict[str, float]:
-    """Sum the last 4 quarters of income statement into TTM totals.
+# A trailing-twelve-month total is FOUR consecutive quarters (period ends 45-135 days apart)
+# or a half-year filer's two newest halves (150-215 days apart) — the rule the overview's
+# `_ttm_rows` ships. Six rows are fetched so one repeated row cannot starve the fourth.
+_TTM_QUARTER_GAP_DAYS = (45, 135)
+_TTM_HALF_YEAR_GAP_DAYS = (150, 215)
+TTM_INCOME_FETCH_LIMIT = 6
+
+
+def _row_end(row: Dict[str, Any]) -> Optional[datetime]:
+    try:
+        return datetime.strptime(str(row.get("date") or "")[:10], "%Y-%m-%d")
+    except (TypeError, ValueError):
+        return None
+
+
+def ttm_income_rows(quarterly: Any, *, ticker: str = "") -> Optional[List[Dict[str, Any]]]:
+    """The quarterly income rows that make up the trailing twelve months, newest first — or
+    None (2026-12-21, HC-B-4). One row per period end (the newest filing,
+    `period_labels.newest_filing_per_date`); every row needs a readable date; the newest four
+    45-135 days apart → those four; else, the newest three 150-215 days apart (a half-year
+    filer, whose "quarters" are halves) → the newest two; else None, logged. A repeated
+    quarter, a gap or an undated row is never summed into a "TTM": [Q3, Q3, Q2, Q1] summed
+    Q3 twice and dropped the holiday quarter, moving a seasonal retailer's Z by ~0.9.
+    Shared by the Health Check and the Financial Health snapshot. Pure."""
+    rows = newest_filing_per_date([r for r in quarterly if isinstance(r, dict)]) \
+        if isinstance(quarterly, list) else []
+    if not rows:
+        return None
+    ends = [_row_end(r) for r in rows]
+    if any(e is None for e in ends):
+        logger.warning(
+            "health_check TTM %s: a quarterly income row has no readable period end — no "
+            "cadence to check, so no TTM totals", ticker or "?",
+        )
+        return None
+    paired = sorted(zip(ends, rows), key=lambda p: p[0], reverse=True)
+    gaps = [(a[0] - b[0]).days for a, b in zip(paired, paired[1:])]
+    q_low, q_high = _TTM_QUARTER_GAP_DAYS
+    h_low, h_high = _TTM_HALF_YEAR_GAP_DAYS
+    if len(paired) >= 4 and all(q_low <= g <= q_high for g in gaps[:3]):
+        return [r for _, r in paired[:4]]
+    if len(paired) >= 3 and all(h_low <= g <= h_high for g in gaps[:2]):
+        return [r for _, r in paired[:2]]
+    # Fewer than four quarters is the common case (a recent IPO; GMRS has exactly two):
+    # `_compute_z_score` then OMITS the Z, the honest degradation.
+    logger.warning(
+        "health_check TTM %s: the newest quarterly rows (%s) are not four consecutive "
+        "quarters or two half-years — omitting the TTM totals rather than publishing a "
+        "partial or doubled period as trailing-twelve-month",
+        ticker or "?", ", ".join(e.strftime("%Y-%m-%d") for e, _ in paired[:4]),
+    )
+    return None
+
+
+def _sum_ttm_income(quarterly: List[Dict[str, Any]], *, ticker: str = "") -> Dict[str, float]:
+    """Sum the trailing twelve months of quarterly income (`ttm_income_rows`) into totals.
 
     Z-Score uses EBIT and Revenue — both flow figures, so summing the
     trailing four quarters gives the correct denominator vs. the latest
@@ -871,24 +937,8 @@ def _sum_ttm_income(quarterly: List[Dict[str, Any]]) -> Dict[str, float]:
             type(quarterly).__name__,
         )
         return {}
-    quarterly = [r for r in quarterly if isinstance(r, dict)]
-    if not quarterly:
-        return {}
-    sorted_q = sorted(quarterly, key=lambda r: r.get("date") or "", reverse=True)[:4]
-    # A TTM total needs FOUR quarters. There was no length check, so a company with fewer
-    # filings — a recent IPO, or a symbol FMP has partial history for (verified live:
-    # GMRS returns exactly 2 quarterly records) — had its 2-quarter EBIT and revenue
-    # summed and published AS a trailing-twelve-month figure. Altman Z weights
-    # ebit/assets at 3.3 and revenue/assets at 1.0, so a half-year numerator roughly
-    # halves both terms and can move the verdict a whole band. `_compute_z_score` already
-    # OMITS the metric when a field is None — that is the honest degradation, and this
-    # makes it fire.
-    if len(sorted_q) < 4:
-        logger.warning(
-            "health_check TTM: need 4 quarters, got %d — omitting the TTM totals rather "
-            "than publishing a partial-period sum as trailing-twelve-month",
-            len(sorted_q),
-        )
+    sorted_q = ttm_income_rows(quarterly, ticker=ticker)
+    if not sorted_q:
         return {}
     summed: Dict[str, float] = {}
     for field in ("operatingIncome", "interestExpense", "revenue", "netIncome", "ebitda"):
@@ -1131,11 +1181,27 @@ def _absolute_status(metric_type: str, value: float) -> str:
     return "neutral"
 
 
+# The precision a row's value is printed at (iOS `HealthCheckMetric.formattedValue`, and
+# the insight's highlighted number): P/E and ROE one decimal, every other ratio two.
+_PRINTED_DECIMALS: Dict[str, int] = {"pe_ratio": 1, "roe": 1}
+
+
+def _as_printed(metric_type: str, display_val: float) -> float:
+    """``display_val`` as the card prints it: the 2-dp ``value`` sent, then the row's own
+    precision (so no double-rounding gap with the app), ``-0.0`` folded to ``0.0``."""
+    return round(round(display_val, 2), _PRINTED_DECIMALS.get(metric_type, 2)) + 0.0
+
+
 def _fallback_insight(
     metric_type: str, value: float,
 ) -> Tuple[str, Optional[str], Optional[str]]:
-    """Generate insight text when no sector benchmark is available."""
-    two_decimal_types = ("debt_to_equity", "current_ratio", "quick_ratio")
+    """Generate insight text when no sector benchmark is available.
+
+    Every band edge is `_absolute_status`'s (2026-12-21, HC-IOS-3), so the words agree with
+    the row's colour: a CR of 1.30 (amber) read "Healthy liquidity", an ROE of 13% (amber)
+    "Solid profitability", a P/E of 37 (amber) "Premium valuation". Called with the value as
+    printed (`_as_printed`)."""
+    two_decimal_types = ("debt_to_equity", "current_ratio", "quick_ratio", "interest_coverage")
     formatted = f"{value:.2f}" if metric_type in two_decimal_types else f"{value:.1f}"
 
     if metric_type == "debt_to_equity":
@@ -1148,27 +1214,30 @@ def _fallback_insight(
         return ("High leverage. Elevated reliance on debt financing.", formatted, "D/E ratio.")
 
     elif metric_type == "pe_ratio":
-        if value < 12:
+        # Bands: positive < 15, neutral < 40, negative from 40 (`_absolute_status`).
+        if value < 15:
             return ("Low valuation. Potential value opportunity.", formatted, "P/E ratio.")
-        elif value < 20:
+        elif value < 25:
             return ("Reasonable valuation. Fairly priced earnings.", formatted, "P/E ratio.")
-        elif value < 35:
+        elif value < 40:
             return ("Moderate premium. Priced for steady growth.", formatted, "P/E ratio.")
         return ("Premium valuation. High growth expectations.", formatted, "P/E ratio.")
 
     elif metric_type == "roe":
+        # Bands: positive above 15%, neutral above 5%, negative at 5% or below.
         if value > 25:
             return ("Strong returns on equity. Efficient capital use.", f"{value:.1f}%", "ROE.")
-        elif value > 12:
+        elif value > 15:
             return ("Decent returns on equity. Solid profitability.", f"{value:.1f}%", "ROE.")
-        elif value > 0:
+        elif value > 5:
             return ("Modest returns on equity. Room for improvement.", f"{value:.1f}%", "ROE.")
         return ("Negative or negligible returns on equity.", f"{value:.1f}%", "ROE.")
 
     elif metric_type == "current_ratio":
+        # Bands: positive above 1.5, neutral above 0.8, negative at 0.8 or below.
         if value > 2.0:
             return ("Ample short-term liquidity. Strong coverage.", formatted, "current ratio.")
-        elif value > 1.2:
+        elif value > 1.5:
             return ("Healthy liquidity. Can cover short-term obligations.", formatted, "current ratio.")
         elif value > 0.8:
             return ("Tight liquidity. Adequate but limited cushion.", formatted, "current ratio.")
@@ -1730,7 +1799,7 @@ class HealthCheckService:
             # [] ("no announcements"), and the row was persisted with no report-day bound.
             self.fmp.get_earning_calendar_full(ticker, raise_errors=True),
             self.fmp.get_balance_sheet(ticker, period="quarter", limit=1),
-            self.fmp.get_income_statement(ticker, period="quarter", limit=4),
+            self.fmp.get_income_statement(ticker, period="quarter", limit=TTM_INCOME_FETCH_LIMIT),
             return_exceptions=True,
         )
 
@@ -1790,15 +1859,20 @@ class HealthCheckService:
             key_metrics = {}
         if not isinstance(balance_sheet, dict):
             balance_sheet = {}
-        # Sum 4 quarters into TTM so Z-Score's EBIT and Revenue inputs
-        # reflect the trailing twelve months, not the latest single quarter.
-        income_stmt = _sum_ttm_income(inc_raw) if isinstance(inc_raw, list) else {}
+        # Sum the trailing twelve months (`ttm_income_rows`) so Z-Score's EBIT and Revenue
+        # inputs reflect them, not the latest single quarter.
+        income_stmt = (
+            _sum_ttm_income(inc_raw, ticker=ticker) if isinstance(inc_raw, list) else {}
+        )
 
         # Extract market cap for Z-Score
         profile_data = profile if isinstance(profile, dict) else (profile[0] if isinstance(profile, list) and profile else {})
-        # (in the statements' currency; None — no Z — when that cannot be had).
+        # (in the statements' currency; None — no Z — when that cannot be had). Only the
+        # rows the TTM sums are asked: an older row filed in another currency (the extra
+        # rows fetched for the cadence check) must not refuse the cap (2026-12-21).
+        ttm_rows = ttm_income_rows(inc_raw, ticker=ticker) if isinstance(inc_raw, list) else None
         mcap = statement_currency_market_cap(
-            profile_data, [balance_sheet, *(inc_raw if isinstance(inc_raw, list) else [])],
+            profile_data, [balance_sheet, *(ttm_rows or [])],
             key_metrics, ticker=ticker,
         )
 
@@ -1834,6 +1908,18 @@ class HealthCheckService:
                 "balance sheet has no current/non-current split, and a lender's interest "
                 "expense is a funding cost)",
                 ticker, ", ".join(sorted(industry_omitted)), industry,
+            )
+        if "profile" in degraded:
+            # The profile read failed (2026-12-21, HC-IOS-2): the industry is unknown, so this
+            # build cannot tell a bank, insurer or lender — whose current and quick ratio and
+            # interest coverage are not meaningful and read red — from any other company. Those
+            # three rows are withheld for this build only: it is degraded (served briefly from
+            # memory, never persisted), and the app offers Try Again.
+            omitted_rows = omitted_rows | GATED_METRICS
+            logger.warning(
+                "Health check %s: profile leg failed — %s withheld for this build (the industry "
+                "gate cannot be decided without the profile)",
+                ticker, ", ".join(sorted(GATED_METRICS)),
             )
         # A kept row whose peer median is no peer group — EVERY row of a listed non-lender
         # member of a mixed industry (V's P/E, ROE, D/E and liquidity rows against a median
@@ -2040,6 +2126,52 @@ class HealthCheckService:
             if mdef["type"] == "pe_ratio" and company_val <= 0:
                 continue
 
+            # A current or quick ratio of 0 or below is no reading (2026-12-21, HC-B-2):
+            # FMP fills 0 for a company with no current split or no current liabilities,
+            # and assets over liabilities cannot go below zero. It used to score the worst
+            # verdict ("100% well below … Constrained liquidity"), pulling a Good card to
+            # Mix. Omitted, as the report (`_positive_or_none`), the snapshot fallback
+            # (`curr_liab > 0`) and the peer medians (positive_only) already treat it.
+            if mdef["type"] in ("current_ratio", "quick_ratio") and company_val <= 0:
+                logger.warning(
+                    f"Health check {ticker}: {mdef['type']} TTM {company_val!r} is not a "
+                    f"reading (balance-sheet totalCurrentLiabilities="
+                    f"{_safe_float(balance_sheet, 'totalCurrentLiabilities')!r}) — omitting"
+                )
+                continue
+
+            # D/E the ratio leg cannot be believed for (2026-12-21, HC-B-1), against the
+            # balance-sheet witness the ROE row already believes (`negative_equity`):
+            #  * equity reported as zero beside a zero ratio — undefined, so no row (the
+            #    snapshot fallback shows "—" for it too);
+            #  * a NEGATIVE balance-sheet equity beside a ratio of 0 or above (ratios-TTM
+            #    lagging the quarter that turned equity negative): with debt on that
+            #    balance sheet the D/E is debt ÷ that equity — the negative-equity row
+            #    below; with none (or none reported) there is no ratio to print — no row.
+            if mdef["type"] == "debt_to_equity" and company_val >= 0:
+                if zero_equity and company_val == 0:
+                    logger.warning(
+                        f"Health check {ticker}: debt_to_equity 0 beside shareholder equity "
+                        f"reported as zero — the ratio is undefined, omitting the row"
+                    )
+                    continue
+                if bs_negative:
+                    bs_debt = _safe_float(balance_sheet, "totalDebt")
+                    if bs_debt is None or bs_debt <= 0:
+                        logger.warning(
+                            f"Health check {ticker}: ratios-TTM D/E {company_val!r} but the "
+                            f"balance sheet shows equity {bs_equity!r} with totalDebt "
+                            f"{bs_debt!r} — no D/E to print, omitting the row"
+                        )
+                        continue
+                    witnessed = bs_debt / bs_equity
+                    logger.warning(
+                        f"Health check {ticker}: ratios-TTM D/E {company_val!r} lags the "
+                        f"balance sheet (equity {bs_equity!r}, totalDebt {bs_debt!r}) — "
+                        f"D/E {witnessed:.4f}, the negative-equity row"
+                    )
+                    company_val = witnessed
+
             # Interest coverage of exactly 0 with no interest expense on the books is how
             # FMP reports a company with nothing to cover (the benchmark side drops it,
             # positive_only). It used to score as a fail — "Vulnerable to interest
@@ -2061,7 +2193,9 @@ class HealthCheckService:
                 metrics.append(
                     HealthCheckMetricSchema(
                         type="debt_to_equity",
-                        value=round(company_val, 2),
+                        # Never rounded to 0: a tiny ratio (-0.003) printed "-0.00", and
+                        # the snapshot reads negative equity off a value BELOW zero.
+                        value=min(round(company_val, 2), -0.01),
                         comparison_value=None,
                         percent_difference=None,
                         gauge_position=0.98,
@@ -2169,10 +2303,14 @@ class HealthCheckService:
                     pct_diff, display_val, sector_display or 0, peer=peer,
                 )
             else:
-                # No sector benchmark — absolute-value heuristic and its fallback text
-                status = _absolute_status(mdef["type"], display_val)
+                # No sector benchmark — absolute-value heuristic and its fallback text, both
+                # judged at the value AS PRINTED (2026-12-21, HC-IOS-3): an IC of 1.996 read
+                # "2.0 … Thin coverage" under a "2.00" header, a CR of 1.5004 green under
+                # "1.50". The gauge keeps the raw value (a position, not a verdict).
+                printed = _as_printed(mdef["type"], display_val)
+                status = _absolute_status(mdef["type"], printed)
                 insight_text, highlighted_value, highlighted_label = _fallback_insight(
-                    mdef["type"], display_val,
+                    mdef["type"], printed,
                 )
 
             metrics.append(

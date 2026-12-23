@@ -250,7 +250,8 @@ async def test_a_raised_health_check_fetches_exactly_the_three_fallback_legs(mon
     assert sorted((name, args, tuple(sorted(kw.items()))) for name, args, kw in fmp.calls) == [
         ("get_balance_sheet", ("TEST",), (("limit", 1), ("period", "quarter"))),
         ("get_company_profile", ("TEST",), ()),
-        ("get_income_statement", ("TEST",), (("limit", 4), ("period", "quarter"))),
+        # Six rows (2026-12-21): one repeated row cannot starve the fourth TTM quarter.
+        ("get_income_statement", ("TEST",), (("limit", 6), ("period", "quarter"))),
     ]
     assert degraded == ["health_check"]
 
@@ -385,7 +386,7 @@ def test_earnings_stamp_passed(stamp, today, passed):
     assert hc.earnings_stamp_passed(stamp, today=today) is passed
 
 
-def _snapshot_row(version: int = 13, stamp: Any = None, *, with_stamp: bool = True,
+def _snapshot_row(version: int = 14, stamp: Any = None, *, with_stamp: bool = True,
                   age: timedelta = timedelta(hours=2)) -> Dict[str, Any]:
     body = SnapshotItemResponse(category="Financial Health", rating=4, metrics=[],
                                 computed_at="2026-11-14T09:15:00Z").model_dump()
@@ -417,11 +418,12 @@ def test_a_snapshot_row_past_its_stamp_is_a_miss(stamp, served):
     assert (got is not None) is served
 
 
-@pytest.mark.parametrize("version", [10, 11, 12])
+@pytest.mark.parametrize("version", [10, 11, 12, 13])
 def test_an_older_row_is_a_miss_even_with_a_future_stamp(version):
     """Mutation: leaving the version at 11 serves it (a v11 Z may mix two currencies); at 12,
-    a v12 row printing a negative-equity D/E as a bare "-3.50" (2026-12-21)."""
-    assert hs._SNAPSHOT_PAYLOAD_VERSION == 13
+    a v12 row printing a negative-equity D/E as a bare "-3.50" (2026-12-21); at 13, a v13
+    row whose Z summed a repeated quarter or a gap (2026-12-21, Financials deep check)."""
+    assert hs._SNAPSHOT_PAYLOAD_VERSION == 14
     got = _snapshot_reader([_snapshot_row(version=version, stamp=_FAR_FUTURE)]
                            )._check_supabase_cache("TEST")
     assert got is None
@@ -441,7 +443,7 @@ def test_the_real_writer_stores_the_stamp_and_the_reader_admits_it():
     svc._upsert_supabase_cache("TEST", snap, _FAR_FUTURE)
     (written,) = svc.supabase.upserts
     assert written["response_json"][hs._NEXT_EARNINGS_KEY] == _FAR_FUTURE
-    assert written["response_json"][hs._VERSION_KEY] == 13
+    assert written["response_json"][hs._VERSION_KEY] == 14
     svc.supabase = _Rows([{"response_json": dict(written["response_json"]),
                            "cached_at": written["cached_at"]}])
     assert svc._check_supabase_cache("TEST") is not None
@@ -705,9 +707,9 @@ async def test_the_real_build_renders_orcls_cr_and_qr_alike(monkeypatch):
 def test_an_older_health_check_row_is_a_miss(monkeypatch):
     """The insight text is stored in the row. Mutation: leaving the version at 10."""
     monkeypatch.setattr(hc, "_stamp_by_key", {})
-    assert hc._HC_PAYLOAD_VERSION == 12
+    assert hc._HC_PAYLOAD_VERSION == 13
     svc = hc.HealthCheckService.__new__(hc.HealthCheckService)
-    for version, served in ((10, False), (11, False), (12, True)):
+    for version, served in ((10, False), (11, False), (12, False), (13, True)):
         row = _hc_row(None)
         row["response_json"]["payload_version"] = version
         svc.supabase = _Rows([row])

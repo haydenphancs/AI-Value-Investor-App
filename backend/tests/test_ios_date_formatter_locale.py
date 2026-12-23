@@ -85,7 +85,9 @@ _KNOWN_UNLOCALISED = {
     # It was rendering `resets_at` (a midnight-EASTERN month boundary) in the device zone,
     # so every US zone west of ET showed "Renews Aug 31" while the Profile screen — which
     # already pinned ET — said "Resets on Sep 1" about the same field in the same session.
-    "Models/SignalOfConfidenceModels.swift",
+    # Models/SignalOfConfidenceModels.swift — CLEARED 2026-12-21: the dividend dates use one
+    # `en_US_POSIX` + Gregorian formatter (`DividendDateFormatter`), so a Buddhist-calendar
+    # phone reads the filing's own year.
     "Models/TickerDetailModels.swift",
     "Models/WhaleDTOs.swift",
     "ViewModels/CryptoDetailViewModel.swift",

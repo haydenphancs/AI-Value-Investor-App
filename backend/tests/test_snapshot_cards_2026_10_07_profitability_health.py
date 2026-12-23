@@ -428,7 +428,8 @@ def _row(json_data, age=timedelta(hours=2)):
     # 11 (2026-11-14): the row carries the Health Check's earnings stamp (`extra`).
     # 12 (2026-12-20): the Z's market cap is in the statements' currency.
     # 13 (2026-12-21): a negative-equity D/E reads "Neg. equity" (score 2, no number).
-    ("app.services.health_snapshot_service", "HealthSnapshotService", "Financial Health", 13,
+    # 14 (2026-12-21): the Z's TTM income is four consecutive quarters or two halves.
+    ("app.services.health_snapshot_service", "HealthSnapshotService", "Financial Health", 14,
      {"_next_earnings": None}),
 ])
 def test_version_bump_rebuilds_old_rows_and_keeps_the_build_time(

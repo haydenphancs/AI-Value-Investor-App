@@ -9,10 +9,15 @@ import SwiftUI
 import Charts
 
 // Cached formatter to avoid re-creating on every render
+// 2026-12-21 (EARN-IOS-2): the Gregorian calendar and the device zone are SET, exactly as
+// `EarningsDTO.toDisplayModel` parses the next report day, so that Date turns back into the
+// same "yyyy-MM-dd" day here (a default zone captured once could disagree after travel).
 private let _dailyPriceDateFormatter: DateFormatter = {
     let f = DateFormatter()
     f.dateFormat = "yyyy-MM-dd"
     f.locale = Locale(identifier: "en_US_POSIX")
+    f.calendar = Calendar(identifier: .gregorian)
+    f.timeZone = .autoupdatingCurrent
     return f
 }()
 
@@ -61,7 +66,7 @@ struct EarningsChartView: View {
     private var minValue: Double {
         let lo = earningsValues.min() ?? 0
         let hi = earningsValues.max() ?? 1
-        let pad = max((hi - lo) * 0.1, 0.01)
+        let pad = Self.valuePad(lo: lo, hi: hi)
         return lo >= 0 ? max(lo - pad, 0) : lo - pad
     }
 
@@ -70,14 +75,53 @@ struct EarningsChartView: View {
     private var maxValue: Double {
         let lo = earningsValues.min() ?? 0
         let hi = earningsValues.max() ?? 1
-        let pad = max((hi - lo) * 0.1, 0.01)
+        let pad = Self.valuePad(lo: lo, hi: hi)
         return (hi <= 0 && lo < 0) ? min(hi + pad, 0) : hi + pad
+    }
+
+    /// 2026-12-21 (EARN-IOS-5): the narrowest padded domain, as a fraction of the series'
+    /// largest magnitude. A series spanning 2.5% of it or more is padded exactly as before.
+    static let minimumSpanFraction: Double = 0.03
+
+    /// The pad on each side of the data: 10% of its span, never under 0.01, and never less
+    /// than what widens the padded domain to `minimumSpanFraction` of the magnitude.
+    /// 2026-12-21 (EARN-IOS-5): the 0.01 floor alone is one CENT on the revenue axis, so a
+    /// one-quarter listing or a flat company got a domain no precision could label apart
+    /// ("1.2B / 1.2B / 1.2B"). Continuous: at 1.2 x span = 3% of the magnitude both agree.
+    static func valuePad(lo: Double, hi: Double) -> Double {
+        let span: Double = hi - lo
+        let magnitude: Double = max(abs(lo), abs(hi))
+        return max(span * 0.1, (magnitude * minimumSpanFraction - span) / 2, 0.01)
     }
 
     /// The three labelled values. Gridlines and labels are BOTH placed through
     /// `normalizedY` at exactly these, so a dot level with a label has that value.
     private var axisValues: [Double] {
         [maxValue, (maxValue + minValue) / 2, minValue]
+    }
+
+    /// 2026-12-21 (EARN-IOS-5): the most decimals an axis label gets. Revenue's 50pt gutter
+    /// fits "1.25B", EPS's 40pt one "0.125".
+    static let revenueAxisMaxDecimals: Int = 2
+    static let epsAxisMaxDecimals: Int = 3
+
+    /// The labels of `axisValues`, top to bottom. 2026-12-21 (EARN-IOS-5): printed at the
+    /// FEWEST decimals that tell all three apart (capped above). One fixed precision per tier
+    /// printed "2.1B / 2.1B / 2.0B" for a 2.05-2.12B company: three heights, one value. An
+    /// all-zero series has no scale to show, so it gets one label, at 0, where its dots sit.
+    private var axisLabels: [String] {
+        let values: [Double] = axisValues
+        if earningsValues.allSatisfy({ $0 == 0 }) {
+            return values.map { $0 == 0 ? formatYValue($0) : "" }
+        }
+        let cap: Int = dataType == .revenue ? Self.revenueAxisMaxDecimals : Self.epsAxisMaxDecimals
+        for extra in 0...cap {
+            let labels: [String] = values.map { formatYValue($0, extraDecimals: extra) }
+            if Set(labels).count == labels.count {
+                return labels
+            }
+        }
+        return values.map { formatYValue($0, extraDecimals: cap) }
     }
 
     // Price bounds for independent normalization (quarterly fallback)
@@ -212,24 +256,26 @@ struct EarningsChartView: View {
             let height = geometry.size.height
             let range = max(maxValue - minValue, 0.01)
             let centerX = geometry.size.width / 2
+            // 2026-12-21 (EARN-IOS-5): one set, its precision chosen across all three labels.
+            let labels: [String] = axisLabels
 
             if hasValues {
                 ZStack {
-                    Text(formatYValue(maxValue))
+                    Text(labels[0])
                         .font(AppTypography.caption)
                         .foregroundColor(AppColors.textMuted)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .position(x: centerX, y: height - normalizedY(maxValue, height: height, range: range))
 
-                    Text(formatYValue((maxValue + minValue) / 2))
+                    Text(labels[1])
                         .font(AppTypography.caption)
                         .foregroundColor(AppColors.textMuted)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .position(x: centerX, y: height - normalizedY((maxValue + minValue) / 2, height: height, range: range))
 
-                    Text(formatYValue(minValue))
+                    Text(labels[2])
                         .font(AppTypography.caption)
                         .foregroundColor(AppColors.textMuted)
                         .lineLimit(1)
@@ -455,23 +501,26 @@ struct EarningsChartView: View {
         return CGFloat(normalized) * height * 0.85 + height * 0.075
     }
 
-    private func formatYValue(_ value: Double) -> String {
+    /// `extraDecimals`: added to the default precision only when `axisLabels` needs them to
+    /// tell the three labels apart (2026-12-21, EARN-IOS-5), never past the cap.
+    private func formatYValue(_ value: Double, extraDecimals: Int = 0) -> String {
         if dataType == .revenue {
-            return Self.dropNegativeZero(formatLargeNumber(value))
+            return Self.dropNegativeZero(formatLargeNumber(value, extraDecimals: extraDecimals))
         }
         // Precision by MAGNITUDE, sign kept. `value >= 100` / `>= 10` never fire for a
         // negative, so a loss-maker's -11.68 printed all six characters into the 32pt
         // gutter (and wrapped) while +11.68 printed "11.7"; -150 printed "-150.00".
         let magnitude = abs(value)
-        let text: String
+        let decimals: Int
         if magnitude >= 100 {
-            text = String(format: "%.0f", value)
+            decimals = 0
         } else if magnitude >= 10 {
-            text = String(format: "%.1f", value)
+            decimals = 1
         } else {
-            text = String(format: "%.2f", value)
+            decimals = 2
         }
-        return Self.dropNegativeZero(text)
+        let shown: Int = min(decimals + extraDecimals, Self.epsAxisMaxDecimals)
+        return Self.dropNegativeZero(String(format: "%.\(shown)f", value))
     }
 
     /// "-0.00" / "-0" → "0.00" / "0": a midpoint a hair below zero is zero on this axis.
@@ -482,19 +531,22 @@ struct EarningsChartView: View {
         return String(text.dropFirst())
     }
 
-    private func formatLargeNumber(_ value: Double) -> String {
+    /// One decimal per tier, none below 1,000; `extraDecimals` as in `formatYValue`, capped at
+    /// `revenueAxisMaxDecimals` (2026-12-21, EARN-IOS-5).
+    private func formatLargeNumber(_ value: Double, extraDecimals: Int = 0) -> String {
         let absValue = abs(value)
         let sign = value < 0 ? "-" : ""
+        let tierFormat: String = "%.\(min(1 + extraDecimals, Self.revenueAxisMaxDecimals))f"
         if absValue >= 1_000_000_000_000 {
-            return "\(sign)\(String(format: "%.1f", absValue / 1_000_000_000_000))T"
+            return "\(sign)\(String(format: tierFormat, absValue / 1_000_000_000_000))T"
         } else if absValue >= 1_000_000_000 {
-            return "\(sign)\(String(format: "%.1f", absValue / 1_000_000_000))B"
+            return "\(sign)\(String(format: tierFormat, absValue / 1_000_000_000))B"
         } else if absValue >= 1_000_000 {
-            return "\(sign)\(String(format: "%.1f", absValue / 1_000_000))M"
+            return "\(sign)\(String(format: tierFormat, absValue / 1_000_000))M"
         } else if absValue >= 1_000 {
-            return "\(sign)\(String(format: "%.1f", absValue / 1_000))K"
+            return "\(sign)\(String(format: tierFormat, absValue / 1_000))K"
         } else {
-            return String(format: "%.0f", value)
+            return String(format: "%.\(min(extraDecimals, Self.revenueAxisMaxDecimals))f", value)
         }
     }
 }

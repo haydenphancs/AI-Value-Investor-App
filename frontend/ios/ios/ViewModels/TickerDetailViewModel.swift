@@ -57,6 +57,16 @@ class TickerDetailViewModel: ObservableObject {
     @Published private(set) var growthPeerUnavailable: Bool = false
     @Published private(set) var profitPowerPeerUnavailable: Bool = false
     @Published private(set) var healthCheckPeerUnavailable: Bool = false
+    /// 2026-12-21 (FIN-STATE-1 / HC-IOS-1 / HC-IOS-2): true while the shown Health Check build
+    /// lost a company DATA leg (`failedDataLegs`) or its profile read (the Altman Z row and the
+    /// financial-row gate go with it), yet still scored something: the badge then rates only
+    /// the rows drawn, and the card and Cay AI say so. A snapshot card is never degraded.
+    @Published private(set) var healthCheckIsDegraded: Bool = false
+    /// 2026-12-21 (FIN-STATE-2): true while the shown Signal of Confidence build could not check
+    /// FMP's buyback figure against the company's filing (`degraded` holds "buyback_check"):
+    /// the figure can be employee tax withholding, so the card withholds the buyback yield and
+    /// status and Cay AI is told they could not be checked. A snapshot card is never unchecked.
+    @Published private(set) var signalOfConfidenceBuybacksUnchecked: Bool = false
     @Published var signalOfConfidenceData: SignalOfConfidenceSectionData?
     @Published var revenueBreakdownData: RevenueBreakdownData?
     @Published var healthCheckData: HealthCheckSectionData?
@@ -526,6 +536,10 @@ class TickerDetailViewModel: ObservableObject {
         settledFinancialsSections = answeredEmpty
         financialsError = nil
         financialsFailedSections = []
+        // 2026-12-21 (FIN-STATE-4): as `retryFinancials`, the snapshot notice says "Refreshing."
+        // while this run fetches the six, not the last run's "Couldn't refresh" over a Try Again
+        // that does nothing until it settles. The settle records this run's failures again.
+        liveFailedParts.subtract(TickerDetailSnapshotPart.financialSections)
         isHoldersLoaded = false
         holdersError = nil
         // BOTH technical flags, together. Clearing only the message would leave every
@@ -1640,7 +1654,16 @@ class TickerDetailViewModel: ObservableObject {
             // Only an OUTAGE keeps a card painted from the on-device snapshot.
             if !(healthCheckOutage && snapshotPaintedParts[.healthCheck] != nil) {
                 self.healthCheckData = model.totalCount == 0 ? nil : model
-                self.healthCheckPeerUnavailable = Self.peerLookupFailed(dto.degraded)
+                // 2026-12-21 (HC-IOS-2): a failed PROFILE read leaves the industry unknown, so
+                // the build loses every "vs industry" median, the Altman Z row and the
+                // financial-row gate (the server withholds the current ratio, quick ratio and
+                // interest coverage rows). "profile" stays in `nonDataLegReasons`: on its own
+                // it never offers a retry.
+                self.healthCheckPeerUnavailable = Self.peerLookupFailed(dto.degraded) || (dto.degraded ?? []).contains("profile")
+                // 2026-12-21 (FIN-STATE-1 / HC-IOS-1): a build that lost a data leg (or the
+                // profile) rates only the rows it still has: "[2/2] Excellent" where the full
+                // build reads "[2/7] Caution". The card and Cay AI say the rating is partial.
+                self.healthCheckIsDegraded = !failedLegs.isEmpty || (dto.degraded ?? []).contains("profile")
             }
             if model.totalCount > 0 {
                 markLiveLanded(.healthCheck)
@@ -1664,6 +1687,7 @@ class TickerDetailViewModel: ObservableObject {
             if snapshotPaintedParts[.healthCheck] == nil {
                 self.healthCheckData = nil
                 self.healthCheckPeerUnavailable = false
+                self.healthCheckIsDegraded = false
             }
             return failure
         }
@@ -1690,6 +1714,11 @@ class TickerDetailViewModel: ObservableObject {
             let signalOutage = dto.cashFlowLegFailed || (dto.isEmptyPayload && !failedLegs.isEmpty)
             if !(signalOutage && snapshotPaintedParts[.signalOfConfidence] != nil) {
                 self.signalOfConfidenceData = (dto.dataPoints.isEmpty || dto.cashFlowLegFailed) ? nil : dto.toDisplayModel()
+                // 2026-12-21 (FIN-STATE-2): the SEC check on FMP's buyback figure could not run
+                // (the EDGAR circuit was open): the card still draws, but its buyback yield and
+                // status are withheld and Cay AI is told they could not be checked. No retry
+                // notice: the pinned no-retry rule for the other non-fatal legs is unchanged.
+                self.signalOfConfidenceBuybacksUnchecked = (dto.degraded ?? []).contains("buyback_check")
             }
             if drawable {
                 markLiveLanded(.signalOfConfidence)
@@ -1713,7 +1742,10 @@ class TickerDetailViewModel: ObservableObject {
             let failure = financialsFailure("Signal of Confidence", ticker: ticker, error: error)
             guard isCurrentFinancialsRun(generation, ticker: ticker, step: "signal of confidence") else { return nil }
             // No .sampleData fallback — see fetchEarnings. A snapshot card is kept.
-            if snapshotPaintedParts[.signalOfConfidence] == nil { self.signalOfConfidenceData = nil }
+            if snapshotPaintedParts[.signalOfConfidence] == nil {
+                self.signalOfConfidenceData = nil
+                self.signalOfConfidenceBuybacksUnchecked = false
+            }
             return failure
         }
     }
@@ -1884,6 +1916,18 @@ class TickerDetailViewModel: ObservableObject {
             let fetch = try await stockRepository.fetchRevenueBreakdown(ticker: ticker)
             let dto = fetch.value
             guard isCurrentFinancialsRun(generation, ticker: ticker, step: "revenue breakdown") else { return nil }
+            // 2026-12-21 (FIN-X-1 / FIN-STATE-3 / RB-IOS-4): the SEGMENT feed failed, so the one
+            // "Total Revenue" bar is an outage, not the company's mix. A card painted from the
+            // snapshot (the real split, labelled with its time) stays; otherwise the partial card
+            // shows with its note. Either way the tab offers Try Again, and the part is never
+            // marked landed (the repository and the snapshot refuse a degraded build anyway).
+            if dto.segmentsUnavailable {
+                if snapshotPaintedParts[.revenueBreakdown] == nil {
+                    self.revenueBreakdownData = dto.toDisplayModel()
+                }
+                print("⚠️ TickerDetailVM: Revenue breakdown for \(ticker) lost its segment feed (\(dto.degraded ?? [])) — offering a retry")
+                return FinancialsFailure(section: "Revenue Breakdown", message: nil)
+            }
             self.revenueBreakdownData = dto.toDisplayModel()
             markLiveLanded(.revenueBreakdown)
             keepSnapshot(.revenueBreakdown(dto), fetch, plan: plan, epoch: snapshotEpoch, ticker: ticker)
@@ -2055,7 +2099,12 @@ class TickerDetailViewModel: ObservableObject {
                 snapshotPaintedParts[.profitPower] = p.stampedAt
                 painted.append("profit_power")
             }
-            if let p = snapshot.revenueBreakdown, revenueBreakdownData == nil, isOpen(.revenueBreakdown),
+            // 2026-12-21 (FIN-X-1): a live segment-feed outage that answered before the snapshot
+            // was read holds the one-bar card and never lands the part, so the kept real split
+            // (labelled with its time) still replaces it; the tab's Try Again stays.
+            if let p = snapshot.revenueBreakdown,
+               revenueBreakdownData == nil || revenueBreakdownData?.segmentsUnavailable == true,
+               isOpen(.revenueBreakdown),
                snapshot.financialPartMayPaint(stampedAt: p.stampedAt) {
                 revenueBreakdownData = p.value.toDisplayModel()
                 snapshotPaintedParts[.revenueBreakdown] = p.stampedAt
@@ -2066,6 +2115,11 @@ class TickerDetailViewModel: ObservableObject {
                 let model = p.value.toDisplayModel()
                 if model.totalCount > 0 {
                     healthCheckData = model
+                    // 2026-12-21 (HC-IOS-5 / HC-IOS-1): a live outage that landed first left its
+                    // flags behind; a kept part is complete by construction (the snapshot refuses
+                    // a degraded body), so no peer or partial note sits over its rows.
+                    healthCheckPeerUnavailable = false
+                    healthCheckIsDegraded = false
                     snapshotPaintedParts[.healthCheck] = p.stampedAt
                     painted.append("health_check")
                 }
@@ -2073,6 +2127,8 @@ class TickerDetailViewModel: ObservableObject {
             if let p = snapshot.signalOfConfidence, signalOfConfidenceData == nil, isOpen(.signalOfConfidence),
                snapshot.financialPartMayPaint(stampedAt: p.stampedAt) {
                 signalOfConfidenceData = p.value.toDisplayModel()
+                // 2026-12-21 (FIN-STATE-2): as above — a kept part was checked when it was kept.
+                signalOfConfidenceBuybacksUnchecked = false
                 snapshotPaintedParts[.signalOfConfidence] = p.stampedAt
                 painted.append("signal_of_confidence")
             }
@@ -2131,7 +2187,9 @@ class TickerDetailViewModel: ObservableObject {
             case .healthCheck:
                 healthCheckData = nil
                 healthCheckPeerUnavailable = false
+                healthCheckIsDegraded = false  // 2026-12-21 (FIN-STATE-1)
             case .signalOfConfidence: signalOfConfidenceData = nil
+                signalOfConfidenceBuybacksUnchecked = false  // 2026-12-21 (FIN-STATE-2)
             case .holders: holdersData = nil
             case .analyst: analystRatingsData = nil
             case .technical: technicalAnalysisData = nil
@@ -2656,15 +2714,25 @@ class TickerDetailViewModel: ObservableObject {
     var signalOfConfidenceContext: String? {
         guard let data = signalOfConfidenceData else { return nil }
         var parts: [String] = []
-        parts.append(data.summary.formattedSummary)
+        // 2026-12-21 (FIN-STATE-2): FMP's buyback figure could not be checked against the
+        // filing (it can be employee tax withholding): no total or buyback yield, and the
+        // chat tool's own words. The dividend yield needs no buyback figure, so it stays.
+        let buybacksUnchecked = signalOfConfidenceBuybacksUnchecked
+        if buybacksUnchecked, data.summary.yieldsKnown {
+            parts.append("Dividend Yield: \(String(format: "%.1f", data.summary.dividendYield))%.")
+        } else {
+            parts.append(data.summary.formattedSummary)
+        }
+        if buybacksUnchecked {
+            parts.append(Self.buybacksUncheckedContextLine)
+        }
         // `shareCountDescription` says "not reported" when `shareCountChangeKnown` is false
         // (fewer than two measured share counts) — the 0.0 placeholder is never narrated as
         // "Share count unchanged".
         parts.append(data.summary.shareCountDescription)
         // The card's chart dates the change; as bare text it read as a trailing year.
-        let counted = data.dataPoints.filter { ($0.sharesOutstanding ?? 0) > 0 }
-        if data.summary.shareCountChangeKnown, let first = counted.first, let last = counted.last {
-            parts.append("The share count change is measured from \(first.period) to \(last.period).")
+        if data.summary.shareCountChangeKnown, let window = Self.shareCountChangeWindow(data) {
+            parts.append("The share count change is measured from \(window.from) to \(window.to).")
         }
         // From the SUMMARY, unconditionally: `dividendInfo` is nil for every non-payer
         // (AMZN, NFLX, BRK-B), so reading the verdict from it dropped the buyback status
@@ -2679,7 +2747,11 @@ class TickerDetailViewModel: ObservableObject {
             }
             return parts.joined(separator: " ")
         }
-        parts.append("Buyback Status: \(data.summary.buybackStatus.rawValue)")
+        // 2026-12-21 (FIN-STATE-2): an unchecked buyback figure grades no status from its
+        // yield; dilution rests on the share count alone, so it still stands.
+        if !buybacksUnchecked || data.summary.buybackStatus.isDiluting {
+            parts.append("Buyback Status: \(data.summary.buybackStatus.rawValue)")
+        }
         if let info = data.dividendInfo {
             parts.append("Dividend Status: \(info.status.rawValue)")
             // The card's own label, named by the window the average really spans ("Avg
@@ -2688,6 +2760,25 @@ class TickerDetailViewModel: ObservableObject {
             parts.append("\(info.averageYieldLabel): \(info.formattedYield)")
         }
         return parts.joined(separator: " ")
+    }
+
+    /// 2026-12-21 (FIN-STATE-2): what Cay AI is told when FMP's buyback figure could not be
+    /// checked against the company's filing — the chat tool's own words for the same build
+    /// (`chat_financials_tool.py`, `buyback_unchecked`).
+    private static let buybacksUncheckedContextLine =
+        "Buybacks: could not be checked against the company's filing in this build - do not state a buyback figure or a buyback yield, and never treat buybacks as zero."
+
+    /// 2026-12-21 (SOC-IOS-6): the quarters the share-count change spans. The server's own
+    /// window first (`share_count_change_from` / `_to`): its newest displayed count can be a
+    /// chart-only EPS estimate the change never reached. An older payload falls back to the
+    /// REPORTED counts on the chart, never an estimated one. nil when neither is known.
+    private static func shareCountChangeWindow(_ data: SignalOfConfidenceSectionData) -> (from: String, to: String)? {
+        let from = data.summary.shareCountChangeFrom?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let to = data.summary.shareCountChangeTo?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !from.isEmpty, !to.isEmpty { return (from, to) }
+        let counted = data.dataPoints.filter { ($0.sharesOutstanding ?? 0) > 0 && !$0.sharesEstimated }
+        guard let first = counted.first, let last = counted.last else { return nil }
+        return (first.period, last.period)
     }
 
     func updateChartRange(_ range: ChartTimeRange) {
@@ -3707,7 +3798,11 @@ class TickerDetailViewModel: ObservableObject {
         // Same denominator as the card's legend (`revenueBasis` = reported revenue), and the
         // eliminations line when the stack is gross — otherwise Cay AI would tell an INTC
         // reader "Client Computing 46%" while the card beside it says 61%.
-        if let rb = revenueBreakdownData, rb.revenueBasis > 0 {
+        // 2026-12-21 (FIN-X-1 / RB-IOS-4): a build whose SEGMENT feed failed draws one "Total
+        // Revenue" bar; it is never told to Cay AI as "Total Revenue 100%", the company's mix.
+        if let rb = revenueBreakdownData, rb.segmentsUnavailable {
+            parts.append(RevenueBreakdownData.segmentsUnavailableContextLine)
+        } else if let rb = revenueBreakdownData, rb.revenueBasis > 0 {
             var lines = rb.revenueSources
                 .prefix(6)
                 .map { "\($0.name) \(String(format: "%.0f", $0.percentage(of: rb.revenueBasis)))%" }
@@ -3728,12 +3823,18 @@ class TickerDetailViewModel: ObservableObject {
 
         // Health check
         if let hc = healthCheckData {
-            parts.append("Health Check: \(hc.ratingBadgeText)")
+            // 2026-12-21 (FIN-STATE-1 / HC-IOS-1): a build that lost a data leg or its profile
+            // rates only the rows it still has, so the badge is never quoted as the full score.
+            if healthCheckIsDegraded {
+                parts.append("Health Check: \(hc.ratingBadgeText) (partial: some metrics are temporarily unavailable; the rating covers only the metrics listed, not the full score)")
+            } else {
+                parts.append("Health Check: \(hc.ratingBadgeText)")
+            }
             let metricsSummary = hc.metrics.map { m in
-                // A not-meaningful row (ROE over NEGATIVE equity) is neutral only so it
+                // A not-meaningful row (ROE over negative or zero equity) is neutral only so it
                 // stays out of the score; "Mixed" would tell Cay AI it was judged.
                 if m.isNotMeaningful {
-                    return "\(m.type.rawValue): not meaningful (negative equity)"
+                    return Self.notMeaningfulContextLine(m)
                 }
                 let statusLabel: String
                 switch m.status {
@@ -3776,13 +3877,37 @@ class TickerDetailViewModel: ObservableObject {
                 }
             }
             if let next = ed.nextEarningsDate {
-                let formatter = DateFormatter()
-                formatter.dateStyle = .medium
-                parts.append("Next Earnings: \(formatter.string(from: next.date)) (\(next.statusText))")
+                parts.append("Next Earnings: \(Self.nextEarningsContextDay(next.date)) (\(next.statusText))")
             }
         }
 
         return parts.isEmpty ? nil : parts.joined(separator: ". ")
+    }
+
+    /// 2026-12-21 (HC-IOS-4): "Return on Equity: not meaningful (shareholder equity is reported
+    /// as zero); not scored" — the reason from the row's own insight ("Not meaningful:
+    /// shareholder equity is negative."), never "negative equity" for a zero-equity row. A row
+    /// with no reason gets none invented.
+    private static func notMeaningfulContextLine(_ m: HealthCheckMetric) -> String {
+        var reason = m.insightText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = "Not meaningful:"
+        if reason.hasPrefix(prefix) { reason = String(reason.dropFirst(prefix.count)) }
+        reason = reason.trimmingCharacters(in: CharacterSet(charactersIn: ".").union(.whitespacesAndNewlines))
+        return reason.isEmpty
+            ? "\(m.type.rawValue): not meaningful; not scored"
+            : "\(m.type.rawValue): not meaningful (\(reason)); not scored"
+    }
+
+    /// 2026-12-21 (EARN-IOS-2): the Next Earnings day for Cay AI in the Gregorian calendar with
+    /// English month names, whatever the phone's calendar or language (`dateStyle` on a
+    /// Buddhist-calendar phone told it a year 543 ahead). The device zone, as the card's own date.
+    private static func nextEarningsContextDay(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
+        f.timeZone = .autoupdatingCurrent
+        f.dateFormat = "MMM d, yyyy"
+        return f.string(from: date)
     }
 
     /// News tab context — recent headlines

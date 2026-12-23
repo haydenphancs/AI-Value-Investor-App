@@ -122,7 +122,9 @@ class Card:
 # -- view ports (RevenueBreakdownChartView.swift) --
 
 def ceiling(c: Card) -> float:
-    return max(c.total_revenue, c.net_profit, c.drawn, c.credit_top, 0.0) * 1.1
+    # 2026-12-21 (RB-IOS-3): the drawn cost lane no longer sizes the TOP — it hangs down from
+    # the revenue top, so nothing is drawn at that level above zero (it sized the floor only).
+    return max(c.total_revenue, c.net_profit, c.credit_top, 0.0) * 1.1
 
 
 def floor_(c: Card) -> float:
@@ -232,7 +234,17 @@ def grid_values(c: Card) -> List[float]:
         frac = -bottom(c) / rng(c) if bottom(c) < 0 else 0.0
         return ([bottom(c)] + ladder) if bottom(c) < 0 and frac * H >= LABEL_GAP else ladder
     step = rng(c) / 4
-    return [bottom(c), bottom(c) + step, bottom(c) + 2 * step, bottom(c) + 3 * step, top(c)]
+    quarters = [bottom(c), bottom(c) + step, bottom(c) + 2 * step, bottom(c) + 3 * step, top(c)]
+    # 2026-12-21 (RB-IOS-2), mirrors the Swift: a plot spanning zero labels its break-even
+    # line, and keeps a quarter tick only a full label from every tick already kept.
+    if not (bottom(c) < 0 < top(c)):
+        return quarters
+    ppu = H / rng(c)
+    kept = [0.0]
+    for v in quarters:
+        if all(abs(k - v) * ppu >= LABEL_GAP for k in kept):
+            kept.append(v)
+    return sorted(kept)
 
 
 def _swift_round(x: float) -> int:
@@ -443,8 +455,9 @@ def test_intc_live_the_gap_the_lane_fills_is_the_12_6pt_the_user_saw():
     assert c.total_revenue - c.drawn == pytest.approx(-3.745 * B, abs=1e6), "the live foot is −3.745B"
     gap = (c.total_revenue - c.drawn - c.net_profit) * -H / rng(c)
     # 12.6pt when reported; 11.7pt since the credit caption's reservation (2026-12-07)
-    # lowered the floor and so the scale. Still far from the sub-point it would hide in.
-    assert gap == pytest.approx(11.7, abs=0.3), gap
+    # lowered the floor and so the scale; 12.5pt since the top stopped counting the cost
+    # lane's length (2026-12-21, RB-IOS-3). Still far from the sub-point it would hide in.
+    assert gap == pytest.approx(12.5, abs=0.3), gap
     assert e["credit"][1] - e["credit"][0] == pytest.approx(gap, abs=1e-6), "the lane fills exactly that gap"
 
 
@@ -700,8 +713,11 @@ def _squash(s: str) -> str:
 
 def test_the_top_frames_net_profit_and_the_drawn_costs_with_no_one_dollar_scale():
     body = _body(_code(_CHART), "private var chartTopValue: Double")
-    assert re.search(r"max\(\s*data\.totalRevenue,\s*data\.netProfit,\s*data\.drawnWaterfallTotal,"
+    # 2026-12-21 (RB-IOS-3): the cost lane hangs DOWN from the revenue top, so its length
+    # never sets the top (it left up to half the plot empty above a loss year's bars).
+    assert re.search(r"max\(\s*data\.totalRevenue,\s*data\.netProfit,"
                      r"\s*data\.creditStepTop,\s*0\s*\)\s*\*\s*1\.1", body), body
+    assert "drawnWaterfallTotal" not in body, "the drawn cost lane is sizing the top again"
     assert not re.search(r"return\s+1(\.0*)?\s*$", body, re.M), "the constant 1-dollar scale is back"
     assert "data.totalCosts" not in body, "credits are netted into totalCosts — it is not what is drawn"
     assert "captionAllowance" in body and "chartBottomValue" in body, "the profit caption reservation is gone"
@@ -791,8 +807,9 @@ def test_the_port_constants_and_closed_forms_match_the_swift():
 
 
 def test_the_drawn_total_is_one_expression_in_the_model_and_the_floor():
-    """`drawnWaterfallTotal` (model, feeds the top + the empty check) and the floor's local
-    `drawnCosts` (pinned by test_ios_revenue_reconciliation) must not drift apart."""
+    """`drawnWaterfallTotal` (model, feeds the empty check; since 2026-12-21 never the top)
+    and the floor's local `drawnCosts` (pinned by test_ios_revenue_reconciliation) must not
+    drift apart."""
     model = _body(_code(_MODEL), "var drawnWaterfallTotal: Double")
     floor_ = _body(_code(_CHART), "private var chartBottomValue: Double")
     expr = "waterfallItems.filter{!$0.isCredit}.reduce(0){$0+$1.value}"

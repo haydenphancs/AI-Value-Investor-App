@@ -575,10 +575,14 @@ METRIC_CONFIGS: List[Dict[str, Any]] = [
     {"name": "roa",                 "source": "key_metrics", "field": "returnOnAssets",       "type": "direct"},
     {"name": "roe",                 "source": "key_metrics", "field": "returnOnEquity",       "type": "direct"},
     {"name": "roic",                "source": "ratios",    "field": "returnOnCapitalEmployed","type": "direct"},
-    # Health Check (direct ratio values)
-    {"name": "current_ratio",       "source": "ratios",    "field": "currentRatio",           "type": "direct"},
-    {"name": "quick_ratio",         "source": "ratios",    "field": "quickRatio",             "type": "direct"},
-    {"name": "debt_to_equity",      "source": "ratios",    "field": "debtToEquityRatio",      "type": "direct"},
+    # Health Check (direct ratio values). Liquidity ratios positive-only (2026-12-21): a 0 is
+    # FMP's fill for no current split or no current liabilities, never a reading, and ten
+    # zero-filled members of 21 pulled a CR median to 0.3. D/E drops NEGATIVES only
+    # (`drop_negative`): debt over negative equity sorted at the bottom and pulled the median
+    # low (7 of 21 → 0.4 for the positive-equity peers' 0.9); a debt-free 0 is a reading.
+    {"name": "current_ratio",       "source": "ratios",    "field": "currentRatio",           "type": "direct", "positive_only": True},
+    {"name": "quick_ratio",         "source": "ratios",    "field": "quickRatio",             "type": "direct", "positive_only": True},
+    {"name": "debt_to_equity",      "source": "ratios",    "field": "debtToEquityRatio",      "type": "direct", "drop_negative": True},
     # Interest coverage: positive-only. Most software / no-debt firms report 0/null,
     # collapsing a naive MEDIAN to 0.0 (the degenerate bug). Dropping ≤0 (no-debt +
     # loss-makers) leaves the indebted, profitable peers → a realistic high-teens/~30x
@@ -656,7 +660,8 @@ def _safe_float(record: Dict[str, Any], key: str) -> Optional[float]:
     try:
         f = float(val)
         return f if math.isfinite(f) else None
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
+        # OverflowError: a JSON integer too large for a float (2026-12-21).
         return None
 
 
@@ -1650,6 +1655,7 @@ class SectorBenchmarkService:
                 # a negative multiple is "Neg."/undefined (the company side hides it)
                 # and would drag the median below the comparable profitable-peer level.
                 positive_only = metric_config.get("positive_only", False)
+                drop_negative = metric_config.get("drop_negative", False)
                 revenue_backed = metric_config.get("revenue_backed", False)
                 # One row per period per company (`_by_calendar_quarter` /
                 # `_by_annual_key`), so a duplicate row can't vote twice.
@@ -1668,6 +1674,8 @@ class SectorBenchmarkService:
                     if val is None:
                         continue
                     if positive_only and val <= 0:
+                        continue
+                    if drop_negative and val < 0:
                         continue
                     if label:
                         period_values.setdefault(label, []).append(val)

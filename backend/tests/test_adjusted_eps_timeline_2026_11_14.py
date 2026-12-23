@@ -649,7 +649,8 @@ def test_the_pdf_prints_no_adjusted_note_and_no_gaap_figure():
 
 
 def test_the_earnings_payload_version_evicts_20_quarter_rows():
-    assert es._EARNINGS_PAYLOAD_VERSION == 6
+    # 6 evicted the 20-quarter rows; 7 (2026-12-21) the duplicate-quarter rows. Never below 6.
+    assert es._EARNINGS_PAYLOAD_VERSION >= 6
     assert es._DAILY_PRICE_QUARTERS == 20
 
 

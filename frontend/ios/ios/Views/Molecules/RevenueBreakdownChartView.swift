@@ -73,8 +73,13 @@ struct RevenueBreakdownChartView: View {
     /// `chartBottomValue` does not read this property, so the two never recurse.
     /// `creditStepTop` is net income whenever the backend sent its plug; without one (an
     /// older deploy) a tax benefit can end the credit lane higher, and the top must hold it.
+    /// 2026-12-21 (RB-IOS-3): no `drawnWaterfallTotal` here. It is the cost lane's LENGTH,
+    /// hung DOWN from the revenue top, so nothing is ever drawn at that level above zero:
+    /// as a level it left a loss-maker's upper plot empty under labelled ticks (JOBY: 47% of
+    /// the plot, "1.1B / 2025%", with the revenue stack squeezed to 8pt). The floor
+    /// (`chartBottomValue`) still holds the whole cost lane.
     private var chartTopValue: Double {
-        let ceiling = max(data.totalRevenue, data.netProfit, data.drawnWaterfallTotal, data.creditStepTop, 0) * 1.1
+        let ceiling = max(data.totalRevenue, data.netProfit, data.creditStepTop, 0) * 1.1
         guard data.isProfit else { return ceiling }
         let h = Double(chartHeight)
         let l = Double(captionAllowance)
@@ -217,13 +222,30 @@ struct RevenueBreakdownChartView: View {
         // No revenue, or a loss: ladder the whole range in quarters. `chartRange` never
         // collapses to 0, so the five lines (and their labels) never stack on one pixel.
         let step = chartRange / 4
-        return [
+        let quarters: [Double] = [
             chartBottomValue,
             chartBottomValue + step,
             chartBottomValue + step * 2,
             chartBottomValue + step * 3,
             chartTopValue
         ]
+        // 2026-12-21 (RB-IOS-2): a plot that spans zero labels its break-even line. Quarters
+        // of the range never land on 0, so a tick a few points off it printed its value
+        // level with the unlabelled zero line and read as break-even's ("-17M" / "-32%"
+        // 2.5pt under JOBY's). Zero is always a tick; a quarter line — an end included, as
+        // the profit branch drops a floor label too close to its "0" — is kept only a full
+        // label (`minimumLabelGap`) from every tick already kept. The quarters themselves
+        // sit a quarter of the plot apart. A top AT zero is already the zero tick.
+        guard chartBottomValue < 0 && chartTopValue > 0 else { return quarters }
+        let pointsPerUnit: Double = Double(chartHeight) / chartRange
+        let labelGap: Double = Double(minimumLabelGap)
+        var kept: [Double] = [0]
+        for value in quarters {
+            if kept.allSatisfy({ abs($0 - value) * pointsPerUnit >= labelGap }) {
+                kept.append(value)
+            }
+        }
+        return kept.sorted()
     }
 
     // Percentage labels (relative to net revenue), one per grid value.
@@ -436,6 +458,18 @@ struct RevenueBreakdownChartView: View {
                     Rectangle()
                         .fill(segments[index].color)
                         .frame(width: barWidth, height: segments[index].height)
+                        .overlay(alignment: .top) {
+                            // 2026-12-21 (RB-IOS-5): every slice but the top one shares an
+                            // edge with the slice above it, as in `creditStepBar`. "Other"
+                            // and "Unallocated" are two greys ~1.3:1 apart in dark, so with
+                            // no hairline their two legend rows drew one block. At most half
+                            // the slice, so a sliver keeps its own colour.
+                            if index > 0 {
+                                Rectangle()
+                                    .fill(AppColors.cardBackground)
+                                    .frame(height: min(CGFloat(1), segments[index].height / 2))
+                            }
+                        }
                 }
             }
             .clipShape(

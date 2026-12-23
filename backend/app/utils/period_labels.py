@@ -70,6 +70,70 @@ def _parse_iso_date(value: Any) -> Optional[datetime]:
         return None
 
 
+# An annual row that ends fewer than 350 days after another row is a fiscal-year-end
+# TRANSITION stub (e.g. six months), not a full year — the bound growth_service's YoY
+# pairing uses (`_YOY_MIN_DAYS`).
+FULL_YEAR_MIN_DAYS = 350
+
+
+def _filed_key(row: Dict[str, Any]) -> Tuple[str, str]:
+    """When a statement row was filed: ``(filingDate[:10], acceptedDate)``, blanks lowest."""
+    return (str(row.get("filingDate") or "")[:10], str(row.get("acceptedDate") or ""))
+
+
+def newest_filing_per_date(rows: Iterable[Any]) -> List[Dict[str, Any]]:
+    """ONE statement row per period end (2026-12-21): FMP can send an original and its
+    amendment (a 10-Q/A) for the same ``date``. The newest filing wins (``filingDate``, then
+    ``acceptedDate``); a tie — no filing dates at all included — keeps the row FMP lists
+    first. Undated rows and the kept rows stay in their given order; non-dict items are
+    dropped. Shared by Earnings, Growth and Profit Power (and the glitch check in
+    `app.utils.margins`) so every card reads the same row of a quarter. Pure."""
+    kept: List[Dict[str, Any]] = []
+    slot: Dict[str, int] = {}
+    for row in rows if isinstance(rows, (list, tuple)) else []:
+        if not isinstance(row, dict):
+            continue
+        day = str(row.get("date") or "")[:10]
+        if not day:
+            kept.append(row)
+            continue
+        if day not in slot:
+            slot[day] = len(kept)
+            kept.append(row)
+        elif _filed_key(row) > _filed_key(kept[slot[day]]):
+            kept[slot[day]] = row
+    return kept
+
+
+def preferred_annual_row(
+    same_year: List[Dict[str, Any]], all_rows: Iterable[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """Of the annual statement rows that share ONE fiscal-year label, the one a chart shows
+    (2026-12-21): a dated row beats an undated one; then a full year beats a fiscal-year-end
+    transition stub (a row ending under ``FULL_YEAR_MIN_DAYS`` after any row of
+    ``all_rows`` — a six-month stub is no year's figure); then the latest-dated; then the
+    first given (FMP lists a same-date restatement first). Shared by the Growth chart
+    (`growth_service`) and the Growth card's loss check (`card_verdict`), so the two read
+    the same row. None for an empty list. Pure."""
+    rows = [rec for rec in same_year if isinstance(rec, dict)]
+    if not rows:
+        return None
+    ends = [
+        end for rec in all_rows
+        if isinstance(rec, dict) and (end := _parse_iso_date(rec.get("date"))) is not None
+    ]
+
+    def _key(item: Tuple[int, Dict[str, Any]]) -> Tuple[bool, bool, datetime, int]:
+        idx, rec = item
+        end = _parse_iso_date(rec.get("date"))
+        if end is None:
+            return (False, True, datetime.min, -idx)
+        stub = any(0 < (end - other).days < FULL_YEAR_MIN_DAYS for other in ends)
+        return (True, not stub, end, -idx)
+
+    return max(enumerate(rows), key=_key)[1]
+
+
 def annual_fiscal_year(record: Dict[str, Any]) -> str:
     """Fiscal-year key for an ANNUAL statement row, e.g. ``"2025"``.
 

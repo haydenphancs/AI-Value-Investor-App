@@ -29,8 +29,12 @@ class SignalOfConfidenceDataPointSchema(BaseModel):
     buyback_yield: float = Field(
         0.0, description="Trailing-12-month buyback yield at this quarter's end, %"
     )
-    dividend_amount: float = Field(0.0, description="Dividends paid in the quarter (USD millions)")
-    buyback_amount: float = Field(0.0, description="Share buybacks in the quarter (USD millions)")
+    # In the statements' reporting currency (`SignalOfConfidenceResponse.reporting_currency`),
+    # never converted (owner, 2026-10-09 / 2026-12-20): TSM's are TWD millions.
+    dividend_amount: float = Field(
+        0.0, description="Dividends paid in the quarter (millions, in reporting_currency)")
+    buyback_amount: float = Field(
+        0.0, description="Share buybacks in the quarter (millions, in reporting_currency)")
     # Optional because 0.0 is not a share count any listed company can have — FMP
     # genuinely returns `weightedAverageShsOut: 0` on some rows, and treating that as a
     # measurement produced a fabricated -100% share-count change. None = "not reported",
@@ -64,6 +68,12 @@ class SignalOfConfidenceDataPointSchema(BaseModel):
     # quarter.
     covers_six_months: Optional[bool] = Field(
         None, description="True when this point's report covers six months, not a quarter"
+    )
+    # 2026-12-21: True when `shares_outstanding` is the EPS-implied estimate shipped for the
+    # chart only (FMP sent no usable count for the quarter; `_QuarterDiagnostics.
+    # estimated_share_periods`). The summary never measures it. None = a reported count.
+    shares_estimated: Optional[bool] = Field(
+        None, description="True when shares_outstanding is an estimate, not a reported count"
     )
     # 2026-10-05 (TestFlight 1.0 (11), CRWV): the market cap this point's yields were
     # divided by — the cap at THIS period end, else the current cap where the history does
@@ -108,6 +118,13 @@ class SignalOfConfidenceSummarySchema(BaseModel):
     share_count_change_known: bool = Field(
         True, description="False when share_count_change could not be measured (< 2 reported counts)"
     )
+    # 2026-12-21: the two points `share_count_change` is measured between — REPORTED counts
+    # only, so an estimated newest count never names the window's end (Cay AI read "to
+    # Q2 '26" for a change measured to Q1 '26). None when the change is unknown.
+    share_count_change_from: Optional[str] = Field(
+        None, description="Label of the oldest reported count the change is measured from")
+    share_count_change_to: Optional[str] = Field(
+        None, description="Label of the newest reported count the change is measured to")
     # False when the filer reports in another currency than its shares trade in and no safe
     # rate was available (2026-12-20): the three yields above — and every data point's — are
     # then 0.0 PLACEHOLDERS (non-Optional Doubles on shipped iOS), never a measured zero.
@@ -166,6 +183,10 @@ class DividendInfoSchema(BaseModel):
         None, description="Latest completed fiscal year's dividend per share"
     )
     dividend_per_share_year: Optional[str] = Field(None, description="e.g. 2025")
+    # 2026-12-21: the currency `annual_dividends` / `dividend_per_share` are in (the annual
+    # ratios' `reportedCurrency`, one code for every year shown); None when unknown or mixed.
+    per_share_currency: Optional[str] = Field(
+        None, description="ISO code of the per-share amounts; None when unknown or mixed")
     # None when undefined rather than 0.0: a company that started paying inside the window
     # has no growth RATE (META and GOOGL both went 0 -> a real number in 2024, and "+∞%"
     # is not a fact). A company that cut to zero DOES have one, and it is -100%.
@@ -192,6 +213,9 @@ class SignalOfConfidenceResponse(BaseModel):
     data_points: List[SignalOfConfidenceDataPointSchema]
     summary: SignalOfConfidenceSummarySchema
     dividend_info: Optional[DividendInfoSchema] = None
+    # 2026-12-21: the ISO code every `dividend_amount` / `buyback_amount` is in — the cash-flow
+    # rows the chart reads, one code. None when unknown or mixed (the app then keeps "$").
+    reporting_currency: Optional[str] = None
     # Why THIS build is partial (e.g. "income", "profile", "market_cap", "cash_flow_row").
     # Non-empty means it was never written to the 24h Supabase tier and lives in memory for
     # a minute only; it reflects the value actually served (a Supabase hit is always []).

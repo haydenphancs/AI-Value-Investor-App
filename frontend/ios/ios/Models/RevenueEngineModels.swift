@@ -16,6 +16,14 @@ enum RevenueSegmentRole: String {
     case headwind = "Headwind"
     case coreBusiness = "Core Business"
     case diversified = "Diversified"
+    /// 2026-12-21 (RPTFIN-1): a catch-all row ("Other", "Unallocated", an XBRL placeholder
+    /// such as "All Other") is no business of its own, so it takes NO role and the card draws
+    /// no badge — the Financials tab shows the same rows grey with no role. Empty raw value:
+    /// no new copy, and nothing to read if a badge were ever drawn for it.
+    case unassigned = ""
+
+    /// False for `.unassigned`: the segment card draws no badge capsule at all.
+    var showsBadge: Bool { self != .unassigned }
 
     var color: Color {
         switch self {
@@ -25,7 +33,7 @@ enum RevenueSegmentRole: String {
             return AppColors.bearish
         case .coreBusiness:
             return AppColors.primaryBlue
-        case .diversified:
+        case .diversified, .unassigned:
             return AppColors.textSecondary
         }
     }
@@ -44,6 +52,8 @@ enum RevenueSegmentRole: String {
             return "star.circle.fill"
         case .diversified:
             return "circle.grid.2x2.fill"
+        case .unassigned:
+            return "circle"
         }
     }
 }
@@ -191,12 +201,20 @@ struct ReportRevenueEngineData {
     }
 
     /// Every amount on the card goes through here. Backend emits MILLIONS, so:
+    ///   < 1            → "$412K" / "$999" / "$0" (the tab's `CompactNumberFormat`)
     ///   < 1,000        → "$NM"    (e.g., $57M company)
     ///   < 1,000,000    → "$N.NB"  (e.g., $57,230M = "$57.2B")
     ///   ≥ 1,000,000    → "$N.NNT" (e.g., $1,200,000M = "$1.20T")
     /// with `moneyPrefix` in place of "$" ("TWD 3.81T").
     private func formatMillions(_ value: Double) -> String {
         let prefix = Self.moneyPrefix(reportingCurrency)
+        // 2026-12-21 (RPT-FIN-5): a pre-revenue year (JOBY FY2024: $120K and $16K segments)
+        // printed "$0M" for every row and the total. Under $1M the amount goes through the
+        // Financials tab's own formatter, so both surfaces print "$120K"; an amount that would
+        // round up to "1000K" keeps the "$1M" of the tier below.
+        if abs(value) < 1, (abs(value) * 1_000).rounded() < 1_000 {
+            return prefix + CompactNumberFormat.string(value * 1_000_000)
+        }
         if value >= 1_000_000 {
             return prefix + String(format: "%.2fT", value / 1_000_000)
         } else if value >= 1000 {
@@ -232,19 +250,95 @@ struct ReportRevenueEngineData {
         return code + " "
     }
 
+    // MARK: - Catch-all Rows
+
+    /// 2026-12-21 (RPTFIN-1): a row that names no business — a catch-all ("Other", "Other
+    /// Segments", "All Other Operating Segments", "Unallocated"), a lender's "Interest Paid and
+    /// Other" gap, or a member that only means "the segment(s)" ("Reportable Segment",
+    /// "Operating Segments, Aggregation …", "Total …"). Mirrors the backend's
+    /// `revenue_breakdown_service.is_catch_all_segment` (whitespace collapsed, case folded, the
+    /// WHOLE name), which covers the collector's `_is_placeholder_segment` too — the rule the
+    /// report's narrative uses to pick its top business — so the badge never crowns a row the
+    /// narrative passes over. "Other Products" or "Segment Solutions" is a filer's own label
+    /// and keeps its role.
+    static func isCatchAllSegment(_ name: String) -> Bool {
+        let text: String = name
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+            .lowercased()
+        if text == "interest paid and other" || text == "unallocated" { return true }
+        return isOtherCatchAll(text) || isTotalLikeName(text)
+    }
+
+    /// `^(?:all )?other(?: (?:operating|reportable|business))?(?: segments?)?$` on `text`.
+    private static func isOtherCatchAll(_ text: String) -> Bool {
+        var words: ArraySlice<Substring> = text.split(separator: " ")[...]
+        if words.first == "all" { words = words.dropFirst() }
+        guard words.first == "other" else { return false }
+        words = words.dropFirst()
+        if let w = words.first, w == "operating" || w == "reportable" || w == "business" {
+            words = words.dropFirst()
+        }
+        if let w = words.first, w == "segment" || w == "segments" { words = words.dropFirst() }
+        return words.isEmpty
+    }
+
+    /// The backend's `_TOTAL_LIKE_RE` on `text` (every branch anchored at the start).
+    private static func isTotalLikeName(_ text: String) -> Bool {
+        let all: Substring = text[...]
+        if startsWithWord(all, "total") { return true }
+        let exact: Set<String> = [
+            "reportable subsegment", "reportable subsegments", "segment total", "segment totals",
+            "revenue", "revenues", "net revenue", "net revenues",
+        ]
+        if exact.contains(text) { return true }
+        if all.hasPrefix("consolidated ") {
+            let named: Substring = all.dropFirst("consolidated ".count)
+            for word in ["revenue", "revenues", "total", "net"] where startsWithWord(named, word) {
+                return true
+            }
+        }
+        // `^(?:(?:single|one|all|total|reportable|operating|business)\s+)*segments?(?:,\s*aggregation\b.*)?$`
+        let qualifiers: Set<Substring> = ["single", "one", "all", "total", "reportable", "operating", "business"]
+        var rest: Substring = all
+        while let space = rest.firstIndex(of: " "), qualifiers.contains(rest[..<space]) {
+            rest = rest[rest.index(after: space)...]
+        }
+        for noun in ["segments", "segment"] where rest.hasPrefix(noun) {
+            let tail: Substring = rest.dropFirst(noun.count)
+            if tail.isEmpty { return true }
+            guard tail.first == "," else { continue }
+            if startsWithWord(tail.dropFirst().drop(while: { $0 == " " }), "aggregation") { return true }
+        }
+        return false
+    }
+
+    /// `text` opens with `word` and a word boundary (`word\b`): "total revenue" yes, "totalgaz" no.
+    private static func startsWithWord(_ text: Substring, _ word: String) -> Bool {
+        guard text.hasPrefix(word) else { return false }
+        guard let next = text.dropFirst(word.count).first else { return true }
+        return !(next.isLetter || next.isNumber || next == "_")
+    }
+
     // MARK: - Role Assignment Logic
 
     /// Automatically assigns roles to segments based on their characteristics
     func roleForSegment(_ segment: RevenueSegment) -> RevenueSegmentRole {
         guard !segments.isEmpty else { return .diversified }
 
+        // 2026-12-21 (RPTFIN-1): a catch-all row takes no role, and never takes one away from a
+        // real segment: every rule below ranks the NAMED segments only. "UNALLOCATED · CORE
+        // BUSINESS" sat beside a narrative calling Cloud the top business.
+        if Self.isCatchAllSegment(segment.name) { return .unassigned }
+        let named = segments.filter { !Self.isCatchAllSegment($0.name) }
+
         // Growth-based roles are computed over segments that actually HAVE a prior
         // year. A segment with no anchor reports growth 0, which would otherwise let
         // it win "most negative growth" against a field of real decliners.
-        let anchored = segments.filter { $0.hasPriorAnchor }
+        let anchored = named.filter { $0.hasPriorAnchor }
         let maxGrowth = anchored.map { $0.growth }.max() ?? 0
         let minGrowth = anchored.map { $0.growth }.min() ?? 0
-        let maxRevenue = segments.map { $0.currentRevenue }.max() ?? 0
+        let maxRevenue = named.map { $0.currentRevenue }.max() ?? 0
 
         // Rule 1: Rising Segment - highest growth (and growth > 10%)
         if segment.hasPriorAnchor && segment.growth == maxGrowth && segment.growth > 0.10 {

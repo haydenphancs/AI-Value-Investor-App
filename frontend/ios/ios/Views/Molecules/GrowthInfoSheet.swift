@@ -173,16 +173,20 @@ struct GrowthInfoSheet: View {
                 .foregroundColor(AppColors.textPrimary)
 
             VStack(alignment: .leading, spacing: AppSpacing.md) {
+                // 2026-12-21 (GROWTH-I-2): a loss-maker's bars are red and point DOWN from zero,
+                // so "taller bars mean higher values" read a bigger loss as a bigger value.
                 chartLegendExplanation(
                     color: AppColors.growthBarBlue,
-                    title: "Blue Bars (Value)",
-                    description: "Shows the absolute value for each period. Taller bars mean higher values."
+                    title: "Bars (Value)",
+                    description: "The reported value for each period. Blue bars are positive values, red bars below zero are negative values (losses): the longer a red bar, the bigger the loss."
                 )
 
+                // 2026-12-21 (GROWTH-I-2): the line is scaled to its own values (no % axis), so
+                // the plot's middle is not 0%: "above the midline" called a slowdown a decline.
                 chartLegendExplanation(
                     color: AppColors.growthYoYYellow,
                     title: "Yellow Line (YoY %)",
-                    description: "Year-over-Year growth rate. Points above the midline indicate positive growth."
+                    description: "Year-over-year growth, period by period. The line shows how growth moved; its height is relative, as there is no % axis. The exact figure is printed in the percentage row under the bars: green for growth, red for decline."
                 )
 
                 chartLegendExplanation(

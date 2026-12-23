@@ -12,6 +12,7 @@ Data sources (priority order):
 import asyncio
 import math
 import logging
+import re
 import statistics
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -32,7 +33,7 @@ from app.services._stale_while_revalidate import (
 from app.database import get_supabase
 from app.utils.inflight import fail_shared_future
 from app.integrations.fmp import FMPClient, FMPException, get_fmp_client
-from app.utils.period_labels import quarterly_period_label
+from app.utils.period_labels import newest_filing_per_date, quarterly_period_label
 from app.schemas.earnings import (
     EarningsDailyPriceSchema,
     EarningsQuarterSchema,
@@ -89,7 +90,26 @@ _DEGRADED_CACHE_TTL = 60
 #     Earnings Timeline can sum four feed quarters for each of its drawn years. A v5 row
 #     holds 20 and would leave the oldest drawn year's adjusted EPS "N/A" in every report
 #     rebuilt from it while it lives (up to 24h after the deploy).
-_EARNINGS_PAYLOAD_VERSION = 6
+#   7 (2026-12-21, Financials deep check): one income row per quarter (a restated or
+#     repeated row drew the quarter twice and scored it twice in the report's track record)
+#     and one future quarter per estimate date; a non-USD filer whose earnings feed is in
+#     another unit from its statements never mixes the two on one chart; a just-reported
+#     quarter is scored against the feed's own consensus only, as Phase A does.
+_EARNINGS_PAYLOAD_VERSION = 7
+
+# The symbol forms the route accepts (`endpoints/stocks.py` `_TICKER_RE`): BRK-B, BRK.B.
+_TICKER_RE = re.compile(r"^[A-Za-z0-9.\-]{1,10}$")
+
+
+def _validate_ticker(ticker: Any) -> str:
+    """``ticker`` stripped and upper-cased, or ``ValueError("Invalid ticker symbol: …")``
+    — the prefix the Financials routes map to a typed 400 ``TICKER_NOT_FOUND``. Checked
+    before any cache or FMP read, so a junk symbol never costs four FMP calls nor writes an
+    ``earnings_cache`` row (2026-12-21, EARN-B-4)."""
+    t = str(ticker or "").strip().upper()
+    if not _TICKER_RE.match(t):
+        raise ValueError(f"Invalid ticker symbol: {str(ticker)[:32]!r}")
+    return t
 # The daily price series keeps the span 20 quarters gave it before the 28-row read: the
 # extra years serve only the report's EPS sums, and no reader draws prices that far back.
 _DAILY_PRICE_QUARTERS = 20
@@ -1175,6 +1195,132 @@ def _checked_leg(ticker: str, leg: str, payload: Any, degraded: List[str]) -> Li
     return [r for r in payload if isinstance(r, dict)]
 
 
+def _dedupe_income_rows(rows: List[dict], *, ticker: str) -> List[dict]:
+    """One quarterly income row per quarter (2026-12-21, EARN-B-1).
+
+    Rows sharing a period end (an original and its amendment): the newest filing wins, a
+    tie keeps the row FMP lists first (`period_labels.newest_filing_per_date`, the rule
+    Growth and Profit Power read too). ``rows`` is date-ascending from a STABLE sort, so the
+    kept rows stay in order. Two DIFFERENT period ends carrying one fiscal label (a
+    fiscal-year-end change) keep the LATER one. Before, both copies were emitted: the card
+    drew the quarter twice and the report's track record scored it twice. Every dropped row
+    is logged."""
+    unique = newest_filing_per_date(rows)
+    if len(unique) < len(rows):
+        logger.warning(
+            "earnings %s: %d repeated income row(s) for one period end dropped (FMP listed "
+            "a quarter twice; the newest filing is kept)", ticker, len(rows) - len(unique),
+        )
+    kept: List[Optional[dict]] = []
+    owner_of_label: Dict[str, int] = {}
+    for rec in unique:  # still date-ascending
+        label = quarterly_period_label(rec, use_fiscal_year=True)
+        prior = owner_of_label.get(label)
+        if prior is not None:
+            older = kept[prior]
+            logger.warning(
+                "earnings %s: income rows ending %s and %s share the label %s — keeping "
+                "the later one", ticker, str((older or {}).get("date"))[:10],
+                str(rec.get("date"))[:10], label,
+            )
+            kept[prior] = None
+        owner_of_label[label] = len(kept)
+        kept.append(rec)
+    return [r for r in kept if r is not None]
+
+
+def _feed_unit_mismatch(
+    income_sorted: List[dict],
+    assignments: Dict[str, dict],
+    est_by_date: Dict[str, dict],
+    *,
+    ticker: str,
+) -> bool:
+    """True when a non-USD filer's per-symbol earnings feed is in a DIFFERENT unit from its
+    statements and its analyst estimates (2026-12-21, EARN-B-3 / EARN-IOS-1).
+
+    Statement figures and ``analyst-estimates`` are in the REPORTING currency (measured
+    2026-10-09: TSM EPS 538.40 TWD). The feed's unit is not documented; for some foreign
+    filers it is the reporting currency (Bradesco's BRL), for others it may be USD. Decided
+    from the data, never assumed: the median of feed revenue / filed revenue over the
+    quarters that have both, else of the feed's EPS consensus / the analyst epsAvg for the
+    same period. Outside [0.2, 5] — the band `_reconcile_revenue` already reads as a unit
+    gap — the two are different units (TWD/USD is ~0.03; a bank's net-vs-gross gap within
+    one currency stays inside). EUR/GBP/CHF filers stay inside any such band and are left
+    as they are. No comparable quarter → False (nothing is changed)."""
+    foreign = [r for r in income_sorted if not _is_usd_statement(r)]
+    if not foreign:
+        return False
+    revenue_ratios: List[float] = []
+    eps_ratios: List[float] = []
+    for rec in foreign:
+        key = str(rec.get("date"))[:10]
+        feed = assignments.get(key)
+        if not feed:
+            continue
+        feed_rev, filed_rev = _safe_float(feed, "revenueActual"), _safe_float(rec, "revenue")
+        if feed_rev is not None and filed_rev is not None and feed_rev > 0 and filed_rev > 0:
+            revenue_ratios.append(feed_rev / filed_rev)
+        est = _estimate_near(key, est_by_date, _COVERED_TOLERANCE_DAYS)
+        feed_eps_est = _safe_float(feed, "epsEstimated")
+        analyst_eps = _safe_float(est, "epsAvg") if est else None
+        if (
+            feed_eps_est is not None and analyst_eps is not None
+            and feed_eps_est * analyst_eps > 0
+        ):
+            eps_ratios.append(feed_eps_est / analyst_eps)
+    ratios = revenue_ratios or eps_ratios
+    if not ratios:
+        return False
+    median = statistics.median(ratios)
+    if _FEED_FILED_MIN_RATIO <= median <= _FEED_FILED_MAX_RATIO:
+        return False
+    logger.warning(
+        "earnings %s: the earnings feed is in another unit from the %s statements (median "
+        "feed/%s ratio %.4g over %d quarters) — the filed / GAAP fallbacks and the analyst "
+        "estimates are left out so the chart never mixes the two",
+        ticker, str(foreign[-1].get("reportedCurrency") or "?"),
+        "filed revenue" if revenue_ratios else "analyst EPS", median, len(ratios),
+    )
+    return True
+
+
+#: How long after a passed report day with no actuals in the feed the Supabase row keeps
+#: being rebuilt (EARN-B-2). FMP fills a row hours, sometimes days, late; a row it never
+#: fills stops costing rebuilds after this.
+_AWAITING_ACTUALS_DAYS = 3
+
+
+def _awaiting_actuals_day(ec_records: List[dict], today: date) -> Optional[str]:
+    """The newest feed row dated in the last ``_AWAITING_ACTUALS_DAYS`` days (before today)
+    that still has no reported actual, or None (2026-12-21, EARN-B-2).
+
+    Such a quarter has reported but FMP has not filled its figures yet (an after-the-close
+    release read after midnight UTC). Neither pending (dated before today) nor reported, it
+    used to make the build show the quarter as an upcoming gray dot and the NEXT quarter's
+    date as the next report — and that build was frozen in the 24 h tier. A row with ANY
+    other row within ``STALE_RESCHEDULE_DAYS`` of it (a reported twin, or the rescheduled
+    real date) is a reschedule's leftover, not an unfilled release, and never counts."""
+    start = (today - timedelta(days=_AWAITING_ACTUALS_DAYS)).strftime("%Y-%m-%d")
+    end = today.strftime("%Y-%m-%d")
+    dated = [(r, _parse_day(_row_key(r))) for r in ec_records]
+    dated = [(r, d) for r, d in dated if d is not None]
+    candidates = sorted(
+        (_row_key(r) for r, _ in dated
+         if start <= _row_key(r) < end and not has_reported_actual(r)),
+        reverse=True,
+    )
+    for key in candidates:
+        day = _parse_day(key)
+        if any(
+            _row_key(r) != key and abs((d - day).days) <= STALE_RESCHEDULE_DAYS
+            for r, d in dated
+        ):
+            continue
+        return key
+    return None
+
+
 # ── Service ────────────────────────────────────────────────────────
 
 # ── Stale-while-revalidate (the detail route only; `_stale_while_revalidate`) ──
@@ -1211,7 +1357,7 @@ class EarningsService:
         row if `_stale_while_revalidate.classify_row` allows it and rebuild in the background.
         A stale value never enters Tier 1, so every other caller stays strict.
         """
-        ticker = ticker.upper()
+        ticker = _validate_ticker(ticker)
         cache_key = f"earnings:{ticker}"
 
         # ── Tier 1: in-memory ──
@@ -1280,8 +1426,11 @@ class EarningsService:
             result = with_build_time(await self._build_earnings(ticker))
 
             # This service already knows the next earnings date — reuse it as
-            # the cache-invalidation key instead of an extra lookup.
-            next_earnings = (
+            # the cache-invalidation key instead of an extra lookup. A just-passed report
+            # day whose actuals FMP has not filled yet stamps the row with THAT day
+            # instead, so it reads as stale at once and keeps rebuilding until the actuals
+            # land (EARN-B-2) — the response itself is unchanged.
+            next_earnings = getattr(result, "_tier2_stale_on", None) or (
                 result.next_earnings_date.date if result.next_earnings_date else None
             )
             if result.degraded:
@@ -1484,6 +1633,9 @@ class EarningsService:
             ],
             key=lambda r: str(r["date"]),
         )
+        # One row per quarter, BEFORE the fiscal map, the forecast anchor, the announcement
+        # pairing and the daily-price range read it (EARN-B-1).
+        income_sorted = _dedupe_income_rows(income_sorted, ticker=ticker)
 
         # Phase 2: Earnings announcements (past + upcoming) for this symbol — ONE call.
         #
@@ -1613,6 +1765,16 @@ class EarningsService:
             income_sorted, ec_sorted, est_by_date, ticker=ticker,
         )
         consumed = {_row_key(r) for r in assignments.values()}
+        # A non-USD filer whose feed is in another unit from its statements and analyst
+        # estimates: every figure from the OTHER unit is left out below (EARN-B-3).
+        unit_mismatch = _feed_unit_mismatch(
+            income_sorted, assignments, est_by_date, ticker=ticker,
+        )
+        # The analyst estimates follow the CURRENT reporting currency (the newest income
+        # row's); under a mismatch they are neither charted nor used to score feed figures.
+        estimates_in_other_unit = bool(
+            unit_mismatch and income_sorted and not _is_usd_statement(income_sorted[-1])
+        )
         # Reported release date → the fiscal period end it reported (Phase A2 adds its
         # own below). Only the next-date card reads it: a pending row this evidence
         # proves is a reschedule's leftover is not the next report (_reschedule_leftovers).
@@ -1651,6 +1813,14 @@ class EarningsService:
             filed_rev = _safe_float(rec, "revenue")
             filed_usd = _is_usd_statement(rec)
             gaap_eps = _first_not_none(_safe_float(rec, "epsDiluted"), _safe_float(rec, "eps"))
+            if unit_mismatch and not filed_usd:
+                # The filing, its GAAP EPS and the analyst estimates are in the reporting
+                # currency; the feed figures this quarter is charted with are not. None of
+                # the other unit is used — not as a point, not as a tie-break.
+                matched_est = None
+                analyst_rev_avg = None
+                filed_rev = None
+                gaap_eps = None
 
             if ec_match:
                 # earnings-calendar has properly paired adjusted actual/estimate data
@@ -1773,32 +1943,41 @@ class EarningsService:
                     max_lag_days=_A2_REPORT_MAX_LAG_DAYS,
                 )
                 label = _forecast_label(pe_key, forecast_anchor, fiscal_month_map)
-                est_row = self._find_matching_estimate(pe_key, est_by_date)
-                eps_actual = _safe_float(rec, "epsActual")
-                eps_est = _first_not_none(
-                    _safe_float(rec, "epsEstimated"),
-                    _safe_float(est_row, "epsAvg") if est_row else None,
+                # The analyst estimates follow the CURRENT reporting currency; under a unit
+                # mismatch they are not comparable with the feed figures charted here.
+                est_row = (
+                    None if estimates_in_other_unit
+                    else self._find_matching_estimate(pe_key, est_by_date)
                 )
+                eps_actual = _safe_float(rec, "epsActual")
+                feed_eps_est = _safe_float(rec, "epsEstimated")
+                analyst_eps = _safe_float(est_row, "epsAvg") if est_row else None
+                # The analyst epsAvg only SCREENS (the digit-shift gate below); a surprise
+                # is scored against the feed's OWN consensus, exactly as Phase A scores the
+                # same quarter once its income row lands. Scoring it against the analyst
+                # average here turned a "Beat +5.9%" dot gray days later with no data change
+                # (2026-12-21, EARN-B-5).
+                screen_eps_est = _first_not_none(feed_eps_est, analyst_eps)
                 # The same digit-shift gate as Phase A (no filing exists yet, so the
                 # signature alone decides): a dropped-digit actual (0.169 vs 1.70) shipped
                 # as a "-90% miss" on the newest quarter while the report hid it. The EPS
                 # point is OMITTED until the filing lands; revenue and price stay, and
                 # `used_fiscal_dates` below keeps Phase B from re-adding it as pending.
                 if (
-                    eps_actual is not None and eps_est is not None
-                    and eps_digit_shift_suspect(eps_actual, eps_est, None)
+                    eps_actual is not None and screen_eps_est is not None
+                    and eps_digit_shift_suspect(eps_actual, screen_eps_est, None)
                 ):
                     logger.warning(
                         "earnings EPS digit-shift suspect for %s %s (just reported %s, no "
                         "filing yet) — feed actual %s vs estimate %s: EPS point omitted "
                         "until the filing lands",
-                        ticker, pe_key, _row_key(rec), eps_actual, eps_est,
+                        ticker, pe_key, _row_key(rec), eps_actual, screen_eps_est,
                     )
                 elif eps_actual is not None:
-                    if eps_est is not None:
+                    if feed_eps_est is not None:
                         eps_quarters.append(_quarter(
-                            label, eps_actual, eps_est,
-                            _compute_surprise(eps_actual, eps_est), pe_key, True,
+                            label, eps_actual, feed_eps_est,
+                            _compute_surprise(eps_actual, feed_eps_est), pe_key, True,
                             report_date=report_key,
                         ))
                     else:
@@ -1809,17 +1988,29 @@ class EarningsService:
                 # No filed revenue exists yet to corroborate the feed, so a revenue more
                 # than 50% off consensus is OMITTED until the 10-Q lands (Phase A then
                 # reconciles it against the filing) — a kept value without a surprise
-                # still charted the AVGO dropped digit and fed it to the report.
-                revenue = _reconcile_revenue(
-                    _safe_float(rec, "revenueActual"),
-                    _first_not_none(
-                        _safe_float(rec, "revenueEstimated"),
-                        _safe_float(est_row, "revenueAvg") if est_row else None,
-                    ),
-                    None, True,
-                    _safe_float(est_row, "revenueAvg") if est_row else None,
-                    ticker=ticker, fiscal_key=pe_key, omit_uncorroborated_outlier=True,
-                )
+                # still charted the AVGO dropped digit and fed it to the report. With no
+                # feed consensus the analyst revenueAvg still SCREENS it (and corroborates
+                # it), but never scores a surprise (EARN-B-5, as for EPS above).
+                rev_actual = _safe_float(rec, "revenueActual")
+                feed_rev_est = _safe_float(rec, "revenueEstimated")
+                analyst_rev = _safe_float(est_row, "revenueAvg") if est_row else None
+                if (
+                    feed_rev_est is None and rev_actual is not None
+                    and analyst_rev is not None and analyst_rev > 0
+                    and _rel_gap(rev_actual, analyst_rev) > _MAX_PLAUSIBLE_SURPRISE_PCT / 100
+                ):
+                    logger.warning(
+                        "earnings revenue %s %s: OMITTED — feed revenueActual %s is more "
+                        "than 50%% off the analyst revenueAvg %s, the feed has no consensus "
+                        "and no filing exists yet to corroborate it; not charted until the "
+                        "filed figure lands", ticker, pe_key, rev_actual, analyst_rev,
+                    )
+                    revenue = None
+                else:
+                    revenue = _reconcile_revenue(
+                        rev_actual, feed_rev_est, None, True, analyst_rev,
+                        ticker=ticker, fiscal_key=pe_key, omit_uncorroborated_outlier=True,
+                    )
                 if revenue is not None:
                     revenue_quarters.append(_quarter(
                         label, revenue.actual, revenue.estimate, revenue.surprise,
@@ -1857,8 +2048,23 @@ class EarningsService:
             )
 
         # ── Phase B: Future quarters from analyst-estimates ──
-        for est in estimates_sorted:
+        if estimates_in_other_unit:
+            logger.warning(
+                "earnings %s: no future quarters — the analyst estimates are in the "
+                "reporting currency and the charted feed figures are not", ticker,
+            )
+        # ONE future quarter per estimate: the row `est_by_date` holds for its date (what
+        # Phase A / A2 look up), and never a second row within the covered tolerance of a
+        # quarter already emitted. Two rows for one quarter filled both gray slots with the
+        # same label and pushed the real next quarter out (EARN-B-1).
+        emitted_future: List[datetime] = []
+        seen_est_keys: set = set()
+        for est in ([] if estimates_in_other_unit else estimates_sorted):
             est_key = _row_key(est)
+            if est_key in seen_est_keys:
+                continue
+            seen_est_keys.add(est_key)
+            est = est_by_date.get(est_key, est)
             est_eps = _safe_float(est, "epsAvg")
             est_rev = _safe_float(est, "revenueAvg")
 
@@ -1875,6 +2081,16 @@ class EarningsService:
                 if fd is not None
             ):
                 continue
+            if any(
+                abs((est_dt - fd).days) <= _COVERED_TOLERANCE_DAYS for fd in emitted_future
+            ):
+                logger.warning(
+                    "earnings %s: analyst estimate dated %s is within %sd of a future "
+                    "quarter already emitted — the same quarter listed twice; skipped",
+                    ticker, est_key, _COVERED_TOLERANCE_DAYS,
+                )
+                continue
+            emitted_future.append(est_dt)
 
             # Future quarter — no actuals
             label = _forecast_label(est_key, forecast_anchor, fiscal_month_map)
@@ -1940,7 +2156,7 @@ class EarningsService:
             f"next={'yes' if next_earnings else 'no'}, degraded={degraded or 'no'}"
         )
 
-        return EarningsResponse(
+        response = EarningsResponse(
             symbol=ticker,
             eps_quarters=eps_quarters,
             revenue_quarters=revenue_quarters,
@@ -1949,6 +2165,17 @@ class EarningsService:
             next_earnings_date=next_earnings,
             degraded=degraded,
         )
+        # A report day that has passed with no actuals in the feed yet: the Supabase row is
+        # stamped with that day so it reads as stale at once (EARN-B-2). Read by
+        # `get_earnings` only; never on the wire.
+        awaiting = _awaiting_actuals_day(ec_records, today)
+        if awaiting is not None:
+            logger.info(
+                "earnings %s: the %s release has no actuals in the feed yet — the 24h row "
+                "is stamped %s so it rebuilds until they land", ticker, awaiting, awaiting,
+            )
+            response._tier2_stale_on = awaiting
+        return response
 
     @staticmethod
     def _append_price_point(

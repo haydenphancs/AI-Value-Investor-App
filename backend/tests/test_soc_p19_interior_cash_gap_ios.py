@@ -58,6 +58,9 @@ _SOC_SERVICE = (Path(__file__).resolve().parents[1] / "app" / "services"
 
 _DASH = "—"
 _CAPTION = "— in Dividends/Buybacks = cash-flow figures unavailable for that quarter"
+# 2026-12-22: while the buyback figures are unchecked EVERY buyback cell is "—" for that
+# reason (the card's own note says so), so the key then names the dividend row only.
+_CAPTION_DIVIDENDS_ONLY = "— in Dividends = cash-flow figures unavailable for that quarter"
 # The pre-fix key: it named a cause that is false during a cash-flow fetch outage, and its
 # bare "— =" read as explaining the shares row's dash too.
 _OLD_CAPTION = "— = no cash-flow filing on record for that quarter"
@@ -272,9 +275,11 @@ def test_report_mapping_guard_rejects_the_old_inline_construction():
 # ── (c) the chart's label rows print "—" for an unreported quarter ────────────
 
 
-def _label_re(yield_field: str, amount_field: str) -> re.Pattern:
+def _label_re(yield_field: str, amount_field: str, also: str = "") -> re.Pattern:
+    # `also`: a further condition the row's measured arm needs (the buyback row's
+    # `&& !buybacksUnchecked`, 2026-12-21 FIN-STATE-2: an unchecked buyback figure reads "—").
     return re.compile(
-        r'Text\(\s*dataPoint\.cashFlowReported\s*\?\s*\(\s*viewType == \.yield\s*\?\s*'
+        rf'Text\(\s*dataPoint\.cashFlowReported{also}\s*\?\s*\(\s*viewType == \.yield\s*\?\s*'
         rf'String\(format: "%\.2f%%", dataPoint\.{yield_field}\)\s*:\s*'
         rf'formatLargeNumber\(dataPoint\.{amount_field}\)\s*\)\s*:\s*"{_DASH}"\s*\)'
     )
@@ -282,12 +287,12 @@ def _label_re(yield_field: str, amount_field: str) -> re.Pattern:
 
 def _assert_label_rows(chart_src: str) -> None:
     code = _strip_comments(chart_src)
-    for row, y_field, a_field in (
-        ("private var dividendLabels: some View", "dividendYield", "dividendAmount"),
-        ("private var buybackLabels: some View", "buybackYield", "buybackAmount"),
+    for row, y_field, a_field, also in (
+        ("private var dividendLabels: some View", "dividendYield", "dividendAmount", ""),
+        ("private var buybackLabels: some View", "buybackYield", "buybackAmount", r"\s*&&\s*!buybacksUnchecked"),
     ):
         body = _body(code, row)
-        assert _label_re(y_field, a_field).search(body), (
+        assert _label_re(y_field, a_field, also).search(body), (
             f"{row}: an unreported quarter must print '{_DASH}' (false arm), the measured "
             "figure only when the flag is true"
         )
@@ -309,7 +314,7 @@ _DIV_GATED = (
     '                     : "—")\n'
 )
 _BB_GATED = (
-    '                Text(dataPoint.cashFlowReported\n'
+    '                Text(dataPoint.cashFlowReported && !buybacksUnchecked\n'
     '                     ? (viewType == .yield\n'
     '                        ? String(format: "%.2f%%", dataPoint.buybackYield)\n'
     '                        : formatLargeNumber(dataPoint.buybackAmount))\n'
@@ -325,13 +330,15 @@ _BB_GATED = (
      '                     : formatLargeNumber(dataPoint.dividendAmount))\n'),
     # arms swapped on the buyback row: real quarters read "—", the gap reads $0
     (_BB_GATED,
-     '                Text(!dataPoint.cashFlowReported\n'
+     '                Text(!dataPoint.cashFlowReported && !buybacksUnchecked\n'
      '                     ? (viewType == .yield\n'
      '                        ? String(format: "%.2f%%", dataPoint.buybackYield)\n'
      '                        : formatLargeNumber(dataPoint.buybackAmount))\n'
      '                     : "—")\n'),
     # the dash replaced by a zero
     (_BB_GATED, _BB_GATED.replace('"—"', '"0.00%"')),
+    # an unchecked buyback figure printed as a measured one (2026-12-21, FIN-STATE-2)
+    (_BB_GATED, _BB_GATED.replace(" && !buybacksUnchecked", "")),
 ])
 def test_label_row_guard_rejects_each_mutation(before, after):
     _expect_guard_failure(_assert_label_rows, _src(_CHART), before, after)
@@ -471,13 +478,20 @@ def test_newest_buyback_guard_rejects_each_mutation(before, after):
 # ── (g) the card's key for the dash ──────────────────────────────────────────
 
 
-def _assert_caption_wording(caption: str) -> None:
+def _assert_caption_wording(caption: str, *, buybacks_withheld: bool = False) -> None:
     """What the key may say. `cashFlowReported == false` covers a filing hole AND a failed
     cash-flow fetch, so the key names NO cause; and the shares row prints its own "—" for
-    an unreported share count, so the key names the two rows it explains."""
+    an unreported share count, so the key names the two rows it explains. While the buyback
+    figures are unchecked (`buybacks_withheld`) every buyback cell is "—" for THAT reason and
+    the card's note says so, so the key then names the dividend row only (2026-12-22)."""
     assert caption.startswith(_DASH), f"the key explains the dash, so it opens with it: {caption!r}"
-    assert "Dividends" in caption and "Buybacks" in caption, \
-        f"the key must be scoped to the two cash rows (the shares row has its own dash): {caption!r}"
+    assert "Dividends" in caption, f"the key names the dividend row it explains: {caption!r}"
+    if buybacks_withheld:
+        assert "buyback" not in caption.lower(), \
+            f"an unchecked buyback's dash has its own note; the key must not give it a cause: {caption!r}"
+    else:
+        assert "Buybacks" in caption, \
+            f"the key must be scoped to the two cash rows (the shares row has its own dash): {caption!r}"
     assert "share" not in caption.lower(), caption
     lowered = caption.lower()
     for claim in ("filing", "filed", "on record", "report", "paid", "none", "no cash"):
@@ -494,13 +508,22 @@ def _assert_caption(section_src: str, models_src: str) -> None:
         body.index("if signalData.hasUnreportedCashFlow"):
         body.index("{", body.index("if signalData.hasUnreportedCashFlow"))
     ]), "the key must show in BOTH views — the dash prints in Yield and Capital alike"
-    texts = re.findall(r'Text\("((?:[^"\\]|\\.)*)"\)', gated)
-    assert len(texts) == 1, texts
-    _assert_caption_wording(texts[0])
-    assert texts == [_CAPTION]
-    assert card.count(f'"{_CAPTION}"') == 1, "the key is printed outside its gate too"
+    # ONE Text, choosing its words on the card's `buybacksUnchecked` (2026-12-22).
+    lit = r'"((?:[^"\\]|\\.)*)"'
+    keyed = re.findall(r"Text\(\s*buybacksUnchecked\s*\?\s*" + lit + r"\s*:\s*" + lit + r"\s*\)", gated)
+    assert len(keyed) == 1, f"the key is ONE Text that chooses on buybacksUnchecked: {gated!r}"
+    plain = re.findall(r"Text\(\s*" + lit + r"\s*\)", gated)
+    assert not plain, f"a second, unconditional key: {plain!r}"
+    withheld, normal = keyed[0]
+    _assert_caption_wording(normal)
+    _assert_caption_wording(withheld, buybacks_withheld=True)
+    assert (withheld, normal) == (_CAPTION_DIVIDENDS_ONLY, _CAPTION)
     yield_block = _body(body, "if selectedView == .yield && !signalData.dataPoints.isEmpty")
-    assert _CAPTION not in yield_block, "the key must not hide in the Yield-only caption"
+    for caption in (_CAPTION, _CAPTION_DIVIDENDS_ONLY):
+        assert card.count(f'"{caption}"') == 1, "the key is printed outside its gate too"
+        assert caption not in yield_block, "the key must not hide in the Yield-only caption"
+    assert re.search(r"^\s*var buybacksUnchecked: Bool = false\s*$", card, re.M), \
+        "the key chooses on the card's own unchecked-buyback flag"
 
     data = _body(_strip_comments(models_src), "struct SignalOfConfidenceSectionData {")
     has = _body(data, "var hasUnreportedCashFlow: Bool")
@@ -513,10 +536,23 @@ def test_card_keys_the_dash_only_when_a_quarter_is_unreported():
 
 @pytest.mark.parametrize("target, before, after", [
     # the pre-fix key: a cause that is false during a cash-flow fetch outage
-    ("section", f'Text("{_CAPTION}")', f'Text("{_OLD_CAPTION}")'),
+    ("section", f': "{_CAPTION}")', f': "{_OLD_CAPTION}")'),
     # cause-neutral but unscoped: it reads as explaining the shares row's dash too
-    ("section", f'Text("{_CAPTION}")',
-     'Text("— = cash-flow figures unavailable for that quarter")'),
+    ("section", f': "{_CAPTION}")',
+     ': "— = cash-flow figures unavailable for that quarter")'),
+    # 2026-12-22: the unchecked-buyback key claims the withheld buyback dashes again ...
+    ("section", f'? "{_CAPTION_DIVIDENDS_ONLY}"', f'? "{_CAPTION}"'),
+    # ... or names a cause
+    ("section", f'? "{_CAPTION_DIVIDENDS_ONLY}"',
+     '? "— in Dividends = no cash-flow filing for that quarter"'),
+    # the two keys swapped
+    ("section", f'? "{_CAPTION_DIVIDENDS_ONLY}"\n                     : "{_CAPTION}")',
+     f'? "{_CAPTION}"\n                     : "{_CAPTION_DIVIDENDS_ONLY}")'),
+    # the choice dropped: one key again, whatever the buyback check says
+    ("section", f'Text(buybacksUnchecked\n                     ? "{_CAPTION_DIVIDENDS_ONLY}"\n'
+                f'                     : "{_CAPTION}")', f'Text("{_CAPTION}")'),
+    # the choice made on the wrong flag
+    ("section", "Text(buybacksUnchecked\n", "Text(signalData.hasUnreportedCashFlow\n"),
     ("section", "            if signalData.hasUnreportedCashFlow {\n",
      "            if selectedView == .yield && signalData.hasUnreportedCashFlow {\n"),
     ("section", "            if signalData.hasUnreportedCashFlow {\n", "            if true {\n"),
@@ -535,6 +571,19 @@ def test_the_caption_constant_itself_obeys_the_wording_rule():
     """`_CAPTION` is what the exact-match pins, so a future reword that restores a cause
     must fail HERE, not only drift past an updated constant."""
     _assert_caption_wording(_CAPTION)
+    _assert_caption_wording(_CAPTION_DIVIDENDS_ONLY, buybacks_withheld=True)
+
+
+@pytest.mark.parametrize("caption", [
+    _CAPTION,                                                     # claims the withheld buyback dash
+    "— in Dividends and buybacks = cash-flow figures unavailable",  # the same, lower-case
+    "— in Dividends = no cash-flow filing for that quarter",      # names a cause
+    "— in Dividends/Shares = cash-flow figures unavailable",      # claims the shares dash
+    "Dividends: cash-flow figures unavailable for that quarter",  # no dash
+])
+def test_withheld_caption_wording_rule_rejects_each_bad_key(caption):
+    with pytest.raises(AssertionError):
+        _assert_caption_wording(caption, buybacks_withheld=True)
 
 
 @pytest.mark.parametrize("caption", [

@@ -13,7 +13,7 @@ Financials tab.
 import logging
 import math
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 logger = logging.getLogger(__name__)
@@ -206,6 +206,53 @@ def next_pending_earnings_date(
     """``next_pending_earnings`` as a ``yyyy-MM-dd`` string (or None)."""
     rec = next_pending_earnings(ec_records, today_str)
     return str(rec.get("date"))[:10] if rec else None
+
+
+#: How long after a reported release its statements are still awaited (2026-12-21, PP-B-4).
+#: A 24h row built between a release and its statement used to carry the NEXT quarter's
+#: report day, so it showed the previous quarter as the newest for up to 24 h after the
+#: statement landed. A cap, because some filers' statements take weeks (each awaited day
+#: costs at most one more rebuild a day per viewed ticker).
+STATEMENT_PENDING_MAX_DAYS = 14
+
+
+def statement_pending_after_report(
+    ec_records: Any, quarterly_income: Any, today_str: Optional[str] = None,
+) -> Optional[str]:
+    """The report day (``yyyy-MM-dd``) when the NEWEST calendar row with a reported actual is
+    dated within the last ``STATEMENT_PENDING_MAX_DAYS`` days (today included) and no
+    quarterly income row was filed (``filingDate``, else ``acceptedDate``) on or after the day
+    before it: the release is out, its statement is not. None otherwise — and None when no
+    income row states a readable filing date (unknown is not pending: today's stamp stands).
+    Pure; never raises."""
+    if today_str is None:
+        today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    try:
+        today = datetime.strptime(str(today_str)[:10], "%Y-%m-%d")
+    except (TypeError, ValueError):
+        return None
+    reported = [r for r in _sorted_dated_rows(ec_records) if has_reported_actual(r)]
+    reported = [r for r in reported if _row_date(r) <= today]
+    if not reported:
+        return None
+    report_day = _row_date(reported[-1])
+    if (today - report_day).days > STATEMENT_PENDING_MAX_DAYS:
+        return None
+    filed: List[datetime] = []
+    for row in quarterly_income if isinstance(quarterly_income, list) else []:
+        if not isinstance(row, dict):
+            continue
+        for key in ("filingDate", "acceptedDate"):
+            try:
+                filed.append(datetime.strptime(str(row.get(key) or "")[:10], "%Y-%m-%d"))
+                break
+            except (TypeError, ValueError):
+                continue
+    if not filed:
+        return None
+    if max(filed) >= report_day - timedelta(days=1):
+        return None
+    return report_day.strftime("%Y-%m-%d")
 
 
 # ── The cache row's report-day stamp, when the calendar itself failed ──

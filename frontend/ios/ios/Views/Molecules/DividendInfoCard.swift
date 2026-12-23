@@ -19,8 +19,17 @@ struct DividendInfoCard: View {
     /// every yield row reads "—", and so does a status graded from one. "Diluting" rests on
     /// the share count alone, so that Buyback Status still shows.
     var yieldsKnown: Bool = true
+    /// 2026-12-21 (FIN-STATE-2): false when the SEC check on FMP's buyback figure could not
+    /// run for this build (it can be employee tax withholding). Only what is built from that
+    /// figure reads "—": Total Yield and a Buyback Status graded from it ("Diluting" rests on
+    /// the share count alone and still shows). The dividend rows never read it.
+    var buybacksChecked: Bool = true
 
-    private var buybackStatusKnown: Bool { yieldsKnown || dividendInfo.buybackStatus.isDiluting }
+    /// The total yield and a yield-graded buyback status need both a real yield and a
+    /// checked buyback figure.
+    private var buybackFiguresKnown: Bool { yieldsKnown && buybacksChecked }
+
+    private var buybackStatusKnown: Bool { buybackFiguresKnown || dividendInfo.buybackStatus.isDiluting }
 
     private var formattedDividendYield: String {
         guard yieldsKnown else { return "—" }
@@ -113,7 +122,7 @@ struct DividendInfoCard: View {
             if let total = totalYield {
                 DividendInfoRow(
                     label: "Total Yield (Div + Buyback)",
-                    value: yieldsKnown ? String(format: "%.1f%%", total) : "—"
+                    value: buybackFiguresKnown ? String(format: "%.1f%%", total) : "—"
                 )
 
                 divider
@@ -180,11 +189,18 @@ struct BuybackOnlyInfoCard: View {
     var shareCountWindowStart: String? = nil
     /// False when the buyback yield is a 0.0 placeholder (see `DividendInfoCard.yieldsKnown`).
     var yieldsKnown: Bool = true
+    /// 2026-12-21 (FIN-STATE-2): false when FMP's buyback figure could not be checked against
+    /// the filing (see `DividendInfoCard.buybacksChecked`): the buyback yield and a status
+    /// graded from it read "—"; the share count change is the filing's and stays.
+    var buybacksChecked: Bool = true
 
-    private var buybackStatusKnown: Bool { yieldsKnown || buybackStatus.isDiluting }
+    /// The buyback yield and a yield-graded status need both a real yield and a checked figure.
+    private var buybackFiguresKnown: Bool { yieldsKnown && buybacksChecked }
+
+    private var buybackStatusKnown: Bool { buybackFiguresKnown || buybackStatus.isDiluting }
 
     private var formattedBuybackYield: String {
-        guard yieldsKnown else { return "—" }
+        guard buybackFiguresKnown else { return "—" }
         return String(format: "%.1f%%", buybackYield)
     }
 
@@ -304,6 +320,10 @@ private struct DividendInfoRow: View {
                 shareCountChange: 0.0,
                 shareCountChangeKnown: false
             )
+
+            // FMP's buyback figure could not be checked against the filing: the dividend rows
+            // stay; Total Yield and the yield-graded buyback status read "—".
+            DividendInfoCard(dividendInfo: .sample, dividendYield: 2.95, totalYield: 3.4, buybacksChecked: false)
 
             // Returns no capital and dilutes: the change names its window (sample values).
             BuybackOnlyInfoCard(

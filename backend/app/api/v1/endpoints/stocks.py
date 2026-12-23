@@ -92,6 +92,7 @@ from app.dependencies import (
     StandardRateLimit,
     MarketRateLimit,
     MarketFanoutRateLimit,
+    MarketFanoutHeavyRateLimit,
     NewsHistoryRateLimit,
     NewsEnrichRateLimit,
 )
@@ -1394,7 +1395,10 @@ def _detail_error_response(
 # ── Earnings endpoint ────────────────────────────────────────────
 
 @router.get("/{ticker}/earnings", response_model=EarningsResponse)
-async def get_earnings(ticker: str, _app_version: None = Depends(capture_client_app_version)):
+async def get_earnings(
+    ticker: str, _fanout: None = MarketFanoutHeavyRateLimit,
+    _app_version: None = Depends(capture_client_app_version),
+):
     """
     Get quarterly earnings data (EPS & Revenue actuals vs estimates),
     price overlay, and next earnings date.
@@ -1499,7 +1503,8 @@ async def get_revenue_breakdown(
 
 @router.get("/{ticker}/signal-of-confidence", response_model=SignalOfConfidenceResponse)
 async def get_signal_of_confidence(
-    ticker: str, _app_version: None = Depends(capture_client_app_version),
+    ticker: str, _fanout: None = MarketFanoutHeavyRateLimit,
+    _app_version: None = Depends(capture_client_app_version),
 ):
     """
     Get signal of confidence data (dividends, buybacks, shares outstanding).

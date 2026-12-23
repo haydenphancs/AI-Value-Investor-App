@@ -16,6 +16,17 @@ enum SignalOfConfidenceViewType: String, CaseIterable, Identifiable {
     case capital = "Capital ($)"
 
     var id: String { rawValue }
+
+    /// 2026-12-21 (SOC-IOS-1): the toggle's words for a filer whose amounts are in
+    /// `currency` (`SignalOfConfidenceSectionData.reportingCurrency`): "Capital (TWD)" for
+    /// TSM, never "Capital ($)" over TWD amounts. US dollars and an unknown code keep the
+    /// raw value, which stays the stored preference token, so nothing persisted moves.
+    func title(currency: String?) -> String {
+        guard self == .capital,
+              let code = ReportRevenueEngineData.currencyCode(currency),
+              code != "USD" else { return rawValue }
+        return "Capital (\(code))"
+    }
 }
 
 // MARK: - Signal of Confidence Metric Type
@@ -84,6 +95,11 @@ struct SignalOfConfidenceDataPoint: Identifiable {
     var marketCap: Double? = nil
     /// True when this report covers six months, not a quarter. Only the yield caption reads it.
     var coversSixMonths: Bool = false
+    /// 2026-12-21: true when `sharesOutstanding` is the server's EPS-implied ESTIMATE for the
+    /// chart (FMP sent no usable count for the quarter; wire `shares_estimated`), not a
+    /// reported count. The summary never measures from it. Declared before `cashFlowReported`
+    /// (the LAST stored property) and defaulted, so every memberwise init still compiles.
+    var sharesEstimated: Bool = false
     /// False when no cash-flow figures are on hand for this quarter: the vendor has no
     /// cash-flow filing on record for it (an interior or leading-edge hole in the history)
     /// or — for the whole series — the cash-flow fetch failed (`degraded` carries
@@ -129,6 +145,11 @@ struct SignalOfConfidenceSummary {
     /// verdict that stands is dilution (`BuybackStatus.isDiluting`): it needs no yield.
     /// Defaulted so existing inits compile.
     var yieldsKnown: Bool = true
+    /// 2026-12-21: the first and last quarters that REPORT a share count — the window
+    /// `shareCountChange` spans (wire `share_count_change_from` / `_to`; an estimated newest
+    /// count never ends it). nil when the change is unknown or from an older backend.
+    var shareCountChangeFrom: String? = nil
+    var shareCountChangeTo: String? = nil
 
     var shareCountDescription: String {
         guard shareCountChangeKnown else {
@@ -219,10 +240,16 @@ struct AnnualDividend: Identifiable {
     let perShare: Double
 
     var id: String { year }
+    /// 2026-12-21 (SOC-IOS-1): the ISO code `perShare` is in (`DividendInfo.perShareCurrency`),
+    /// never converted. nil keeps "$". Defaulted so every memberwise init still compiles.
+    var currency: String? = nil
 
     /// Four decimals: real payouts run from NVDA's $0.0160 to XOM's $4.0026, and rounding
-    /// to cents would render a token dividend as $0.02 or, worse, $0.00.
-    var formatted: String { String(format: "$%.4f", perShare) }
+    /// to cents would render a token dividend as $0.02 or, worse, $0.00. A non-USD filer's
+    /// amount carries its code ("TWD 17.5000"), never "$".
+    var formatted: String {
+        SignalOfConfidenceFormat.inCurrency(String(format: "$%.4f", perShare), currency: currency)
+    }
 }
 
 struct DividendInfo {
@@ -254,6 +281,10 @@ struct DividendInfo {
     /// The field is named five-year for DTO compatibility, and the card used to print
     /// "5Y Avg Yield" over at most two years of data. nil → a window-neutral label.
     var avgYieldWindowLabel: String? = nil
+    /// 2026-12-21 (SOC-IOS-1): the ISO code `perShare` and `annualDividends` are in (wire
+    /// `per_share_currency`: the annual ratios' `reportedCurrency`), never converted. nil —
+    /// unknown, mixed, or an older backend — keeps "$".
+    var perShareCurrency: String? = nil
 
     /// Row label for `fiveYearAvgYield`: "Avg Dividend Yield (2Y)" for "8Q", "(6Q)" for a
     /// count that is not whole years, and a window-neutral "Trailing Avg Dividend Yield"
@@ -277,7 +308,9 @@ struct DividendInfo {
 
     var formattedPerShare: String {
         guard let v = perShare else { return "—" }
-        return String(format: "$%.4f", v)
+        let dollars: String = String(format: "$%.4f", v)
+        // 2026-12-21 (SOC-IOS-1): TSM's TWD 17.5 a share printed "$17.5000".
+        return SignalOfConfidenceFormat.inCurrency(dollars, currency: perShareCurrency)
     }
 
     /// e.g. "+27.1% over 5y", or nil when there is no defined rate to show.
@@ -288,22 +321,34 @@ struct DividendInfo {
 
     var formattedExDividendDate: String {
         guard let date = exDividendDate else { return "N/A" }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MMM d, yyyy"
-        return formatter.string(from: date)
+        return DividendDateFormatter.dayMonthYear.string(from: date)
     }
 
     var formattedPaymentDate: String {
         guard let date = paymentDate else { return "N/A" }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MMM d, yyyy"
-        return formatter.string(from: date)
+        return DividendDateFormatter.dayMonthYear.string(from: date)
     }
 
     var formattedYield: String {
         guard let v = fiveYearAvgYield, v > 0 else { return "—" }
         return String(format: "%.2f%%", v)
     }
+}
+
+/// 2026-12-21 (EARN-IOS-2): the dividend card's dates ("Nov 10, 2025"). POSIX + Gregorian, so
+/// a Buddhist-, Japanese- or Islamic-calendar phone reads the filing's own day, never "2568"
+/// or a Hijri month. The DEVICE zone, set explicitly: the parse in
+/// `SignalOfConfidenceResponseDTO.toDisplayModel` is device-local too, so the round trip lands
+/// on the same calendar day everywhere (never UTC on one side only). Built once, not per render.
+private enum DividendDateFormatter {
+    static let dayMonthYear: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
+        f.timeZone = .autoupdatingCurrent
+        f.dateFormat = "MMM d, yyyy"
+        return f
+    }()
 }
 
 extension DividendInfo {
@@ -377,7 +422,25 @@ enum SignalOfConfidenceFormat {
         return rounded == 0 ? "0.0%" : String(format: "%+.1f%%", rounded)
     }
 
-    /// `millions` is USD millions, as every SoC amount arrives.
+    /// 2026-12-21 (SOC-IOS-1): `money(millions:)` labelled in the statements' own currency —
+    /// TSM's TWD 130,000M reads "TWD 130B", never "$130B" (about 32x the US-dollar amount).
+    /// nil, "USD" and an unreadable code return `money(millions:)` byte for byte. Never
+    /// converted: the owner's rule is label, don't convert.
+    static func money(millions: Double, currency: String?) -> String {
+        inCurrency(money(millions: millions), currency: currency)
+    }
+
+    /// 2026-12-21 (SOC-IOS-1): a "$"-formatted amount relabelled for `currency`: every "$"
+    /// becomes `ReportRevenueEngineData.moneyPrefix(currency)` ("-$1.5B" → "-TWD 1.5B",
+    /// "<$0.1M" → "<TWD 0.1M", "$0" → "TWD 0"). Unchanged for nil, "USD" or an unreadable code.
+    static func inCurrency(_ dollars: String, currency: String?) -> String {
+        let prefix: String = ReportRevenueEngineData.moneyPrefix(currency)
+        guard prefix != "$" else { return dollars }
+        return dollars.replacingOccurrences(of: "$", with: prefix)
+    }
+
+    /// `millions` is in the statements' reporting currency and is printed with "$": a
+    /// surface that knows the code goes through `money(millions:currency:)`.
     static func money(millions: Double) -> String {
         guard millions.isFinite else { return "—" }
         let sign = millions < 0 ? "-" : ""
@@ -454,6 +517,24 @@ enum SignalOfConfidenceScale {
             point.cashFlowReported && !(point.dividendAmount + point.buybackAmount > 0)
         }
     }
+
+    /// 2026-12-21 (SOC-IOS-2): whether `viewType`'s chart may say "No dividends or buybacks in
+    /// these quarters" and drop its baseline. The cash rule (`returnedNothing`, unchanged) AND
+    /// no bar to draw: a payer that stopped one to three quarters before the window still has
+    /// real trailing-12-month YIELD bars (an INTC-shaped 1.60% / 1.07% / 0.53%), and the note
+    /// sat on top of them with no "0%" under them. The Capital view's bars are the cash itself.
+    static func showsNothingReturned(
+        _ points: [SignalOfConfidenceDataPoint],
+        viewType: SignalOfConfidenceViewType
+    ) -> Bool {
+        guard returnedNothing(points) else { return false }
+        switch viewType {
+        case .capital:
+            return true
+        case .yield:
+            return !points.contains { $0.dividendYield + $0.buybackYield > 0 }
+        }
+    }
 }
 
 // MARK: - Signal of Confidence Section Data
@@ -462,6 +543,12 @@ struct SignalOfConfidenceSectionData {
     let dataPoints: [SignalOfConfidenceDataPoint]
     let summary: SignalOfConfidenceSummary
     let dividendInfo: DividendInfo?
+    /// 2026-12-21 (SOC-IOS-1): the ISO code every dividend / buyback AMOUNT is in (wire
+    /// `reporting_currency`: the cash-flow rows the chart reads), never converted. nil —
+    /// unknown, mixed, or an older backend — keeps "$". Pass it to
+    /// `SignalOfConfidenceFormat.money(millions:currency:)` and
+    /// `SignalOfConfidenceViewType.title(currency:)`. Assigned after `init`, which is unchanged.
+    var reportingCurrency: String? = nil
 
     init(
         dataPoints: [SignalOfConfidenceDataPoint],

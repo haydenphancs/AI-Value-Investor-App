@@ -21,10 +21,8 @@ report; the iOS SwiftUI code is the reference).
    24 pt of 220 between labels) labelled by `formatLargeNumber`, so "$1000.0B" can no longer
    print; R3 — the report-wiring guards are bound to the call that feeds the report sheet.
 
-The Swift guards that pin 1, 2 and R2/R3 to the app read the Financials tab's pending app change
-(CompactNumberFormat, GrowthChartSheet, the report's growth wiring, GrowthChartView's axis) and
-ship with it; this file keeps the Python side and the one guard whose Swift is already in the app.
-Python mutants are recompiled from source IN MEMORY (never a repo file).
+Swift guards strip comments and are brace-bound; each is mutation-checked IN MEMORY (the source
+text is broken in a copy, never a repo file). Python mutants are recompiled from source the same way.
 """
 
 from __future__ import annotations
@@ -50,6 +48,12 @@ import test_pdf_report_render as _pdf_render  # noqa: E402
 
 NAN, INF = float("nan"), float("inf")
 _IOS = pathlib.Path(__file__).resolve().parents[2] / "frontend" / "ios" / "ios"
+_COMPACT = _IOS / "Core" / "Utilities" / "CompactNumberFormat.swift"
+_SHEET = _IOS / "Views" / "Molecules" / "GrowthChartSheet.swift"
+_DETAIL_MODELS = _IOS / "Models" / "TickerDetailModels.swift"
+_GROWTH_MODELS = _IOS / "Models" / "GrowthModels.swift"
+_REPORT_RESPONSE = _IOS / "Models" / "TickerReportResponse.swift"
+_REPORT_VIEW = _IOS / "Views" / "Screens" / "TickerReportView.swift"
 _ENGINE_MODELS = _IOS / "Models" / "RevenueEngineModels.swift"
 
 _LOST = "Some of this chart's data couldn't be loaded for this report."
@@ -273,6 +277,67 @@ def test_engine_amounts_never_double_promote(value, want):
 
 # ── Swift guards for task 1 ─────────────────────────────────────────────────────────────────
 
+def _check_compact_string(code: str) -> None:
+    body = _ws(_body(code, "static func string(_ value: Double) -> String"))
+    arms = [
+        "if magnitude >= 1_000_000_000_000 || roundsToNextTier(magnitude, unit: 1_000_000_000) "
+        "{ return sign + scaled(magnitude / 1_000_000_000_000) + \"T\" }",
+        "if magnitude >= 1_000_000_000 || roundsToNextTier(magnitude, unit: 1_000_000) "
+        "{ return sign + scaled(magnitude / 1_000_000_000) + \"B\" }",
+        "if magnitude >= 1_000_000 || roundsToNextTier(magnitude, unit: 1_000) "
+        "{ return sign + scaled(magnitude / 1_000_000) + \"M\" }",
+        "if magnitude >= 1_000 || roundsToNextTier(magnitude, unit: 1) "
+        "{ return sign + scaled(magnitude / 1_000) + \"K\" }",
+        "return sign + scaled(magnitude)",
+    ]
+    at = [body.find(a) for a in arms]
+    assert -1 not in at, [a for a, i in zip(arms, at) if i == -1]
+    assert at == sorted(at), "the tiers must be tried T, B, M, K, then the plain value"
+    assert "guard value.isFinite else { return \"—\" }" in body
+    assert "let sign = value < 0 ? \"-\" : \"\"" in body
+
+
+def _check_rounds_to_next_tier(code: str) -> None:
+    body = _ws(_body(code, "private static func roundsToNextTier("))
+    assert body == "(magnitude / unit).rounded() >= 1_000", body
+
+
+def _check_scaled(code: str) -> None:
+    body = _ws(_body(code, "private static func scaled(_ v: Double) -> String"))
+    assert "if v >= 10 { return String(format: \"%.0f\", v) }" in body
+    assert "let oneDecimal = (v * 10).rounded() / 10" in body
+
+
+def test_swift_compact_number_format_is_what_the_pdf_ports():
+    code = _code(_COMPACT)
+    _check_compact_string(code)
+    _check_rounds_to_next_tier(code)
+    _check_scaled(code)
+
+
+@pytest.mark.parametrize("check, old, new", [
+    (_check_compact_string, "roundsToNextTier(magnitude, unit: 1_000_000)",
+     "roundsToNextTier(magnitude, unit: 1_000_000_000)"),
+    (_check_compact_string, "|| roundsToNextTier(magnitude, unit: 1) {", "{"),
+    (_check_rounds_to_next_tier, ".rounded() >= 1_000", ".rounded() > 1_000"),
+    (_check_rounds_to_next_tier, "(magnitude / unit).rounded()", "floor(magnitude / unit)"),
+    (_check_scaled, "(v * 10).rounded() / 10", "(v * 10) / 10"),
+])
+def test_mutant_swift_compact_guards_fail(check, old, new):
+    _mutation_fails(check, _code(_COMPACT), old, new)
+
+
+def _check_engine_guard(code: str) -> None:
+    body = _ws(_body(code, "private func formatMillions(_ value: Double) -> String"))
+    assert ("if abs(value) < 1, (abs(value) * 1_000).rounded() < 1_000 { return prefix + "
+            "CompactNumberFormat.string(value * 1_000_000) }") in body
+
+
+def test_swift_engine_sub_million_guard_is_what_the_pdf_ports():
+    _mutation_fails(_check_engine_guard, _code(_ENGINE_MODELS),
+                    "(abs(value) * 1_000).rounded() < 1_000", "abs(value) < 1")
+
+
 # ═══ task-2 growth notes ══════════════════════════════════════════════════════════════════════
 
 def _series(*rows) -> list[dict]:
@@ -487,6 +552,21 @@ def test_a_template_without_growth_notes_still_renders():
 
 # ── Six-month periods: never on the series the PDF draws ─────────────────────────────────────
 
+def _half_year_rows() -> list[dict]:
+    return [{"date": d, "period": p, "fiscalYear": y, "revenue": r, "reportedCurrency": "AUD"}
+            for d, p, y, r in [("2023-06-30", "Q2", "2023", 10.0), ("2023-12-31", "Q4", "2023", 11.0),
+                               ("2024-06-30", "Q2", "2024", 12.0), ("2024-12-31", "Q4", "2024", 13.0),
+                               ("2025-06-30", "Q2", "2025", 14.0), ("2025-12-31", "Q4", "2025", 15.0)]]
+
+
+def test_an_annual_growth_series_never_carries_a_six_month_point():
+    # Positive control: the same half-year filer's QUARTERLY series is marked.
+    assert any(p["covers_six_months"] is True
+               for p in _compute_growth_points(_half_year_rows(), "revenue", True))
+    annual = _compute_growth_points(_half_year_rows(), "revenue", False)
+    assert annual and all(p["covers_six_months"] is None for p in annual)
+
+
 def test_a_six_month_quarterly_series_adds_no_caption_to_the_annual_chart():
     ctx = _ctx(revenue_quarterly=[{"period": "Q2 '25", "value": 1e9, "covers_six_months": True}])
     assert "Six-month" not in render_html(ctx)
@@ -540,6 +620,208 @@ def test_mutant_template_without_the_lost_note_fails_the_render_check():
 
 # ── Swift guards for task 2 ─────────────────────────────────────────────────────────────────
 
+def _check_sheet_notes(code: str) -> None:
+    assert f'static let lostDataNote: String = "{_LOST}"' in code
+    assert f'static let peerLostNote: String = "{_PEER}"' in code
+    body = _ws(_body(code, "var body: some View"))
+    i_lost = body.find("if lostData { reportNote(Self.lostDataNote) }")
+    i_chart = body.find("GrowthChartView(dataPoints: series)")
+    i_legend = body.find("legendAndDelta")
+    i_notes = body.find("chartNotes")
+    assert -1 not in (i_lost, i_chart, i_legend, i_notes)
+    assert i_lost < i_chart < i_legend < i_notes, "lost note over the chart, the rest under it"
+    notes = _ws(_body(code, "private var chartNotes: some View"))
+    assert "growthData.currencyCaption(fallbackCurrency: fallbackCurrency)" in notes
+    assert "let peerNote: Bool = peerLost && !showsPeerLine" in notes
+    order = [notes.find("if let currency { reportNote(currency) }"),
+             notes.find("if sixMonths { reportNote(GrowthSectionData.sixMonthPeriodsCaption) }"),
+             notes.find("if peerNote { reportNote(Self.peerLostNote) }")]
+    assert -1 not in order and order == sorted(order), order
+    assert "growthData.hasSixMonthPeriods(for: selectedMetric, period: selectedPeriod)" in notes
+    peer_line = _ws(_body(code, "private var showsPeerLine: Bool"))
+    assert peer_line == "series.contains { $0.sectorAverageYoY != nil }", peer_line
+    note = _ws(_body(code, "private func reportNote(_ text: String) -> some View"))
+    assert ".font(AppTypography.caption)" in note and ".foregroundColor(AppColors.textMuted)" in note
+
+
+@pytest.mark.parametrize("old, new", [
+    ("Peer comparison couldn't be loaded", "Peer comparison could not be loaded"),
+    ("let peerNote: Bool = peerLost && !showsPeerLine", "let peerNote: Bool = peerLost"),
+    ("if lostData { reportNote(Self.lostDataNote) }", ""),
+    ("series.contains { $0.sectorAverageYoY != nil }", "series.contains { $0.yoyChangePercent != nil }"),
+    ("currencyCaption(fallbackCurrency: fallbackCurrency)", "currencyCaption()"),
+])
+def test_swift_growth_sheet_notes_are_what_the_pdf_ports(old, new):
+    _mutation_fails(_check_sheet_notes, _code(_SHEET), old, new)
+
+
+def _check_sheet_note_order(code: str) -> None:
+    _check_sheet_notes(code)
+
+
+def test_mutant_swift_sheet_note_order():
+    code = _code(_SHEET)
+    a = "if sixMonths { reportNote(GrowthSectionData.sixMonthPeriodsCaption) }"
+    b = "if peerNote { reportNote(Self.peerLostNote) }"
+    swapped = code.replace(a, "@@A@@", 1).replace(b, a, 1).replace("@@A@@", b, 1)
+    _check_sheet_note_order(code)
+    with pytest.raises(AssertionError):
+        _check_sheet_note_order(swapped)
+
+
+def _check_degraded_reasons(code: str) -> None:
+    body = _body(code, "nonisolated enum FinancialsDegradedReasons")
+    m = re.search(r"static let nonDataLegReasons: Set<String> = \[(.*?)\]", body, re.S)
+    assert m, "nonDataLegReasons not found"
+    swift_set = set(re.findall(r'"([^"]*)"', m.group(1)))
+    assert swift_set == set(svc._GROWTH_NON_DATA_LEG_REASONS), swift_set
+    assert f'static let peerLookupReason: String = "{svc._GROWTH_PEER_LOOKUP_REASON}"' in body
+    legs = _ws(_body(body, "static func failedDataLegs(_ degraded: [String]?) -> [String]"))
+    assert legs == "(degraded ?? []).filter { !nonDataLegReasons.contains($0) }", legs
+    peer = _ws(_body(body, "static func peerLookupFailed(_ degraded: [String]?) -> Bool"))
+    assert peer == "(degraded ?? []).contains(peerLookupReason)", peer
+
+
+@pytest.mark.parametrize("old, new", [
+    ('"no_metrics", ', ""),
+    ('static let peerLookupReason: String = "benchmarks"',
+     'static let peerLookupReason: String = "profile"'),
+    ("filter { !nonDataLegReasons.contains($0) }", "filter { nonDataLegReasons.contains($0) }"),
+])
+def test_swift_degraded_reasons_are_what_the_pdf_ports(old, new):
+    _mutation_fails(_check_degraded_reasons, _code(_DETAIL_MODELS), old, new)
+
+
+def _call_args(code: str, opener: str) -> str:
+    """The balanced argument list of the FIRST ``opener`` call (``opener`` ends in "("), string
+    literals skipped — brace-binding for a call (WAVE2E-R3)."""
+    i = code.find(opener)
+    assert i != -1, f"guard is stale — {opener!r} not found"
+    start = i + len(opener) - 1
+    depth, in_str, j = 0, False, start
+    while j < len(code):
+        c = code[j]
+        if in_str:
+            if c == "\\":
+                j += 2
+                continue
+            if c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return code[start + 1:j]
+        j += 1
+    raise AssertionError(f"unbalanced parentheses after {opener!r}")
+
+
+_RESPONSE_MAP = "func toTickerReportData() -> TickerReportData"
+_VIEW_ROUTER = ("private func deepDiveContent(for type: DeepDiveModuleType, "
+                "report: TickerReportData) -> some View")
+_SECTION = _IOS / "Views" / "Organisms" / "ReportFundamentalsSection.swift"
+
+
+def _check_response_wiring(response: str) -> None:
+    """Bound to the `TickerReportData(...)` that `toTickerReportData()` returns (WAVE2E-R3)."""
+    args = _call_args(_body(response, _RESPONSE_MAP), "return TickerReportData(")
+    assert ("growthChartLostData: !FinancialsDegradedReasons.failedDataLegs(growthChart?.degraded)"
+            ".isEmpty") in args, args
+    assert "growthChartPeerLost: FinancialsDegradedReasons.peerLookupFailed(growthChart?.degraded)" \
+        in args
+
+
+def _check_view_wiring(view: str) -> None:
+    """Bound to the `.fundamentalsGrowth` arm's `ReportFundamentalsSection(...)` in the report's
+    deep-dive router — the one the report screen shows."""
+    router = _body(view, _VIEW_ROUTER)
+    arm = router[router.index("case .fundamentalsGrowth:"):]
+    args = _call_args(arm, "ReportFundamentalsSection(")
+    for wire in ("growthChartLostData: report.growthChartLostData",
+                 "growthChartPeerLost: report.growthChartPeerLost",
+                 "growthCurrencyFallback: report.revenueEngine.reportingCurrency"):
+        assert wire in args, wire
+
+
+def _check_section_wiring(section: str) -> None:
+    """…and the section hands all three to the Growth card's sheet."""
+    body = _body(section, "var body: some View")
+    growth = body[body.index('if card.title == "Growth", let growthData {'):]
+    args = _call_args(growth, "GrowthChartSheet(")
+    for wire in ("fallbackCurrency: growthCurrencyFallback", "lostData: growthChartLostData",
+                 "peerLost: growthChartPeerLost"):
+        assert wire in args, wire
+
+
+def _check_report_wiring(response: str, view: str) -> None:
+    _check_response_wiring(response)
+    _check_view_wiring(view)
+
+
+def test_swift_report_wiring_is_what_the_pdf_ports():
+    response, view = _code(_REPORT_RESPONSE), _code(_REPORT_VIEW)
+    _check_report_wiring(response, view)
+    for old, new in [("failedDataLegs(growthChart?.degraded)", "failedDataLegs(profitPower?.degraded)"),
+                     ("peerLookupFailed(growthChart?.degraded)", "peerLookupFailed(nil)")]:
+        assert old in response
+        with pytest.raises(AssertionError):
+            _check_report_wiring(response.replace(old, new, 1), view)
+    old = "growthCurrencyFallback: report.revenueEngine.reportingCurrency"
+    with pytest.raises(AssertionError):
+        _check_report_wiring(response, view.replace(old, "growthCurrencyFallback: nil", 1))
+
+
+_DECOY = ' struct Decoy { func f() { _ = TickerReportData( {}) } } '
+
+
+@pytest.mark.parametrize("check, path, old, new", [
+    (_check_response_wiring, _REPORT_RESPONSE,
+     "growthChartLostData: !FinancialsDegradedReasons.failedDataLegs(growthChart?.degraded).isEmpty,",
+     "growthChartLostData: false,"),
+    (_check_response_wiring, _REPORT_RESPONSE,
+     "growthChartPeerLost: FinancialsDegradedReasons.peerLookupFailed(growthChart?.degraded),",
+     "growthChartPeerLost: false,"),
+    (_check_view_wiring, _REPORT_VIEW, "growthChartLostData: report.growthChartLostData,", ""),
+    (_check_view_wiring, _REPORT_VIEW,
+     "growthCurrencyFallback: report.revenueEngine.reportingCurrency", "growthCurrencyFallback: nil"),
+    (_check_section_wiring, _SECTION, "fallbackCurrency: growthCurrencyFallback,", ""),
+    (_check_section_wiring, _SECTION, "peerLost: growthChartPeerLost", "peerLost: false"),
+])
+def test_the_wiring_guards_are_bound_to_their_declaration(check, path, old, new):
+    """Each guard fails when its line leaves the bound call EVEN THOUGH the original text is
+    still in the file (appended in a decoy type): a whole-file scan would have passed."""
+    code = _code(path)
+    check(code)
+    assert code.count(old) >= 1, old
+    mutated = code.replace(old, new, 1) + _DECOY.replace("{}", old)
+    assert old in mutated
+    with pytest.raises(AssertionError):
+        check(mutated)
+
+
+def _check_currency_caption(code: str) -> None:
+    body = _ws(_body(code, "func currencyCaption(fallbackCurrency: String? = nil) -> String?"))
+    assert ("let code: String? = ReportRevenueEngineData.currencyCode(reportingCurrency) ?? "
+            "ReportRevenueEngineData.currencyCode(fallbackCurrency)") in body, body
+    assert 'guard let code, code != "USD" else { return nil }' in body
+    assert 'return "Figures in \\(code), as reported, not converted"' in body
+    six = _ws(_body(code, "func hasSixMonthPeriods(for metric: GrowthMetricType"))
+    assert six == "dataPoints(for: metric, period: period).contains { $0.coversSixMonths }", six
+
+
+@pytest.mark.parametrize("old, new", [
+    ("currencyCode(reportingCurrency) ?? ReportRevenueEngineData.currencyCode(fallbackCurrency)",
+     "currencyCode(fallbackCurrency) ?? ReportRevenueEngineData.currencyCode(reportingCurrency)"),
+    ('code != "USD"', 'code != "EUR"'),
+    ("as reported, not converted", "converted"),
+])
+def test_swift_currency_caption_is_what_the_pdf_ports(old, new):
+    _mutation_fails(_check_currency_caption, _code(_GROWTH_MODELS), old, new)
+
+
 def _check_currency_code(code: str) -> None:
     body = _ws(_body(code, "static func currencyCode(_ raw: String?) -> String?"))
     assert "trimmingCharacters(in: .whitespacesAndNewlines)" in body
@@ -557,6 +839,9 @@ def test_swift_currency_code_rule_is_the_backend_rule():
 # series topping 892.83e9 drew "$1000.0B". The app's axis (GrowthChartView) labels ITS tick list
 # with `formatLargeNumber` (CompactNumberFormat, so the promotion), each tick snapped to the
 # precision its label prints.
+
+_GROWTH_VIEW = _IOS / "Views" / "Molecules" / "GrowthChartView.swift"
+
 
 def _axis_labels(svg: str) -> list[str]:
     return re.findall(r'text-anchor="end" font-size="7"[^>]*>([^<]*)</text>', svg)
@@ -710,6 +995,80 @@ def test_mutant_growth_headroom_moves_the_top_tick():
     items = [{"label": str(i), "value": v} for i, v in enumerate((2.16e12, 3.809e12))]
     assert _axis_labels(ns["growth_bars_line"](items))[0] == "$4.2T"
     assert _axis_labels(pc.growth_bars_line(items))[0] == "$4.3T"
+
+
+def _check_growth_axis(code: str) -> None:
+    assert "private let chartHeight: CGFloat = 220" in code
+    assert "private let minTickSpacing: CGFloat = 24" in code
+    assert float(pc._GROWTH_APP_CHART_HEIGHT) == 220 and float(pc._GROWTH_APP_MIN_TICK_SPACING) == 24
+    dom = _body(code, "private var yDomain: ClosedRange<Double>")
+    steps = ["var lo = Swift.min(barValues.min() ?? 0, 0)", "var hi = Swift.max(barValues.max() ?? 1, 0)",
+             "if hi > 0 { hi *= 1.15 }", "if lo < 0 { lo *= 1.15 }", "if lo == hi { hi = lo + 1 }",
+             "return lo...hi"]
+    at = [dom.find(s) for s in steps]
+    assert -1 not in at and at == sorted(at), (steps, at)
+    assert pc._GROWTH_HEADROOM == 1.15
+    ticks = _body(code, "private var yTicks: [Double]")
+    rules = [
+        "if barValues.allSatisfy({ $0 == 0 }) { return [0] }",
+        "let hi = yDomain.upperBound, lo = yDomain.lowerBound",
+        "let span = hi - lo",
+        "guard span > 0, span.isFinite else { return [0] }",
+        "let plotHeight = Double(chartHeight)",
+        "let minGap = Double(minTickSpacing)",
+        "var ticks: [Double] = [0]",
+        "if hi > 0 { candidates.append(Swift.min(snapToLabel(hi, .towardZero), hi)) }",
+        "if lo < 0 { candidates.append(Swift.max(snapToLabel(lo, .towardZero), lo)) }",
+        "if hi > 0 { candidates += [ snapToLabel(2 * hi / 3, .toNearestOrAwayFromZero), "
+        "snapToLabel(hi / 3, .toNearestOrAwayFromZero), ] }",
+        "if lo < 0 { candidates += [ snapToLabel(lo / 3, .toNearestOrAwayFromZero), "
+        "snapToLabel(2 * lo / 3, .toNearestOrAwayFromZero), ] }",
+        "for candidate in candidates where candidate.isFinite && candidate >= lo && candidate <= hi {",
+        "let clearsAll = ticks.allSatisfy { kept in abs(kept - candidate) / span * plotHeight >= minGap }",
+        "if clearsAll { ticks.append(candidate) }",
+        "return ticks.sorted(by: >)",
+    ]
+    at = [ticks.find(r) for r in rules]
+    assert -1 not in at, [r for r, i in zip(rules, at) if i == -1]
+    assert at == sorted(at), "the app's order"
+    snap = _body(code, "private func snapToLabel(_ value: Double, _ rule: FloatingPointRoundingRule) -> Double")
+    rules = [
+        "guard value.isFinite else { return value }",
+        "let magnitude = abs(value)",
+        "if magnitude < 1_000 { return (value * 100).rounded(rule) / 100 }",
+        "if magnitude >= 1_000_000_000_000 { unit = 1_000_000_000_000 } "
+        "else if magnitude >= 1_000_000_000 { unit = 1_000_000_000 } "
+        "else if magnitude >= 1_000_000 { unit = 1_000_000 } else { unit = 1_000 }",
+        "let step: Double = magnitude / unit >= 10 ? unit : unit / 10",
+        "return (value / step).rounded(rule) * step",
+    ]
+    at = [snap.find(r) for r in rules]
+    assert -1 not in at and at == sorted(at), [r for r, i in zip(rules, at) if i == -1]
+    labels = _body(code, "private var barYAxisLabels: some View")
+    assert "let ticks: [Double] = yTicks" in labels
+    assert 'Text(tick == 0 ? "0" : formatLargeNumber(tick))' in labels
+    assert _ws(_body(code, "private var gridValues: [Double]")) == "yTicks"
+    fmt = _body(code, "private func formatLargeNumber(_ number: Double) -> String")
+    assert "return CompactNumberFormat.string(number)" in fmt
+
+
+def test_swift_growth_axis_is_what_the_pdf_ports():
+    _check_growth_axis(_code(_GROWTH_VIEW))
+
+
+@pytest.mark.parametrize("old, new", [
+    ("if hi > 0 { hi *= 1.15 }", "if hi > 0 { hi *= 1.12 }"),
+    ("private let minTickSpacing: CGFloat = 24", "private let minTickSpacing: CGFloat = 20"),
+    ("candidates.append(Swift.min(snapToLabel(hi, .towardZero), hi))",
+     "candidates.append(snapToLabel(hi, .towardZero))"),
+    ("snapToLabel(hi / 3, .toNearestOrAwayFromZero)", "snapToLabel(hi / 3, .towardZero)"),
+    ("if barValues.allSatisfy({ $0 == 0 }) { return [0] }", ""),
+    ("let step: Double = magnitude / unit >= 10 ? unit : unit / 10", "let step: Double = unit"),
+    ('Text(tick == 0 ? "0" : formatLargeNumber(tick))', "Text(formatLargeNumber(tick))"),
+    ("abs(kept - candidate) / span * plotHeight >= minGap", "abs(kept - candidate) >= minGap"),
+])
+def test_mutant_swift_growth_axis_guards_fail(old, new):
+    _mutation_fails(_check_growth_axis, _code(_GROWTH_VIEW), old, new)
 
 
 # ── A real WeasyPrint render: the notes are in the PDF, in the app's order ───────────────────

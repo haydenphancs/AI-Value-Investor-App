@@ -27,6 +27,11 @@ struct CapitalAllocationMiniChart: View {
     /// the Yield view says so and its popup reads "—", never "0.00%".
     var yieldsKnown: Bool = true
 
+    /// The report's reporting currency (`ReportCapitalAllocation.reportingCurrency`,
+    /// 2026-12-21, SOC-IOS-1). Amounts are the filer's own currency, never converted, so the
+    /// toggle, the axis and the popup say so ("TWD 130B"); nil or USD prints "$" as before.
+    var reportingCurrency: String? = nil
+
     private var yieldsUnknownInView: Bool { viewType == .yield && !yieldsKnown }
 
     /// Yield (%) vs Capital ($) — same toggle as the full chart.
@@ -44,7 +49,8 @@ struct CapitalAllocationMiniChart: View {
                     font: AppTypography.caption,
                     horizontalPadding: AppSpacing.sm,
                     verticalPadding: 3,
-                    innerPadding: 2
+                    innerPadding: 2,
+                    currency: reportingCurrency
                 )
                 chart
                 if yieldsUnknownInView {
@@ -390,7 +396,7 @@ struct CapitalAllocationMiniChart: View {
     /// draw the same quarters and used to print "$1.5B" here and "$2B" there. It also
     /// gains the trillion tier this copy never had ("$1500.0B").
     private func formatMoney(_ millions: Double) -> String {
-        SignalOfConfidenceFormat.money(millions: millions)
+        SignalOfConfidenceFormat.money(millions: millions, currency: reportingCurrency)
     }
 
     /// Shares are in millions; pick ONE unit for the whole axis (off the max)

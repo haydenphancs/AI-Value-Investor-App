@@ -6,7 +6,7 @@ JSON field names use snake_case to match the iOS Codable CodingKeys.
 
 from typing import List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 
 class EarningsQuarterSchema(BaseModel):
@@ -68,3 +68,10 @@ class EarningsResponse(BaseModel):
     # fresh build. Additive and Optional: shipped iOS builds ignore it; a later build stamps
     # its device cache with it instead of trusting the receive time.
     as_of: Optional[str] = None
+    # NOT a response field (a private attribute never enters `model_dump()` or the wire):
+    # the day the Supabase row should count as stale when it differs from
+    # `next_earnings_date`. Set by `EarningsService._build_earnings` while a just-passed
+    # report day still has no actuals in FMP's feed (2026-12-21, EARN-B-2), so the 24 h
+    # tier keeps rebuilding — as on report day — instead of freezing the quarter as
+    # "upcoming" with the NEXT quarter's date as "Confirmed".
+    _tier2_stale_on: Optional[str] = PrivateAttr(default=None)

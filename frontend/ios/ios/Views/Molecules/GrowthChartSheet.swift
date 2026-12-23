@@ -24,6 +24,17 @@ struct GrowthChartSheet: View {
     let card: DeepDiveMetricCard       // nav title ("Growth") + the card rows (line 2)
     let growthData: GrowthSectionData  // the rich chart data (frozen in the report)
 
+    /// 2026-12-21 (GROWTH-I-1): the currency to name when this frozen chart carries none of its
+    /// own (a report built before `reporting_currency`): the report's Revenue Engine code.
+    /// `growthData.reportingCurrency` always wins; nil names nothing (as before).
+    private(set) var fallbackCurrency: String? = nil
+    /// 2026-12-21 (RPTFIN-3): what the frozen `growth_chart` lost when the report was built
+    /// (`TickerReportData.growthChartLostData` / `.growthChartPeerLost`). The report never
+    /// refreshes, so the sheet says so for THIS report instead of showing an outage (a missing
+    /// series, a vanished Quarterly toggle, no peer line) as the company's record.
+    private(set) var lostData: Bool = false
+    private(set) var peerLost: Bool = false
+
     @Environment(\.dismiss) private var dismiss
     @State private var selectedMetric: GrowthMetricType
     @State private var selectedPeriod: GrowthPeriodType
@@ -39,8 +50,24 @@ struct GrowthChartSheet: View {
         _selectedPeriod = State(initialValue: start.period)
     }
 
+    /// The same sheet, told the frozen report's fallback currency (GROWTH-I-1) and what its
+    /// growth chart lost (RPTFIN-3). The two-argument init above stays as it was (pinned by
+    /// test_growth_deepcheck_ios), as GrowthSectionCard's `isDegraded` init does.
+    init(card: DeepDiveMetricCard, growthData: GrowthSectionData, fallbackCurrency: String?,
+         lostData: Bool, peerLost: Bool) {
+        self.init(card: card, growthData: growthData)
+        self.fallbackCurrency = fallbackCurrency
+        self.lostData = lostData
+        self.peerLost = peerLost
+    }
+
     /// A series needs two points to show a trend in this drill-down.
     private static let minimumPoints = 2
+
+    /// 2026-12-21 (RPTFIN-3): the frozen report's notes, in the congress precedent's words
+    /// ("… couldn't be loaded for this report."). ProfitabilityChartSheet shows the same two.
+    static let lostDataNote: String = "Some of this chart's data couldn't be loaded for this report."
+    static let peerLostNote: String = "Peer comparison couldn't be loaded for this report."
 
     /// How far a legend comparison line may shrink to stay on one row (bodySmall 14pt →
     /// 11.9pt, above the 11pt data floor) — the same limit as FundamentalsHistorySheet.
@@ -56,8 +83,11 @@ struct GrowthChartSheet: View {
         growthData.dataPoints(for: selectedMetric, period: selectedPeriod)
     }
 
-    private func quarterlyAvailable(_ m: GrowthMetricType) -> Bool {
-        growthData.hasPoints(m, .quarterly, minimum: Self.minimumPoints)
+    /// 2026-12-21 (GROWTH-I-10 / RPTFIN-2): the Annual/Quarterly toggle only when the selected
+    /// metric has BOTH (two points each), as the tab card's `availablePeriods.count > 1`. It was
+    /// shown whenever Quarterly had data, so it offered an Annual tab with no series.
+    private var showsPeriodToggle: Bool {
+        growthData.periodsWithData(for: selectedMetric, minimum: Self.minimumPoints).count > 1
     }
 
     /// The genuinely-latest charted period (newest bar), regardless of whether
@@ -90,11 +120,16 @@ struct GrowthChartSheet: View {
                 VStack(alignment: .leading, spacing: AppSpacing.lg) {
                     metricPicker
                     header
-                    if quarterlyAvailable(selectedMetric) { periodToggle }
+                    // 2026-12-21 (RPTFIN-3): a statement leg failed when this report was built,
+                    // so a series or the Quarterly toggle may be missing (the tab card's partial
+                    // note, in the same place, worded for a report that never refreshes).
+                    if lostData { reportNote(Self.lostDataNote) }
+                    if showsPeriodToggle { periodToggle }
                     GrowthChartView(dataPoints: series)
                         .id("\(selectedMetric.rawValue)-\(selectedPeriod.rawValue)")
                         .animation(.easeInOut(duration: 0.25), value: selectedMetric)
                     legendAndDelta
+                    chartNotes
                 }
                 .padding(AppSpacing.lg)
             }
@@ -119,10 +154,12 @@ struct GrowthChartSheet: View {
                     let isSelected = m == selectedMetric
                     Button {
                         selectedMetric = m
-                        // Keep the toggle on a granularity this metric has.
-                        if selectedPeriod == .quarterly && !quarterlyAvailable(m) {
-                            selectedPeriod = .annual
-                        }
+                        // Keep the toggle on a granularity this metric has. 2026-12-21
+                        // (GROWTH-I-10 / RPTFIN-2): BOTH ways, through the tab card's helper — it
+                        // only fell back Quarterly → Annual, so a metric with quarters but no
+                        // Annual series (a recent IPO) opened on an empty Annual chart.
+                        selectedPeriod = growthData.period(keeping: selectedPeriod, for: m,
+                                                           minimum: Self.minimumPoints)
                     } label: {
                         Text(m.displayName)
                             .font(AppTypography.labelSmall)
@@ -251,7 +288,10 @@ struct GrowthChartSheet: View {
                 return "\(head) · \(ratio) vs \(peerLower)"
             }
         }
-        let spread: String = String(format: "%+.1f", company - sector)
+        let formatted: String = String(format: "%+.1f", company - sector)
+        // 2026-12-21 (GROWTH-I-6): a gap in (-0.05, 0) rounds to "-0.0"; it reads as an exact
+        // zero gap does ("+0.0 pts"), never a negative zero.
+        let spread: String = formatted == "-0.0" ? "+0.0" : formatted
         return "\(head) · \(spread) pts vs \(peerLower)"
     }
 
@@ -428,6 +468,43 @@ struct GrowthChartSheet: View {
                 .fill(AppColors.cardBackgroundLight)
         )
     }
+
+    /// 2026-12-21 (GROWTH-I-1 / GROWTH-I-4 / RPTFIN-3): the muted lines under the legend, in
+    /// the tab card's order. What the figures ARE: a non-USD filer's currency, as reported and
+    /// never converted (this payload's own code first, then the report's Revenue Engine code),
+    /// and a half-year filer's six-month periods. Then why no peer line is drawn when this
+    /// report's peer lookup failed (never under a drawn line, as on the tab). Kept outside
+    /// `legendAndDelta`, whose rows are the comparison lines.
+    @ViewBuilder
+    private var chartNotes: some View {
+        let currency: String? = growthData.currencyCaption(fallbackCurrency: fallbackCurrency)
+        let sixMonths: Bool = growthData.hasSixMonthPeriods(for: selectedMetric, period: selectedPeriod)
+        let peerNote: Bool = peerLost && !showsPeerLine
+        if currency != nil || sixMonths || peerNote {
+            VStack(alignment: .leading, spacing: AppSpacing.xxs) {
+                if let currency {
+                    reportNote(currency)
+                }
+                if sixMonths {
+                    reportNote(GrowthSectionData.sixMonthPeriodsCaption)
+                }
+                if peerNote {
+                    reportNote(Self.peerLostNote)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// One muted caption line, the report's own note style ("… couldn't be loaded for this
+    /// report.": caption type, `textMuted` ink).
+    private func reportNote(_ text: String) -> some View {
+        Text(text)
+            .font(AppTypography.caption)
+            .foregroundColor(AppColors.textMuted)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
 }
 
 // ORCL shape (fiscal year ends May): the industry figure for FY2026 is not out yet, so line 1
@@ -478,4 +555,33 @@ struct GrowthChartSheet: View {
         peerGroupLevel: "industry"
     )
     GrowthChartSheet(card: card, growthData: data)
+}
+
+// 2026-12-21 (GROWTH-I-1 / RPTFIN-2 / RPTFIN-3): a report frozen before `reporting_currency`
+// (the Revenue Engine's TWD names the currency), built while the quarterly income leg and the
+// peer lookup failed: Revenue has quarters only, so the sheet opens on Quarterly with no toggle,
+// and three muted lines say what the figures are and what this report could not load.
+#Preview("Report: TWD filer, legs lost") {
+    let quarterly: [GrowthDataPoint] = [
+        GrowthDataPoint(period: "Q1 '25", value: 839_000_000_000, yoyChangePercent: 41.6, sectorAverageYoY: nil),
+        GrowthDataPoint(period: "Q2 '25", value: 933_000_000_000, yoyChangePercent: 38.6, sectorAverageYoY: nil),
+        GrowthDataPoint(period: "Q3 '25", value: 990_000_000_000, yoyChangePercent: 30.3, sectorAverageYoY: nil),
+    ]
+    let data = GrowthSectionData(
+        epsAnnual: [], epsQuarterly: [],
+        revenueAnnual: [], revenueQuarterly: quarterly,
+        netIncomeAnnual: [], netIncomeQuarterly: [],
+        operatingProfitAnnual: [], operatingProfitQuarterly: [],
+        freeCashFlowAnnual: [], freeCashFlowQuarterly: []
+    )
+    let card = DeepDiveMetricCard(
+        title: "Growth",
+        starRating: 0,
+        metrics: [],
+        qualityLabel: "Growth",
+        qualitySentiment: "neutral",
+        peerGroupLevel: nil
+    )
+    GrowthChartSheet(card: card, growthData: data, fallbackCurrency: "TWD",
+                     lostData: true, peerLost: true)
 }

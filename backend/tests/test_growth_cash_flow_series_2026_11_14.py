@@ -385,7 +385,8 @@ async def test_a_v8_row_is_a_miss_and_a_v9_row_round_trips(monkeypatch):
     svc.supabase = table
     svc._upsert_supabase_cache_safe("TEST", response, "2099-01-01")
     stored = table.upserted[0]["response_json"]
-    assert stored[gmod._VERSION_KEY] == gmod._GROWTH_PAYLOAD_VERSION == 9
+    # 10 since 2026-12-21 (one bar per label); never below this file's 9.
+    assert stored[gmod._VERSION_KEY] == gmod._GROWTH_PAYLOAD_VERSION >= 9
     svc.supabase = gd._FakeTable([gd._row(stored)])
     back = svc._check_supabase_cache("TEST")
     assert isinstance(back, GrowthResponse)

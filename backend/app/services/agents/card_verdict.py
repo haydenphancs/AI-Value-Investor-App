@@ -20,7 +20,7 @@ import math
 from typing import AbstractSet, Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
 from app.utils.margins import free_cash_flow_reading
-from app.utils.period_labels import annual_fiscal_year
+from app.utils.period_labels import annual_fiscal_year, preferred_annual_row
 
 # Per-card metric weights — mirror the snapshot services' rating weights so the
 # label anchors on the metric that actually moved the rating (tie-break only).
@@ -122,8 +122,9 @@ def growth_rows_at_a_loss(metrics: Any, income: Any, cash_flow: Any) -> FrozenSe
     ``income`` / ``cash_flow``: the ANNUAL FMP statement rows, any order. The year is matched
     exactly: the newest statement can be a year the card does not show yet, and a wrong match
     would call a real profit a loss. No matching year, no label or no readable figure → the key is
-    left out and the usual phrase stands. Two rows of one year → the latest-dated one, as
-    `growth_service` keeps. Pure; never raises on malformed rows."""
+    left out and the usual phrase stands. Two rows of one year → the row the Growth chart keeps
+    (`period_labels.preferred_annual_row`: a full year over a fiscal-year-end stub, then the
+    latest-dated). Pure; never raises on malformed rows."""
     sources: Dict[str, Tuple[Any, str, Optional[Callable[[Optional[float]], Optional[float]]]]] = {
         "eps_growth": (income, "epsDiluted", None),
         "operating_income_growth": (income, "operatingIncome", None),
@@ -144,7 +145,7 @@ def growth_rows_at_a_loss(metrics: Any, income: Any, cash_flow: Any) -> FrozenSe
         ]
         if not same_year:
             continue
-        level = _raw_level(max(same_year, key=lambda rec: str(rec.get("date") or "")), field)
+        level = _raw_level(preferred_annual_row(same_year, rows), field)
         if reading is not None:
             level = reading(level)
         if level is not None and level < 0:

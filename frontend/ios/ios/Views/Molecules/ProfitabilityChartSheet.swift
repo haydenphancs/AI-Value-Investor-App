@@ -24,13 +24,22 @@ import SwiftUI
 struct ProfitabilityChartSheet: View {
     let card: DeepDiveMetricCard          // nav title ("Profitability")
     private let allSeries: [ProfitabilityMetricSeries]
+    /// 2026-12-21 (RPTFIN-3): what the frozen `profit_power` lost when the report was built
+    /// (`TickerReportData.profitPowerLostData` / `.profitPowerPeerLost`). The report never
+    /// refreshes, so the sheet says so for THIS report instead of showing an outage (a blank
+    /// margin series, no peer line) as the company's record.
+    private let lostData: Bool
+    private let peerLost: Bool
 
     @Environment(\.dismiss) private var dismiss
     @State private var selectedMetric: ProfitabilityMetricType
     @State private var selectedPeriod: GrowthPeriodType
 
-    init(card: DeepDiveMetricCard, marginSeries: [ProfitabilityMetricSeries]) {
+    init(card: DeepDiveMetricCard, marginSeries: [ProfitabilityMetricSeries],
+         lostData: Bool = false, peerLost: Bool = false) {
         self.card = card
+        self.lostData = lostData
+        self.peerLost = peerLost
         // 4 margins (from profit_power) + ROE/ROA (from the card's baked history),
         // in display order.
         var series = marginSeries
@@ -83,6 +92,20 @@ struct ProfitabilityChartSheet: View {
         (series(m)?.quarterly.filter { $0.company != nil }.count ?? 0) >= 2
     }
 
+    /// 2026-12-21 (RPTFIN-2): the Annual/Quarterly toggle only when the selected metric has
+    /// BOTH (two company points each), as the tab does. It was shown whenever Quarterly had
+    /// data, offering an Annual tab with no line (a quarterly-only ROE/ROA history, or the
+    /// annual FCF margin blanked by a failed annual cash-flow leg).
+    private var showsPeriodToggle: Bool {
+        (series(selectedMetric)?.hasAnnual ?? false) && quarterlyAvailable(selectedMetric)
+    }
+
+    /// 2026-12-21 (RPTFIN-3): this report's peer lookup failed AND the line on screen has no
+    /// peer value: say why the dashed line is missing (never under a drawn line, as on the tab).
+    private var showsPeerLostNote: Bool {
+        peerLost && !current.contains(where: { $0.sector != nil })
+    }
+
     /// The genuinely-latest charted period (the chart's right edge), whether or not it
     /// has a company value. A header without the card's TTM figure names THIS period —
     /// a biotech whose latest two years are revenue gaps reads "FY2025: —", never its
@@ -127,11 +150,14 @@ struct ProfitabilityChartSheet: View {
                 VStack(alignment: .leading, spacing: AppSpacing.lg) {
                     metricPicker
                     header
-                    if quarterlyAvailable(selectedMetric) { periodToggle }
+                    // 2026-12-21 (RPTFIN-3): a statement leg failed when this report was built.
+                    if lostData { reportNote(GrowthChartSheet.lostDataNote) }
+                    if showsPeriodToggle { periodToggle }
                     ProfitabilityChartView(points: current, higherIsBetter: card.starRating > 0 ? true : nil)
                         .id("\(selectedMetric.rawValue)-\(selectedPeriod.rawValue)")
                     legendAndDelta
                     if showsROEBasisNote { roeBasisNote }
+                    if showsPeerLostNote { reportNote(GrowthChartSheet.peerLostNote) }
                 }
                 .padding(AppSpacing.lg)
             }
@@ -170,6 +196,16 @@ struct ProfitabilityChartSheet: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// 2026-12-21 (RPTFIN-3): one muted caption line, the report's own note style (the
+    /// GrowthChartSheet notes' words: "… couldn't be loaded for this report.").
+    private func reportNote(_ text: String) -> some View {
+        Text(text)
+            .font(AppTypography.caption)
+            .foregroundColor(AppColors.textMuted)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     // MARK: - Metric picker (chips)
 
     private var metricPicker: some View {
@@ -181,6 +217,11 @@ struct ProfitabilityChartSheet: View {
                         selectedMetric = m
                         if selectedPeriod == .quarterly && !quarterlyAvailable(m) {
                             selectedPeriod = .annual
+                        } else if selectedPeriod == .annual && !(series(m)?.hasAnnual ?? false)
+                                    && quarterlyAvailable(m) {
+                            // 2026-12-21 (RPTFIN-2): the other way too, as the tab does: a metric
+                            // with quarters but no Annual line opened on an empty Annual chart.
+                            selectedPeriod = .quarterly
                         }
                     } label: {
                         Text(m.rawValue)
@@ -475,4 +516,23 @@ struct ProfitabilityChartSheet: View {
         peerGroupLevel: "industry"
     )
     ProfitabilityChartSheet(card: card, marginSeries: [grossSeries])
+}
+
+// 2026-12-21 (RPTFIN-2 / RPTFIN-3): a report built while the annual cash-flow leg and the peer
+// lookup failed: the FCF margin has quarters only, so the sheet opens on Quarterly with no
+// toggle, and two muted lines say what this report could not load.
+#Preview("Report: legs lost") {
+    let quarters: [ProfitabilityChartPoint] = [
+        ProfitabilityChartPoint(period: "Q1 '25", company: 24.1, sector: nil),
+        ProfitabilityChartPoint(period: "Q2 '25", company: 26.3, sector: nil),
+        ProfitabilityChartPoint(period: "Q3 '25", company: 25.2, sector: nil),
+    ]
+    let fcfSeries = ProfitabilityMetricSeries(metric: .fcfMargin, annual: [], quarterly: quarters)
+    let card = DeepDiveMetricCard(
+        title: "Profitability",
+        starRating: 0,
+        metrics: [],
+        qualityLabel: "Profitability"
+    )
+    ProfitabilityChartSheet(card: card, marginSeries: [fcfSeries], lostData: true, peerLost: true)
 }

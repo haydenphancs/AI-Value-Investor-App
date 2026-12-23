@@ -2628,12 +2628,16 @@ struct EarningsDTO: nonisolated Codable, FinancialsCacheable {
         let dateFormatter = DateFormatter()
         dateFormatter.dateFormat = "yyyy-MM-dd"
         dateFormatter.locale = Locale(identifier: "en_US_POSIX")
-        // Deliberately NO explicit timeZone: the Date parsed here is used only to
-        // feed `NextEarningsDate.formattedDate`, whose display formatter
-        // (TickerDetailFormatters.longDateFormatter) is also device-local, so the
+        // The DEVICE zone, on purpose: the Date parsed here is used only to feed
+        // `NextEarningsDate.formattedDate`, whose display formatter
+        // (TickerDetailFormatters.longDateFormatter) is device-local too, so the
         // parse/format round-trip renders the same calendar day everywhere.
         // Forcing UTC on only THIS side broke that round-trip (rendered a day
-        // early west of UTC).
+        // early west of UTC). 2026-12-21 (EARN-IOS-2): both sides now SET the zone
+        // (`.autoupdatingCurrent`) and the Gregorian calendar, rather than inheriting
+        // a default that need not be the same object on each side.
+        dateFormatter.calendar = Calendar(identifier: .gregorian)
+        dateFormatter.timeZone = .autoupdatingCurrent
 
         // One mapper for both series, so `hasEstimate` cannot be carried on one and
         // forgotten on the other.
@@ -2683,12 +2687,16 @@ struct GrowthDataPointDTO: nonisolated Codable {
     let value: Double
     let yoyChangePercent: Double?
     let sectorAverageYoy: Double?
+    /// 2026-12-21 (GROWTH-I-1): true on a quarterly point that covers six months (a half-year
+    /// filer). Optional: null elsewhere, absent from an older backend or a frozen report.
+    let coversSixMonths: Bool?
 
     enum CodingKeys: String, CodingKey {
         case period
         case value
         case yoyChangePercent = "yoy_change_percent"
         case sectorAverageYoy = "sector_average_yoy"
+        case coversSixMonths = "covers_six_months"
     }
 }
 
@@ -2715,6 +2723,10 @@ struct GrowthResponseDTO: nonisolated Codable, FinancialsCacheable {
     /// "revenue_quarterly", "fcf_annual"… Optional for older payloads: nil keeps the
     /// legend's "Sector" wording.
     let peerGroupLevels: [String: String]?
+    /// 2026-12-21 (GROWTH-I-1): the ONE ISO code the charted rows are filed in ("TWD"), never
+    /// converted. Optional: nil when unknown or mixed, and from an older backend, a device-cached
+    /// payload or a report frozen before the field.
+    let reportingCurrency: String?
 
     enum CodingKeys: String, CodingKey {
         case symbol
@@ -2731,6 +2743,7 @@ struct GrowthResponseDTO: nonisolated Codable, FinancialsCacheable {
         case degraded
         case asOf = "as_of"
         case peerGroupLevels = "peer_group_levels"
+        case reportingCurrency = "reporting_currency"
     }
 
     var isEmptyPayload: Bool {
@@ -2748,7 +2761,9 @@ struct GrowthResponseDTO: nonisolated Codable, FinancialsCacheable {
                     // Preserve nil ("not meaningful") — do NOT coalesce to 0.0,
                     // which would render a fake flat green +0.0% / 0% sector point.
                     yoyChangePercent: $0.yoyChangePercent,
-                    sectorAverageYoY: $0.sectorAverageYoy
+                    sectorAverageYoY: $0.sectorAverageYoy,
+                    // 2026-12-21 (GROWTH-I-1): a half-year filer's six-month point.
+                    coversSixMonths: $0.coversSixMonths ?? false
                 )
             }
         }
@@ -2766,6 +2781,8 @@ struct GrowthResponseDTO: nonisolated Codable, FinancialsCacheable {
         )
         // Assigned after construction so the memberwise init (and every preview) is unchanged.
         section.peerGroupLevels = peerGroupLevels ?? [:]
+        // 2026-12-21 (GROWTH-I-1): the figures' own currency, for the one muted caption.
+        section.reportingCurrency = reportingCurrency
         return section
     }
 }
@@ -3066,6 +3083,14 @@ struct RevenueBreakdownDTO: nonisolated Codable, FinancialsCacheable {
         revenueSources.isEmpty && reportedRevenue == nil
     }
 
+    /// 2026-12-21 (FIN-X-1 / FIN-STATE-3 / RB-IOS-4): the segment feed FAILED for this build —
+    /// its one Total Revenue bar is an outage, not the company's answer. EXACTLY
+    /// "segmentation_unavailable": "earnings_calendar_unavailable" only loses the freshness
+    /// bound, and "income_statement_empty" / "revenue_unreported" describe the company.
+    var segmentsUnavailable: Bool {
+        (degraded ?? []).contains("segmentation_unavailable")
+    }
+
     func toDisplayModel() -> RevenueBreakdownData {
         // Assign colors from a rotating palette — largest segments get the most prominent colors
         // Every entry clears 3:1 on BOTH card colours. The previous frozen hexes
@@ -3079,23 +3104,38 @@ struct RevenueBreakdownDTO: nonisolated Codable, FinancialsCacheable {
             AppColors.caution,          // Amber (green stays reserved for profit)
             Color(lightHex: "BE185D", darkHex: "F472B6"),  // Pink
             Color(lightHex: "0F766E", darkHex: "2DD4BF"),  // Teal
+            AppColors.segmentBrown,     // Brown  (8th-10th: registered tokens, 2026-12-21)
+            AppColors.segmentIndigo,    // Indigo
+            AppColors.segmentPlum,      // Plum
         ]
         // NB: gray 9CA3AF is deliberately NOT in the rotation — it is reserved
         // for the "Other" bucket. It used to be the 6th entry, so a 6th real
         // segment was coloured identically to "Other".
 
-        var sources = revenueSources.enumerated().map { index, source in
+        // 2026-12-21 (RB-IOS-6): the palette advances only for a NAMED segment. Indexing by
+        // position spent a colour on a grey row, so a mid-stack "Other" pushed the seventh
+        // named segment onto the largest one's blue. Ten colours, so up to ten named segments
+        // stay distinct; an eleventh wraps onto blue (plum, the tenth, sits apart from it).
+        var namedIndex: Int = 0
+        var sources: [RevenueSource] = []
+        for source in revenueSources {
             // "Other", the backend's "Unallocated" (revenue the segmentation feed did not
             // cover) and a lender's "Interest Paid and Other" (no segment earned it) are
             // always gray; real segments take the palette in order.
             let color: Color
-            if source.name == "Other" || source.name == "Unallocated"
-                || source.name == "Interest Paid and Other" {
+            if source.name == "Unallocated" || source.name == "Interest Paid and Other" {
+                // 2026-12-21 (RB-IOS-5): a DARKER grey than "Other" (2.0:1 apart on a light
+                // card), so the two catch-all slices that sit side by side at the end of the
+                // stack, and their two legend dots, can be told apart. Text-safe, so it clears
+                // the 3:1 a chart fill needs on both cards in both modes.
+                color = AppColors.textSecondary
+            } else if source.name == "Other" {
                 color = AppColors.growthSectorGray
             } else {
-                color = colorPalette[index % colorPalette.count]
+                color = colorPalette[namedIndex % colorPalette.count]
+                namedIndex += 1
             }
-            return RevenueSource(name: source.name, value: source.value, color: color)
+            sources.append(RevenueSource(name: source.name, value: source.value, color: color))
         }
 
         // Segments do not have to add up to reported revenue — LMT FY2025 reports 75.06B
@@ -3132,7 +3172,9 @@ struct RevenueBreakdownDTO: nonisolated Codable, FinancialsCacheable {
             reportedNetIncome: netIncome,
             reportedRevenue: reportedRevenue,
             otherExpense: otherExpense,
-            intersegmentEliminations: intersegmentEliminations
+            intersegmentEliminations: intersegmentEliminations,
+            // 2026-12-21 (FIN-X-1): the outage reaches the display model the view model holds.
+            segmentsUnavailable: segmentsUnavailable
         )
     }
 }
@@ -3161,6 +3203,9 @@ struct SignalOfConfidenceDataPointDTO: nonisolated Codable {
     /// True when this report covers six months (Rio Tinto, Unilever). Optional: null on a
     /// quarter, and absent from an older backend, a cached DTO or a stored report.
     let coversSixMonths: Bool?
+    /// 2026-12-21: true when `sharesOutstanding` is the server's EPS-implied estimate, not a
+    /// reported count. Optional: null for a reported count, absent from an older backend.
+    let sharesEstimated: Bool?
 
     enum CodingKeys: String, CodingKey {
         case period
@@ -3172,6 +3217,7 @@ struct SignalOfConfidenceDataPointDTO: nonisolated Codable {
         case cashFlowReported = "cash_flow_reported"
         case marketCap = "market_cap"
         case coversSixMonths = "covers_six_months"
+        case sharesEstimated = "shares_estimated"
     }
 
     /// The ONE DTO → display mapping, shared by the Financials-tab card
@@ -3187,6 +3233,7 @@ struct SignalOfConfidenceDataPointDTO: nonisolated Codable {
             sharesOutstanding: sharesOutstanding,
             marketCap: marketCap,
             coversSixMonths: coversSixMonths ?? false,
+            sharesEstimated: sharesEstimated ?? false,
             cashFlowReported: cashFlowReported ?? true
         )
     }
@@ -3209,6 +3256,10 @@ struct SignalOfConfidenceSummaryDTO: nonisolated Codable {
     /// False when the yields are 0.0 placeholders (no safe currency rate, 2026-12-20).
     /// Optional: nil from an older backend or a stored answer means measured.
     let yieldsKnown: Bool?
+    /// 2026-12-21: the first / last quarters that REPORT a share count — the window
+    /// `shareCountChange` spans. Optional: nil when unknown and from an older backend.
+    let shareCountChangeFrom: String?
+    let shareCountChangeTo: String?
 
     enum CodingKeys: String, CodingKey {
         case totalYield = "total_yield"
@@ -3218,6 +3269,8 @@ struct SignalOfConfidenceSummaryDTO: nonisolated Codable {
         case buybackStatus = "buyback_status"
         case shareCountChangeKnown = "share_count_change_known"
         case yieldsKnown = "yields_known"
+        case shareCountChangeFrom = "share_count_change_from"
+        case shareCountChangeTo = "share_count_change_to"
     }
 }
 
@@ -3237,6 +3290,9 @@ struct DividendInfoDTO: nonisolated Codable {
     /// The window `five_year_avg_yield` actually averaged ("8Q", "5Y"…). Optional: an older
     /// backend never sends it, and the card then keeps its "5Y" wording.
     let avgYieldWindow: String?
+    /// 2026-12-21 (SOC-IOS-1): the ISO code of `annual_dividends` / `dividend_per_share`.
+    /// Optional: nil (unknown, mixed, older backend) keeps "$".
+    let perShareCurrency: String?
 
     enum CodingKeys: String, CodingKey {
         case exDividendDate = "ex_dividend_date"
@@ -3250,6 +3306,7 @@ struct DividendInfoDTO: nonisolated Codable {
         case dividendGrowthPct = "dividend_growth_pct"
         case dividendGrowthYears = "dividend_growth_years"
         case avgYieldWindow = "avg_yield_window"
+        case perShareCurrency = "per_share_currency"
     }
 }
 
@@ -3280,6 +3337,9 @@ struct SignalOfConfidenceResponseDTO: nonisolated Codable, FinancialsCacheable {
     /// be days old; `StockRepository` keeps a body older than 24 h for ~60 s only, and the
     /// device snapshot stamps it with min(capture, asOf). Optional: older backends omit it.
     let asOf: String?
+    /// 2026-12-21 (SOC-IOS-1): the ISO code every dividend / buyback amount is in. Optional:
+    /// nil (unknown, mixed, older backend, device-cached DTO) keeps "$".
+    let reportingCurrency: String?
 
     enum CodingKeys: String, CodingKey {
         case symbol
@@ -3288,6 +3348,7 @@ struct SignalOfConfidenceResponseDTO: nonisolated Codable, FinancialsCacheable {
         case dividendInfo = "dividend_info"
         case degraded
         case asOf = "as_of"
+        case reportingCurrency = "reporting_currency"
     }
 
     /// No quarter at all: the server's summary is then all zeros — "0.0% yield, share count
@@ -3324,15 +3385,28 @@ struct SignalOfConfidenceResponseDTO: nonisolated Codable, FinancialsCacheable {
         // Assigned after construction so the memberwise init (and every preview) is unchanged.
         summaryModel.shareCountChangeKnown = summary.shareCountChangeKnown ?? true
         summaryModel.yieldsKnown = summary.yieldsKnown ?? true
+        // 2026-12-21 (SOC-IOS-3): with no quarter of measured cash (a cash-flow statement that
+        // matched no displayed quarter) every yield is a 0.0 placeholder — unknown, never a
+        // measured "0.0%" graded "Low". The server now says so itself; this holds for a cached
+        // or older answer too.
+        if !points.contains(where: { $0.cashFlowReported }) {
+            summaryModel.yieldsKnown = false
+        }
+        summaryModel.shareCountChangeFrom = summary.shareCountChangeFrom
+        summaryModel.shareCountChangeTo = summary.shareCountChangeTo
 
         var divInfo: DividendInfo? = nil
         if let dto = dividendInfo {
             let dateFormatter = DateFormatter()
             dateFormatter.dateFormat = "yyyy-MM-dd"
             dateFormatter.locale = Locale(identifier: "en_US_POSIX")
-            // No explicit timeZone — matches the device-local DISPLAY formatters
-            // in DividendInfo (formattedExDividendDate / formattedPaymentDate) so
-            // the round-trip renders the same day everywhere (see EarningsDTO).
+            // The DEVICE zone — matches the device-local DISPLAY formatter in DividendInfo
+            // (formattedExDividendDate / formattedPaymentDate) so the round-trip renders the
+            // same day everywhere (see EarningsDTO). 2026-12-21 (EARN-IOS-2): both sides now
+            // SET the Gregorian calendar and the zone (`.autoupdatingCurrent`), never UTC on
+            // one side only.
+            dateFormatter.calendar = Calendar(identifier: .gregorian)
+            dateFormatter.timeZone = .autoupdatingCurrent
 
             let exDate = dto.exDividendDate.flatMap { dateFormatter.date(from: $0) }
             let payDate = dto.paymentDate.flatMap { dateFormatter.date(from: $0) }
@@ -3351,7 +3425,7 @@ struct SignalOfConfidenceResponseDTO: nonisolated Codable, FinancialsCacheable {
                 status: yieldStatus,
                 buybackStatus: bbStatus,
                 annualDividends: (dto.annualDividends ?? []).map {
-                    AnnualDividend(year: $0.year, perShare: $0.perShare)
+                    AnnualDividend(year: $0.year, perShare: $0.perShare, currency: dto.perShareCurrency)
                 },
                 perShare: dto.dividendPerShare,
                 perShareYear: dto.dividendPerShareYear,
@@ -3360,14 +3434,19 @@ struct SignalOfConfidenceResponseDTO: nonisolated Codable, FinancialsCacheable {
             )
             // The window the average really spans; nil (older backend) keeps "5Y".
             info.avgYieldWindowLabel = dto.avgYieldWindow
+            // 2026-12-21 (SOC-IOS-1): per-share amounts in their own currency, never "$".
+            info.perShareCurrency = dto.perShareCurrency
             divInfo = info
         }
 
-        return SignalOfConfidenceSectionData(
+        var section = SignalOfConfidenceSectionData(
             dataPoints: points,
             summary: summaryModel,
             dividendInfo: divInfo
         )
+        // 2026-12-21 (SOC-IOS-1): the amounts' currency, assigned so `init` stays unchanged.
+        section.reportingCurrency = reportingCurrency
+        return section
     }
 }
 

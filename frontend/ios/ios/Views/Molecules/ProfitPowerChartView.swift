@@ -61,13 +61,42 @@ struct ProfitPowerChartView: View {
     /// five series, so a gross line sitting above four low ones (WMT 24% vs 1-5%, COST,
     /// AMZN, any software company) lies beyond it while being perfectly ordinary — it was
     /// flattened onto the edge with an arrow on every column. The size test alone would
-    /// pin a real −150% year of a loss-maker whose whole history sits there.
+    /// pin a real −150% year of a loss-maker whose whole history sits there. An extreme
+    /// value beyond `newestAnchorLimit` is left out too, fence or not (2026-12-21, PP-IOS-1).
     private var axisValues: [Double] {
         let finite = allValues.filter { $0.isFinite }
         let fence = ChartDomain.robust(
             finite, includeZero: true, headroomFraction: 0.0, fallback: 0...50
         )
+        let limit: Double = newestAnchorLimit
         return finite.filter { abs($0) <= Self.extremeMarginPct || fence.contains($0) }
+            // 2026-12-21 (PP-IOS-1): an extreme value must ALSO sit within reach of the
+            // newest period's own scale (`newestAnchorLimit`) to set the axis.
+            .filter { abs($0) <= limit }
+    }
+
+    /// 2026-12-21 (PP-IOS-1): how far past the NEWEST period's own scale a margin may sit
+    /// and still set the axis. The pooled fence alone stops working once tiny-revenue
+    /// periods are a quarter of the values: its q1 is then one of them, so JOBY's 2023
+    /// (−49,720% on ~$1M of revenue) set a −50k% axis and squashed 2025, the one year with
+    /// real revenue (−1,850%), into a strip at 0%.
+    private static let newestAnchorFactor: Double = 10
+
+    /// `newestAnchorFactor` × max(`extremeMarginPct`, R), R = the largest |company margin|
+    /// (gross / operating / FCF / net — never the peer line) of the newest period that has
+    /// one; +∞ without one. A value beyond it is drawn pinned with its true number
+    /// (`offScaleMarks`). An outlier IN the newest period keeps meeting the fence, and
+    /// ordinary data never comes near the limit, so its axis is unchanged.
+    private var newestAnchorLimit: Double {
+        for point in dataPoints.reversed() {
+            let company: [Double] = [point.grossMargin, point.operatingMargin, point.fcfMargin, point.netMargin]
+                .compactMap { $0 }
+                .filter { $0.isFinite }
+            if let reach: Double = company.map({ abs($0) }).max() {
+                return Self.newestAnchorFactor * Swift.max(Self.extremeMarginPct, reach)
+            }
+        }
+        return .infinity
     }
 
     /// Chart bounds: the old rounded min/max axis (every value rounded outward to a
@@ -96,8 +125,27 @@ struct ProfitPowerChartView: View {
     // Grid line values (5 horizontal lines). Was
     // `stride(from:to:by: (max-min)/5)`, which is a HARD CRASH when every
     // margin is 0 (`stride` traps on a zero step).
+    // 2026-12-21 (PP-IOS-2): each fifth is moved onto the number its label PRINTS
+    // (`labelStep`): past ±1,000% the lines sat at −9,936 / −19,882 and read "-9.9k%" /
+    // "-20k%", none naming its own line. Below ±1,000% the fifths are whole numbers already,
+    // so an ordinary chart keeps exactly today's lines. Deduped: two fifths can print alike.
     private var gridValues: [Double] {
-        ChartDomain.gridValues(in: marginDomain, count: 4)
+        let fifths: [Double] = ChartDomain.gridValues(in: marginDomain, count: 4)
+        let printed: [Double] = fifths.map { value in
+            ChartDomain.snappedLabelValue(value, .toNearestOrAwayFromZero, step: Self.labelStep)
+        }
+        return ChartDomain.distinctTicks(printed, in: marginDomain)
+    }
+
+    /// 2026-12-21 (PP-IOS-2): the step `CompactNumberFormat.percentString` prints a margin
+    /// at — whole percent below 1,000%, then one decimal of k / M below 10 of the unit and
+    /// whole units from 10 (the closure `ProfitabilityChartView.gridValues` snaps with).
+    /// `nonisolated` (pure arithmetic): it is handed to `ChartDomain.snappedLabelValue` as its
+    /// `step:` function, and a main-actor reference there warned at all three call sites.
+    private nonisolated static func labelStep(_ magnitude: Double) -> Double {
+        guard magnitude >= 1_000 else { return 1 }
+        let unit: Double = magnitude >= 1_000_000 ? 1_000_000 : 1_000
+        return magnitude / unit >= 10 ? unit : unit / 10
     }
 
     // Consistent sizes for both Annual and Quarterly
@@ -479,13 +527,20 @@ struct ProfitPowerChartView: View {
 
     // MARK: - Y-Axis Labels
 
-    /// Labels sit at the SAME values as the grid lines (both bounds + `gridValues`),
+    /// Labels sit at the SAME values as the grid lines (both bounds, snapped toward zero, +
+    /// `gridValues`),
     /// positioned through the chart's own normalisation — the old VStack/Spacer column
     /// spread the labels by text height and drifted a few points off their lines. When
     /// the axis spans profit and loss a "0%" label joins them and any label closer than
     /// `minLabelGap` to it is dropped, so the two never overlap.
     private var yAxisLabelValues: [Double] {
-        let ticks = [minMargin] + gridValues + [maxMargin]
+        // 2026-12-21 (PP-IOS-2): the floor and ceiling labels snap TOWARD zero onto the
+        // number they print, so a label never names a value beyond the plot — JOBY's floor
+        // at −1,850% read "-1.9k%" under a dot whose tooltip says −1850.0%. Deduped: a
+        // snapped end can meet a snapped line.
+        let floorLabel: Double = ChartDomain.snappedLabelValue(minMargin, .towardZero, step: Self.labelStep)
+        let ceilingLabel: Double = ChartDomain.snappedLabelValue(maxMargin, .towardZero, step: Self.labelStep)
+        let ticks = ChartDomain.distinctTicks([floorLabel] + gridValues + [ceilingLabel], in: marginDomain)
         guard showsZeroRule else { return ticks }
         let zeroY = yLabelCenter(0)
         return ticks.filter { abs(yLabelCenter($0) - zeroY) >= minLabelGap } + [0]

@@ -194,6 +194,38 @@ enum ChartDomain {
         return span < 6 ? 1 : 0
     }
 
+    /// 2026-12-21 (PP-IOS-2): `value` moved onto the number its label PRINTS — a multiple of
+    /// `step(|value|)` — for a chart that keeps its own tick positions (Profit Power's fifths)
+    /// rather than taking `snappedTicks`' thirds. The same snap `snappedTicks` gives each
+    /// candidate: `.toNearestOrAwayFromZero` for a line inside the plot, `.towardZero` for a
+    /// domain end so its label never names a value beyond the plot. A non-finite value, or a
+    /// step that is not a positive number, comes back unchanged; zero never comes back as -0.
+    static func snappedLabelValue(
+        _ value: Double,
+        _ rule: FloatingPointRoundingRule,
+        step: (Double) -> Double
+    ) -> Double {
+        guard value.isFinite else { return value }
+        let size: Double = step(abs(value))
+        guard size.isFinite, size > 0 else { return value }
+        // The nudge `snappedTicks` applies: 0.3 / 0.1 is 2.9999…96, a whole step short.
+        let scaled: Double = value / size * (1 + 1e-12)
+        let snapped: Double = scaled.rounded(rule) * size
+        return snapped == 0 ? 0 : snapped
+    }
+
+    /// 2026-12-21 (PP-IOS-2): `values` in their order, each kept once (-0 counts as 0) and
+    /// only inside `domain` — snapping can land two ticks on one number, and a repeated value
+    /// is not a valid `ForEach(id: \.self)` identity.
+    static func distinctTicks(_ values: [Double], in domain: ClosedRange<Double>) -> [Double] {
+        var kept: [Double] = []
+        for value in values {
+            guard value.isFinite, domain.contains(value), !kept.contains(value) else { continue }
+            kept.append(value == 0 ? 0 : value)
+        }
+        return kept
+    }
+
     /// `value` with at most `places` decimals and no trailing zeros ("12.5", "25", "-1.25"),
     /// so a tick's label is the tick itself. Never "-0".
     static func trimmedNumber(_ value: Double, places: Int) -> String {

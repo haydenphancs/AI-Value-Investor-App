@@ -24,6 +24,12 @@ struct RevenueBreakdownSectionCard: View {
             // Header
             headerSection
 
+            // 2026-12-21 (FIN-X-1 / RB-IOS-4): the segment feed failed, so the one bar is total
+            // revenue, not the company's mix — said in one muted line, never silently.
+            if data.segmentsUnavailable {
+                segmentsUnavailableNote
+            }
+
             // Chart (or its "No revenue reported" state — see `hasChartableMagnitude`)
             RevenueBreakdownChartView(data: data)
 
@@ -79,6 +85,25 @@ struct RevenueBreakdownSectionCard: View {
             }
         }
     }
+
+    // MARK: - Segments Unavailable Note
+
+    /// 2026-12-21 (FIN-X-1 / FIN-STATE-3 / RB-IOS-4): Growth's partial-data line, in the model's
+    /// own wording (`RevenueBreakdownData.segmentsUnavailableNote`).
+    private var segmentsUnavailableNote: some View {
+        HStack(alignment: .firstTextBaseline, spacing: AppSpacing.xs) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(AppTypography.iconXS)
+                .foregroundColor(AppColors.caution)
+                .accessibilityHidden(true)
+            Text(RevenueBreakdownData.segmentsUnavailableNote)
+                .font(AppTypography.caption)
+                .foregroundColor(AppColors.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
 }
 
 // MARK: - Preview
@@ -114,6 +139,23 @@ struct RevenueBreakdownSectionCard: View {
 
                 RevenueBreakdownSectionCard(
                     data: RevenueBreakdownData.sampleNoRevenue,
+                    onDetailTapped: {}
+                )
+
+                // 2026-12-21: the segment feed failed — one Total Revenue bar under its note
+                // (illustrative sample figures).
+                RevenueBreakdownSectionCard(
+                    data: RevenueBreakdownData(
+                        tickerSymbol: "AAPL",
+                        fiscalYear: "2024",
+                        revenueSources: [
+                            RevenueSource(name: "Total Revenue", value: 391_000_000_000, color: RevenueSource.otherColor)
+                        ],
+                        costOfSales: 210_000_000_000,
+                        operatingExpense: 57_000_000_000,
+                        tax: 29_000_000_000,
+                        segmentsUnavailable: true
+                    ),
                     onDetailTapped: {}
                 )
             }

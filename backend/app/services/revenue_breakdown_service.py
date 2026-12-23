@@ -30,6 +30,7 @@ from app.services._stale_while_revalidate import (
 )
 from app.database import get_supabase
 from app.utils.inflight import fail_shared_future
+from app.utils.period_labels import annual_fiscal_year
 from app.integrations.fmp import FMPUnavailableException, get_fmp_client
 from app.schemas.revenue_breakdown import (
     RevenueBreakdownResponse,
@@ -121,15 +122,40 @@ def _record_year(record: Dict[str, Any]) -> str:
     """Fiscal/calendar year of an FMP record as a string, or "" when unknown.
 
     Used to PAIR a product-segmentation record with the income statement for the
-    same fiscal year. Prefers ``fiscalYear`` (present on the stable segmentation
-    payload), then ``calendarYear``, then the period-end date. Null-safe.
+    same fiscal year, and as the card's "FY" label. Prefers ``fiscalYear`` (present on the
+    stable segmentation payload), then ``calendarYear``, then the period-end date. Null-safe.
+
+    2026-12-21: the shared fiscal-year rule (`period_labels.annual_fiscal_year`) for the two
+    ends it covers — a ``fiscalYear`` that only repeats the end-date year of a Jan 1-7 close
+    (a 52/53-week December filer: FY2025 ending 2026-01-03 is 2025), and a date with no year
+    field (the year of ``date - 7 days``) — so this card names the year Growth and Profit Power
+    name. A ``calendarYear`` still wins over the date, as before.
     """
-    for key in ("fiscalYear", "calendarYear"):
-        val = record.get(key)
-        if val:
-            return str(val)
+    fiscal = str(record.get("fiscalYear") or "").strip()
+    if len(fiscal) == 4 and fiscal.isdigit():
+        return annual_fiscal_year(record)
+    if fiscal:
+        return fiscal
+    calendar = record.get("calendarYear")
+    if calendar:
+        return str(calendar)
     date_str = record.get("date") or ""
-    return date_str[:4] if len(date_str) >= 4 else ""
+    if len(date_str) < 4:  # a non-string date raises TypeError here, as it always has: callers log it
+        return ""
+    return annual_fiscal_year({"date": date_str}) or date_str[:4]
+
+
+def _year_or_blank(record: Dict[str, Any], ticker: str = "") -> str:
+    """`_record_year`, or "" for a row whose period-end date is not a string (2026-12-21): a
+    malformed upstream row is skipped with a WARNING, never the whole card's failure."""
+    try:
+        return _record_year(record)
+    except (TypeError, ValueError) as exc:
+        logger.warning(
+            "[revenue-seg-bad-year] %s: a statement row's year is unreadable (%s: %s) — the row "
+            "is skipped", ticker or "?", type(exc).__name__, exc,
+        )
+        return ""
 
 
 def _safe_float(record: Dict[str, Any], key: str, default: float = 0.0) -> float:
@@ -140,7 +166,7 @@ def _safe_float(record: Dict[str, Any], key: str, default: float = 0.0) -> float
     try:
         f = float(val)
         return f if math.isfinite(f) else default
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):  # a JSON integer can exceed any float
         return default
 
 
@@ -159,7 +185,7 @@ def _safe_float_opt(record: Dict[str, Any], key: str) -> Optional[float]:
     try:
         f = float(val)
         return f if math.isfinite(f) else None
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):  # a JSON integer can exceed any float
         return None
 
 
@@ -222,7 +248,14 @@ _CATCH_ALL_SEGMENT_RE = re.compile(
 # v5 (2026-11-06): a lender's interest gap is named (`_INTEREST_GAP_NAME`), not "Unallocated".
 # v6 (2026-12-20): a year that names no business is the Total Revenue bar; a v5 row may carry
 # "Reportable Segment" or "Other Segments" as the whole company.
-_RB_PAYLOAD_VERSION = 6
+# v7 (2026-12-21, Financials deep check): a thin / unnamed / non-positive-revenue segmentation
+# year that LAGS the income statement no longer labels the card with that older year's totals
+# (the newest income does); revenue <= 0 is the Total Revenue bar, never segments beside a
+# plug computed from the signed figure; a stack whose every row is under 5% is no breakdown; a
+# sub-line under 5% is dropped before the fold (it read as invented eliminations), matched by
+# whole words; a fiscalYear echoing a Jan 1-7 close's year is the prior year. A v6 row may
+# hold any of them.
+_RB_PAYLOAD_VERSION = 7
 _VERSION_KEY = "payload_version"
 
 _TOTAL_REVENUE_NAME = "Total Revenue"
@@ -304,7 +337,7 @@ def _explicit_eliminations(record: Dict[str, Any]) -> float:
     for key, val in segment_dict.items():
         try:
             amount = float(val)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             continue
         # Whatever the sign: a feed that books the row as +17.68B means the same thing.
         if math.isfinite(amount) and amount != 0 and _ELIMINATION_RE.search(str(key)):
@@ -325,6 +358,49 @@ def _gap_is_interest(
         and interest_expense >= revenue * _INTEREST_GAP_MIN_SHARE
         and abs(gap - interest_expense) <= interest_expense * _INTEREST_GAP_TOLERANCE
     )
+
+
+#: Rows the service BUILDS (the merged / folded bucket and the two gap rows): never a "sub-line"
+#: of another segment, whatever their names contain.
+_NEVER_SUB_LINE = frozenset({"other", _UNALLOCATED_NAME.lower(), _INTEREST_GAP_NAME.lower()})
+
+
+def _normal_segment_name(name: Any) -> str:
+    return " ".join(str(name or "").split()).lower()
+
+
+def _is_sub_line(part: str, whole: str) -> bool:
+    """Whether segment name ``part`` (normalised) is a WORD-bounded piece of ``whole`` (AMD's
+    "gaming" in "client and gaming"). A raw substring test (before 2026-12-21, RB-4) also matched
+    "ai" in "retail" and "other" in "mother & baby"; a built row is never a sub-line."""
+    if not part or part in _NEVER_SUB_LINE:
+        return False
+    return re.search(rf"(?<!\w){re.escape(part)}(?!\w)", whole) is not None
+
+
+def _drop_raw_sub_line(
+    segments: List[Tuple[str, float]], reported_revenue: Optional[float], ticker: str = "",
+) -> List[Tuple[str, float]]:
+    """The sub-line rule on the RAW rows, before small ones are folded into "Other" (2026-12-21,
+    RB-3): a sub-line under 5% of the stack was folded first, its name lost, and the double
+    count then showed as invented intersegment eliminations. Only when the raw stack is above
+    revenue by more than the tolerance, and only a drop that lands within it is kept."""
+    if (reported_revenue is None or not math.isfinite(reported_revenue)
+            or reported_revenue <= 0 or not segments):
+        return segments
+    raw_sum = sum(v for _, v in segments)
+    if raw_sum / reported_revenue - 1.0 <= _RECONCILE_TOLERANCE:
+        return segments
+    names = [_normal_segment_name(n) for n, _ in segments]
+    for i, (name, value) in enumerate(segments):
+        if not any(j != i and _is_sub_line(names[i], names[j]) for j in range(len(segments))):
+            continue
+        trial_sum = raw_sum - value
+        if trial_sum > 0 and abs(trial_sum / reported_revenue - 1.0) <= _RECONCILE_TOLERANCE:
+            logger.info("[revenue-seg-subline] %s: dropped %r (%.3g) before the fold — a sub-line "
+                        "of a listed segment; the rest reconcile to revenue", ticker, name, value)
+            return segments[:i] + segments[i + 1:]
+    return segments
 
 
 def _reconcile_segments(
@@ -367,10 +443,11 @@ def _reconcile_segments(
         return sources, None, "exact"
 
     if ratio > 1.0:
-        # Sub-line double count: keep the drop only if it actually reconciles.
-        names = [s.name.strip().lower() for s in sources]
+        # Sub-line double count: keep the drop only if it actually reconciles. Word-bounded,
+        # and never a row this service built (`_is_sub_line`, 2026-12-21).
+        names = [_normal_segment_name(s.name) for s in sources]
         for i, s in enumerate(sources):
-            if any(j != i and names[i] and names[i] in names[j] for j in range(len(sources))):
+            if any(j != i and _is_sub_line(names[i], names[j]) for j in range(len(sources))):
                 trial = [t for j, t in enumerate(sources) if j != i]
                 trial_sum = sum(t.value for t in trial)
                 if trial_sum > 0 and abs(trial_sum / reported_revenue - 1.0) <= _RECONCILE_TOLERANCE:
@@ -410,27 +487,30 @@ def is_catch_all_segment(name: Any) -> bool:
     return bool(_CATCH_ALL_SEGMENT_RE.match(text) or _TOTAL_LIKE_RE.search(text))
 
 
-def names_no_segment(record: Dict[str, Any]) -> bool:
-    """True when a segmentation record HOLDS positive rows but none of them names a business
-    (`is_catch_all_segment`), so `_extract_segments` answers []. Told apart from a record with
-    no usable row at all: that year was not reported, this one was, under placeholder names."""
+def names_no_segment(record: Dict[str, Any], reported_revenue: Optional[float] = None) -> bool:
+    """True when a segmentation record HOLDS positive rows but `_extract_segments` (given the same
+    ``reported_revenue``) answers [] for it: none of them names a business (`is_catch_all_segment`),
+    or — 2026-12-21, RB-6 — every one is under 5% of the stack, so all that is left is one "Other".
+    Told apart from a record with no usable row at all: that year was not reported, this one was,
+    under placeholder names (or in pieces too small to name)."""
     found = False
     for key, val in _segment_items(record).items():
         try:
             amount = float(val)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             continue
         if not math.isfinite(amount) or amount <= 0 or 1900 <= amount <= 2100:
             continue
         if _ELIMINATION_RE.search(str(key)):
             continue
-        if not is_catch_all_segment(key):
-            return False
         found = True
-    return found
+        break
+    return found and not _extract_segments(record, reported_revenue)
 
 
-def _extract_segments(record: Dict[str, Any]) -> List[RevenueSourceSchema]:
+def _extract_segments(
+    record: Dict[str, Any], reported_revenue: Optional[float] = None, ticker: str = "",
+) -> List[RevenueSourceSchema]:
     """
     Extract revenue segments from an FMP product-segmentation record.
 
@@ -442,6 +522,10 @@ def _extract_segments(record: Dict[str, Any]) -> List[RevenueSourceSchema]:
     IMPORTANT: The nested "data" dict may also contain metadata keys like
     "fiscalYear" (value: 2025) that must be filtered out — otherwise a year
     like 2025 gets treated as a $2K revenue segment and poisons percentages.
+
+    ``reported_revenue`` (the paired year's income-statement revenue; optional) lets the
+    sub-line rule run on the raw rows before the 5% fold (`_drop_raw_sub_line`, 2026-12-21).
+    A stack whose every row folds into "Other" is no breakdown: [] (RB-6).
     """
     # Prefer nested "data" dict (stable API format)
     segment_dict = record.get("data")
@@ -456,7 +540,7 @@ def _extract_segments(record: Dict[str, Any]) -> List[RevenueSourceSchema]:
     for key, val in segment_dict.items():
         try:
             amount = float(val)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             continue
         if not math.isfinite(amount):
             continue  # NaN/Inf segment -> REQUIRED RevenueSourceSchema.value -> 500
@@ -486,6 +570,7 @@ def _extract_segments(record: Dict[str, Any]) -> List[RevenueSourceSchema]:
 
     # Sort descending by value
     segments.sort(key=lambda s: s[1], reverse=True)
+    segments = _drop_raw_sub_line(segments, reported_revenue, ticker)
 
     total = sum(v for _, v in segments)
     if total <= 0:
@@ -519,6 +604,14 @@ def _extract_segments(record: Dict[str, Any]) -> List[RevenueSourceSchema]:
         result.sort(key=lambda s: s.value, reverse=True)
     elif other_total > 0:
         result.append(RevenueSourceSchema(name="Other", value=other_total))
+
+    # Every row under 5%: one grey "Other" = 100% is no breakdown (2026-12-21, RB-6) — the
+    # report already showed none. `names_no_segment` agrees, so the card stops at THIS year's
+    # Total Revenue bar instead of walking to an older year's split.
+    if result and all(is_catch_all_segment(s.name) for s in result):
+        logger.info("[revenue-seg-all-small] %s: every segment is under %.0f%% of the stack — "
+                    "not a breakdown", ticker or "?", _OTHER_THRESHOLD_PCT)
+        return []
 
     return result
 
@@ -577,7 +670,7 @@ def segment_years(ticker: str, seg_raw: Any, income_raw: Any) -> Tuple[SegmentYe
     income_by_year: Dict[str, Dict[str, Any]] = {}
     conflict: set = set()
     for rec in _as_list(income_raw):
-        yr = _record_year(rec)
+        yr = _year_or_blank(rec, ticker)
         if not _FISCAL_YEAR_RE.fullmatch(yr):
             continue
         prev = income_by_year.get(yr)
@@ -587,7 +680,7 @@ def segment_years(ticker: str, seg_raw: Any, income_raw: Any) -> Tuple[SegmentYe
             conflict.add(yr)
     seg_by_year: Dict[str, Dict[str, Any]] = {}
     for rec in _as_list(seg_raw):
-        yr = _record_year(rec)
+        yr = _year_or_blank(rec, ticker)
         if not _FISCAL_YEAR_RE.fullmatch(yr):
             logger.info("[revenue-seg-years] %s: a segmentation record without a readable fiscal year "
                         "(%r) — skipped", ticker, str(yr)[:12])
@@ -615,7 +708,7 @@ def segment_years(ticker: str, seg_raw: Any, income_raw: Any) -> Tuple[SegmentYe
             out.append(refused("income_unpaired"))
             continue
         revenue = _safe_float_opt(income, "revenue")
-        sources = _extract_segments(rec)
+        sources = _extract_segments(rec, revenue, ticker=f"{ticker} FY{yr}")
         if not sources:
             out.append(refused("segments_empty", revenue))
             continue
@@ -1113,37 +1206,51 @@ class RevenueBreakdownService:
         # fallback rather than mixing years.
         income_by_year: Dict[str, Dict[str, Any]] = {}
         for rec in income_raw:
-            yr = _record_year(rec)
+            yr = _year_or_blank(rec, ticker)
             if yr and yr not in income_by_year:
                 income_by_year[yr] = rec
 
-        sorted_seg = sorted(seg_raw, key=lambda r: r.get("date") or "", reverse=True)
+        # `str(...)`: a non-string date beside string ones made the sort itself raise.
+        sorted_seg = sorted(seg_raw, key=lambda r: str(r.get("date") or ""), reverse=True)
 
         revenue_sources: List[RevenueSourceSchema] = []
         income: Dict[str, Any] = {}
         intersegment_eliminations: Optional[float] = None
         thin_segmentation = False
         unnamed_segmentation = False
+        nonpositive_revenue = False
         for seg_rec in sorted_seg:
-            seg_year = _record_year(seg_rec)
+            seg_year = _year_or_blank(seg_rec, ticker)
             matched_income = income_by_year.get(seg_year) if seg_year else None
             if matched_income is None:
                 continue
-            sources = _extract_segments(seg_rec)
+            paired_revenue = _safe_float_opt(matched_income, "revenue")
+            sources = _extract_segments(seg_rec, paired_revenue, ticker=ticker)
             if not sources:
-                if names_no_segment(seg_rec):
+                if names_no_segment(seg_rec, paired_revenue):
                     # This year WAS reported, only under placeholder names ("Reportable
-                    # Segment"): stop here with its Total Revenue bar. Walking on would swap
-                    # this year's revenue and costs for an older year's to gain a split.
+                    # Segment") or in pieces too small to name: stop here with the Total
+                    # Revenue bar. Walking on would swap this year's revenue and costs for an
+                    # older year's to gain a split. The NEWEST income labels it (below): this
+                    # year may lag the income statement (2026-12-21, RB-1).
                     logger.info(
                         "[revenue-seg-unnamed] %s: FY%s names no business — Total Revenue only",
                         ticker, seg_year,
                     )
                     unnamed_segmentation = True
-                    if not income:
-                        income = matched_income
                     break
                 continue
+            if paired_revenue is not None and paired_revenue <= 0:
+                # Revenue at or below zero with positive segments (2026-12-21, RB-5): drawn as
+                # the stack, the segments sat beside a plug computed from the SIGNED revenue,
+                # which added the same amount back as "Other Income" — the waterfall missed net
+                # income. The zero-height Total Revenue bar carries the signed figure instead.
+                logger.warning(
+                    "[revenue-seg-unreconciled] %s: FY%s reports revenue %.4g with positive "
+                    "segments — Total Revenue only", ticker, seg_year, paired_revenue,
+                )
+                nonpositive_revenue = True
+                break
             # Reconcile to THIS year's reported revenue (see _reconcile_segments). A thin
             # feed returns [] here and the Total Revenue fallback below takes over — the
             # income record is still this year's, so the costs stay paired correctly.
@@ -1155,10 +1262,10 @@ class RevenueBreakdownService:
             )
             if outcome == "thin":
                 # Keep walking: an older year with real coverage beats a single bar. If
-                # every year is thin, the newest paired income still labels the fallback.
+                # every year is thin, the NEWEST income labels the fallback (below) — a thin
+                # year that lags the income statement used to put its older totals on the
+                # card (2026-12-21, RB-1).
                 thin_segmentation = True
-                if not income:
-                    income = matched_income
                 continue
             revenue_sources = sources
             income = matched_income
@@ -1166,21 +1273,24 @@ class RevenueBreakdownService:
 
         if (
             not revenue_sources and sorted_seg
-            and not thin_segmentation and not unnamed_segmentation
+            and not thin_segmentation and not unnamed_segmentation and not nonpositive_revenue
         ):
             logger.warning(
                 "revenue_breakdown %s: segmentation years %s have no matching income "
                 "statement (income years %s) — falling back to income-only Total Revenue "
                 "rather than pairing mismatched fiscal years",
                 ticker,
-                [_record_year(r) for r in sorted_seg[:3]],
+                [_year_or_blank(r, ticker) for r in sorted_seg[:3]],
                 sorted(income_by_year.keys(), reverse=True),
             )
 
         # Costs/tax/label come from the SAME record the segments were paired
-        # with; only the no-segment path falls back to the latest income year.
+        # with; only the no-segment path falls back to the latest income year — by period
+        # end, not by the feed's order (first wins a tie, which keeps FMP's newest-first row).
         if not income:
-            income = income_raw[0] if income_raw else {}
+            income = (
+                max(income_raw, key=lambda r: str(r.get("date") or "")) if income_raw else {}
+            )
 
         cost_of_sales = _safe_float(income, "costOfRevenue")
         # ⚠️ FMP's `operatingExpenses` is legitimately NEGATIVE for some filers, and it is
@@ -1192,7 +1302,7 @@ class RevenueBreakdownService:
         operating_expense = _safe_float(income, "operatingExpenses")
         tax = _safe_float(income, "incomeTaxExpense")
         total_revenue_income = _safe_float(income, "revenue")
-        fiscal_year = _record_year(income)
+        fiscal_year = _year_or_blank(income, ticker)
 
         # ── The composition (see RevenueBreakdownResponse's docstring) ──
         # Optional on purpose: absent must stay distinguishable from zero.

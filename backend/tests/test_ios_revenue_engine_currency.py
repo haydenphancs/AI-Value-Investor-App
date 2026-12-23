@@ -109,15 +109,25 @@ def _dto_decodes_currency_optionally(raw: str) -> bool:
     )
 
 
+def _in_engine_dto(raw: str, old: str, new: str) -> str:
+    """`raw` with the FIRST `old` at or after the RevenueEngineDTO declaration replaced.
+    Another DTO earlier in the file may carry a field or coding key of the same name (on
+    2026-12-21 the report's CapitalAllocationDTO briefly did; its Swift field is now
+    `amountsCurrency`), and a file-wide first match would then mutate the wrong struct and
+    leave this guard's own field intact."""
+    start = re.search(_DTO_DECL, raw).start()
+    return raw[:start] + raw[start:].replace(old, new, 1)
+
+
 def test_the_dto_decodes_reporting_currency_optionally_and_maps_it():
     raw = _read(_REPORT_DTOS)
     assert _dto_decodes_currency_optionally(raw)
     # Non-vacuous: a REQUIRED field (old reports would fail to decode) trips it…
     assert not _dto_decodes_currency_optionally(
-        raw.replace("let reportingCurrency: String?", "let reportingCurrency: String", 1))
+        _in_engine_dto(raw, "let reportingCurrency: String?", "let reportingCurrency: String"))
     # …a wrong wire key trips it…
     assert not _dto_decodes_currency_optionally(
-        raw.replace('= "reporting_currency"', '= "reportingCurrency"', 1))
+        _in_engine_dto(raw, '= "reporting_currency"', '= "reportingCurrency"'))
     # …and dropping the value at the DTO → domain boundary trips it.
     assert not _dto_decodes_currency_optionally(
         raw.replace("reportingCurrency: ReportRevenueEngineData.currencyCode(", "_x: (", 1))

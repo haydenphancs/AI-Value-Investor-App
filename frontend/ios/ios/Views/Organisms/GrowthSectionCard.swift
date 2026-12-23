@@ -172,6 +172,10 @@ struct GrowthSectionCard: View {
             .frame(maxWidth: .infinity)
             .padding(.top, AppSpacing.xs)
 
+            // What the figures ARE: a non-USD filer's currency (GROWTH-I-1) and a half-year
+            // filer's six-month periods (GROWTH-I-4), one muted line each.
+            chartCaptions
+
             // The peer lookup failed AND the shown series draws no median: say why it is
             // missing. The backend flags "benchmarks" when EITHER period's read failed and
             // still draws the one that succeeded — never put the note under a drawn line.
@@ -204,6 +208,36 @@ struct GrowthSectionCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+
+    /// 2026-12-21 (GROWTH-I-1 / GROWTH-I-4): one muted line per fact about the figures on
+    /// screen. A non-USD filer's amounts are as reported, never converted (TSM's "3.8T" is TWD,
+    /// not dollars: "Figures in TWD, as reported, not converted"); a half-year filer's
+    /// Quarterly bars are six-month totals under quarter labels. Nothing for a USD filer with
+    /// real quarters, or an older backend / device-cached payload (no currency, no flag).
+    @ViewBuilder
+    private var chartCaptions: some View {
+        let currency: String? = growthData.currencyCaption()
+        let sixMonths: Bool = growthData.hasSixMonthPeriods(for: displayedMetric, period: displayedPeriod)
+        if currency != nil || sixMonths {
+            VStack(alignment: .leading, spacing: AppSpacing.xxs) {
+                if let currency {
+                    mutedCaption(currency)
+                }
+                if sixMonths {
+                    mutedCaption(GrowthSectionData.sixMonthPeriodsCaption)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func mutedCaption(_ text: String) -> some View {
+        Text(text)
+            .font(AppTypography.caption)
+            .foregroundColor(AppColors.textMuted)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Metric chips
@@ -368,6 +402,36 @@ private extension GrowthPeriodType {
         ScrollView {
             GrowthSectionCard(growthData: data, isDegraded: false, peerComparisonUnavailable: true,
                               onDetailTapped: {})
+                .padding()
+        }
+    }
+}
+
+#Preview("Non-USD half-year filer") {
+    // 2026-12-21 (GROWTH-I-1 / GROWTH-I-4): figures filed in TWD carry one muted currency line
+    // (never converted), and six-month "quarters" say so. Illustrative values.
+    let halves: [GrowthDataPoint] = [
+        GrowthDataPoint(period: "Q2 '24", value: 1_200_000_000_000, yoyChangePercent: nil,
+                        sectorAverageYoY: nil, coversSixMonths: true),
+        GrowthDataPoint(period: "Q4 '24", value: 1_500_000_000_000, yoyChangePercent: nil,
+                        sectorAverageYoY: nil, coversSixMonths: true),
+        GrowthDataPoint(period: "Q2 '25", value: 1_700_000_000_000, yoyChangePercent: 41.67,
+                        sectorAverageYoY: nil, coversSixMonths: true),
+    ]
+    let data = GrowthSectionData(
+        epsAnnual: [], epsQuarterly: [],
+        revenueAnnual: [], revenueQuarterly: halves,
+        netIncomeAnnual: [], netIncomeQuarterly: [],
+        operatingProfitAnnual: [], operatingProfitQuarterly: [],
+        freeCashFlowAnnual: [], freeCashFlowQuarterly: [],
+        reportingCurrency: "TWD"
+    )
+    ZStack {
+        AppColors.background
+            .ignoresSafeArea()
+
+        ScrollView {
+            GrowthSectionCard(growthData: data, onDetailTapped: {})
                 .padding()
         }
     }

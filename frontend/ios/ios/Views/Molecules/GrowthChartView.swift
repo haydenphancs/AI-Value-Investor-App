@@ -101,6 +101,10 @@ struct GrowthChartView: View {
     /// snaps onto 0 or onto a kept tick fails the spacing check (distance 0) and is
     /// dropped, so labels still never stack or repeat.
     private var yTicks: [Double] {
+        // 2026-12-21 (GROWTH-I-5): an all-zero series (a pre-revenue company's Revenue) has no
+        // scale to label. `yDomain`'s 0...1 band only sizes the plot, so its thirds printed a
+        // made-up "1.00 / 0.67 / 0.33" axis over bars labelled "0": only the baseline is labelled.
+        if barValues.allSatisfy({ $0 == 0 }) { return [0] }
         let hi = yDomain.upperBound, lo = yDomain.lowerBound
         let span = hi - lo
         guard span > 0, span.isFinite else { return [0] }
@@ -197,7 +201,13 @@ struct GrowthChartView: View {
     private var sectorSegments: [(index: Int, value: Double, seg: Int)] {
         percentSegments { $0.sectorAverageYoY }
     }
-    
+
+    /// 2026-12-21 (GROWTH-I-9): some period has a peer value, so the muted peer row under the
+    /// YoY row has something to say. With none (a Financial Services company with no peer line,
+    /// a `degraded: ["benchmarks"]` build, a quarterly series before the benchmark recompute)
+    /// it was a row of unexplained "—" that no legend entry named (the legend hides its entry).
+    private var showsPeerRow: Bool { dataPoints.contains { $0.sectorAverageYoY != nil } }
+
     // Font sizes - Since we only show 5 labels for both annual and quarterly,
     // use larger sizes that match the original annual view
     private var labelFontSize: CGFloat {
@@ -276,8 +286,17 @@ struct GrowthChartView: View {
                         yoyPercentageLabels(barsWidth: barsWidth, totalWidth: contentWidth)
                             .padding(.top, AppSpacing.sm)
 
-                        sectorAverageLabels(barsWidth: barsWidth, totalWidth: contentWidth)
-                            .padding(.top, AppSpacing.sm)
+                        // 2026-12-21 (GROWTH-I-9): the peer row only when the series has a peer
+                        // value; otherwise a clear row of the SAME height, so `componentHeight`
+                        // and the axis column's Spacer hold and the card never jumps between chips.
+                        if showsPeerRow {
+                            sectorAverageLabels(barsWidth: barsWidth, totalWidth: contentWidth)
+                                .padding(.top, AppSpacing.sm)
+                        } else {
+                            Color.clear
+                                .frame(width: contentWidth, height: 20)
+                                .padding(.top, AppSpacing.sm)
+                        }
                     }
                     .frame(width: contentWidth, alignment: .leading)
                     .padding(.bottom, needsScroll ? AppSpacing.md : 0)
@@ -550,11 +569,12 @@ struct GrowthChartView: View {
 
     private func formatLargeNumber(_ number: Double) -> String {
         guard number.isFinite else { return "—" }
-        // Below 1,000 the value is a PER-SHARE figure (EPS) — every statement total is in
-        // dollars and far larger. CompactNumberFormat keeps one decimal below 10 and none
-        // at 10+, so near-break-even EPS (0.02 / -0.03) printed "0" / "-0" over a "+300%"
-        // YoY, and 10.40 / 10.60 printed "10" / "11". Cents, rounded first so a tiny
-        // negative cannot print "-0.00"; an exact zero stays "0".
+        // Below 1,000 the value is a PER-SHARE figure (EPS) — every statement total (in the
+        // filer's reporting currency, named by the card's caption) is far larger.
+        // CompactNumberFormat keeps one decimal below 10 and none at 10+, so near-break-even
+        // EPS (0.02 / -0.03) printed "0" / "-0" over a "+300%" YoY, and 10.40 / 10.60
+        // printed "10" / "11". Cents, rounded first so a tiny negative cannot print "-0.00";
+        // an exact zero stays "0".
         if number == 0 { return "0" }
         if abs(number) < 1_000 {
             let cents = (number * 100).rounded() / 100
@@ -599,6 +619,13 @@ struct GrowthChartView: View {
             ])
             // Empty series: a message, not a fabricated axis.
             GrowthChartView(dataPoints: [])
+            // 2026-12-21 (GROWTH-I-5 / GROWTH-I-9): a pre-revenue company's all-zero Revenue
+            // labels only "0" (no 1.00 / 0.67 / 0.33), and with no peer value no "—" row.
+            GrowthChartView(dataPoints: [
+                GrowthDataPoint(period: "2023", value: 0, yoyChangePercent: nil, sectorAverageYoY: nil),
+                GrowthDataPoint(period: "2024", value: 0, yoyChangePercent: nil, sectorAverageYoY: nil),
+                GrowthDataPoint(period: "2025", value: 0, yoyChangePercent: nil, sectorAverageYoY: nil)
+            ])
         }
         .padding()
     }

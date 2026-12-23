@@ -791,10 +791,13 @@ def test_capital_allocation_block_forwards_data_points():
         "period", "dividend_yield", "buyback_yield",
         "dividend_amount", "buyback_amount", "shares_outstanding",
         "cash_flow_reported", "market_cap", "covers_six_months",
+        # 2026-12-21, optional on iOS: the newest count is the chart-only EPS estimate.
+        "shares_estimated",
     }
     for dp in dps:
         assert set(dp.keys()) == expected_keys
         assert dp["covers_six_months"] is None
+        assert dp["shares_estimated"] is None
         # The cash fields stay non-null floats: shipped iOS decodes them as `Double`.
         for key in ("dividend_yield", "buyback_yield", "dividend_amount", "buyback_amount"):
             assert isinstance(dp[key], float), (key, dp[key])

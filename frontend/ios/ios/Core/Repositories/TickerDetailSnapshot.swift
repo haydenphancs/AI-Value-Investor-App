@@ -269,8 +269,29 @@ struct TickerDetailSnapshot {
     }
 
     /// The latest "yyyy-MM-dd" report day among the earnings part's REPORTED quarters, or nil.
+    ///
+    /// 2026-12-21 (FIN-STATE-5): nil — fail CLOSED — when the NEWEST reported quarter (by fiscal
+    /// period end) has no report day on file. Its day is then unknown, and the latest KNOWN day
+    /// is a quarter older: a section kept between the two (its live refresh failed since) would
+    /// paint beside an Earnings card already showing the new quarter. A reported quarter with no
+    /// period end leaves "newest" unknown too. nil → `financialPartMayPaint` refuses; the live
+    /// fetch fills the section.
     static func latestReportDay(_ earnings: EarningsDTO) -> String? {
         let quarters = earnings.epsQuarters + earnings.revenueQuarters
+        let reported = quarters.filter { $0.actualValue != nil }
+        var newestPeriodEnd: String? = nil
+        for q in reported {
+            guard let fiscal = q.fiscalDate, fiscal.count >= 10 else { return nil }
+            let periodEnd = String(fiscal.prefix(10))
+            if newestPeriodEnd.map({ periodEnd > $0 }) ?? true { newestPeriodEnd = periodEnd }
+        }
+        if let newestPeriodEnd {
+            let newestHasReportDay: Bool = reported.contains { q in
+                q.fiscalDate.map { String($0.prefix(10)) } == newestPeriodEnd
+                    && (q.reportDate?.count ?? 0) >= 10
+            }
+            guard newestHasReportDay else { return nil }
+        }
         let days = quarters.compactMap { q -> String? in
             guard q.actualValue != nil, let raw = q.reportDate, raw.count >= 10 else { return nil }
             return String(raw.prefix(10))

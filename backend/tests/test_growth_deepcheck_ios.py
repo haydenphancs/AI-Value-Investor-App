@@ -20,7 +20,7 @@ from __future__ import annotations
 import math
 import pathlib
 import re
-from typing import Dict, List, Tuple
+from typing import Dict, List, Tuple, Optional
 
 import pytest
 
@@ -123,7 +123,9 @@ def _compact(value: float) -> str:
     sign = "-" if value < 0 else ""
     m = abs(value)
     for limit, suffix in ((1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K")):
-        if m >= limit:
+        # 2026-12-21 (GROWTH-I-7): a value that ROUNDS to 1,000 of the unit below takes this
+        # tier ("1B", never "1000M"), mirroring CompactNumberFormat.roundsToNextTier.
+        if m >= limit or _swift_round(m / (limit / 1000)) >= 1000:
             return sign + _compact_scaled(m / limit) + suffix
     return sign + _compact_scaled(m)
 
@@ -215,8 +217,12 @@ def _snap(value: float, toward_zero: bool) -> float:
     return rnd(value / step) * step
 
 
-def _ticks(lo: float, hi: float, plot_h: float, min_gap: float) -> List[float]:
-    """Port of GrowthChartView.yTicks (each candidate snapped to its label first)."""
+def _ticks(lo: float, hi: float, plot_h: float, min_gap: float,
+           values: Optional[List[float]] = None) -> List[float]:
+    """Port of GrowthChartView.yTicks (each candidate snapped to its label first). With
+    `values` given, an all-zero series labels only its baseline (2026-12-21, GROWTH-I-5)."""
+    if values is not None and all(v == 0 for v in values):
+        return [0.0]
     span = hi - lo
     if not (span > 0 and math.isfinite(span)):
         return [0.0]
@@ -639,7 +645,9 @@ def _delta(name: str, company: float, sector: float, peer: str) -> str:
         ratio = f"{company / sector:.2f}×"
         if ratio != "0.00×":
             return f"{head} · {ratio} vs {peer.lower()}"
-    return f"{head} · {company - sector:+.1f} pts vs {peer.lower()}"
+    spread = f"{company - sector:+.1f}"
+    # 2026-12-21 (GROWTH-I-6): a gap in (-0.05, 0) reads as a zero gap, never "-0.0".
+    return f"{head} · {'+0.0' if spread == '-0.0' else spread} pts vs {peer.lower()}"
 
 
 def _pair(series):
@@ -692,6 +700,10 @@ def test_pct_port(value, expected):
     # The ORCL FCF outlier is printed exactly.
     (-5911.7, 12.0, "Q4 '26 -5911.70% · Industry 12.00% · -5923.7 pts vs industry"),
     (0.0, 0.0, "Q4 '26 0.00% · Industry 0.00% · +0.0 pts vs industry"),
+    # A gap just below zero rounds to "-0.0": it reads as a zero gap (2026-12-21, GROWTH-I-6).
+    (-0.01, 0.02, "Q4 '26 -0.01% · Industry 0.02% · +0.0 pts vs industry"),
+    (-0.04, 0.0, "Q4 '26 -0.04% · Industry 0.00% · +0.0 pts vs industry"),
+    (-0.06, 0.0, "Q4 '26 -0.06% · Industry 0.00% · -0.1 pts vs industry"),
 ])
 def test_delta_text_port(company, sector, expected):
     assert _delta("Q4 '26", company, sector, "Industry") == expected
@@ -738,3 +750,18 @@ def test_line_two_port(value, period, median, expected):
 ])
 def test_line_two_colour_port(star, score, expected):
     assert _card_color(star, score) == expected
+
+
+# ── 2026-12-21 port fidelity (GROWTH-I-5 / GROWTH-I-7), mirroring the fixed Swift ──────────
+
+@pytest.mark.parametrize("value,expected", [
+    (999.6e6, "1B"), (999.4e6, "999M"), (999.7e3, "1M"), (999.5e9, "1T"), (999.6, "1K"),
+    (999.4, "999"), (1e15, "1000T"), (-999.6e6, "-1B"), (9.96, "10"),
+])
+def test_compact_port_promotes_a_value_that_rounds_to_the_next_tier(value, expected):
+    assert _compact(value) == expected
+
+
+def test_ticks_port_labels_only_the_baseline_for_an_all_zero_series():
+    assert _ticks(0.0, 1.0, 120.0, 16.0, values=[0.0, 0.0, 0.0]) == [0.0]
+    assert _ticks(0.0, 1.0, 120.0, 16.0, values=[0.0, 1.0]) != [0.0]

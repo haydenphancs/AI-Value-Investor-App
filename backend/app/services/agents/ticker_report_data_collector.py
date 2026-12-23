@@ -57,9 +57,13 @@ from app.services.sector_benchmark_lookup import (
     lookup_failed,
 )
 from app.utils.macro_threat import MACRO_UNAVAILABLE_PREFIX
-from app.utils.margins import revenue_backed_margin, suspect_newest_gross_margin_date
+from app.utils.margins import (
+    free_cash_flow_reading, revenue_backed_margin, suspect_newest_gross_margin_date,
+)
 from app.utils.market_cap_currency import currencies_differ, statement_currency_market_cap
-from app.utils.period_labels import annual_benchmark_key, calendar_quarter_key
+from app.utils.period_labels import (
+    annual_benchmark_key, annual_fiscal_year, calendar_quarter_key, newest_filing_per_date,
+)
 from app.services.financials_metric_gate import (
     CURRENT_RATIO,
     DEBT_TO_EQUITY,
@@ -3020,14 +3024,12 @@ class TickerReportDataCollector:
         )
 
         # ── Revenue growth YoY ────────────────────────────────────────
-        if len(income) >= 2:
-            rev_curr = _safe_float(income[0], "revenue")
-            rev_prev = _safe_float(income[1], "revenue")
-            c["revenue_growth_yoy"] = _safe_pct_change(rev_curr, rev_prev)
-            c["total_revenue"] = rev_curr
-        else:
-            c["revenue_growth_yoy"] = None
-            c["total_revenue"] = _safe_float(income[0], "revenue") if income else 0.0
+        # The Growth card's figure for the newest year (2026-12-21, RPT-FIN-2): its base is the
+        # year that ENDED 350-385 days earlier, never the next row by position — a fiscal-year-end
+        # stub or a missing year gave the model and the persona scores a growth the card shows as
+        # "—". None whenever the card has none (or the newest year reports no revenue).
+        c["total_revenue"] = _safe_float(income[0], "revenue") if income else 0.0
+        c["revenue_growth_yoy"] = _newest_annual_revenue_yoy(income, out.ticker)
 
         # ── Free cash flow ────────────────────────────────────────────
         if cash_flow:
@@ -3591,6 +3593,7 @@ class TickerReportDataCollector:
         """
         c = out.computed
         meta = out.meta
+        frozen = _financial_company_lines_withheld(out)
 
         # ── Quality score ─────────────────────────────────────────────
         # FALLBACK only: the AI's Stage-A self-rating. Overwritten below by
@@ -4213,10 +4216,10 @@ class TickerReportDataCollector:
             # the report. JSON-clean dict → TickerReportResponse coerces back to
             # GrowthResponse. None when the growth fetch failed (legacy-safe).
             "growth_chart": (
-                out.growth_chart.model_dump(
+                frozen.growth_chart.model_dump(
                     mode="json", exclude=set(GROWTH_CHAT_ONLY_SERIES) | {"as_of"}
                 )
-                if out.growth_chart else None
+                if frozen.growth_chart else None
             ),
             # `as_of` (the section row's build time, 2026-12-03) is left out of both: it is
             # not the report's time and a report freezes these charts for good.
@@ -4224,8 +4227,8 @@ class TickerReportDataCollector:
             # into the report. JSON-clean dict → TickerReportResponse coerces back
             # to ProfitPowerResponse. None when the fetch failed (legacy-safe).
             "profit_power": (
-                out.profit_power.model_dump(mode="json", exclude={"as_of"})
-                if out.profit_power else None
+                frozen.profit_power.model_dump(mode="json", exclude={"as_of"})
+                if frozen.profit_power else None
             ),
             "overall_assessment": overall_assessment,
 
@@ -4303,7 +4306,7 @@ def _safe_float(d: Any, key: str, default: float = 0.0) -> float:
         return default
     try:
         f = float(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # a JSON integer can exceed any float
         return default
     # Reject non-finite. FMP's non-standard JSON can carry NaN/Infinity literals
     # (Python's json tolerates them); an inf leaking through would NaN-poison the
@@ -4340,7 +4343,7 @@ def _num_or_none(v: Any) -> Optional[float]:
         return None
     try:
         f = float(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # a JSON integer can exceed any float
         return None
     return f if math.isfinite(f) else None  # NaN OR ±inf → None
 
@@ -4412,10 +4415,36 @@ def compute_earnings_yield(computed: Dict[str, Any]) -> Optional[float]:
 def _safe_pct_change(
     current: Optional[float], previous: Optional[float]
 ) -> Optional[float]:
-    """Percentage change. Returns None when prior is missing or zero."""
+    """Percentage change. Returns None when prior is missing or zero — and (2026-12-21) when
+    the result is not finite: a near-zero base overflows to inf, which no JSON column takes.
+    `+ 0.0` turns a rounded -0.0 into 0.0 (growth_service `_compute_yoy`'s rule)."""
     if current is None or previous is None or previous == 0:
         return None
-    return round(((current - previous) / abs(previous)) * 100, 1)
+    try:
+        result = round(((current - previous) / abs(previous)) * 100, 1) + 0.0
+    except OverflowError:
+        return None
+    return result if math.isfinite(result) else None
+
+
+def _newest_annual_revenue_yoy(income: Any, ticker: str = "") -> Optional[float]:
+    """The Growth card's revenue YoY (%, 1 dp) for the year ``income[0]`` is (FMP's newest-first
+    order: the row the report's total revenue reads), or None — fewer than two rows, no point
+    for that year (no finite revenue), or the card's null (no row 350-385 days earlier, a
+    short transition base, a change of reporting currency). Pure."""
+    rows = [r for r in (income or []) if isinstance(r, dict)]
+    if len(rows) < 2 or not isinstance((income or [None])[0], dict):
+        return None
+    from app.services.growth_service import _annual_period_label, _compute_growth_points
+
+    label = _annual_period_label(income[0])
+    if not label:
+        return None
+    points = _compute_growth_points(rows, "revenue", is_quarterly=False, ticker=ticker)
+    yoy = next((p.get("yoy_change_percent") for p in points if p.get("period") == label), None)
+    if yoy is None or not math.isfinite(yoy):
+        return None
+    return round(yoy, 1) + 0.0
 
 
 def _safe_cagr(
@@ -5196,16 +5225,39 @@ def _build_forecast_vital(
 # (reused, not rebuilt) so the report stays consistent with TickerDetailView.
 
 
+def _points_reporting_shares(points: List[Any]) -> List[Tuple[Any, float]]:
+    """``(point, count)`` for the points that REPORT a share count: positive, finite, and not
+    the chart-only EPS estimate (`shares_estimated`, 2026-12-21) — the SoC summary's rule."""
+    out: List[Tuple[Any, float]] = []
+    for dp in points:
+        if getattr(dp, "shares_estimated", None) is True:
+            continue
+        n = _num_or_none(getattr(dp, "shares_outstanding", None))
+        if n is not None and n > 0:
+            out.append((dp, n))
+    return out
+
+
 def _share_count_change_over(points: List[Any]) -> Tuple[float, bool]:
     """(change %, known) over `points` by the SoC summary's own rule: oldest → newest of the
     points that REPORT a share count; unknown (0.0, False) with fewer than two."""
-    measured = [
-        n for dp in points
-        if (n := _num_or_none(getattr(dp, "shares_outstanding", None))) is not None and n > 0
-    ]
+    measured = [n for _, n in _points_reporting_shares(points)]
     if len(measured) < 2:
         return 0.0, False
     return round((measured[-1] - measured[0]) / measured[0] * 100, 2), True
+
+
+def _share_count_window(points: List[Any]) -> Tuple[Optional[str], Optional[str]]:
+    """(from, to) period labels of the window `_share_count_change_over` measures; (None,
+    None) when the change is unknown."""
+    measured = _points_reporting_shares(points)
+    if len(measured) < 2:
+        return None, None
+    first, last = measured[0][0], measured[-1][0]
+    return (
+        str(getattr(first, "period", "") or "") or None,
+        str(getattr(last, "period", "") or "") or None,
+    )
 
 
 def _trim_unmeasured_cash_tail(soc: SignalOfConfidenceResponse) -> Tuple[List[Any], List[Any]]:
@@ -5246,6 +5298,9 @@ def _build_capital_allocation_block(
     points, trimmed = _trim_unmeasured_cash_tail(soc)
     if trimmed:
         share_change, share_known = _share_count_change_over(points)
+        change_from, change_to = (
+            _share_count_window(points) if share_known else (None, None)
+        )
         from app.services.signal_of_confidence_service import SignalOfConfidenceService
 
         if getattr(s, "yields_known", None) is False:
@@ -5267,6 +5322,8 @@ def _build_capital_allocation_block(
         share_change = s.share_count_change
         share_known = bool(getattr(s, "share_count_change_known", True))
         buyback_status = s.buyback_status
+        change_from = getattr(s, "share_count_change_from", None) if share_known else None
+        change_to = getattr(s, "share_count_change_to", None) if share_known else None
     return {
         # Read from the SUMMARY, which is always present. This used to fall back to a
         # hardcoded "Low" whenever `dividend_info` was None — i.e. for every company
@@ -5295,6 +5352,12 @@ def _build_capital_allocation_block(
         # False → the three yields are 0.0 placeholders: the amounts and the market cap could
         # not be put in one currency (2026-12-20). Readers print a dash.
         "yields_known": getattr(s, "yields_known", None),
+        # What the amounts are in (2026-12-21): labelled, never converted. None (unknown or
+        # mixed) → the app takes the revenue engine's code, else "$".
+        "reporting_currency": getattr(soc, "reporting_currency", None),
+        # The window the change is measured over (reported counts only, 2026-12-21).
+        "share_count_change_from": change_from,
+        "share_count_change_to": change_to,
         # Forward the per-quarter series (already computed — no extra fetch) so
         # iOS can draw the compact dilution mini-chart and derive the share-count
         # window label. share_count_change is measured oldest→newest across these
@@ -6098,7 +6161,12 @@ def _history_period_id(
         # FY2022 (2022-12-31) one key. The display label stays on the fiscal year.
         join_key = annual_benchmark_key(rec)
         join_year = int(join_key) if join_key.isdigit() else cal_year
-        return (str(join_year), str(disp_year), join_year, None,
+        # The DISPLAY year is the Growth card's (`annual_fiscal_year`, 2026-12-21): a fiscalYear
+        # that only repeats a Jan 1-7 close's year, or a row with no fiscalYear ending Jan 1-7,
+        # is the prior year — the raw field called Cadence's FY2025 "2026", and gave FY2021
+        # (2022-01-01) and FY2022 (2022-12-31) one label, so one of the two was dropped.
+        display_year = annual_fiscal_year(rec) or str(disp_year)
+        return (str(join_year), display_year, join_year, None,
                 date_str or str(join_year))
 
     quarter: Optional[int] = None
@@ -6327,6 +6395,10 @@ def _fundamentals_history_for_period(
       a data gap can never pair a quarter with the wrong prior quarter; a
       genuinely missing prior period yields no growth point (correct)."""
 
+    from app.services.growth_service import (
+        _currency_changed, _ends_a_short_period, _period_end, _six_month_period_ends,
+        _year_ago_row,
+    )
     from app.services.profitability_snapshot_service import _equity_state
 
     def index(records: List[Dict[str, Any]]):
@@ -6342,9 +6414,12 @@ def _fundamentals_history_for_period(
                 meta[key] = (cal_year, quarter, label, sort_date)
         return idx, meta
 
-    idx_inc, meta_inc = index(income)
-    idx_bal, _ = index(balance)
-    idx_cf, _ = index(cash_flow)
+    # One statement row per period end, the newest filing (`newest_filing_per_date`,
+    # 2026-12-21): an amended statement listed after its original is the row the Growth card
+    # reads — the keep-first index below read the original.
+    idx_inc, meta_inc = index(newest_filing_per_date(income))
+    idx_bal, _ = index(newest_filing_per_date(balance))
+    idx_cf, _ = index(newest_filing_per_date(cash_flow))
     idx_km, _ = index(key_metrics)
     idx_rat, meta_rat = index(ratios)
 
@@ -6380,8 +6455,48 @@ def _fundamentals_history_for_period(
             {"period": label, "value": round(value, 2) if value is not None else None}
         )
 
-    def prior_key(cal_year: int, quarter: Optional[int]) -> str:
-        return f"{cal_year - 1}" if quarter is None else f"{cal_year - 1}-Q{quarter}"
+    # The year-ago row of a growth point is the Growth card's (growth_service
+    # `_compute_growth_points`, 2026-12-21): the row whose period ENDED 350-385 days earlier
+    # (quarterly: the same fiscal quarter label), one row per period end (the newest filing).
+    # The old calendar-key lookup (`year - 1`) compared a full year with a fiscal-year-end
+    # transition stub (a doubled "growth" the card shows as "—"). No comparison is made against
+    # a short transition period, between a six-month and a three-month quarterly row, or across
+    # a change of reporting currency — the card's nulls; such a period gets no growth point,
+    # exactly like a period with no year-ago row at all.
+    def _dated_rows(records: Any) -> List[Tuple[Any, Dict[str, Any]]]:
+        return [
+            (end, r) for r in newest_filing_per_date(records)
+            if (end := _period_end(r)) is not None
+        ]
+
+    def _by_period(dated: List[Tuple[Any, Dict[str, Any]]]) -> Dict[str, List[Tuple[Any, Dict[str, Any]]]]:
+        grouped: Dict[str, List[Tuple[Any, Dict[str, Any]]]] = {}
+        for end, r in dated:
+            grouped.setdefault(r.get("period") or "", []).append((end, r))
+        return grouped
+
+    inc_dated, cf_dated = _dated_rows(income), _dated_rows(cash_flow)
+    inc_by_period, cf_by_period = _by_period(inc_dated), _by_period(cf_dated)
+    inc_six = _six_month_period_ends([r for _, r in inc_dated]) if quarterly else set()
+    cf_six = _six_month_period_ends([r for _, r in cf_dated]) if quarterly else set()
+
+    def _comparable_year_ago(rec: Dict[str, Any], dated, by_period, six_ends) -> Optional[Dict[str, Any]]:
+        end = _period_end(rec)
+        if end is None:
+            return None
+        candidates = by_period.get(rec.get("period") or "", []) if quarterly else dated
+        prev = _year_ago_row(rec, end, candidates)
+        if prev is None:
+            return None
+        prev_end = _period_end(prev)
+        if prev_end is not None:
+            if not quarterly and _ends_a_short_period(prev_end, dated):
+                return None
+            if quarterly and (end in six_ends) != (prev_end in six_ends):
+                return None
+        if _currency_changed(rec, prev):
+            return None
+        return prev
 
     # A quarter's ROE / ROA / P/S / P/FCF / EV/EBITDA on a yearly scale
     # (`_QUARTERLY_ANNUALIZATION`); annual rows are already yearly.
@@ -6493,9 +6608,10 @@ def _fundamentals_history_for_period(
                 if z_inc and caps_usable else None
             ))
 
-        # YoY vs the SAME period one year earlier (direct key lookup).
-        pk = prior_key(year, quarter)
-        inc_prev, cf_prev = idx_inc.get(pk), idx_cf.get(pk)
+        # YoY vs the year-ago row (the Growth card's rule — see `_comparable_year_ago`).
+        inc_prev = (
+            _comparable_year_ago(inc, inc_dated, inc_by_period, inc_six) if inc is not None else None
+        )
         if inc is not None and inc_prev is not None:
             add("revenue_growth", label, _safe_pct_change(
                 _num_or_none(inc.get("revenue")),
@@ -6506,10 +6622,18 @@ def _fundamentals_history_for_period(
             add("operating_income_growth", label, _safe_pct_change(
                 _num_or_none(inc.get("operatingIncome")),
                 _num_or_none(inc_prev.get("operatingIncome"))))
-        if cf is not None and cf_prev is not None:
-            add("fcf_growth", label, _safe_pct_change(
-                _num_or_none(cf.get("freeCashFlow")),
-                _num_or_none(cf_prev.get("freeCashFlow"))))
+        # Free cash flow through `free_cash_flow_reading` (the Growth card's FCF series): FMP
+        # zero-fills a cash-flow row it does not have yet, and that 0 drew a -100% point. No
+        # reading this period → no point (the card draws no bar); a blank year-ago base → an
+        # undefined (None) point, like any zero base.
+        fcf_now = (
+            free_cash_flow_reading(_num_or_none(cf.get("freeCashFlow"))) if cf is not None else None
+        )
+        if fcf_now is not None:
+            cf_prev = _comparable_year_ago(cf, cf_dated, cf_by_period, cf_six)
+            if cf_prev is not None:
+                add("fcf_growth", label, _safe_pct_change(
+                    fcf_now, free_cash_flow_reading(_num_or_none(cf_prev.get("freeCashFlow")))))
 
     return out_series
 
@@ -7043,14 +7167,15 @@ def _raw_segment_values(rec: Any) -> Dict[str, float]:
 def _segmentation_by_year(segments_raw: Any) -> Dict[str, Dict[str, Any]]:
     """Raw segmentation records keyed by the breakdown service's own year key
     (`_record_year`: fiscalYear → calendarYear → date[:4]), newest period-end first —
-    sorted here because the collector's fetch is NOT sorted (the service's is)."""
-    from app.services.revenue_breakdown_service import _record_year
+    sorted here because the collector's fetch is NOT sorted (the service's is). A row whose
+    date is not a string is skipped with a WARNING (`_year_or_blank`), never the whole map."""
+    from app.services.revenue_breakdown_service import _year_or_blank
 
     rows = [r for r in (segments_raw or []) if isinstance(r, dict)]
     rows.sort(key=lambda r: str(r.get("date") or ""), reverse=True)
     by_year: Dict[str, Dict[str, Any]] = {}
     for rec in rows:
-        year = _record_year(rec)
+        year = _year_or_blank(rec)
         if year and year not in by_year:
             by_year[year] = rec
     return by_year
@@ -7152,6 +7277,43 @@ def _segment_rows(
     return rows
 
 
+#: The Financials tab folds revenue the segments leave unattributed into "Other" above this share
+#: of reported revenue (`StockRepository.toDisplayModel`'s 0.5% floor: below it is rounding noise).
+_UNATTRIBUTED_FOLD_FLOOR = 0.005
+
+
+def _fold_unattributed_remainder(
+    rows: List[Dict[str, Any]], reported: float, gross_sum: float, ticker: str = "",
+    fiscal_year: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """The Financials tab's own fold (2026-12-21, RPT-FIN-1): segments that reconcile to revenue
+    within the breakdown's ±3% can still leave 0.5-3% of it unattributed. The tab adds that
+    remainder to "Other" (or draws an "Other" for it), so its shares add to 100%; the report
+    left it out, so the two "Other" figures differed and the report's shares summed short.
+    The row that takes the remainder has no comparable prior year (its old figure did not hold
+    it): `previous_revenue` 0, "No prior-year figure", never a growth that is the remainder."""
+    remainder = reported - gross_sum
+    if not math.isfinite(remainder) or remainder <= reported * _UNATTRIBUTED_FOLD_FLOOR:
+        return rows
+    # The exact name, as the tab matches it (`$0.name == "Other"`): a filer's own "OTHER" row
+    # stays a row of its own on both surfaces.
+    other = next((r for r in rows if r.get("name") == _OTHER_SEGMENT_NAME), None)
+    if other is not None:
+        other["current_revenue"] = float(other["current_revenue"]) + remainder
+        other["previous_revenue"] = 0.0
+    else:
+        rows.append({
+            "name": _OTHER_SEGMENT_NAME, "current_revenue": float(remainder),
+            "previous_revenue": 0.0, "total_revenue": float(reported),
+        })
+    rows.sort(key=lambda r: r["current_revenue"], reverse=True)
+    logger.info(
+        "[report-revenue-engine] %s: FY%s segments leave %.4g of %.4g revenue unattributed — "
+        "folded into \"Other\" as the Financials tab does", ticker, fiscal_year, remainder, reported,
+    )
+    return rows
+
+
 def _engine_inputs_from_sources(
     sources: List[Tuple[str, float]],
     fiscal_year: Optional[str],
@@ -7193,8 +7355,11 @@ def _engine_inputs_from_sources(
         return _empty_engine_inputs()
     eliminations = _finite_positive(intersegment_eliminations) if reported is not None else None
     fy = str(fiscal_year).strip() if fiscal_year not in (None, "") else None
+    rows = _segment_rows(sources, fy, segments_raw, basis, ticker)
+    if reported is not None and eliminations is None:
+        rows = _fold_unattributed_remainder(rows, reported, gross_sum, ticker, fy)
     return {
-        "segments": _segment_rows(sources, fy, segments_raw, basis, ticker),
+        "segments": rows,
         "fiscal_year": fy,
         "total_revenue": basis,
         "intersegment_eliminations": eliminations,
@@ -7216,29 +7381,34 @@ def _raw_engine_inputs(
         _explicit_eliminations,
         _extract_segments,
         _reconcile_segments,
-        _record_year,
         _safe_float_opt,
+        _year_or_blank,
         names_no_segment,
     )
 
+    # `_year_or_blank` (2026-12-21): a row whose date is not a string is skipped with a WARNING,
+    # as the Financials tab skips it — it used to raise and cost the report its Revenue Engine.
     income_by_year: Dict[str, Dict[str, Any]] = {}
     for rec in (income or []):
         if not isinstance(rec, dict):
             continue
-        year = _record_year(rec)
+        year = _year_or_blank(rec, ticker)
         if year and year not in income_by_year:
             income_by_year[year] = rec
 
     seg_rows = [r for r in (segments_raw or []) if isinstance(r, dict)]
     seg_rows.sort(key=lambda r: str(r.get("date") or ""), reverse=True)
     for seg_rec in seg_rows:
-        year = _record_year(seg_rec)
+        year = _year_or_blank(seg_rec, ticker)
         matched_income = income_by_year.get(year) if year else None
         if matched_income is None:
             continue
-        sources = _extract_segments(seg_rec)
+        # The paired revenue goes in first (2026-12-21): the sub-line rule runs before the 5%
+        # fold, and a stack of pieces all under 5% is no breakdown — the service's own rules.
+        reported = _safe_float_opt(matched_income, "revenue")
+        sources = _extract_segments(seg_rec, reported, ticker=ticker)
         if not sources:
-            if names_no_segment(seg_rec):
+            if names_no_segment(seg_rec, reported):
                 # The newest year IS reported, only under placeholder names. An older year's
                 # split would be shown as this one's (2026-12-20).
                 logger.info(
@@ -7247,7 +7417,13 @@ def _raw_engine_inputs(
                 )
                 return _empty_engine_inputs()
             continue
-        reported = _safe_float_opt(matched_income, "revenue")
+        if reported is not None and reported <= 0:
+            # The service shows this year's Total Revenue bar (RB-5): no older year's split.
+            logger.info(
+                "[report-revenue-engine-raw] %s: FY%s reports revenue %s with positive "
+                "segments — no segment split to show", ticker, year, reported,
+            )
+            return _empty_engine_inputs()
         sources, eliminations, outcome = _reconcile_segments(
             sources, reported, _explicit_eliminations(seg_rec), ticker=ticker,
             interest_expense=_safe_float_opt(matched_income, "interestExpense"),
@@ -7467,21 +7643,24 @@ def _build_revenue_engine(
     for s, name in zip(segments, names):
         scaled.append({
             "name": name,
-            "current_revenue": round(s["current_revenue"] / divisor, 2),
-            "previous_revenue": round(s["previous_revenue"] / divisor, 2),
-            "total_revenue": round(total / divisor, 2),
+            # 6 dp = whole dollars (2026-12-21, RPT-FIN-5): at 2 dp a company with under $1M
+            # of revenue had its segments rounded to $10K steps, and the shares the app takes
+            # of them (and "$0M") moved off the tab's.
+            "current_revenue": round(s["current_revenue"] / divisor, 6),
+            "previous_revenue": round(s["previous_revenue"] / divisor, 6),
+            "total_revenue": round(total / divisor, 6),
         })
 
     return {
         "segments": scaled,
-        "total_revenue": round(total / divisor, 2),
+        "total_revenue": round(total / divisor, 6),
         "revenue_unit": "Millions",
         "period": period,
         "intersegment_eliminations": (
-            round(eliminations / divisor, 2) if eliminations is not None else None
+            round(eliminations / divisor, 6) if eliminations is not None else None
         ),
         "gross_reported_revenue": (
-            round(gross_reported / divisor, 2) if gross_reported is not None else None
+            round(gross_reported / divisor, 6) if gross_reported is not None else None
         ),
         "reporting_currency": currency,
         "analysis_note": None,  # AI fills
@@ -12955,6 +13134,67 @@ def _revenue_basis_unclear(out: Any) -> bool:
     Ally's $9.1B sits almost midway between $5.7B and $12.2B, Capital One's $64.0B nearer its
     reported $69.3B. So the sentence says only that the two may differ."""
     return _lender_revenue_read(out) is not None and not _revenue_gross_of_interest(out)
+
+
+_FINANCIAL_COMPANY_MARGIN_BLANKS = {
+    "gross_margin": None, "fcf_margin": None,
+    "sector_average_gross_margin": None, "sector_average_fcf_margin": None,
+}
+
+
+class _FrozenCharts(NamedTuple):
+    growth_chart: Any
+    profit_power: Any
+
+
+def _financial_company_lines_withheld(out: Any) -> _FrozenCharts:
+    """(growth_chart, profit_power) as the report freezes them (2026-12-21, PP-B-1).
+
+    A bank's, insurer's or lender's gross-margin and FCF lines are not shown (owner decision
+    2026-11-05): the services leave them out once the PROFILE names the industry. A build whose
+    profile read failed could not tell, served them, and the report froze them into a paid
+    report. Pass 2 knows the company (`_score_excluded`: the collector's own profile and
+    `non_lender_member`), so here such a build loses exactly what a healthy one never had —
+    Profit Power's gross and FCF margins (company and peer), the Growth chart's FCF and
+    operating-cash-flow series, named in `series_not_meaningful` as the service does. Only a
+    build degraded on "profile": a healthy build already follows the service's own verdict.
+    Copies; ``out`` is never changed."""
+    growth = getattr(out, "growth_chart", None)
+    profit = getattr(out, "profit_power", None)
+    excluded = _score_excluded(out)
+    if not excluded:
+        return _FrozenCharts(growth, profit)
+    ticker = getattr(out, "ticker", None)
+    if (
+        profit is not None and hasattr(profit, "model_copy") and "gross_margin" in excluded
+        and "profile" in (getattr(profit, "degraded", None) or [])
+    ):
+        profit = profit.model_copy(update={
+            period: [
+                p.model_copy(update=_FINANCIAL_COMPANY_MARGIN_BLANKS) if hasattr(p, "model_copy") else p
+                for p in (getattr(profit, period, None) or [])
+            ]
+            for period in ("annual", "quarterly")
+        })
+        logger.info(
+            "[report-financial-lines] %s: Profit Power was built without the profile — its gross "
+            "and FCF margin lines are left out, as for any financial company", ticker,
+        )
+    if (
+        growth is not None and hasattr(growth, "model_copy") and "fcf_growth" in excluded
+        and "profile" in (getattr(growth, "degraded", None) or [])
+    ):
+        growth = growth.model_copy(update={
+            "free_cash_flow_annual": [], "free_cash_flow_quarterly": [],
+            "operating_cash_flow_annual": [], "operating_cash_flow_quarterly": [],
+            "series_not_meaningful": ["free_cash_flow", "operating_cash_flow"],
+        })
+        logger.info(
+            "[report-financial-lines] %s: the Growth chart was built without the profile — its "
+            "free and operating cash flow series are left out, as for any financial company",
+            ticker,
+        )
+    return _FrozenCharts(growth, profit)
 
 
 def _score_excluded(out: Any) -> frozenset:

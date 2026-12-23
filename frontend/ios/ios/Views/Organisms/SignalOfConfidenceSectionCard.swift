@@ -13,6 +13,13 @@ struct SignalOfConfidenceSectionCard: View {
 
     let signalData: SignalOfConfidenceSectionData
     let onDetailTapped: () -> Void
+    /// 2026-12-21 (FIN-STATE-2): the SEC check on FMP's buyback figure could not run for this
+    /// build (`degraded` holds "buyback_check"). The figure can be employee tax withholding
+    /// (INTC's "buybacks"), so everything built from it is withheld under one muted line: the
+    /// chart's buyback bars and cells, the buyback / total yield and a yield-graded buyback
+    /// status. The dividend figures never read it, and "Diluting" rests on the share count
+    /// alone and still shows. Defaults to false.
+    var buybacksUnchecked: Bool = false
 
     // MARK: - State
 
@@ -40,18 +47,27 @@ struct SignalOfConfidenceSectionCard: View {
             // Header with title, info icon, and detail link
             headerSection
 
-            // View toggle (Yield % / Capital $)
+            // 2026-12-21 (FIN-STATE-2): the buyback figure is unchecked — said, never silent.
+            if buybacksUnchecked {
+                buybacksUncheckedNote
+            }
+
+            // View toggle (Yield % / Capital $). 2026-12-21 (SOC-IOS-1): amounts are in the
+            // filer's reporting currency, labelled, never converted ("Capital (TWD)", "TWD 130B");
+            // nil or USD keeps "$" byte for byte, as the report's mini chart does.
             SignalOfConfidenceViewToggle(selectedView: Binding(
                 get: { selectedView },
                 set: { selectedView = $0 }
-            ))
+            ), currency: signalData.reportingCurrency)
                 .padding(.leading, AppSpacing.xs)
 
             // Main chart
             SignalOfConfidenceChartView(
                 dataPoints: signalData.dataPoints,
                 viewType: selectedView,
-                yieldsKnown: signalData.summary.yieldsKnown
+                yieldsKnown: signalData.summary.yieldsKnown,
+                reportingCurrency: signalData.reportingCurrency,
+                buybacksUnchecked: buybacksUnchecked
             )
             .padding(.top, AppSpacing.sm)
 
@@ -83,8 +99,12 @@ struct SignalOfConfidenceSectionCard: View {
             // count, and it names no CAUSE: the flag is false both for a quarter missing
             // from the filing history and for a series whose cash-flow fetch failed, so
             // "no filing on record" would be a false claim about the company in the second.
+            // While the buyback figures are unchecked EVERY buyback cell is "—" for that reason
+            // (the note below says so), so the key then names the dividend row only.
             if signalData.hasUnreportedCashFlow {
-                Text("— in Dividends/Buybacks = cash-flow figures unavailable for that quarter")
+                Text(buybacksUnchecked
+                     ? "— in Dividends = cash-flow figures unavailable for that quarter"
+                     : "— in Dividends/Buybacks = cash-flow figures unavailable for that quarter")
                     .font(AppTypography.caption)
                     .foregroundColor(AppColors.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -103,11 +123,15 @@ struct SignalOfConfidenceSectionCard: View {
                 // `dividendYield` (dividend-only) sits beside the dividend-only average;
                 // the total shareholder yield gets its own row. It used to pass
                 // `totalYield` into the row above the average — apples to oranges.
+                // 2026-12-21 (FIN-STATE-2): an unchecked buyback figure withholds the total
+                // yield and a yield-graded buyback status (dilution still shows); the
+                // dividend rows need no buyback figure and stay.
                 DividendInfoCard(
                     dividendInfo: dividendInfo,
                     dividendYield: signalData.summary.dividendYield,
                     totalYield: signalData.summary.totalYield,
-                    yieldsKnown: signalData.summary.yieldsKnown
+                    yieldsKnown: signalData.summary.yieldsKnown,
+                    buybacksChecked: !buybacksUnchecked
                 )
                     .padding(.top, AppSpacing.md)
             } else {
@@ -118,7 +142,10 @@ struct SignalOfConfidenceSectionCard: View {
                     shareCountChangeKnown: signalData.summary.shareCountChangeKnown,
                     // "+36.3% since Q4 '24" — the span the change is measured over.
                     shareCountWindowStart: signalData.shareCountWindowStart,
-                    yieldsKnown: signalData.summary.yieldsKnown
+                    // 2026-12-21 (FIN-STATE-2): as above — no buyback yield or status from an
+                    // unchecked figure; the share count change is the filing's and stays.
+                    yieldsKnown: signalData.summary.yieldsKnown,
+                    buybacksChecked: !buybacksUnchecked
                 )
                     .padding(.top, AppSpacing.md)
             }
@@ -160,6 +187,26 @@ struct SignalOfConfidenceSectionCard: View {
             // }
             // .buttonStyle(.plain)
         }
+    }
+
+    // MARK: - Buybacks Unchecked Note
+
+    /// 2026-12-21 (FIN-STATE-2): Growth's partial-data line, worded for the unchecked buyback
+    /// figure (the chat tool tells Cay AI the same: "could not be checked against the
+    /// company's filing").
+    private var buybacksUncheckedNote: some View {
+        HStack(alignment: .firstTextBaseline, spacing: AppSpacing.xs) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(AppTypography.iconXS)
+                .foregroundColor(AppColors.caution)
+                .accessibilityHidden(true)
+            Text("Buyback figures couldn't be checked against the company's filing right now, so they're withheld (—) until they can be.")
+                .font(AppTypography.caption)
+                .foregroundColor(AppColors.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -208,6 +255,14 @@ private extension SignalOfConfidenceViewType {
                 SignalOfConfidenceSectionCard(
                     signalData: SignalOfConfidenceSectionData.sampleNoCapitalReturnDiluting,
                     onDetailTapped: {}
+                )
+
+                // 2026-12-21: `degraded: ["buyback_check"]` — the note, and no yield summary or
+                // buyback status from the unchecked figure.
+                SignalOfConfidenceSectionCard(
+                    signalData: SignalOfConfidenceSectionData.sampleData,
+                    onDetailTapped: {},
+                    buybacksUnchecked: true
                 )
             }
             .padding()

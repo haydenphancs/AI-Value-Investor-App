@@ -39,21 +39,32 @@ enum CompactNumberFormat {
         let magnitude = abs(value)
         let sign = value < 0 ? "-" : ""
 
-        if magnitude >= 1_000_000_000_000 {
+        // 2026-12-21 (GROWTH-I-7): a value just under the next unit printed "1000M" ($999.6M)
+        // while the axis tick for the same magnitude read "1B". `scaled` prints whole units from
+        // 10, so a value that ROUNDS to 1,000 of a unit moves up one tier: 999.6M → "1B", 999.6K
+        // → "1M", 999.6 → "1K". T is the top tier and keeps "1000T". `scaled` is unchanged (its
+        // threshold is the one GrowthChartView.snapToLabel snaps to).
+        if magnitude >= 1_000_000_000_000 || roundsToNextTier(magnitude, unit: 1_000_000_000) {
             return sign + scaled(magnitude / 1_000_000_000_000) + "T"
         }
-        if magnitude >= 1_000_000_000 {
+        if magnitude >= 1_000_000_000 || roundsToNextTier(magnitude, unit: 1_000_000) {
             return sign + scaled(magnitude / 1_000_000_000) + "B"
         }
-        if magnitude >= 1_000_000 {
+        if magnitude >= 1_000_000 || roundsToNextTier(magnitude, unit: 1_000) {
             return sign + scaled(magnitude / 1_000_000) + "M"
         }
-        if magnitude >= 1_000 {
+        if magnitude >= 1_000 || roundsToNextTier(magnitude, unit: 1) {
             return sign + scaled(magnitude / 1_000) + "K"
         }
         // Sub-thousand values are already short; one decimal below 10 keeps a small axis
         // from collapsing several ticks onto "0".
         return sign + scaled(magnitude)
+    }
+
+    /// True when `magnitude`, counted in `unit`s, prints as "1000" at whole-unit precision
+    /// (`scaled` from 10 up): the label belongs to the next tier ("1B", never "1000M").
+    private static func roundsToNextTier(_ magnitude: Double, unit: Double) -> Bool {
+        (magnitude / unit).rounded() >= 1_000
     }
 
     /// One decimal below 10, whole units at or above it — and never a trailing `.0`,

@@ -127,11 +127,18 @@ def suspect_newest_gross_margin_date(quarterly_income: Any) -> Optional[str]:
     Returns the newest row's ``date`` ("yyyy-MM-dd") when its gross margin must be withheld,
     else None. Margins are grossProfit / revenue and operatingIncome / revenue, None where
     revenue is missing or not positive. Undated and non-dict rows are skipped; of two rows with
-    one date the first is read. Never raises."""
+    one date the newest filing is read, else the first (`period_labels.newest_filing_per_date`,
+    the row Profit Power's chart reads — so the card and the chart withhold the same quarter,
+    2026-12-21). Never raises."""
+    from app.utils.period_labels import newest_filing_per_date
+
     by_date: dict = {}
-    for row in quarterly_income if isinstance(quarterly_income, (list, tuple)) else []:
-        if isinstance(row, Mapping) and isinstance(row.get("date"), str) and row["date"]:
-            by_date.setdefault(row["date"], row)
+    rows = [
+        row for row in (quarterly_income if isinstance(quarterly_income, (list, tuple)) else [])
+        if isinstance(row, Mapping) and isinstance(row.get("date"), str) and row["date"]
+    ]
+    for row in newest_filing_per_date([dict(row) for row in rows]):
+        by_date[row["date"]] = row
     dates = sorted(by_date)
 
     def series(field: str) -> list:

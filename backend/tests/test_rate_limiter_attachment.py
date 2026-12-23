@@ -62,6 +62,7 @@ from app.dependencies import (
     WidgetHoldingsRateLimitChecker,
     WidgetRateLimit,
     WidgetRateLimitChecker,
+    MarketFanoutHeavyRateLimit,
     MarketFanoutRateLimit,
     MarketRateLimit,
     NewsEnrichRateLimit,
@@ -118,6 +119,10 @@ GUARDED_ROUTES = [
     (stocks, "get_stock_fundamentals", "router", MarketFanoutRateLimit),
     (stocks, "get_stock_financials_full", "router", MarketFanoutRateLimit),
     (stocks, "get_revenue_breakdown", "router", MarketFanoutRateLimit),
+    # FIN-X-2 (2026-12-21): Earnings (~4 calls on a miss) and Signal of Confidence (~9) had
+    # only the router ceiling — ~2,700 FMP calls a minute from one account. Their own bucket.
+    (stocks, "get_earnings", "router", MarketFanoutHeavyRateLimit),
+    (stocks, "get_signal_of_confidence", "router", MarketFanoutHeavyRateLimit),
     # The search-screen chips and the pick counter. The pick limit is one of three bounds on
     # how far one account can push "Trending searches" (with the service's de-dup and cap).
     (search, "get_search_trending", "router", SearchTrendingRateLimit),

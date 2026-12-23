@@ -20,6 +20,16 @@ struct ReportFundamentalsSection: View {
     // When present, the Profitability card opens the rich 2-line ProfitabilityChartSheet
     // instead of the generic bars sheet. nil on legacy reports → generic fallback.
     var profitabilityData: [ProfitabilityMetricSeries]? = nil
+    // 2026-12-21 (RPTFIN-3 / GROWTH-I-1): what the frozen growth_chart / profit_power lost
+    // when the report was built, and the currency a pre-`reporting_currency` growth chart
+    // falls back to (the report's Revenue Engine code). A report never refreshes, so each
+    // sheet says so for THIS report instead of showing the outage as the company's record.
+    // Legacy reports decode the flags as false and show no note.
+    var growthChartLostData: Bool = false
+    var growthChartPeerLost: Bool = false
+    var profitPowerLostData: Bool = false
+    var profitPowerPeerLost: Bool = false
+    var growthCurrencyFallback: String? = nil
 
     // Tapping a card opens a drill-down sheet:
     //  • Growth (with chart data) → the rich Growth chart (GrowthChartSheet)
@@ -92,9 +102,12 @@ struct ReportFundamentalsSection: View {
             // per-metric history drill-down. Growth with no chart data falls
             // through to its history drill-down (legacy reports).
             if card.title == "Growth", let growthData {
-                GrowthChartSheet(card: card, growthData: growthData)
+                GrowthChartSheet(card: card, growthData: growthData,
+                                 fallbackCurrency: growthCurrencyFallback,
+                                 lostData: growthChartLostData, peerLost: growthChartPeerLost)
             } else if card.title == "Profitability", let profitabilityData {
-                ProfitabilityChartSheet(card: card, marginSeries: profitabilityData)
+                ProfitabilityChartSheet(card: card, marginSeries: profitabilityData,
+                                        lostData: profitPowerLostData, peerLost: profitPowerPeerLost)
             } else {
                 FundamentalsHistorySheet(card: card)
             }

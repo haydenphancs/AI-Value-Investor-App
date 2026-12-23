@@ -13,6 +13,11 @@ class GrowthDataPointSchema(BaseModel):
     yoy_change_percent: Optional[float] = None  # Year-over-Year growth % (None when prev is 0 or missing)
     sector_average_yoy: Optional[float] = None   # sector peers' median YoY %
     sector_average_qoq: Optional[float] = None   # sector peers' median QoQ % (quarterly only)
+    # True on a QUARTERLY point that covers six months (2026-12-21): a half-year filer (BHP)
+    # reaches FMP's quarterly statements as "quarters" six months apart. Such a point carries
+    # no peer value (the medians are three-month quarters) and no YoY against a three-month
+    # row. None everywhere else. Additive: shipped iOS builds ignore the key.
+    covers_six_months: Optional[bool] = None
 
 
 # The series only Ask Cay AI reads (2026-11-14). No chart draws them, so the iOS `/growth` route
@@ -29,6 +34,10 @@ class GrowthResponse(BaseModel):
     # The profile's FMP industry, for the Growth card's `score_excluded_rows`. None on a failed
     # profile leg. Optional: the app does not read it.
     industry: Optional[str] = None
+    # The ONE ISO code the charted statement rows are filed in ("TWD"), or None when unknown
+    # or mixed (2026-12-21). The figures are as reported, never converted; the app captions a
+    # non-USD code. Additive: shipped iOS builds ignore the key.
+    reporting_currency: Optional[str] = None
     eps_annual: List[GrowthDataPointSchema]
     eps_quarterly: List[GrowthDataPointSchema]
     revenue_annual: List[GrowthDataPointSchema]

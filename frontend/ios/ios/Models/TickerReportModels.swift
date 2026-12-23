@@ -910,6 +910,17 @@ struct ReportCapitalAllocation {
     /// non-Optional), not "pays nothing". The cells read "—" and no verdict is drawn.
     /// Defaulted so memberwise inits keep compiling.
     var yieldsKnown: Bool = true
+    /// 2026-12-21 (SOC-IOS-1): the ISO code the per-quarter AMOUNTS are in (the Signal of
+    /// Confidence response's `reporting_currency`), never converted: TSM's TWD 130,000M read
+    /// "$130B". The mapping falls back to the revenue engine's code when the block has none
+    /// (2026-12-22); nil (neither code) keeps "$".
+    /// Defaulted so memberwise inits keep compiling.
+    var reportingCurrency: String? = nil
+    /// 2026-12-21: the first and last quarters that REPORT a share count — the window
+    /// `shareCountChange` spans ("Q4 '24" → "Q1 '26"; an estimated newest count never ends it).
+    /// nil when the change is unknown and on every report built before 2026-12-21.
+    var shareCountChangeFrom: String? = nil
+    var shareCountChangeTo: String? = nil
 
     /// The SoC summary's own rule, applied to the points the report carries: a change is
     /// measured only between two quarters that REPORT a share count. nil points (a report
@@ -962,6 +973,13 @@ struct ReportCapitalAllocation {
         // not "bought back nothing". Defensive — the server trims an unmeasured newest
         // quarter today, so this fires only if that ever changes.
         if dataPoints.last?.cashFlowReported == false { return "—" }
+        // 2026-12-21 (SOC-IOS-1): a non-USD filer's amount carries its own currency ("TWD 4.2B",
+        // "TWD 0"), never "$". US dollars and an unknown code take the lines below, unchanged.
+        if ReportRevenueEngineData.moneyPrefix(reportingCurrency) != "$" {
+            let raw: Double = dataPoints.last?.buybackAmount ?? 0
+            let shown: Double = raw.isFinite && raw > 0 ? raw : 0
+            return SignalOfConfidenceFormat.money(millions: shown, currency: reportingCurrency)
+        }
         guard let amt = dataPoints.last?.buybackAmount, amt.isFinite, amt > 0 else { return "$0" }
         // amt is $ millions. One rule with both SoC charts (SignalOfConfidenceFormat), so
         // the report header and the Financials tab print the same figure for a quarter —
@@ -982,8 +1000,14 @@ struct ReportCapitalAllocation {
     /// flag dilution. e.g. "+3.7% (Diluting)", "-4.1% (Reducing)", or just
     /// "+1.2%" inside the ±2% noise band. NET read: a company can spend on
     /// buybacks yet still read "Diluting" if stock-comp issuance outpaced them.
-    private var _shareCountDiluting: Bool { shareCountChangeKnown && shareCountChange > 2.0 }
-    private var _shareCountReducing: Bool { shareCountChangeKnown && shareCountChange < -2.0 }
+    // 2026-12-21 (SOC-IOS-5): graded on the PRINTED figure, as the server now grades its
+    // verdicts: a +2.04% change prints "+2.0%" and must not read "(Diluting)" past a ±2% bar.
+    private var _shareCountDiluting: Bool {
+        shareCountChangeKnown && SignalOfConfidenceFormat.roundedShareCountChange(shareCountChange) > 2.0
+    }
+    private var _shareCountReducing: Bool {
+        shareCountChangeKnown && SignalOfConfidenceFormat.roundedShareCountChange(shareCountChange) < -2.0
+    }
     var shareCountVerdictText: String {
         // Unmeasured: "—", never the placeholder's "+0.0%".
         guard shareCountChangeKnown else { return "—" }
@@ -2094,6 +2118,16 @@ struct TickerReportData: Identifiable {
     // ROE/ROA are added in the sheet from the Profitability card's baked history.
     // nil on legacy reports → the card falls back to FundamentalsHistorySheet.
     var profitabilityMarginSeries: [ProfitabilityMetricSeries]? = nil
+    // 2026-12-21 (RPTFIN-3): what the frozen `growth_chart` / `profit_power` lost when the
+    // report was collected (their `degraded`, read by `FinancialsDegradedReasons`, the tab's
+    // own split). `…LostData`: a statement leg failed, so a series is missing (a Quarterly
+    // toggle vanished); `…PeerLost`: the peer lookup failed, so no peer line. The report never
+    // refreshes, so the sheets say so for THIS report rather than show an outage as the
+    // company's record. Defaulted: legacy reports and every mock read as complete.
+    var growthChartLostData: Bool = false
+    var growthChartPeerLost: Bool = false
+    var profitPowerLostData: Bool = false
+    var profitPowerPeerLost: Bool = false
     let overallAssessment: ReportOverallAssessment
 
     // Deep Dive: Future Forecast

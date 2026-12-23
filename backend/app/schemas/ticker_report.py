@@ -259,6 +259,15 @@ class CapitalAllocationResponse(BaseModel):
     # yields are then 0.0 placeholders (non-Optional on shipped iOS) and readers print a dash.
     # None / True = measured, and every report built before 2026-12-20.
     yields_known: Optional[bool] = None
+    # 2026-12-21: the ISO code the per-quarter amounts are in (the Signal of Confidence
+    # response's `reporting_currency`); None when unknown or mixed — the app then labels the
+    # amounts with the revenue engine's code, else "$" (the Financials tab keeps "$").
+    reporting_currency: Optional[str] = None
+    # 2026-12-21: the window `share_count_change` is measured over — the first and last
+    # points that REPORT a share count (an estimated newest count never ends it). None when
+    # the change is unknown, and on every report built before 2026-12-21.
+    share_count_change_from: Optional[str] = None
+    share_count_change_to: Optional[str] = None
     # Per-quarter series (same data the Financials-tab chart uses) so the
     # Insider & Management card can render a compact dilution mini-chart and
     # label the share-count window. Empty when Signal of Confidence is

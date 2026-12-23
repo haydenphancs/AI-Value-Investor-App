@@ -583,7 +583,11 @@ struct TickerDetailView: View {
                 profitPowerIsDegraded: viewModel.profitPowerIsDegraded,
                 growthPeerUnavailable: viewModel.growthPeerUnavailable,
                 profitPowerPeerUnavailable: viewModel.profitPowerPeerUnavailable,
-                healthCheckPeerUnavailable: viewModel.healthCheckPeerUnavailable
+                healthCheckPeerUnavailable: viewModel.healthCheckPeerUnavailable,
+                // 2026-12-21 (FIN-STATE-1 / FIN-STATE-2): a partial Health Check rating and an
+                // unchecked buyback figure are labelled on their cards.
+                healthCheckIsDegraded: viewModel.healthCheckIsDegraded,
+                signalOfConfidenceBuybacksUnchecked: viewModel.signalOfConfidenceBuybacksUnchecked
             )
         case .holders:
             if let holdersData = viewModel.holdersData {

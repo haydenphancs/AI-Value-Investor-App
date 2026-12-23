@@ -528,7 +528,12 @@ struct TickerReportView: View {
                 metrics: report.fundamentalMetrics,
                 assessment: report.overallAssessment,
                 growthData: report.growthChart,
-                profitabilityData: report.profitabilityMarginSeries
+                profitabilityData: report.profitabilityMarginSeries,
+                growthChartLostData: report.growthChartLostData,
+                growthChartPeerLost: report.growthChartPeerLost,
+                profitPowerLostData: report.profitPowerLostData,
+                profitPowerPeerLost: report.profitPowerPeerLost,
+                growthCurrencyFallback: report.revenueEngine.reportingCurrency
             )
         case .futureForecast:
             ReportFutureForecastSection(

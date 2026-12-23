@@ -1774,6 +1774,13 @@ class Settings(BaseSettings):
     # tighter bound on the handlers that cost ~5 upstream calls on a cache miss.
     MARKET_RATE_LIMIT_PER_MINUTE: int = 300
     MARKET_FANOUT_RATE_LIMIT_PER_MINUTE: int = 60
+    # The Earnings and Signal of Confidence handlers (2026-12-21, FIN-X-2): ~4 and ~9 FMP calls
+    # on a cache miss — Signal of Confidence is the costliest Financials card — and they carried
+    # only the 300/min router ceiling, so one scripted account could spend ~2,700 FMP calls a
+    # minute through Signal of Confidence alone. Their own bucket (both routes share it): 30 a
+    # minute is 15 Financials-tab opens (one request each per open) and bounds the abuse at
+    # ~270 calls a minute, the fan-out bucket's ~300.
+    MARKET_FANOUT_HEAVY_RATE_LIMIT_PER_MINUTE: int = 30
 
     # Timeouts
     HTTP_TIMEOUT_SECONDS: int = 30

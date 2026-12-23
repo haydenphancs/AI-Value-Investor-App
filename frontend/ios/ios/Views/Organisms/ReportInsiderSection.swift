@@ -87,7 +87,8 @@ struct ReportInsiderSection: View {
                     CapitalAllocationMiniChart(
                         dataPoints: ca.dataPoints,
                         selectedPeriod: $selectedChartPeriod,
-                        yieldsKnown: ca.yieldsKnown
+                        yieldsKnown: ca.yieldsKnown,
+                        reportingCurrency: ca.reportingCurrency
                     )
 
                     SignalOfConfidenceLegendView()

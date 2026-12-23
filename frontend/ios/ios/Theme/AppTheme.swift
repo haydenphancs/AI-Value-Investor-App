@@ -412,6 +412,17 @@ struct AppColors {
     static let growthYoYYellow = Color(lightHex: "C2760B", darkHex: "FACC15")
     static let growthSectorGray = Color(lightHex: "7A8494", darkHex: "9CA3AF")
 
+    // Revenue Breakdown segments 8-10 (2026-12-21, RB-IOS-6). The seven-colour rotation
+    // wrapped, so an eighth named segment took the largest one's blue in the stack and the
+    // legend. Hues stay off green (profit) and red (loss); each clears 4.7:1 on every
+    // surface in both modes and sits ≥ 18 ΔE from every other segment colour (and from
+    // its neighbour in the rotation, ≥ 33). The tenth is plum, never a second blue: a navy
+    // there read as the first slot's blue in dark mode (ΔE 20.5, 1.41:1); plum sits ≥ 25 ΔE
+    // from every other segment colour in both modes and ≥ 59 from gain / loss.
+    static let segmentBrown = Color(lightHex: "92400E", darkHex: "D6A26B")
+    static let segmentIndigo = Color(lightHex: "4338CA", darkHex: "818CF8")
+    static let segmentPlum = Color(lightHex: "701A75", darkHex: "F0ABFC")
+
     static let profitGrossMargin = Color(lightHex: "2563EB", darkHex: "3B82F6")
     static let profitOperatingMargin = Color(lightHex: "C2410C", darkHex: "F97316")
     static let profitFCFMargin = Color(lightHex: "7E22CE", darkHex: "A855F7")
@@ -602,6 +613,9 @@ extension AppColors {
         let growthBarBlue = AppColors.growthBarBlue
         let growthYoYYellow = AppColors.growthYoYYellow
         let growthSectorGray = AppColors.growthSectorGray
+        let segmentBrown = AppColors.segmentBrown
+        let segmentIndigo = AppColors.segmentIndigo
+        let segmentPlum = AppColors.segmentPlum
         let profitGrossMargin = AppColors.profitGrossMargin
         let profitOperatingMargin = AppColors.profitOperatingMargin
         let profitFCFMargin = AppColors.profitFCFMargin
@@ -681,6 +695,9 @@ extension AppColors {
         TokenSpec("growthBarBlue", growthBarBlue, .graphic, on: ["background", "cardBackground"]),
         TokenSpec("growthYoYYellow", growthYoYYellow, .graphic, on: ["background", "cardBackground"]),
         TokenSpec("growthSectorGray", growthSectorGray, .graphic, on: ["background", "cardBackground"]),
+        TokenSpec("segmentBrown", segmentBrown, .graphic, on: ["background", "cardBackground"]),
+        TokenSpec("segmentIndigo", segmentIndigo, .graphic, on: ["background", "cardBackground"]),
+        TokenSpec("segmentPlum", segmentPlum, .graphic, on: ["background", "cardBackground"]),
         TokenSpec("profitGrossMargin", profitGrossMargin, .graphic, on: ["background", "cardBackground"]),
         TokenSpec("profitOperatingMargin", profitOperatingMargin, .graphic, on: ["background", "cardBackground"]),
         TokenSpec("profitFCFMargin", profitFCFMargin, .graphic, on: ["background", "cardBackground"]),

@@ -45,6 +45,12 @@ struct TickerFinancialsContent: View {
     var growthPeerUnavailable: Bool = false
     var profitPowerPeerUnavailable: Bool = false
     var healthCheckPeerUnavailable: Bool = false
+    /// 2026-12-21 (FIN-STATE-1 / HC-IOS-1): the Health Check build lost a data leg or its
+    /// profile, so its rating covers only the rows drawn; the card says so in one muted line.
+    var healthCheckIsDegraded: Bool = false
+    /// 2026-12-21 (FIN-STATE-2): FMP's buyback figure could not be checked against the filing,
+    /// so the Signal of Confidence card withholds its buyback yield and status.
+    var signalOfConfidenceBuybacksUnchecked: Bool = false
 
     var body: some View {
         VStack(spacing: AppSpacing.lg) {
@@ -55,7 +61,10 @@ struct TickerFinancialsContent: View {
                     onDetailTap: {
                         onEarningsDetailTap?()
                     },
-                    onRetry: onRetry
+                    // 2026-12-21 (FIN-STATE-4): `retryFinancials` does nothing while a load or a
+                    // retry runs, so the card's degraded notice shows no button until it settles
+                    // (`InlineRetryNotice` hides it for nil); its message stays.
+                    onRetry: (isLoaded && !isRetrying) ? onRetry : nil
                 )
             } else if pendingSections.contains(.earnings) {
                 sectionSkeleton(height: 300, section: .earnings)
@@ -114,7 +123,8 @@ struct TickerFinancialsContent: View {
                     onDetailTapped: {
                         onHealthCheckDetailTap?()
                     },
-                    peerComparisonUnavailable: healthCheckPeerUnavailable
+                    peerComparisonUnavailable: healthCheckPeerUnavailable,
+                    isDegraded: healthCheckIsDegraded
                 )
             } else if pendingSections.contains(.healthCheck) {
                 sectionSkeleton(height: 220, section: .healthCheck)
@@ -126,7 +136,8 @@ struct TickerFinancialsContent: View {
                     signalData: signalOfConfidenceData,
                     onDetailTapped: {
                         onSignalOfConfidenceDetailTap?()
-                    }
+                    },
+                    buybacksUnchecked: signalOfConfidenceBuybacksUnchecked
                 )
             } else if pendingSections.contains(.signalOfConfidence) {
                 sectionSkeleton(height: 240, section: .signalOfConfidence)

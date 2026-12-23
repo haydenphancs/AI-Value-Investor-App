@@ -4387,13 +4387,19 @@ async def _club_symbols(ctx: _Ctx, *, purpose: str = "money_map") -> List[str]:
 
 
 def _row_fy(row: Mapping[str, Any]) -> str:
-    """The revenue breakdown's own year key (`_record_year`): fiscalYear → calendarYear → date."""
-    for key in ("fiscalYear", "calendarYear"):
-        v = row.get(key)
-        if v not in (None, ""):
-            return str(v)
-    d = row.get("date") or ""
-    return d[:4] if isinstance(d, str) and len(d) >= 4 else ""
+    """The revenue breakdown's own year key (`_record_year`): fiscalYear → calendarYear → date.
+
+    Delegated (2026-12-21), so the two can never drift: the breakdown's key now follows the
+    shared Jan 1-7 rule (`period_labels.annual_fiscal_year`), and a copy here would stop
+    pairing its `fiscal_year` with that year's income row for a 52/53-week filer."""
+    from app.services.revenue_breakdown_service import _record_year
+
+    if not isinstance(row, Mapping):
+        return ""
+    try:
+        return _record_year(dict(row))
+    except (TypeError, ValueError):  # a non-string date: no year, as this key always answered
+        return ""
 
 
 def _segments(bd: Any) -> Tuple[List[Any], float]:

@@ -41,8 +41,15 @@ private enum TickerDetailFormatters {
         return f
     }()
 
+    /// "January 25, 2027": the next earnings day. 2026-12-21 (EARN-IOS-2): POSIX + Gregorian,
+    /// so a Buddhist-calendar phone no longer reads "2570" and a Japanese-calendar one a
+    /// two-digit era year; the DEVICE zone, set explicitly, because `EarningsDTO.toDisplayModel`
+    /// parses the "yyyy-MM-dd" in the device zone too (never UTC on one side only).
     static let longDateFormatter: DateFormatter = {
         let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
+        f.timeZone = .autoupdatingCurrent
         f.dateFormat = "MMMM d, yyyy"
         return f
     }()
@@ -2605,6 +2612,28 @@ struct EarningsQuarterData: Identifiable {
         }
     }
 
+    /// 2026-12-21 (EARN-IOS-3): a REPORTED quarter with an outcome (beat / missed / matched)
+    /// but no printable percentage — a consensus of exactly 0 leaves the surprise undefined.
+    /// The 1Y row draws a muted "—" for it, never the blank of a future quarter, and VoiceOver
+    /// reads `noPercentageAccessibilityLabel`. `formattedSurprise` itself stays nil (pinned).
+    var hasOutcomeWithoutPercentage: Bool {
+        actualValue != nil && !spokenOutcome.isEmpty && formattedSurprise == nil
+    }
+
+    /// 2026-12-21 (EARN-IOS-3): "Q1 '25: beat, no percentage, the consensus was zero". The
+    /// consensus clause only when the estimate really was 0.
+    var noPercentageAccessibilityLabel: String {
+        let base: String = "\(quarter): \(spokenOutcome), no percentage"
+        return estimateValue == 0 ? base + ", the consensus was zero" : base
+    }
+
+    /// 2026-12-21 (EARN-IOS-4): VoiceOver for a 1Y caption — the 3Y bar's own sentence, so a
+    /// sign-less "<0.1%" is never read without its quarter and outcome: "Q1 '25 missed,
+    /// surprise <0.1%". `surprise` is `formattedSurprise`.
+    func surpriseAccessibilityLabel(_ surprise: String) -> String {
+        "\(quarter)\(spokenOutcome.isEmpty ? "" : " \(spokenOutcome),") surprise \(surprise)"
+    }
+
     /// Taken from `result`, not from the surprise's sign, so the caption, the dot and the
     /// bar always tell one story (a beat that rounds to 0.0% is still a green beat).
     var surpriseColor: Color {
@@ -2879,5 +2908,36 @@ extension EarningsPricePoint {
         self.id = UUID()
         self.quarter = quarter
         self.price = price ?? 0
+    }
+}
+
+// MARK: - Financials `degraded` reasons (shared by the tab and the report)
+
+/// 2026-12-21 (RPTFIN-3): ONE reading of a Financials payload's `degraded` reasons, for the
+/// tab (`TickerDetailViewModel`'s partial-card and peer notes) AND the frozen report
+/// (`TickerReportResponse.toTickerReportData`), so the two can never drift. The same sets and
+/// rules as the view model's private helpers of the same names.
+nonisolated enum FinancialsDegradedReasons {
+    /// `degraded` reasons that are NOT a failed company data leg. "profile" / "benchmarks"
+    /// leave the company series intact (only a label or the peer line is missing);
+    /// "no_metrics", "cash_flow_row" and "cash_flow_statement_missing" describe what the
+    /// company has filed — a retry returns the same answer, so none of them earns a notice.
+    static let nonDataLegReasons: Set<String> = [
+        "profile", "benchmarks", "no_metrics", "cash_flow_row", "cash_flow_statement_missing",
+    ]
+
+    /// The reason a section answers with when its industry/sector median lookup raised.
+    static let peerLookupReason: String = "benchmarks"
+
+    /// The reasons that ARE a failed data leg (an FMP 429/5xx replaced a statement with []):
+    /// the series they fed are missing, not the company's own empty record.
+    static func failedDataLegs(_ degraded: [String]?) -> [String] {
+        (degraded ?? []).filter { !nonDataLegReasons.contains($0) }
+    }
+
+    /// True when the build lost its PEER lookup: the company's figures stand, the peer line
+    /// and values are missing. Independent of `failedDataLegs`: both can be true.
+    static func peerLookupFailed(_ degraded: [String]?) -> Bool {
+        (degraded ?? []).contains(peerLookupReason)
     }
 }

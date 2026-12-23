@@ -392,11 +392,17 @@ def g_unknown_yields_in_financials(s):
         s["soc_models"], "enum BuybackStatus: String"), "an N/A verdict shows as Low, or dilution is hidden"
     for card, status in (("DividendInfoCard", "dividendInfo.buybackStatus"), ("BuybackOnlyInfoCard", "buybackStatus")):
         body = _block(cards, f"struct {card}: View")
-        assert f"var buybackStatusKnown: Bool {{ yieldsKnown || {status}.isDiluting }}" in body, \
+        # 2026-12-21 (FIN-STATE-2): a yield-graded status also needs a CHECKED buyback figure.
+        assert "var buybackFiguresKnown: Bool { yieldsKnown && buybacksChecked }" in body, \
+            f"{card}: a status graded from an unknown yield or an unchecked buyback figure"
+        assert f"var buybackStatusKnown: Bool {{ buybackFiguresKnown || {status}.isDiluting }}" in body, \
             f"{card}: a dilution verdict is hidden, or a fabricated one shown"
         assert f'value: buybackStatusKnown ? {status}.rawValue : "—"' in body, f"{card}: a fabricated Buyback Status"
         assert f"valueColor: buybackStatusKnown ? {status}.color : AppColors.textSecondary" in body, f"{card}: colour"
-    assert cards.count('guard yieldsKnown else { return "—" }') == 2, "0.00% printed"
+    # The dividend yield (DividendInfoCard) and the buyback yield (BuybackOnlyInfoCard, which
+    # also needs a checked buyback figure since 2026-12-21).
+    assert cards.count('guard yieldsKnown else { return "—" }') == 1, "0.00% printed"
+    assert cards.count('guard buybackFiguresKnown else { return "—" }') == 1, "0.00% printed"
     assert re.search(r"if yieldsUnknownInView \{\s*unknownYieldLabels", s["soc_chart"]), "0.00% printed per quarter"
     assert "guard yieldsKnown else" in _block(s["soc_models"], "var formattedSummary: String"), "0.0% told to Cay AI"
     ctx = _block(s["detail_vm"], "var signalOfConfidenceContext: String?")
@@ -499,9 +505,10 @@ MUTATIONS = [
     ("g_unknown_yields_in_financials", "soc_dto", "summary.yieldsKnown ?? true", "true"),
     ("g_unknown_yields_in_financials", "soc_cards", "yieldsKnown ? dividendInfo.status.rawValue",
      "true ? dividendInfo.status.rawValue"),
-    ("g_unknown_yields_in_financials", "soc_cards", "{ yieldsKnown || dividendInfo.buybackStatus.isDiluting }",
-     "{ yieldsKnown }"),
-    ("g_unknown_yields_in_financials", "soc_cards", "{ yieldsKnown || buybackStatus.isDiluting }", "{ true }"),
+    ("g_unknown_yields_in_financials", "soc_cards", "{ buybackFiguresKnown || dividendInfo.buybackStatus.isDiluting }",
+     "{ buybackFiguresKnown }"),
+    ("g_unknown_yields_in_financials", "soc_cards", "{ buybackFiguresKnown || buybackStatus.isDiluting }", "{ true }"),
+    ("g_unknown_yields_in_financials", "soc_cards", "guard buybackFiguresKnown else", "guard true else"),
     ("g_unknown_yields_in_financials", "soc_models", "self == .diluting || self == .dilutingMild", "self != .low"),
     ("g_unknown_yields_in_financials", "detail_vm", "if data.summary.buybackStatus.isDiluting {", "if true {"),
     ("g_unknown_yields_in_financials", "soc_chart", "if yieldsUnknownInView {", "if false {"),

@@ -23,6 +23,7 @@ from app.services._earnings_common import (
     EarningsStamp,
     next_earnings_stamp,
     stamp_is_persistable,
+    statement_pending_after_report,
 )
 from app.services._stale_while_revalidate import (
     KIND_STATEMENT,
@@ -44,6 +45,8 @@ from app.utils.period_labels import (
     annual_fiscal_year,
     calendar_quarter_label,
     extract_year as _extract_year,
+    newest_filing_per_date,
+    preferred_annual_row,
     quarterly_period_label,
 )
 from app.schemas.profit_power import ProfitPowerDataPointSchema, ProfitPowerResponse
@@ -114,7 +117,12 @@ _DEGRADED_CACHE_TTL = 60
 # v11 (2026-12-20): a just-reported quarter whose gross margin is a vendor glitch has none
 #     (`newest_gross_margin_is_suspect`: ORCL's 99.19% on a flat operating margin). A v10 row
 #     drew it, and the Profitability card reads the gap to withhold its TTM gross margin.
-_PP_PAYLOAD_VERSION = 11
+# v12 (2026-12-21, Financials deep check): one row per period end (an original and its
+#     10-Q/A drew the quarter twice, and the glitch was withheld on one copy only — the newest
+#     filing wins); an annual label shared by a full year and a fiscal-year-end stub keeps
+#     the full year; a statement leg FMP answered with something other than a list is a
+#     failed (degraded) leg, never an empty series persisted for 24 h.
+_PP_PAYLOAD_VERSION = 12
 _VERSION_KEY = "payload_version"
 
 # The margin whose peer line the live Profit Power card draws (and Cay AI quotes): its
@@ -189,7 +197,8 @@ def _safe_float(record: Dict[str, Any], key: str) -> Optional[float]:
     try:
         f = float(val)
         return f if math.isfinite(f) else None
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
+        # OverflowError: a JSON integer too large for a float (2026-12-21).
         return None
 
 
@@ -300,23 +309,32 @@ _MARGIN_KEYS = ("gross_margin", "operating_margin", "fcf_margin", "net_margin")
 
 
 def _collapse_duplicate_periods(
-    points: List[Dict[str, Any]], ticker: str,
+    points: List[Dict[str, Any]], ticker: str, all_rows: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
-    """Last resort after the fiscal-year label: two annual rows that still share a
-    display label (an FMP restatement row, a fiscal-year-end change) keep only the
-    LATEST-dated one. Points arrive sorted by date, so the last occurrence wins."""
-    last_index: Dict[str, int] = {}
+    """Last resort after the fiscal-year label: two annual points that still share a
+    display label (a fiscal-year-end change: same-date rows are one row by now) keep the
+    row `period_labels.preferred_annual_row` picks — a full year over a transition stub,
+    then the latest-dated (2026-12-21: the row the Growth chart draws for that year; was
+    always the latest-dated, so a six-month stub stood for the year). Each point carries
+    its source row under ``_rec`` (removed by the caller)."""
+    groups: Dict[str, List[int]] = {}
     for i, p in enumerate(points):
-        last_index[p["period"]] = i
-    if len(last_index) == len(points):
+        groups.setdefault(p["period"], []).append(i)
+    if all(len(idx) == 1 for idx in groups.values()):
         return points
-    dupes = sorted({p["period"] for i, p in enumerate(points) if last_index[p["period"]] != i})
+    keep = set()
+    for label, idx in groups.items():
+        if len(idx) == 1:
+            keep.add(idx[0])
+            continue
+        chosen = preferred_annual_row([points[i]["_rec"] for i in idx], all_rows)
+        keep.add(next(i for i in idx if points[i]["_rec"] is chosen))
+    dupes = sorted(label for label, idx in groups.items() if len(idx) > 1)
     logger.warning(
         "profit_power[%s]: duplicate annual period label(s) %s after the fiscal-year "
-        "label — keeping the latest-dated row of each",
+        "label — keeping one row of each (a full year over a stub, then the latest-dated)",
         ticker or "?", dupes,
     )
-    keep = set(last_index.values())
     return [p for i, p in enumerate(points) if i in keep]
 
 
@@ -344,6 +362,23 @@ def _build_margin_points(
     cashflow_records = _as_list(cashflow_records)
     if not income_records:
         return []
+    # One row per period end (2026-12-21): an original and its amendment (a 10-Q/A) share a
+    # date — the quarter was drawn twice, and the glitch check withheld only one copy. The
+    # newest filing wins (`newest_filing_per_date`, the rule `suspect_newest_gross_margin_date`
+    # and the other cards read).
+    kind = "quarterly" if is_quarterly else "annual"
+    for name, rows in (("income", income_records), ("cash flow", cashflow_records)):
+        unique = newest_filing_per_date(rows)
+        if len(unique) < len(rows):
+            logger.warning(
+                "[pp-dup-period] profit_power[%s]: %d repeated %s %s row(s) for one period "
+                "end dropped (the newest filing is kept)",
+                ticker or "?", len(rows) - len(unique), kind, name,
+            )
+        if name == "income":
+            income_records = unique
+        else:
+            cashflow_records = unique
 
     # Sort by date ascending
     sorted_income = sorted(income_records, key=_sort_key_date)
@@ -384,6 +419,7 @@ def _build_margin_points(
             results.append({
                 "period": label,
                 "_match_period": match_period,
+                "_rec": rec,
                 **{k: None for k in _MARGIN_KEYS},
             })
             continue
@@ -401,6 +437,7 @@ def _build_margin_points(
         point = {
             "period": label,                 # fiscal label (display)
             "_match_period": match_period,    # benchmark join key ("" = no peer value)
+            "_rec": rec,                      # the source row (`_collapse_duplicate_periods`)
             "gross_margin": _compute_margin(gross_profit, revenue),
             "operating_margin": _compute_margin(operating_income, revenue),
             "fcf_margin": _compute_margin(free_cash_flow, revenue),
@@ -420,7 +457,6 @@ def _build_margin_points(
     )
     results = results[first:]
 
-    kind = "quarterly" if is_quarterly else "annual"
     if negative_revenue:
         logger.warning(
             "profit_power[%s]: %d %s period(s) with NEGATIVE revenue — margins left empty "
@@ -441,7 +477,7 @@ def _build_margin_points(
         )
 
     if not is_quarterly:
-        results = _collapse_duplicate_periods(results, ticker)
+        results = _collapse_duplicate_periods(results, ticker, sorted_income)
     elif newest_gross_margin_is_suspect(
         [p["gross_margin"] for p in results], [p["operating_margin"] for p in results],
     ):
@@ -454,6 +490,8 @@ def _build_margin_points(
             results[-1]["operating_margin"],
         )
         results[-1]["gross_margin"] = None
+    for point in results:
+        point.pop("_rec", None)
     return results
 
 
@@ -778,10 +816,49 @@ class ProfitPowerService:
             logger.error(f"Quarterly cash flow fetch failed for {ticker}: {quarterly_cashflow}")
             quarterly_cashflow = []
             degraded.append("quarterly_cashflow")
+
+        # A statement leg FMP answered with something other than a list (a 200 error object,
+        # null) is a FAILED leg too (2026-12-21): read as "no rows" it emptied a series, was
+        # not degraded, and was persisted for 24 h and frozen into reports. The SAME leg names,
+        # so `_narrow_profit_power` narrows the build exactly as for a raised leg. A genuine []
+        # (a new listing, a fund) is not one.
+        def _list_leg(leg: Any, name: str) -> List[Any]:
+            if isinstance(leg, list):
+                return leg
+            logger.warning(
+                "[pp-leg-not-a-list] ticker=%s step=%s: answered %s, not a list — treated "
+                "as a failed leg; served from memory, not persisted",
+                ticker, name, type(leg).__name__,
+            )
+            if name not in degraded:
+                degraded.append(name)
+            return []
+
+        annual_income = _list_leg(annual_income, "annual_income")
+        quarterly_income = _list_leg(quarterly_income, "quarterly_income")
+        annual_cashflow = _list_leg(annual_cashflow, "annual_cashflow")
+        quarterly_cashflow = _list_leg(quarterly_cashflow, "quarterly_cashflow")
         # The calendar is not a leg (it feeds no served value): its only use is the cache
         # row's next-earnings stamp. A failed fetch is CALENDAR_UNKNOWN, never `degraded`;
         # the getter serves that build from memory and never persists it.
         next_earnings = next_earnings_stamp(ec_raw, ticker=ticker, service="profit_power")
+        # A release whose statement has not landed yet (2026-12-21, PP-B-4): the row is
+        # stamped TOMORROW (UTC), so it is rebuilt at the next day's first read instead of
+        # living 24 h past the statement's arrival with the previous quarter as the newest.
+        # At most one more rebuild a day per viewed ticker, for STATEMENT_PENDING_MAX_DAYS.
+        if stamp_is_persistable(next_earnings) and isinstance(ec_raw, list):
+            now = datetime.now(timezone.utc)
+            report_day = statement_pending_after_report(
+                ec_raw, quarterly_income, now.strftime("%Y-%m-%d"),
+            )
+            if report_day is not None:
+                tomorrow = (now + timedelta(days=1)).strftime("%Y-%m-%d")
+                logger.info(
+                    "profit_power[%s]: reported %s, no quarterly statement filed since — the "
+                    "24h row is stamped %s (was %s) so it is rebuilt tomorrow",
+                    ticker, report_day, tomorrow, next_earnings,
+                )
+                next_earnings = tomorrow
         ec_raw = []
 
         # Phase 2: get sector from profile

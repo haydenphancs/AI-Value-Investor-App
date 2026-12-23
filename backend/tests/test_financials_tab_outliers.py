@@ -190,10 +190,12 @@ def test_ttm_sum_drops_field_when_a_quarter_is_missing_it():
     """A partial sum would understate a TTM flow figure, so the field is
     dropped — the bug was dropping it SILENTLY, letting ``(ebit or 0)``
     downstream fabricate a 0 EBIT. The Z-Score now refuses instead."""
+    # Real quarter ends (2026-12-21): the TTM now checks the cadence, and "2025-02-30"
+    # was never a date.
     quarters = [
-        {"date": f"2025-0{i}-30", "operatingIncome": 100.0, "interestExpense": 1.0,
+        {"date": end, "operatingIncome": 100.0, "interestExpense": 1.0,
          "revenue": 500.0, "netIncome": 80.0, "ebitda": 120.0}
-        for i in range(1, 5)
+        for end in ("2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31")
     ]
     quarters[2]["operatingIncome"] = None
     summed = _sum_ttm_income(quarters)

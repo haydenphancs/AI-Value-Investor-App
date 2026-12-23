@@ -296,13 +296,18 @@ async def test_an_eps_omitted_quarter_keeps_its_revenue_day():
 
 
 @pytest.mark.asyncio
-async def test_a_repeated_income_row_gives_no_day_to_either_copy():
+async def test_a_repeated_income_row_is_kept_once_with_its_day():
+    # 2026-12-21 (EARN-B-1): the repeated row is dropped before pairing, so the quarter is
+    # drawn ONCE and keeps its report day. Before, both copies were emitted and neither got
+    # a day (this test pinned that: ["2026-02-11", None, None, "2026-08-12"]).
     income = [_inc("2026-01-24", "Q2", 2026), _inc("2026-04-25", "Q3", 2026),
               _inc("2026-04-25", "Q3", 2026), _inc("2026-07-25", "Q4", 2026)]
     feed = [_rel("2026-02-11"), _rel("2026-05-13"), _rel("2026-08-12")]
     resp = await _svc(_FakeFMP(income, [], feed))._build_earnings("XYZ")
     assert [q.report_date for q in resp.eps_quarters] == [
-        "2026-02-11", None, None, "2026-08-12"]
+        "2026-02-11", "2026-05-13", "2026-08-12"]
+    assert [q.fiscal_date for q in resp.eps_quarters] == [
+        "2026-01-24", "2026-04-25", "2026-07-25"]
 
 
 @pytest.mark.asyncio

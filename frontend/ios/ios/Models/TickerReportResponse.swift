@@ -389,6 +389,16 @@ struct CapitalAllocationDTO: nonisolated Codable {
     /// False when the three yields are 0.0 placeholders (no safe currency rate,
     /// 2026-12-20). Optional: a report without the key means measured.
     let yieldsKnown: Bool?
+    /// 2026-12-21 (SOC-IOS-1): the ISO code of the dividend / buyback amounts (wire
+    /// `reporting_currency`), never converted. Optional: nil (unknown, mixed, a report stored
+    /// before the field) takes the revenue engine's code in `toTickerReportData()`, else "$"
+    /// (2026-12-22). Named apart from `RevenueEngineDTO.reportingCurrency`, whose
+    /// declaration the schema-parity guards find by its text.
+    let amountsCurrency: String?
+    /// 2026-12-21: the first / last quarters that REPORT a share count — the window
+    /// `shareCountChange` spans. Optional: nil when unknown and on older reports.
+    let shareCountChangeFrom: String?
+    let shareCountChangeTo: String?
 
     enum CodingKeys: String, CodingKey {
         case yieldsKnown = "yields_known"
@@ -400,6 +410,9 @@ struct CapitalAllocationDTO: nonisolated Codable {
         case shareCountChange = "share_count_change"
         case dataPoints = "data_points"
         case shareCountChangeKnown = "share_count_change_known"
+        case amountsCurrency = "reporting_currency"
+        case shareCountChangeFrom = "share_count_change_from"
+        case shareCountChangeTo = "share_count_change_to"
     }
 }
 
@@ -1059,6 +1072,14 @@ extension TickerReportAPIResponse {
                 // The wire flag when present; else the SoC rule over the points carried.
                 let known: Bool = c.shareCountChangeKnown
                     ?? ReportCapitalAllocation.isShareCountChangeMeasured(points: points)
+                // What the amounts are in: the block's own code, else the revenue engine's (the
+                // statements' currency; 2026-12-22), so a report stored before the block carried
+                // its code still labels a TWD filer "TWD", never "$". Neither code → nil → "$".
+                // The block is also nil when its quarters mix two currencies (a filer under four
+                // quarters past a change): the engine's code is then the OLDER one, right for
+                // most bars but not the newest — accepted; the Financials tab keeps "$" there.
+                let amountsCode: String? = ReportRevenueEngineData.currencyCode(c.amountsCurrency)
+                    ?? ReportRevenueEngineData.currencyCode(revenueEngine.reportingCurrency)
                 return ReportCapitalAllocation(
                     buybackStatus: c.buybackStatus,
                     dividendStatus: c.dividendStatus,
@@ -1068,7 +1089,12 @@ extension TickerReportAPIResponse {
                     shareCountChange: c.shareCountChange,
                     dataPoints: points ?? [],
                     shareCountChangeKnown: known,
-                    yieldsKnown: c.yieldsKnown ?? true
+                    yieldsKnown: c.yieldsKnown ?? true,
+                    // 2026-12-21 (SOC-IOS-1): the amounts' own currency and the window the
+                    // share-count change spans; nil on a report stored before the fields.
+                    reportingCurrency: amountsCode,
+                    shareCountChangeFrom: c.shareCountChangeFrom,
+                    shareCountChangeTo: c.shareCountChangeTo
                 )
             },
             insiderFlow: insiderData.insiderFlow?.toDisplayModel(),
@@ -1288,6 +1314,12 @@ extension TickerReportAPIResponse {
             fundamentalMetrics: fundMetrics,
             growthChart: growthChart?.toDisplayModel(),
             profitabilityMarginSeries: profitPower?.toMarginSeries(),
+            // 2026-12-21 (RPTFIN-3): the frozen charts' `degraded`, split by the tab's own rule.
+            // A legacy report without the key, or without the chart, reads as complete.
+            growthChartLostData: !FinancialsDegradedReasons.failedDataLegs(growthChart?.degraded).isEmpty,
+            growthChartPeerLost: FinancialsDegradedReasons.peerLookupFailed(growthChart?.degraded),
+            profitPowerLostData: !FinancialsDegradedReasons.failedDataLegs(profitPower?.degraded).isEmpty,
+            profitPowerPeerLost: FinancialsDegradedReasons.peerLookupFailed(profitPower?.degraded),
             overallAssessment: assessment,
             revenueForecast: forecast,
             insiderData: insider,

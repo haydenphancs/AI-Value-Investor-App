@@ -34,6 +34,10 @@ struct EarningsSurpriseRow: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                             .frame(maxWidth: .infinity)
+                            // 2026-12-21 (EARN-IOS-4): the 3Y bar's own sentence, "Q1 '25
+                            // missed, surprise <0.1%". The bare caption was read alone, so a
+                            // sign-less "<0.1%" beat and miss sounded the same.
+                            .accessibilityLabel(Text(quarter.surpriseAccessibilityLabel(surprise)))
                     } else if quarter.result == .noEstimate {
                         // Reported, but there was no consensus to be surprised against. A
                         // blank slot here read as a future quarter.
@@ -43,6 +47,16 @@ struct EarningsSurpriseRow: View {
                             .lineLimit(1)
                             .frame(maxWidth: .infinity)
                             .accessibilityLabel("\(quarter.quarter): no analyst consensus")
+                    } else if quarter.hasOutcomeWithoutPercentage {
+                        // 2026-12-21 (EARN-IOS-3): reported against a consensus of exactly
+                        // 0, so a beat, miss or match with no percentage to print. The blank
+                        // below fell through to here and read as a future quarter.
+                        Text("—")
+                            .font(AppTypography.labelSmall)
+                            .foregroundColor(AppColors.textMuted)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .accessibilityLabel(Text(quarter.noPercentageAccessibilityLabel))
                     } else {
                         // Empty space for future quarters
                         Text("")
@@ -62,8 +76,8 @@ struct EarningsSurpriseRow: View {
         VStack(spacing: AppSpacing.lg) {
             EarningsSurpriseRow(quarters: EarningsData.sampleData.epsQuarters)
 
-            // Edge cases: an exploded surprise, a beat that rounds to 0.0, a match, and a
-            // reported quarter with no consensus.
+            // Edge cases: an exploded surprise, a beat that rounds to 0.0, a match, a
+            // reported quarter with no consensus, and a beat against a 0.00 consensus.
             EarningsSurpriseRow(quarters: { () -> [EarningsQuarterData] in
                 var reported = EarningsQuarterData(quarter: "Q4 '24", actualValue: 0.31, estimateValue: 0.31, surprisePercent: nil)
                 reported.hasEstimate = false
@@ -72,6 +86,7 @@ struct EarningsSurpriseRow: View {
                     EarningsQuarterData(quarter: "Q2 '24", actualValue: 10.0004, estimateValue: 10.0, surprisePercent: 0.0),
                     EarningsQuarterData(quarter: "Q3 '24", actualValue: 0.25, estimateValue: 0.25, surprisePercent: 0),
                     reported,
+                    EarningsQuarterData(quarter: "Q1 '25", actualValue: 0.03, estimateValue: 0.0, surprisePercent: nil),
                 ]
             }())
         }

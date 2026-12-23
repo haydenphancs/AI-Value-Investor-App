@@ -1037,6 +1037,15 @@ MarketRateLimit = Depends(
 MarketFanoutRateLimit = Depends(
     UserIdRateLimitChecker("market_fanout", settings.MARKET_FANOUT_RATE_LIMIT_PER_MINUTE, 60)
 )
+#: The handlers that cost more again on a miss — Earnings (~4 FMP calls) and Signal of
+#: Confidence (~9) — share their own, tighter bucket (2026-12-21, FIN-X-2): under the router
+#: ceiling alone one account could spend ~2,700 FMP calls a minute through Signal of
+#: Confidence. A separate bucket, so a tab open never spends the fan-out routes' headroom.
+MarketFanoutHeavyRateLimit = Depends(
+    UserIdRateLimitChecker(
+        "market_fanout_heavy", settings.MARKET_FANOUT_HEAVY_RATE_LIMIT_PER_MINUTE, 60,
+    )
+)
 
 
 class NewsHistoryRateLimitChecker(UserIdRateLimitChecker):

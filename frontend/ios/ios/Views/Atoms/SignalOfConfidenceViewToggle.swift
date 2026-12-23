@@ -15,6 +15,9 @@ struct SignalOfConfidenceViewToggle: View {
     var horizontalPadding: CGFloat = AppSpacing.md
     var verticalPadding: CGFloat = AppSpacing.xs + 2
     var innerPadding: CGFloat = AppSpacing.xs
+    /// The filer's reporting currency (2026-12-21, SOC-IOS-1): "Capital (TWD)" over TSM's
+    /// TWD amounts, never "Capital ($)". nil or USD keeps today's words byte for byte.
+    var currency: String? = nil
 
     var body: some View {
         HStack(spacing: 0) {
@@ -24,7 +27,7 @@ struct SignalOfConfidenceViewToggle: View {
                         selectedView = viewType
                     }
                 }) {
-                    Text(viewType.rawValue)
+                    Text(viewType.title(currency: currency))
                         .font(font)
                         .foregroundColor(selectedView == viewType ? AppColors.textPrimary : AppColors.textMuted)
                         .padding(.horizontal, horizontalPadding)
@@ -53,6 +56,7 @@ struct SignalOfConfidenceViewToggle: View {
         VStack(spacing: AppSpacing.xl) {
             SignalOfConfidenceViewToggle(selectedView: .constant(.yield))
             SignalOfConfidenceViewToggle(selectedView: .constant(.capital))
+            SignalOfConfidenceViewToggle(selectedView: .constant(.capital), currency: "TWD")
         }
         .padding()
     }

@@ -230,11 +230,16 @@ def test_port_capital_floor_ignores_unusable_caps(caps, expected):
 
 def test_the_note_needs_every_quarter_reported_and_no_cash_returned():
     """Decided from the CASH in both views (review 2026-10-07): a Yield-view gate read a
-    rounded or unpriced 0.00% yield as "no dividends or buybacks"."""
+    rounded or unpriced 0.00% yield as "no dividends or buybacks". 2026-12-21 (SOC-IOS-2):
+    and only while the view has no bar to draw — a payer that stopped just before the window
+    keeps real trailing-12-month YIELD bars — through the ONE shared per-view rule."""
     chart = _chart_struct()
-    gate = _body(chart, "private var returnedNothing: Bool")
-    assert re.fullmatch(r"\s*SignalOfConfidenceScale\.returnedNothing\(dataPoints\)\s*", gate), \
-        f"the note's gate changed: {gate!r}"
+    gate = _body(chart, "private var showsNothingReturned: Bool")
+    assert re.fullmatch(
+        r"\s*SignalOfConfidenceScale\.showsNothingReturned\(dataPoints, viewType: viewType\)\s*",
+        gate,
+    ), f"the note's gate changed: {gate!r}"
+    assert "private var returnedNothing" not in chart, "one gate for the note and the baseline"
     rule = _body(_scale_enum(), "static func returnedNothing(")
     assert re.fullmatch(
         r"\s*!points\.isEmpty && points\.allSatisfy \{ point in\s*"
@@ -245,7 +250,7 @@ def test_the_note_needs_every_quarter_reported_and_no_cash_returned():
         assert token not in rule, f"the note reads the shown basis again ({token})"
 
     note = _body(chart, "private var noCapitalReturnNote: some View")
-    assert note.strip().startswith("if returnedNothing {")
+    assert note.strip().startswith("if showsNothingReturned {")
     assert '"No dividends or buybacks in these quarters"' in note
     assert ".allowsHitTesting(false)" in note, "the note must not swallow the chart's scroll"
     assert "alignment: .bottom" in note, "the note belongs in the bar band, below the line"
@@ -256,15 +261,21 @@ def test_the_note_needs_every_quarter_reported_and_no_cash_returned():
 
 
 def test_the_left_axis_is_blank_when_nothing_was_returned():
-    axis = _body(_chart_struct(), "private var leftYAxisLabels: some View")
-    texts = re.findall(r"Text\(([^\n]+)\)\n", axis)
-    assert len(texts) == 4, texts
-    for t in texts[:3]:
-        assert t.startswith("hasCapitalReturn ?") and t.endswith(': ""'), \
-            f"a tick prints with no bar to measure: {t!r}"
-    # the baseline goes only with the note (no cash at all) — a real but sub-0.005% yield
-    # keeps its "0%"
-    assert texts[-1] == 'returnedNothing ? "" : (viewType == .yield ? "0%" : "$0")', texts[-1]
+    """2026-12-21 (SOC-IOS-4): the left axis draws the gridlines' own snapped ticks through
+    the shared atom, and the blanking lives in `gridValues`: no tick with no bar to measure,
+    and no baseline under the note. A real but sub-0.005% yield keeps its "0%"."""
+    chart = _chart_struct()
+    axis = _body(chart, "private var leftYAxisLabels: some View")
+    assert "ChartTickLabels(ticks: gridValues, domain: barDomain, height: chartHeight, " \
+        "label: formatLeftAxisValue)" in axis, axis
+    assert "Text(" not in axis, "a hand-spread label is back"
+    grid = _body(chart, "private var gridValues: [Double]")
+    assert grid.strip().startswith(
+        "guard hasCapitalReturn else { return showsNothingReturned ? [] : [0] }"
+    ), f"a tick prints with no bar to measure, or the baseline outlives the note: {grid!r}"
+    assert "ChartDomain.snappedTicks(in: barDomain, plotHeight: Double(chartHeight))" in grid
+    fmt = _body(chart, "private func formatLeftAxisValue(_ value: Double) -> String")
+    assert 'value == 0 ? "0%"' in fmt, "the Yield baseline reads 0%"
 
 
 def _returned_nothing(points: List[dict]) -> bool:

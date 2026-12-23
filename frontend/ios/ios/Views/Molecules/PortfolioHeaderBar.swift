@@ -45,8 +45,9 @@ struct PortfolioHeaderBar: View {
     var body: some View {
         // At accessibility text sizes the higher-priority picker takes the row and would squeeze
         // "Updated <time>" — the only on-screen sign that the rows are not live — down to "U…".
-        // There it gets a line of its own, under the picker.
-        if dynamicTypeSize.isAccessibilitySize, let label = viewModel.snapshotUpdatedLabel {
+        // There it gets a line of its own, under the picker. The VISIBLE label: it stays hidden
+        // during the snapshot's short grace while the live load replaces it (owner 2026-12-22).
+        if dynamicTypeSize.isAccessibilitySize, let label = viewModel.visibleSnapshotUpdatedLabel {
             stackedLayout(label)
         } else {
             rowLayout
@@ -59,7 +60,7 @@ struct PortfolioHeaderBar: View {
                 .layoutPriority(1)
             Spacer(minLength: AppSpacing.xs)
             // Same row as the picker, so nothing below moves when live data replaces it.
-            if let label = viewModel.snapshotUpdatedLabel {
+            if let label = viewModel.visibleSnapshotUpdatedLabel {
                 snapshotStatus(label)
             }
             optionsButton
@@ -118,7 +119,8 @@ struct PortfolioHeaderBar: View {
 
     /// The saved snapshot's age, a mini spinner while the live load runs, and — once that
     /// load has failed — "Couldn't refresh" with a Retry. Snapshot prices must never pass for
-    /// live ones, so this shows whenever a snapshot is on screen.
+    /// live ones for long: this shows whenever a snapshot is on screen past its short grace
+    /// (`TrackingViewModel.snapshotLabelGrace`), and at once when the refresh failed.
     @ViewBuilder
     private func snapshotStatus(_ label: String) -> some View {
         if viewModel.snapshotRefreshFailed {

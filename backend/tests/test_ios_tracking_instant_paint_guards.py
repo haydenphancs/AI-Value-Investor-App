@@ -27,6 +27,10 @@ load replaces it in place. The generic store and its AppState wiring are pinned 
     skeleton, the "Couldn't load your holdings" path for a failed /portfolios, the labelled
     header with its Retry (on its own line at accessibility text sizes), swipe-remove only on
     live rows.
+  * The label's grace (owner 2026-12-22, "hide it. don't remove completely"): the live load is
+    "very fast now", so "Updated <time>" is HIDDEN for a short grace counted from the
+    seed's first moment on the ACTIVE tab — and still shown once that grace runs out (a slow
+    load) or at once when the refresh failed (beside its Retry).
   * Review-round fixes (2026-10-08): a confirmed edit drops the seed ON SCREEN too, not only the
     file; a removal confirmed elsewhere purges the file (the patched seed stays, re-stamped only
     when it was current); the identity clears are pinned token by token, whales included; the
@@ -1031,14 +1035,14 @@ def _check_presented_all_or_nothing(s):
 def _check_snapshot_labelled(s):
     header = _block(s["header"], "struct PortfolioHeaderBar: View")
     row = _block(header, "private var rowLayout: some View")
-    assert re.search(r"if let label = viewModel\.snapshotUpdatedLabel \{\s*snapshotStatus\(label\)\s*\}", row), (
+    assert re.search(r"if let label = viewModel\.visibleSnapshotUpdatedLabel \{\s*snapshotStatus\(label\)\s*\}", row), (
         "the header no longer says 'Updated <time>' over snapshot prices"
     )
     # Dynamic Type: at accessibility sizes the higher-priority picker takes the row and squeezes
     # the label (lineLimit 1, minimumScaleFactor 0.75) to "U…" — the only sign the rows are old.
     assert "@Environment(\\.dynamicTypeSize) private var dynamicTypeSize" in header
     body = _block(header, "var body: some View")
-    assert re.search(r"if dynamicTypeSize\.isAccessibilitySize, let label = viewModel\.snapshotUpdatedLabel \{"
+    assert re.search(r"if dynamicTypeSize\.isAccessibilitySize, let label = viewModel\.visibleSnapshotUpdatedLabel \{"
                      r"\s*stackedLayout\(label\)\s*\} else \{\s*rowLayout\s*\}", body), (
         "at accessibility sizes 'Updated <time>' shares the picker's row and is squeezed to an ellipsis"
     )
@@ -1066,6 +1070,89 @@ def _check_snapshot_labelled(s):
         "the 'Updated <time>' label is not built by the one wording source — not found"
     )
     assert "HomeDashboardViewModel" not in s["vm"], "a second wording source (the policy is the one)"
+
+
+def _check_snapshot_label_grace(s):
+    # Owner 2026-12-22 ("hide it. don't remove completely"): the live load is "very fast now", so
+    # "Updated <time>" only flashed on every open. It is HIDDEN for a short grace,
+    # never removed: a slow load still shows it, a failed one at once beside its Retry.
+    header = _block(s["header"], "struct PortfolioHeaderBar: View")
+    assert "viewModel.snapshotUpdatedLabel" not in header, (
+        "the header draws the raw label — 'Updated <time>' flashes on every open again"
+    )
+    visible = _vm(s, "var visibleSnapshotUpdatedLabel: String?")
+    assert "guard let label = snapshotUpdatedLabel else { return nil }" in visible, (
+        "the visible label no longer comes from the one wording source"
+    )
+    m = re.search(r"return (.+?) \? label : nil", visible)
+    assert m, "the visible label no longer picks between the label and nothing — scan drifted"
+    terms = {t.strip() for t in m.group(1).split("||")}
+    assert "snapshotRefreshFailed" in terms, (
+        "a FAILED refresh hides 'Updated <time>' and its Retry — old prices pass for live ones"
+    )
+    assert "snapshotLabelGraceElapsed" in terms, (
+        "a slow load never shows 'Updated <time>' — old prices pass for live ones"
+    )
+    # The WHOLE body, not just the ternary: an extra early `return nil` is an unreviewed
+    # condition too (`if isRefreshingHoldings { return nil }` would hide it for a whole slow load).
+    assert " ".join(visible.split()) == (
+        "{ guard let label = snapshotUpdatedLabel else { return nil } "
+        "return snapshotLabelGraceElapsed || snapshotRefreshFailed ? label : nil }"
+    ), f"the visible label has an unreviewed condition: {' '.join(visible.split())}"
+    # Nothing else changes at the moment the grace runs out on a slow load: without the publish
+    # the header never redraws to show the label.
+    assert re.search(r"(?m)^\s*@Published private\(set\) var snapshotLabelGraceElapsed = false$", s["vm"]), (
+        "snapshotLabelGraceElapsed is not published — the header never redraws when the grace runs out"
+    )
+    grace = re.search(r"static let snapshotLabelGrace: Duration = \.seconds\((\d+)\)", s["vm"])
+    assert grace, "the grace is no longer a whole number of seconds — scan drifted"
+    assert 1 <= int(grace.group(1)) <= 5, (
+        "the grace is outside 1-5 s: too short hides nothing, too long lets old prices pass for live"
+    )
+    start = _vm(s, "private func startSnapshotLabelGraceIfNeeded()")
+    cond_terms = [t.strip() for t in " ".join(_first_guard(start).split()).split(",")]
+    # An exact TERM, not a substring: `!isTrackingTabActive` must fail too.
+    assert "isTrackingTabActive" in cond_terms, (
+        "the grace runs on the hidden tab — opening Tracking later shows the label at once"
+    )
+    for token in ("snapshotSeed != nil", "snapshotLabelGraceTask == nil", "!snapshotLabelGraceElapsed"):
+        assert token in cond_terms, f"the grace start lost `{token}`"
+    sleep = _block_at(start, _idx(start, "do {"))
+    assert "try await Task.sleep(for: Self.snapshotLabelGrace)" in sleep, "the grace no longer sleeps its length"
+    caught = _block_at(start, _idx(start, "} catch {") + 2)
+    assert "return" in caught and "snapshotLabelGraceElapsed" not in caught, (
+        "a cancelled grace still labels the seed"
+    )
+    after = start[_idx(start, "} catch {"):]
+    _in_order(after, "guard !Task.isCancelled, let self, self.snapshotSeed != nil else { return }",
+              "self.snapshotLabelGraceElapsed = true")
+    seed = _vm(s, _SEED)
+    _in_order(seed, "snapshotSeed = snapshot.payload", "startSnapshotLabelGraceIfNeeded()")
+    active = _vm(s, "var isTrackingTabActive = false")
+    assert re.search(r"didSet \{\s*if isTrackingTabActive \{\s*startSnapshotLabelGraceIfNeeded\(\)\s*\}\s*\}", active), (
+        "the grace never starts on activation — a seed read on the hidden tab is never labelled"
+    )
+    didset = _block_at(s["vm"], _idx(s["vm"], "@Published private(set) var snapshotSeed: TrackingSnapshot? {"))
+    cleared = _block_at(didset, _idx(didset, "if snapshotSeed == nil {"))
+    for token in ("snapshotLabelGraceTask?.cancel()", "snapshotLabelGraceTask = nil",
+                  "if snapshotLabelGraceElapsed { snapshotLabelGraceElapsed = false }"):
+        assert token in cleared, f"clearing the seed keeps its grace (`{token}`) — the next seed is labelled at once"
+    deinit = _block(s["vm"], "deinit")
+    assert "snapshotLabelGraceTask?.cancel()" in deinit, "the grace task outlives its ViewModel"
+    # A retry of a failure the user SAW keeps the label (and its spinner) up: inside the grace the
+    # retry's `isRefreshing` clears `snapshotRefreshFailed` and the Retry would vanish under the tap.
+    end = _vm(s, "private func endSnapshotLabelGraceIfRefreshFailed()")
+    end_terms = [t.strip() for t in " ".join(_first_guard(end).split()).split(",")]
+    assert end_terms == ["snapshotRefreshFailed", "!snapshotLabelGraceElapsed"], (
+        f"the retry's grace end is not gated on a SHOWN failure: {end_terms}"
+    )
+    assert "snapshotLabelGraceElapsed = true" in _after_first_guard(end), (
+        "a retry of a failed refresh hides the status — the Retry vanishes under the user's tap"
+    )
+    refresh = _vm(s, "func refresh() async")
+    _in_order(refresh, "endSnapshotLabelGraceIfRefreshFailed()", "isRefreshing = true")
+    retry = _vm(s, "private func retryFailedLoadIfNeeded()")
+    _in_order(retry, "endSnapshotLabelGraceIfRefreshFailed()", "await self?.loadData()")
 
 
 def _check_add_recovery_needs_live_load(s):
@@ -1147,6 +1234,7 @@ GUARDS: dict[str, Callable[[dict[str, str]], None]] = {
     "portfolios_failure_not_empty": _check_portfolios_failure_not_empty,
     "presented_all_or_nothing": _check_presented_all_or_nothing,
     "snapshot_labelled": _check_snapshot_labelled,
+    "snapshot_label_grace": _check_snapshot_label_grace,
     "add_recovery_needs_live_load": _check_add_recovery_needs_live_load,
     "watchlist_change_patches_seed": _check_watchlist_change_patches_seed,
     "stale_seed_dropped": _check_stale_seed_dropped,
@@ -1794,7 +1882,7 @@ MUTATIONS: list[tuple] = [
      _W("private var activeTickerSet: Set<String>", _rep("portfolioStore.activePortfolio?", "presentedPortfolio?")),
      "live-only"),
     ("status-unrendered", "snapshot_labelled", "header",
-     _sub(r"if let label = viewModel\.snapshotUpdatedLabel \{\s*snapshotStatus\(label\)\s*\}", ""), "'Updated <time>'"),
+     _sub(r"if let label = viewModel\.visibleSnapshotUpdatedLabel \{\s*snapshotStatus\(label\)\s*\}", ""), "'Updated <time>'"),
     ("picker-live-name", "snapshot_labelled", "header",
      _rep("viewModel.presentedPortfolio?.name", "viewModel.portfolioStore.activePortfolio?.name"), "not found"),
     ("ax-status-squeezed", "snapshot_labelled", "header",
@@ -1807,6 +1895,68 @@ MUTATIONS: list[tuple] = [
      _W("private func snapshotStatus(_ label: String) -> some View", _rm(".contentShape(Rectangle())")), "dead pixels"),
     ("label-own-wording", "snapshot_labelled", "vm",
      _rep("return AccountSnapshotPolicy.updatedLabel(savedAt: savedAt)", 'return "Updated"'), "not found"),
+    ("grace-header-raw-label", "snapshot_label_grace", "header",
+     _rep("if let label = viewModel.visibleSnapshotUpdatedLabel {", "if let label = viewModel.snapshotUpdatedLabel {"),
+     "flashes on every open"),
+    ("grace-hides-failure", "snapshot_label_grace", "vm",
+     _rep("snapshotLabelGraceElapsed || snapshotRefreshFailed ? label : nil", "snapshotLabelGraceElapsed ? label : nil"),
+     "FAILED refresh"),
+    ("grace-never-ends", "snapshot_label_grace", "vm",
+     _rep("snapshotLabelGraceElapsed || snapshotRefreshFailed ? label : nil", "snapshotRefreshFailed ? label : nil"),
+     "slow load"),
+    ("grace-extra-term", "snapshot_label_grace", "vm",
+     _rep("snapshotLabelGraceElapsed || snapshotRefreshFailed ? label : nil",
+          "snapshotLabelGraceElapsed || snapshotRefreshFailed || isLoading ? label : nil"), "unreviewed condition"),
+    ("grace-too-long", "snapshot_label_grace", "vm",
+     _sub(r"Duration = \.seconds\(\d+\)", "Duration = .seconds(30)"), "outside 1-5 s"),
+    ("grace-on-hidden-tab", "snapshot_label_grace", "vm",
+     _W("private func startSnapshotLabelGraceIfNeeded()", _rm("isTrackingTabActive, ")), "hidden tab"),
+    ("grace-restarts", "snapshot_label_grace", "vm",
+     _W("private func startSnapshotLabelGraceIfNeeded()", _rm(", snapshotLabelGraceTask == nil")),
+     "snapshotLabelGraceTask == nil"),
+    ("grace-cancel-labels", "snapshot_label_grace", "vm",
+     _W("private func startSnapshotLabelGraceIfNeeded()",
+        _sub(r"\} catch \{\s*return\s*\}", "} catch {\n                self?.snapshotLabelGraceElapsed = true\n                return\n            }")),
+     "cancelled grace"),
+    ("grace-stale-run", "snapshot_label_grace", "vm",
+     _rep("guard !Task.isCancelled, let self, self.snapshotSeed != nil else { return }",
+          "guard let self, self.snapshotSeed != nil else { return }"), "not found"),
+    ("grace-not-on-seed", "snapshot_label_grace", "vm",
+     _W(_SEED, _rm("startSnapshotLabelGraceIfNeeded()")), "not found"),
+    ("grace-not-on-activation", "snapshot_label_grace", "vm",
+     _W("var isTrackingTabActive = false", _rm("startSnapshotLabelGraceIfNeeded()")), "never starts on activation"),
+    ("grace-task-kept", "snapshot_label_grace", "vm",
+     _W("@Published private(set) var snapshotSeed: TrackingSnapshot?", _rm("snapshotLabelGraceTask?.cancel()")),
+     "labelled at once"),
+    ("grace-flag-kept", "snapshot_label_grace", "vm",
+     _W("@Published private(set) var snapshotSeed: TrackingSnapshot?",
+        _rm("if snapshotLabelGraceElapsed { snapshotLabelGraceElapsed = false }")), "labelled at once"),
+    ("grace-task-outlives", "snapshot_label_grace", "vm",
+     _W("deinit", _rm("snapshotLabelGraceTask?.cancel()")), "outlives"),
+    ("grace-inverted-tab", "snapshot_label_grace", "vm",
+     _W("private func startSnapshotLabelGraceIfNeeded()",
+        _rep("guard isTrackingTabActive,", "guard !isTrackingTabActive,")), "hidden tab"),
+    ("grace-early-return", "snapshot_label_grace", "vm",
+     _W("var visibleSnapshotUpdatedLabel: String?",
+        _rep("guard let label = snapshotUpdatedLabel else { return nil }",
+             "guard let label = snapshotUpdatedLabel else { return nil }\n        if isRefreshingHoldings { return nil }")),
+     "unreviewed condition"),
+    ("grace-flag-unpublished", "snapshot_label_grace", "vm",
+     _rep("@Published private(set) var snapshotLabelGraceElapsed = false",
+          "private(set) var snapshotLabelGraceElapsed = false"), "not published"),
+    ("grace-retry-hides-status", "snapshot_label_grace", "vm",
+     _W("private func endSnapshotLabelGraceIfRefreshFailed()", _rm("snapshotLabelGraceElapsed = true")),
+     "vanishes under the user's tap"),
+    ("grace-retry-any-refresh", "snapshot_label_grace", "vm",
+     _W("private func endSnapshotLabelGraceIfRefreshFailed()", _rm("snapshotRefreshFailed, ")),
+     "not gated on a SHOWN failure"),
+    ("grace-retry-not-on-refresh", "snapshot_label_grace", "vm",
+     _W("func refresh() async", _rm("endSnapshotLabelGraceIfRefreshFailed()")), "not found"),
+    ("grace-retry-after-flag", "snapshot_label_grace", "vm",
+     _W("func refresh() async", _move_line("endSnapshotLabelGraceIfRefreshFailed()", "isRefreshing = true")),
+     "out of order"),
+    ("grace-retry-not-on-activation", "snapshot_label_grace", "vm",
+     _W("private func retryFailedLoadIfNeeded()", _rm("endSnapshotLabelGraceIfRefreshFailed()")), "not found"),
     ("duplicate-group-after-failure", "add_recovery_needs_live_load", "vm",
      _rep("if loaded && portfolioStore.portfolios.isEmpty {", "if portfolioStore.portfolios.isEmpty {"), "FAILED load"),
     ("add-aborts-silently", "add_recovery_needs_live_load", "vm",

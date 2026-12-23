@@ -240,8 +240,9 @@ class TrackingViewModel: ObservableObject {
 
     // MARK: Device snapshot (display-only)
 
-    /// The last live Holdings answer read back from this device for this account, painted
-    /// labelled "Updated <time>" until THIS process's own live answer lands.
+    /// The last live Holdings answer read back from this device for this account, painted until
+    /// THIS process's own live answer lands — labelled "Updated <time>" once that answer is slow
+    /// or has failed (`visibleSnapshotUpdatedLabel`).
     ///
     /// ⚠️ DISPLAY-ONLY. Never written into `PortfolioStore` (its whole-list PUTs would delete
     /// what the user added since), never `trackedAssets`, never the alerts or the search star,
@@ -254,6 +255,10 @@ class TrackingViewModel: ObservableObject {
                 snapshotSeedSavedAt = nil
                 seededEpoch = nil
                 seedShownAt = nil
+                // The next seed gets its own grace: a spent one must not label it at once.
+                snapshotLabelGraceTask?.cancel()
+                snapshotLabelGraceTask = nil
+                if snapshotLabelGraceElapsed { snapshotLabelGraceElapsed = false }
             }
         }
     }
@@ -264,6 +269,21 @@ class TrackingViewModel: ObservableObject {
     private var seededEpoch: Int?
     /// When the seed reached the screen, for the snapshot → live log line.
     private var seedShownAt: Date?
+
+    /// How long the seed may be shown with no "Updated <time>" label while the live load
+    /// replaces it. Owner 2026-12-22: the live load is "very fast now", so the label only
+    /// flashed on every open ("hide it. don't remove completely"). A load slower than
+    /// this still shows the label (with its spinner); a failed one shows it at once, beside its
+    /// Retry — snapshot prices never pass for live ones for more than this.
+    static let snapshotLabelGrace: Duration = .seconds(3)
+    /// The grace above ran out (or a failed refresh ended it) while this seed was still set.
+    /// Cleared with the seed. `@Published`: on a slow load nothing else changes at the moment it
+    /// flips, so without it the header would never redraw to show the label.
+    @Published private(set) var snapshotLabelGraceElapsed = false
+    /// Counts `snapshotLabelGrace` in wall-clock time from the seed's FIRST moment on the active
+    /// tab (never from the hidden tab's disk read at launch, or opening Tracking later would show
+    /// the label at once). It keeps counting across a tab-away; it is not active-tab time.
+    private var snapshotLabelGraceTask: Task<Void, Never>?
 
     /// THIS identity's feed has answered live in this process (the 30 s poll keeps it true;
     /// only a refusal or an identity change clears it).
@@ -367,7 +387,10 @@ class TrackingViewModel: ObservableObject {
     @Published var showWhalePaywall: Bool = false
     /// Whether the Tracking bottom tab is the one on screen; `TrackingView` keeps it current. A
     /// follow's refusal can land after the user left, and Tracking stays mounted then.
-    var isTrackingTabActive = false
+    var isTrackingTabActive = false {
+        // The snapshot label's grace starts when the seed is first on the ACTIVE tab.
+        didSet { if isTrackingTabActive { startSnapshotLabelGraceIfNeeded() } }
+    }
 
     // Loading States
     @Published var isLoading: Bool = false
@@ -626,6 +649,7 @@ class TrackingViewModel: ObservableObject {
         let portfoliosFailed = portfolioStore.loadErrorMessage != nil && !portfolioStore.hasLiveData
         guard feedFailed || portfoliosFailed else { return }
         Self.log.info("tracking: retrying a failed first load on activation")
+        endSnapshotLabelGraceIfRefreshFailed()
         Task { [weak self] in await self?.loadData() }
     }
 
@@ -654,10 +678,42 @@ class TrackingViewModel: ObservableObject {
         seededEpoch = snapshotStore.epoch
         seedShownAt = Date()
         snapshotSeed = snapshot.payload
+        startSnapshotLabelGraceIfNeeded()
         let age: TimeInterval = Date().timeIntervalSince(snapshot.savedAt)
         let ageSeconds: Int = age.isFinite ? Int(max(0, min(age, 31_536_000))) : 0
         let rowCount: Int = snapshot.payload.holdingsRows.count
         Self.log.info("tracking: showing the saved snapshot — \(ageSeconds, privacy: .public) s old, \(rowCount, privacy: .public) holdings")
+    }
+
+    /// Start the "Updated <time>" grace for the seed on the ACTIVE tab. A running or spent grace
+    /// is left alone: a tab-away and back does not restart it.
+    private func startSnapshotLabelGraceIfNeeded() {
+        guard isTrackingTabActive, snapshotSeed != nil, snapshotLabelGraceTask == nil,
+              !snapshotLabelGraceElapsed else { return }
+        snapshotLabelGraceTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: Self.snapshotLabelGrace)
+            } catch {
+                // Cancelled: the seed left the screen (live answer, identity change, purge).
+                return
+            }
+            // A cancel that landed after the sleep ended still voids this run: a newer seed may
+            // own the grace now.
+            guard !Task.isCancelled, let self, self.snapshotSeed != nil else { return }
+            self.snapshotLabelGraceTask = nil
+            self.snapshotLabelGraceElapsed = true
+            Self.log.info("tracking: the live load is slow — the snapshot is now labelled with its age")
+        }
+    }
+
+    /// A retry of a refresh the user saw FAIL keeps the label up, with its spinner: inside the
+    /// grace, the retry's `isRefreshing` would otherwise clear `snapshotRefreshFailed` and the
+    /// whole status (Retry included) would vanish under the user's finger.
+    private func endSnapshotLabelGraceIfRefreshFailed() {
+        guard snapshotRefreshFailed, !snapshotLabelGraceElapsed else { return }
+        snapshotLabelGraceTask?.cancel()
+        snapshotLabelGraceTask = nil
+        snapshotLabelGraceElapsed = true
     }
 
     /// A seed taken under a store binding that has since moved (another account bound, the
@@ -708,6 +764,7 @@ class TrackingViewModel: ObservableObject {
         activityReloadTask?.cancel()
         watchlistReloadTask?.cancel()
         membershipInsightsTask?.cancel()
+        snapshotLabelGraceTask?.cancel()
     }
 
     // MARK: - Computed Properties
@@ -743,6 +800,14 @@ class TrackingViewModel: ObservableObject {
     var snapshotUpdatedLabel: String? {
         guard let savedAt = snapshotSavedAt else { return nil }
         return AccountSnapshotPolicy.updatedLabel(savedAt: savedAt)
+    }
+
+    /// The "Updated <time>" the header draws: hidden during the seed's short grace on the active
+    /// tab, while its live load is expected to replace it; shown once that grace ran out, and at
+    /// once when the refresh behind it failed (beside its Retry).
+    var visibleSnapshotUpdatedLabel: String? {
+        guard let label = snapshotUpdatedLabel else { return nil }
+        return snapshotLabelGraceElapsed || snapshotRefreshFailed ? label : nil
     }
 
     /// The group the screen describes: the snapshot's while it is presented, else the live one.
@@ -2244,6 +2309,7 @@ class TrackingViewModel: ObservableObject {
     }
 
     func refresh() async {
+        endSnapshotLabelGraceIfRefreshFailed()
         isRefreshing = true
         await loadData()
         isRefreshing = false

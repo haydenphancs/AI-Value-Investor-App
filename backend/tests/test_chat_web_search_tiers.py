@@ -88,6 +88,19 @@ class _Brave:
                              "page_age": "2026-09-30T10:00:00"}]}
 
 
+async def _settle_detached(timeout: float = 5.0) -> int:
+    """Wait until every refund `cws._release_detached` scheduled on this loop has landed, and
+    return how many tasks that was. Bounded, never a fixed sleep: the detached task refunds its
+    units one after another, each a thread round trip (`asyncio.to_thread`), and a busy process
+    stretches that chain past any fixed wait. A 20 ms sleep once caught the account latch cleared
+    and the global one not yet (full suite, 2026-12-22)."""
+    loop = asyncio.get_running_loop()
+    pending = [t for t in cws._background if t.get_loop() is loop and not t.done()]
+    if pending:
+        await asyncio.wait_for(asyncio.gather(*pending), timeout)
+    return len(pending)
+
+
 @pytest.fixture
 def tiers(monkeypatch):
     """Every tier switched ON (the master, a key, every-chat search, automatic mode), consent 3
@@ -650,7 +663,7 @@ async def test_cancelling_an_automatic_search_refunds_all_three_units(tiers, mon
     turn._task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await turn._task
-    await asyncio.sleep(0.05)
+    await _settle_detached()
     assert sorted(led.refunds) == sorted([ACCT(UID), AUTO, GLOBAL]) and sum(led.counts.values()) == 0
     out = await task
     assert out["status"] == "unavailable"
@@ -1020,7 +1033,7 @@ async def test_a_cancelled_frame_refund_also_clears_the_latch(tiers):
     cws._latch(("global",))
     cws._release_detached([(ACCT(UID), "auto account", ("account", UID)),
                            (cws._AUTO_WEB_SEARCH_BUCKET, "auto global", ("global",))])
-    await asyncio.sleep(0.02)
+    assert await _settle_detached() == 1, "the refund runs in ONE detached task"
     assert not cws._latched(("account", UID)) and not cws._latched(("global",))
     # A legacy two-field entry for a cross-account bucket maps to the global key.
     assert cws._latch_key_of((cws._REPORT_WEB_SEARCH_BUCKET, "report global")) == ("global",)

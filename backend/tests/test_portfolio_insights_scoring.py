@@ -1852,16 +1852,55 @@ async def test_real_peekers_read_both_cache_tiers_and_never_build(monkeypatch):
     assert built == []
 
 
+import contextlib as _contextlib  # noqa: E402
+
+
+@_contextlib.contextmanager
+def _loop_clock():
+    """Hands the running loop's clock to the test: yields ``advance(seconds)``, which moves
+    `loop.time()` forward at once, with no sleep. It is the clock the quality budget's
+    deadline and every `asyncio.wait_for` read, so a budget ends where the test says, never
+    because a busy machine ran slow."""
+    loop = _asyncio.get_running_loop()
+    real, skew = loop.time, [0.0]
+
+    def advance(seconds):
+        skew[0] += seconds
+
+    loop.time = lambda: real() + skew[0]
+    try:
+        yield advance
+    finally:
+        del loop.time
+
+
 @pytest.mark.asyncio
 async def test_an_orphan_build_that_fails_later_is_logged_with_its_stack(monkeypatch, caplog):
+    """A build still running when its wait gives up at the budget keeps running, orphaned;
+    when it then fails, that failure is logged once, at WARNING, with the build's own stack.
+    A failure its waiter saw is the waiter's to report, once.
+
+    Driven, never raced: a 20 ms budget once ran out on a loaded Mac before any build had
+    started, so nothing was orphaned (full suite, 2026-12-22). The budget is now an hour of
+    the loop's own clock, spent by hand once the builds that matter have started, and the
+    orphans fail only after the request has answered."""
     _install_fakes(monkeypatch, _quality_book(2), _FakeFMP())
-    monkeypatch.setattr(svc, "QUALITY_TOTAL_BUDGET_SECONDS", 0.02)
+    monkeypatch.setattr(svc, "QUALITY_TOTAL_BUDGET_SECONDS", 3600.0)
+    parked, failed_early = [], []
+    started, release = _asyncio.Event(), _asyncio.Event()
+
+    def _note(seen, item):
+        seen.append(item)
+        if len(parked) == len(failed_early) == 2:
+            started.set()
 
     async def late_bug(t):
-        await _asyncio.sleep(0.05)
+        _note(parked, _asyncio.current_task())
+        await release.wait()                    # outlives its wait at the budget
         raise KeyError("a bug in the build")
 
     async def early_bug(t):
+        _note(failed_early, t)
         raise TypeError("fails while waited on")
 
     async def fine(t):
@@ -1870,19 +1909,42 @@ async def test_an_orphan_build_that_fails_later_is_logged_with_its_stack(monkeyp
     monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
                         staticmethod(lambda: _every_axis(fine, health=late_bug,
                                                          growth=early_bug)))
-    with caplog.at_level("INFO", logger="app.services.portfolio_insights_service"):
-        await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
-        for _ in range(50):
-            if not svc._QUALITY_BUILDS:
-                break
-            await _asyncio.sleep(0.01)
+    req = None
+    with _loop_clock() as advance, caplog.at_level(
+            "INFO", logger="app.services.portfolio_insights_service"):
+        try:
+            req = _asyncio.create_task(
+                svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1"))
+            # Every cap below is a hang guard, never a race: each wait is a few loop passes.
+            await _asyncio.wait_for(started.wait(), 30)
+            advance(svc.QUALITY_TOTAL_BUDGET_SECONDS + 1)      # the budget is spent, now
+            q = await _asyncio.wait_for(req, 30)
+            health = next(d for d in q.dimensions if d.key == "health")
+            assert health.pending == 2, "both health waits gave up at the budget"
+            assert not any(t.done() for t in parked) and set(parked) <= svc._QUALITY_ORPHANS
+            assert not [r for r in caplog.records
+                        if "failed after its wait gave up" in r.getMessage()]
+            release.set()                                       # the orphans fail now
+            await _asyncio.wait_for(_asyncio.gather(*parked, return_exceptions=True), 30)
+            assert not svc._QUALITY_BUILDS and not svc._QUALITY_ORPHANS, "all drained"
+        finally:
+            release.set()
+            if req is not None:
+                req.cancel()
+                await _asyncio.gather(req, return_exceptions=True)
+            await _cancel_quality_builds()
     late = [r for r in caplog.records if "failed after its wait gave up" in r.getMessage()]
     assert len(late) == 2 and all(r.levelname == "WARNING" and r.exc_info for r in late)
     assert all("dimension=health" in r.getMessage() for r in late)
+    # Once per failing build, each with that build's OWN stack (never the wait's timeout).
+    assert sorted(_re.search(r"ticker=(\w+)", r.getMessage()).group(1)
+                  for r in late) == ["S00", "S01"]
+    assert all(r.exc_info[0] is KeyError and r.exc_info[2] is not None for r in late)
     # A failure its waiter saw is reported ONCE, by the waiter, with the stack.
     early = [r for r in caplog.records if "dimension=growth" in r.getMessage()]
     assert len(early) == 2 and all("quality rating unavailable" in r.getMessage()
                                    and r.exc_info for r in early)
+    assert all(r.exc_info[0] is TypeError for r in early)
     assert not svc._QUALITY_ORPHANS
 
 

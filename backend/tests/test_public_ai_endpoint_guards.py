@@ -70,6 +70,10 @@ def test_report_endpoint_is_rate_limited():
     assert _has_rate_limit_dependency(ticker_report.get_ticker_report), (
         "GET /stocks/{ticker}/report lost its rate limit"
     )
+    # Its cached read (2026-12-21) serves the same stored AI output: bounded like the door.
+    assert _has_rate_limit_dependency(ticker_report.get_cached_ticker_report), (
+        "GET /stocks/{ticker}/report/cached lost its rate limit"
+    )
 
 
 def test_admin_auth_debug_oracle_stays_removed():

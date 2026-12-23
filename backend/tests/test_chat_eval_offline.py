@@ -88,7 +88,7 @@ def _patch_resolver(monkeypatch, block, seen=None, persona=None):
 
     class _FakeResolver:
         async def resolve(self, context_type, reference_id, client_context=None,
-                          user_id=None, meta=None):
+                          user_id=None, meta=None, user_tier=None):
             if seen is not None:
                 seen["user_id"] = user_id
                 seen["meta_is_dict"] = isinstance(meta, dict)
@@ -712,7 +712,7 @@ def _patch_resolver_dated(monkeypatch, block, as_of):
 
     class _Dated:
         async def resolve(self, context_type, reference_id, client_context=None,
-                          user_id=None, meta=None):
+                          user_id=None, meta=None, user_tier=None):
             if isinstance(meta, dict) and as_of is not None:
                 meta["report_as_of"] = as_of
             return block if block is not None else client_context

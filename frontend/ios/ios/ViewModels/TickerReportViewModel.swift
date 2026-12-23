@@ -233,6 +233,80 @@ class TickerReportViewModel: ObservableObject {
         await _fetchReport(allowPaidGeneration: true)
     }
 
+    /// Bumped by every plan-change re-read: only the newest may write (a purchase and then its
+    /// restore can land two in a row, and the older answer was shaped by the older plan).
+    private var entitlementReloadGeneration = 0
+
+    /// Bumped FIRST by every plan change this screen hears, before the re-read's own guard, so a
+    /// change heard while the first load is still running counts too. A load remembers it when
+    /// it starts, and one that lands under a newer value re-reads once (`rereadIfThePlanMoved`).
+    private var entitlementChangesHeard = 0
+
+    /// Re-read the report after the plan changed, keeping it on screen. **Never bills.**
+    ///
+    /// The report is plan-shaped (owner 2026-12-21, "Gate it like Holders"): the server
+    /// withholds its Congress block from Free and raises `congress_locked`. The copy on screen
+    /// was shaped by the plan it was read under, so someone who bought Pro from the lock kept
+    /// the lock, and a lapsed plan kept Congress, until the screen closed.
+    ///
+    /// A SAVED report is re-read by its row (Path A's free read). One with no saved row came
+    /// from Path B (which clears `reportId`) under this screen's ticker and analyst, so it is
+    /// re-read through the report's CACHED READ for the same pair, a route of its own
+    /// (`getCachedTickerReport`, `GET /stocks/{ticker}/report/cached`): the server answers from
+    /// its free caches only and never charges, generates or joins a generation. Never the
+    /// billable route: a plan change is not a report purchase. An answer replaces the report
+    /// only while it is the newest re-read and the same report (company and analyst). Nobody
+    /// asked for this read, so a failure (a 404 once the cached report has aged out, or from a
+    /// server older than that route; a network error) keeps the report and logs: no banner, no
+    /// alert, no error view.
+    func reloadAfterEntitlementChange() async {
+        entitlementChangesHeard &+= 1
+        guard AppActions.shared.isSignedIn, reportData != nil else { return }
+        entitlementReloadGeneration &+= 1
+        let generation = entitlementReloadGeneration
+        let savedId = reportId
+        let endpoint: APIEndpoint
+        let target: String
+        if let savedId {
+            endpoint = .getResearchTickerReport(reportId: savedId)
+            target = "report \(savedId)"
+        } else {
+            endpoint = .getCachedTickerReport(ticker: ticker, persona: persona)
+            target = "\(ticker)/\(persona) (no saved row)"
+        }
+        do {
+            let response: TickerReportAPIResponse = try await APIClient.shared.request(
+                endpoint: endpoint,
+                responseType: TickerReportAPIResponse.self
+            )
+            // A newer plan change owns it, or another report replaced this one meanwhile.
+            guard generation == entitlementReloadGeneration, reportId == savedId else { return }
+            let fresh = response.toTickerReportData()
+            // And it must be the report on screen: the same company and the same analyst.
+            guard let shown = reportData, shown.symbol == fresh.symbol, shown.agent == fresh.agent else {
+                print("⚠️ [TickerReport] Plan-change re-read of \(target) answered \(fresh.symbol)/\(fresh.agent), not the report on screen: keeping it")
+                return
+            }
+            reportData = fresh
+            print("✅ [TickerReport] \(target) re-read after a plan change")
+        } catch {
+            // APIClient wraps cancellation into a network error, so check the task instead.
+            guard !Task.isCancelled else { return }
+            print("⚠️ [TickerReport] Plan-change re-read of \(target) failed, keeping the report on screen: \(type(of: error)): \(error)")
+        }
+    }
+
+    /// A load asked for under an older plan comes back shaped by that plan (the server reads the
+    /// plan when the request arrives), and it can land AFTER the change's own re-read ran, or
+    /// when that re-read found nothing on screen. Re-read once for the plan now in force, through
+    /// the same free, fenced `reloadAfterEntitlementChange`: never billable, never an alert, and
+    /// it starts no load, so never a loop. (Its bump can cost a load still running one more free
+    /// read, never more.)
+    private func rereadIfThePlanMoved(since entitlementAtStart: Int) {
+        guard entitlementAtStart != entitlementChangesHeard else { return }
+        Task { [weak self] in await self?.reloadAfterEntitlementChange() }
+    }
+
     /// What a paid run from "Report No Longer Available" should generate: the route's ticker
     /// and the analyst the route NAMED. nil when it named none, so a saved run never borrows
     /// the default analyst.
@@ -298,6 +372,8 @@ class TickerReportViewModel: ObservableObject {
     /// Core fetch logic — shared by loadReport() and refresh()
     private func _fetchReport(allowPaidGeneration: Bool = true) async {
         let attempt = self.loadAttempts
+        // The plan this load was asked under: a change heard before it lands is applied after it.
+        let entitlementAtStart = entitlementChangesHeard
         print("📊 [TickerReport] Loading report for \(self.ticker) with persona \(self.persona) (attempt \(attempt))...")
 
         // Path A — cached JSONB on a known research_reports row.
@@ -315,6 +391,7 @@ class TickerReportViewModel: ObservableObject {
                 self.reportData = response.toTickerReportData()
                 self.error = nil
                 self.isLoading = false
+                self.rereadIfThePlanMoved(since: entitlementAtStart)
                 return
             } catch {
                 // ⚠️ FALL THROUGH ONLY WHEN THE REPORT GENUINELY ISN'T THERE.
@@ -415,6 +492,7 @@ class TickerReportViewModel: ObservableObject {
             // This report has no saved row: drop the id of the one it replaced.
             self.reportId = nil
             self.isLoading = false
+            self.rereadIfThePlanMoved(since: entitlementAtStart)
 
         } catch {
             // Surface the underlying error type so future debugging

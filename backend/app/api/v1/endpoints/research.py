@@ -46,6 +46,7 @@ from app.schemas.research import (
     TrendingAnalysisResponse,
 )
 from app.config import settings
+from app.core.client_app_version import capture_client_app_version
 from app.services.agents.persona_config import PERSONA_KEYS
 from app.services.agents.ticker_report_data_collector import (
     patch_wall_street_consensus_live,
@@ -60,7 +61,9 @@ from app.services.credit_service import (
     settle_detached,
     settle_off_loop,
 )
+from app.services.entitlements import congress_holders_unlocked
 from app.services.listing_status_service import PAID_DOOR_WAIT, get_delisted_for_symbols
+from app.services.report_congress_gate import gate_report_congress
 from app.services.report_degradation import DegradedReportError
 from app.services.research_reconciliation_service import (
     REFUND_OUTCOME_COLUMN,
@@ -651,6 +654,9 @@ async def get_research_ticker_report(
     report_id: str,
     user: dict = Depends(get_current_user),  # account-only: AI generation costs real money
     supabase: Client = Depends(get_supabase),
+    # Records X-App-Version: a plan without Congress on an app before 1.06 gets no Hidden
+    # Market Signals card (`report_congress_gate`, `REPORT_CONGRESS_LOCK_MIN_APP_VERSION`).
+    _app_version: None = Depends(capture_client_app_version),
 ):
     """
     Get the full TickerReportResponse data from a completed research report.
@@ -712,7 +718,21 @@ async def get_research_ticker_report(
     # loudly instead (this is the only signal that deep-path output has drifted) and
     # serve the payload, exactly as before.
     _validation_probe(payload, ticker, report_id)
-    return payload
+    if not isinstance(payload, dict):
+        # Only a dict can be gated (and decoded): a corrupt row is answered like an empty one.
+        logger.error(
+            "STORED REPORT NOT AN OBJECT: report_id=%s ticker=%s ticker_report_data is a %s "
+            "for user=%s", report_id, ticker, type(payload).__name__, user["id"],
+        )
+        return make_error_response(
+            ErrorCode.DATA_INCOMPLETE,
+            message="ticker_report_data is not a JSON object",
+            details={"report_id": report_id, "step": "db_lookup"},
+        )
+    # The caller's CURRENT plan decides the Congress block (owner 2026-12-21, "Gate it like
+    # Holders"): the row keeps the full report, this copy is the caller's. The app draws it, so
+    # `for_app`: before 1.06 a locked copy carries no Hidden Market Signals card at all.
+    return gate_report_congress(payload, user.get("tier"), user_id=user["id"], for_app=True)
 
 
 def _validation_probe(payload: Any, ticker: str, report_id: str) -> None:
@@ -754,10 +774,18 @@ async def get_research_report_pdf(
     "still preparing" (REPORT_NOT_READY) from "doesn't exist" (REPORT_NOT_FOUND).
     A soft-deleted report keeps its row and its stored PDF, so its status is checked here:
     Share must never send the PDF of a report the user deleted (2026-12-20).
+
+    A plan WITHOUT Congress is answered before the stored file is even looked at: its copy is
+    rendered on request (`_locked_report_pdf`), so it needs a COMPLETED report, never a stored
+    PDF. Asking it for one answered REPORT_NOT_READY on a pending or failed PDF, and the app then
+    POSTed /pdf/regenerate — rendering and storing the FULL PDF for a plan that never gets it.
     """
-    result = supabase.table("research_reports").select(
-        "id, status, pdf_path, pdf_status"
-    ).eq("id", report_id).eq("user_id", user["id"]).maybe_single().execute()
+    # Off the event loop: the Supabase SDK is sync.
+    result = await sb_exec(
+        supabase.table("research_reports").select(
+            "id, status, pdf_path, pdf_status"
+        ).eq("id", report_id).eq("user_id", user["id"]).maybe_single()
+    )
 
     if not result or not result.data:
         return make_error_response(
@@ -773,6 +801,21 @@ async def get_research_report_pdf(
             message=f"research_reports row id={report_id} is deleted",
             details={"report_id": report_id},
         )
+
+    if not congress_holders_unlocked(user.get("tier")):
+        # The stored PDF was rendered ONCE, from the FULL report (member names and ranges): a
+        # plan without Congress never receives it (owner 2026-12-21, "Gate it like Holders").
+        # Its copy is rendered on request from the gated report and never stored, so the
+        # stored file stays whole for an upgrade and a plan change applies on the next open.
+        # It needs only a COMPLETED report — never the stored file's `pdf_status`/`pdf_path`.
+        if row.get("status") != "completed":
+            return make_error_response(
+                ErrorCode.REPORT_NOT_READY,
+                message=f"Report status={row.get('status')!r}",
+                details={"report_id": report_id, "status": row.get("status")},
+            )
+        return await _locked_report_pdf(report_id, user, supabase)
+
     if row.get("pdf_status") != "ready" or not row.get("pdf_path"):
         return make_error_response(
             ErrorCode.REPORT_NOT_READY,
@@ -792,11 +835,103 @@ async def get_research_report_pdf(
             details={"report_id": report_id},
         )
 
+    return _pdf_response(report_id, pdf_bytes)
+
+
+def _pdf_response(report_id: str, pdf_bytes: bytes) -> Response:
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="caydex_{report_id}.pdf"'},
     )
+
+
+# The PDF's own failure copy. DATA_INCOMPLETE's registered sentence ("We couldn't gather enough
+# data for this ticker to produce a full report.") is about a REPORT, and the report is on screen.
+_PDF_UNAVAILABLE_MESSAGE = (
+    "We couldn't prepare the PDF of this report right now. Please try again in a moment."
+)
+
+# A stopgap bound on the locked render (2026-12-22), until the PDF session's lifecycle work
+# (one shared render pool, single-flight, a wait bound and a per-account limit) replaces it.
+# Every locked open renders on the two-thread pool and holds its report while it waits, so with
+# no bound a flood of opens grew memory and the queue without limit and pushed every other Free
+# plan's PDF past the app's 60 s download timeout. At most `_LOCKED_PDF_MAX_IN_FLIGHT` locked
+# renders run or wait in this process (two render, four wait); one more answers SYSTEM_BUSY at
+# once, before its report is read. Process-wide: one account can still hold every slot (there is
+# no per-account limit yet), but it can no longer grow memory or the queue.
+_LOCKED_PDF_MAX_IN_FLIGHT = 6
+_locked_pdf_in_flight = 0
+
+
+async def _locked_report_pdf(report_id: str, user: dict, supabase: Client) -> Response:
+    """The PDF of the caller's own report, for a plan WITHOUT Congress: rendered on request from
+    the report gated on that plan (`gate_report_congress`) and never stored. Only reached after
+    the route's own checks (the caller's row, not deleted, the report completed — never the
+    stored PDF's status). Errors answer the route's contract: a missing report body or a failed
+    render is DATA_INCOMPLETE, as a failed download of the stored file is, with the PDF's own
+    `_PDF_UNAVAILABLE_MESSAGE` for the user. Past `_LOCKED_PDF_MAX_IN_FLIGHT` an open answers
+    SYSTEM_BUSY (retry later) with the same sentence, before anything is read."""
+    global _locked_pdf_in_flight
+    if _locked_pdf_in_flight >= _LOCKED_PDF_MAX_IN_FLIGHT:
+        logger.warning(
+            "Locked PDF refused, %d locked renders already in flight (cap %d): report_id=%s "
+            "user=%s answered SYSTEM_BUSY",
+            _locked_pdf_in_flight, _LOCKED_PDF_MAX_IN_FLIGHT, report_id, user["id"],
+        )
+        return make_error_response(
+            ErrorCode.SYSTEM_BUSY,
+            message=(f"{_locked_pdf_in_flight} locked PDF renders in flight "
+                     f"(cap {_LOCKED_PDF_MAX_IN_FLIGHT})"),
+            user_message=_PDF_UNAVAILABLE_MESSAGE,
+            details={"report_id": report_id, "step": "locked_pdf"},
+        )
+    # No await between the check and the claim: one event loop, so no other open can interleave.
+    _locked_pdf_in_flight += 1
+    try:
+        try:
+            row = await sb_exec(
+                supabase.table("research_reports").select(
+                    "ticker_report_data, fair_value_estimate"
+                ).eq("id", report_id).eq("user_id", user["id"]).maybe_single()
+            )
+            data = (row.data if row else None) or {}
+            report = data.get("ticker_report_data")
+            if not isinstance(report, dict) or not report:
+                logger.error(
+                    "Locked PDF: report_id=%s user=%s has no usable ticker_report_data (%s)",
+                    report_id, user["id"], type(report).__name__,
+                )
+                return make_error_response(
+                    ErrorCode.DATA_INCOMPLETE,
+                    message="ticker_report_data missing for the locked PDF",
+                    user_message=_PDF_UNAVAILABLE_MESSAGE,
+                    details={"report_id": report_id, "step": "locked_pdf"},
+                )
+            from app.services.pdf_report_service import render_report_pdf
+
+            gated = gate_report_congress(report, user.get("tier"), user_id=user["id"])
+            pdf_bytes = await render_report_pdf(gated, data.get("fair_value_estimate"))
+        except Exception as e:
+            logger.error(
+                "Locked PDF render failed for report_id=%s user=%s: %s: %s",
+                report_id, user["id"], type(e).__name__, e, exc_info=True,
+            )
+            return make_error_response(
+                ErrorCode.DATA_INCOMPLETE,
+                message="The PDF could not be rendered",
+                user_message=_PDF_UNAVAILABLE_MESSAGE,
+                details={"report_id": report_id, "step": "locked_pdf"},
+            )
+    finally:
+        # Every ending frees the slot: an answer, an error, and a cancelled open (a render that
+        # had not started is cancelled with it; one already running finishes on its thread).
+        _locked_pdf_in_flight -= 1
+    logger.info(
+        "Locked PDF rendered on request for report_id=%s user=%s (%d bytes, not stored)",
+        report_id, user["id"], len(pdf_bytes),
+    )
+    return _pdf_response(report_id, pdf_bytes)
 
 
 @router.post("/reports/{report_id}/pdf/regenerate")
@@ -830,6 +965,23 @@ async def regenerate_research_report_pdf(
             ErrorCode.REPORT_NOT_READY,
             message=f"Report status={result.data['status']!r}",
             details={"report_id": report_id, "status": result.data["status"]},
+        )
+    if not congress_holders_unlocked(user.get("tier")):
+        # A plan without Congress is never served the stored (full) PDF: GET /pdf renders its
+        # copy on request (`_locked_report_pdf`). The app POSTs here once when that render fails
+        # (ReportPDFViewModel reads DATA_INCOMPLETE as "not built yet"), and a full render +
+        # upload would spend a render slot on a file this plan is never given. Answer the
+        # PDF's own failure sentence instead, with nothing rendered or stored.
+        logger.warning(
+            "PDF regenerate refused for a locked plan: report_id=%s user=%s tier=%r "
+            "(its PDF is rendered on request, nothing to regenerate)",
+            report_id, user["id"], user.get("tier"),
+        )
+        return make_error_response(
+            ErrorCode.DATA_INCOMPLETE,
+            message="Locked plan: its PDF is rendered on request, nothing to regenerate",
+            user_message=_PDF_UNAVAILABLE_MESSAGE,
+            details={"report_id": report_id, "step": "locked_pdf"},
         )
 
     await _generate_report_pdf(report_id, user["id"])

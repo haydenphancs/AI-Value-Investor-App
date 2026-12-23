@@ -89,6 +89,9 @@ _LIMITER_CLASSES = (
 # market-mover route must live on the client one (auth.md §8a point 3).
 GUARDED_ROUTES = [
     (ticker_report, "get_ticker_report", "router", ReportRateLimit),
+    # The report's cached read (2026-12-21): the SAME instance, so one `report:` window per
+    # caller covers both routes, and the free read cannot be looped past the paid door's bound.
+    (ticker_report, "get_cached_ticker_report", "router", ReportRateLimit),
     # (ticker_report.chat_with_ticker_report was deleted 2026-09-11 — no client called it.)
     (chat, "create_chat_session", "router", ChatRateLimit),
     (chat, "send_chat_message", "router", ChatRateLimit),

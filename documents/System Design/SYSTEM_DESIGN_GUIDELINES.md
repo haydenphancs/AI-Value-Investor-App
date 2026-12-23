@@ -3473,7 +3473,10 @@ has no provider column.
 The truth source is `public.account_auth_methods` (migration 156), a `SECURITY DEFINER` function
 over `auth.users.encrypted_password` + `auth.identities.provider` — PostgREST does not expose the
 `auth` schema, so no `supabase.table(...)` read can reach it. `GET /users/me` surfaces it as
-optional `has_password` / `auth_providers`. **`encrypted_password`, not the identity list, is the
+optional `has_password` / `auth_providers`. Since 2026-12-21, `PATCH /users/me` and the avatar
+routes build their body through the same `users._user_response`, so a profile edit no longer
+returns a body without the two fields. A failed probe leaves them absent (never `false`), and the
+app keeps the values it already had when a response lacks them. **`encrypted_password`, not the identity list, is the
 signal**: an admin password write does not necessarily create an `email` identity, so an
 identity-based check would go stale after the very flow below.
 
@@ -4059,16 +4062,53 @@ prior row at all — only StoreKit's `appAccountToken`, stamped by the client an
 Apple's signed payload, proves who paid.
 
 **Every ungrantable purchase needs its own terminal answer, because "terminal" and "finishable"
-are not the same question.** iOS finishes a transaction only when the server has *recorded* it;
-finishing anything else destroys a purchase with no redelivery left to repair it. Four distinct
-outcomes, and collapsing any two re-opens a shipped bug:
+are not the same question.** iOS finishes a failed verify only when no later delivery could ever be
+granted; finishing anything else destroys a purchase with no redelivery left to repair it. Every
+outcome below is distinct, and collapsing any two re-opens a shipped bug:
 
 | Outcome | Code / status | Recorded? | iOS finishes it? |
 |---|---|---|---|
 | Already granted to another account | `PURCHASE_ALREADY_LINKED` / 409 | yes, to someone else | **yes** — nothing will ever change |
 | `appAccountToken` names another account | `PURCHASE_ACCOUNT_MISMATCH` / 409 | **no** — refused before any grant | **no** — the buyer signing in claims it |
 | Apple already refunded it | `PURCHASE_REVOKED` / 409 | n/a — never grantable | **yes** |
+| Its `appAccountToken` names a DELETED account | `PURCHASE_OWNER_DELETED` / 409 | **no** — refused before any grant | **yes** — no one can ever sign in to claim it (owner, 2026-12-21, "Finish it") |
+| A Sandbox credit pack over its monthly cap on a Production server | `SANDBOX_PURCHASE_LIMIT` / 409 | **no** — never charged, never granted later | **yes**, outside Production only (`Transaction.environment`) |
+| Apple's certificate-revocation (OCSP) responder unreachable | `SYSTEM_BUSY` / 503 | **no** — nothing was checked | **no** — a later attempt grants it |
+| More than 30 `/billing/verify` calls from one account in 60 s | `SYSTEM_BUSY` / 429 + `Retry-After` | **no** | **no** — the next sweep retries |
 | Apple's own signature check failed | client-side `StoreKitError.unverified` | never sent | **no** — but it *is* reported |
+
+The two retryable rows (2026-12-21) are not refusals. The App Store library reports an unreachable
+OCSP responder as `RETRYABLE_VERIFICATION_FAILURE`; `integrations/app_store.py` raises it as
+`AppStoreVerificationUnavailable`, a subclass of `AppStoreNotConfigured`, so `/billing/verify` and
+the webhook answer 503 instead of calling a real purchase invalid, and a Production-signed payload's
+Sandbox retry never hides the outage. `/billing/verify` is limited per ACCOUNT
+(`_PurchaseVerifyRateLimitChecker`, bucket `billing_verify`, 30 per 60 s), answering 429 in the
+error-contract shape. A non-object webhook body, or a `signedPayload` that is not a string, is a
+400 before any verification.
+
+The two new terminal rows (2026-12-21) record nothing and are finished anyway, because no later
+delivery could ever be granted. `PURCHASE_OWNER_DELETED`: the purchase's `appAccountToken` names an
+account that was deleted, so neither the signed-in account nor anyone else may claim it; iOS shows
+the server's `user_message` (a refund is Apple's or support's). `SANDBOX_PURCHASE_LIMIT` (owner,
+"1 of each pack/month"; migration 224): on a server configured for Production, a credit pack whose
+Apple-verified payload says `environment: "Sandbox"` (TestFlight, App Review) is granted through
+`add_sandbox_pack_credits`. That function allows each pack product once per account per
+America/New_York month under a per-(account, product) advisory lock. Revoked rows and refund
+tombstones count, so a Sandbox refund frees no slot. A replay, a conflict and every Production pack
+are delegated to `add_purchased_credits` unchanged. Until 224 is applied (`PGRST202` / `42883`) the
+grant falls back to today's uncapped call with a WARNING naming the migration; any other failure is
+a retryable 503, never an uncapped grant. Every free Sandbox grant logs a WARNING (user, transaction,
+product). An account listed in `IAP_SANDBOX_PACK_CAP_EXEMPT_USER_IDS` (comma-separated
+`public.users` ids, EMPTY by default; meant for the App Review demo account every review signs in
+to) is granted through `add_purchased_credits` uncapped, each grant with its own WARNING. It matches
+by account id only (any spelling `uuid.UUID` accepts, kept canonical; a non-UUID entry is ignored
+with one WARNING naming its position, never its text), never by `comp_tier`. Production packs, a
+Sandbox-configured server and refunds are unchanged, and a changed value applies after the restart
+its Railway edit triggers (`settings` is an lru_cache'd singleton). The 409 carries no `action`
+(iOS answers `.goBack`). iOS finishes the refusal only for a transaction whose `environment` is not
+Production, so a server mistake can never destroy a paid purchase; each finish logs at `notice` with
+the transaction id private, and a Production transaction answered with it stays unfinished (the next
+drain sends it again) and logs at `error`, id private.
 
 `PURCHASE_REVOKED` exists because a revoked purchase used to raise `UnknownProduct` → 400
 `INVALID_INPUT` → `.validationFailed`, which the client does not finish — so Apple redelivered it
@@ -4239,9 +4279,10 @@ Still open:
   each record one token-less transaction at once (tier features only: credits are keyed per
   period).
 - A hand-written UPDATE that does not set `updated_at` is invisible to the fence.
-- `/billing/verify` has no per-user rate limit, and the no-op skip covers only identical
-  replays. A client that floods it, alternating two signed payloads that each change the row,
-  could keep a REFUND's fence missing on every attempt of every Apple redelivery.
+- NARROWED 2026-12-21: `/billing/verify` now allows 30 calls per account per 60 s, but the no-op
+  skip still covers only identical replays. A client alternating two signed payloads that each
+  change the row, inside that limit, could still make a REFUND's fence miss on an attempt (Apple
+  redelivers a failed notification, and every attempt has to lose the race).
 - ✅ (198: the new lineage has its own row, ordered on its own key) A purchase on a NEW lineage
   raced by an event on the account's OLD lineage, signed after the purchase, reads as stale on the
   re-run. That is the same outcome as the accepted trade-off above when the old-lineage event lands
@@ -5531,6 +5572,56 @@ the trade date and the disclosure date, never "bought" or "sold". The starter wa
 tier (its answers are shared across users). When the result must shrink, side lists go before
 people, and everyone not shown is named or counted, never dropped silently.
 
+**The same Congress gate outside chat (ENT-1, 2026-12-21).** `GET /tracking/assets` returns only
+through `tracking_congress_gate.gate_congress_trades(feed, user.get("tier"))`, run per request
+after the per-user feed cache and its in-flight join. For a locked plan it returns a COPY without
+the `is_congress` items of the "Whales Bought / Sold" cards. Each card's total and sentence are
+recomputed from the 13F items left, and a card left empty is dropped. The cached feed is never
+mutated, and an unknown shape raises instead of passing through.
+
+**The AI report's Congress block (ENT-1, 2026-12-21; owner: "Gate it like Holders").** A plan
+below Pro gets the report's Hidden Market Signals with the Congress side withheld, through
+`services/report_congress_gate.py::gate_report_congress`, run per request on the caller's current
+plan AFTER every cache. The close-aligned `ticker_report_cache`, the `research_reports` rows, the
+per-user single-flight and the stored PDF know no plan, so each keeps the FULL report, and a gated
+copy is never written back. Copy on read; the kept keys are an allow-list; an unknown shape raises.
+A locked copy carries `congress` and `congress_unavailable` null, `congress_locked` true,
+`congress_tier_required` "pro", short selling as stored, and an empty `insight` when the stored
+block had Congress rows (that one Stage-B sentence mixes both sides). The lock line
+`CONGRESS_LOCKED_LINE` ("Congressional trades are included with Pro and Max.") is printed by the
+PDF, opens the report chat's note and is the app's lock card (VoiceOver reads it). The exits are
+`GET /stocks/{ticker}/report`, `GET /stocks/{ticker}/report/cached`,
+`GET /research/reports/{id}/ticker-report`, `GET /research/reports/{id}/pdf` and the report
+chat's grounding. On the report door both free paths are gated outside any `try`, so a gate
+error is a loud 500 and never falls through to a join, admission or a charge; the leader's
+gate after a paid generation can only 500 while the charge stands, and the report is cached by
+then, so a retry is served free.
+- **PDF.** A plan without Congress never receives the stored file: its copy is rendered on request
+  from the gated report and never stored, so it needs only a completed report (never the stored
+  file's `pdf_status`), and a failed render answers DATA_INCOMPLETE in the PDF's own words
+  (`_PDF_UNAVAILABLE_MESSAGE`). `POST .../pdf/regenerate`, which the app sends once on
+  DATA_INCOMPLETE, refuses such a plan with the same answer before any render. Those renders
+  share a two-thread pool, and each waiting one holds its report, so at most
+  `_LOCKED_PDF_MAX_IN_FLIGHT` (6) run or wait in the process; one more answers SYSTEM_BUSY at
+  once, before its report is read, with a WARNING. This is a stopgap with no per-account limit,
+  until the PDF lifecycle work (one shared pool, single-flight, a wait bound, per-account
+  limits) replaces it.
+- **Apps before 1.06** (`REPORT_CONGRESS_LOCK_MIN_APP_VERSION`; owner: "Hide card on old
+  versions") ignore the lock and would print "No congressional trades in the last 12 months." over
+  the withheld block, so the two doors whose answer the app draws send `hidden_market_signals`
+  null on a locked plan, and those versions hide the card (short selling too). A missing or
+  unparseable `X-App-Version` is not an old app. The PDF and chat are unaffected.
+- **A plan change** re-reads the report on screen without billing: by its saved row, or through
+  `api/v1/endpoints/ticker_report.py::get_cached_ticker_report`
+  (`GET /stocks/{ticker}/report/cached`), which answers from the free caches only, never
+  charges, generates or joins, answers a miss 404 and shares the `report` rate-limit window. A
+  server older than that route also answers 404, and the app then keeps the report. A load that
+  lands after a plan change re-reads once.
+- **Not gated: the report's prose** (owner, on the report's text: "all account, when they run the
+  research, all data can be show. no need to guard."). The executive summary, thesis and critical
+  factors may cite the Congress head counts, rounded dollars and net direction from the module
+  digest, never a member's name.
+
 **The STOCK enrichment and the shared company-profile row.** The stock on screen still gets its
 profile line, now read off the event loop, bounded at 6 s over both sources — the Overview's cached
 row first, then `get_company_facts` on a miss (which writes back) — with an outage read marked "an
@@ -6101,7 +6192,9 @@ its appAccountToken "Yes", and the rest as recommended; design and two adversari
   row is ever re-pointed, so a lineage's webhooks always find their account, a worse lineage
   cannot demote a better one, and each keeps its own ordering key. `users.tier` was already the
   best entitling row (`winning_tier`); `/users/me/subscription` shows that row
-  (`pick_display_subscription`). Two paying lineages get ONE allocation, from the in-force
+  (`pick_display_subscription`). A failed read answers 409 `SYSTEM_BUSY`
+  (`subscription_service.SubscriptionUnreadable`, 2026-12-21), never the "no subscription" body
+  the app would draw as Free. Two paying lineages get ONE allocation, from the in-force
   period's lineage; a higher tier from the other one starts at once (an upgrade), a same-or-lower
   one waits; a WARNING `IAP TWO PAID SUBSCRIPTIONS` names the account for support (Production
   rows only: a Sandbox row beside a Production one is a tester). The in-force lineage's own
@@ -6323,6 +6416,47 @@ DELETE, pinned exactly by `tests/test_account_deletion_completeness.py`. A trigg
 (accepted with the decision, extending D3's trade-off for owned rows): a purged ownerless refund row
 was the only thing refusing a replay of that refunded transaction, so after the deletion the same
 Apple ID in a NEW Caydex account can replay it and be granted that period again.
+
+**Migration 225: the downgrade hold** (owner 2026-12-21, "Fix it now";
+`backend/database/migrations/225_subscription_transaction_reason.sql`). A Max subscriber who
+downgrades keeps Max until the Max period ends, but Apple charges the Pro renewal up to 24 h early
+and its delivery moves the lineage's row to Pro at once (198: one row per lineage). Before 225,
+`users.tier` read Pro for the Max period's last day: Pro limits and the PRO badge on an account that
+had paid for Max. The credits were already right, because a lower tier never cuts a running period
+short.
+- **The floor.** `IAPService._effective` takes max(winning paid tier, comp floor, hold).
+  `_downgrade_hold` keeps the tier of the paid period in force P (`user_credits.paid_period_id`) only
+  when all of these hold: P outranks the comp-floored winning tier; P is neither revoked nor
+  revoke-requested; P runs now and ends within 48 h; an entitling Production row of P's OWN lineage,
+  at a lower paid tier, carries `transaction_reason` RENEWAL and describes a later period; and the
+  register shows no refund of P. The register check matters because a REFUND's reconcile runs before
+  its keyed clawback revokes P, so a Max refund inside the window still drops the tier at once.
+  A PURCHASE, a NULL or unknown reason, a Sandbox row and another lineage's renewal never hold.
+  Any failed read raises `IAPError` rather than guess. Credits are untouched: a test compares the
+  credit state with the hold on and forced off, and the two are identical.
+- **The column.** `subscriptions.transaction_reason` (nullable text) stores each transaction's
+  own reason: PURCHASE or RENEWAL, else NULL with a WARNING for an unknown value. `apply_transaction`
+  writes it only when `_reason_column` finds the column; the probe caches True for good and
+  re-probes False after 300 s, so applying 225 needs no restart. A stale PostgREST schema cache
+  (42703 / PGRST204) retries the write without that one column, so the purchase is always recorded.
+  Code before the migration behaves exactly as before; rows written before 225 carry NULL and never
+  hold.
+- **The end.** No Apple delivery marks the Max period's end, so the hourly expiry sweep's
+  `_reconcile_ended_holds` step re-mirrors `users.tier` for accounts whose held period ended in the
+  last 7 days. It counts and logs every failure and never raises, and the next pass retries it. For
+  at most one sweep interval after the end, `users.tier` may still read Max.
+- **The display.** `GET /users/me/subscription` (`SubscriptionService.get_user_subscription`) passes
+  `IAPService.downgrade_hold` to `pick_display_subscription` when the picked row ranks below Max and
+  its status still entitles, so during the hold the row shows the held tier and the held period's
+  end. A Max row, a lapsed row or no row reads nothing more: a hold needs an entitling renewal row,
+  which the picker would have picked. The app's paywall then names Max as the current plan, matching
+  the badge (`PaywallViewModel.isPayingFor` needs the row's tier to equal `users.tier`). A failed
+  hold read (`IAPError`) shows the row as stored, with a WARNING, never a 5xx; any other exception
+  stays a loud 500. For at most one sweep interval after the Max period ends, the display reads Pro
+  while `users.tier` still reads Max (the end bullet above).
+- **Accepted:** if the early Pro renewal itself is refunded inside the window, its row stops
+  entitling, the hold ends, and the tier falls to what the rows say for the Max period's last hours
+  (as before 225).
 
 **Why the period is DERIVED from the `subscriptions` row** rather than recorded per transaction
 from Python:
@@ -7418,7 +7552,7 @@ What follows is the set with no other home.
 | Every paged Supabase read orders on a unique column, and a capped read must not advance a cursor | `app/utils/postgrest_paging.py::fetch_all_rows` clamps `page_size` to the server cap and `tests/test_postgrest_paging_order_key.py` fails the build on a non-unique `order_by`. The 2026-09-13 pass found five more single-page reads AFTER the paging sweep (`portfolio_items`, the two watchlist seed reads, the Tracking feed's watchlist, both push bulk counts, the whale phase, the profile-match tier read) — PostgREST clamps every answer to ~1,000 rows and `.order` makes the loss deterministic, so a >1,000-item user's next whole-list `PUT /tickers` DELETED the rows the client never saw. | A capped read on a non-chronological key cannot know what it missed. `smart_money_sender` used to HOLD its cursor when every page filled — which parked it forever on the same oldest cap (F17-2, 2026-09-17). It now orders the read by `created_at` then `id`, so the cap is the OLDEST rows since the cursor, and resumes from the highest stamp strictly below the last one read (`_capped_cursor`): the boundary tie group is re-read (the dedup claim makes that harmless) and nothing past it is ever skipped. |
 | A `*_known` flag must reach every asset class that shares the shape | `change_known` shipped on the index header only (2026-09-11); crypto, commodity and ETF still did `change = … or 0`, so a CoinGecko `price_change_24h: null`, a FRED series with one observation or an ETF profile row without a change rendered a green `+$0.00 (+0.00%)` with the dashed baseline on the live price. All four classes now carry it on core, detail and quote (`test_change_known_across_asset_classes.py`), and the chat market card carries `pe_known` for the same reason. | The flag is `is not None`, never truthiness: an explicit 0.0 move is a KNOWN flat day. |
 | The report's fair value was the current price | FMP's stable profile endpoint carries no `dcf` (the v3 field the collector read), so every report since the FMP rebuild persisted `fair_value_estimate == current_price` and the PDF hero printed "Margin of Safety +0.0% Fairly Valued" beside a bear case saying "no margin of safety" (a live AAPL report on 2026-09-12). The DCF now comes from the entitled `discounted-cash-flow` path; when FMP has no model the value is NULL end to end and the PDF prints "—". | Rows persisted before the fix are immutable, so `pdf_report_service.build_context` treats an estimate equal to the frozen price to the cent as no estimate. |
-| FMP's DCF is replaced by the Caydex Fair Value Estimate | Built 2026-09-25 behind two fail-closed switches, `DCF_SHADOW` (compute and record, show nobody) and `DCF_ENABLED` (publish to every client; off again = kill switch at serve time): `app/services/dcf_fair_value_service.py`, a 2-stage FCFE model frozen in `documents/research/dcf-methodology-v2.md` (model `dcf-v2` since 2026-10-23; `documents/research/dcf-methodology-v1.md` stays frozen as the record of the `dcf-v1` history rows), with migration 178's cache and append-only history tables. Model v2 values a company whose revenue drop has recovered, blends in the last 3 fiscal years when the five trailing ratios disagree, widens the growth band to +40 %/yr with the extrapolated tail capped at 30 %/yr, and re-bases consensus net income to today's diluted share count (large caps valued 46 → 49 of 95; the research brief's §9.11). When FRED cannot supply the 5-year Treasury average, the newest one stored in the dcf_fair_value_history table stands in if its source date is at most 7 days old (only while either switch is on; `rf_source = "history_fallback"`), so one FRED failure no longer blanks every estimate as on 2026-10-21. With the switch on, FMP's `discounted-cash-flow` is not fetched: the valuation snapshot carries `caydex_estimate`, attached at serve time and never frozen into its 24 h row (never the `dcf` slot shipped builds label as FMP's), the report collector derives fair value, persona margin of safety and `fair_value_estimate` from it, and the report's `wall_street_consensus` block carries it as published. A TRANSIENT input outage (`DcfInputsUnavailableError` not marked `permanent`) records `caydex_dcf:<reason>` on the collection's `degraded_sections`, so that report is delivered without the estimate but never shared-cached; a permanent refusal is logged only (§7.1, the Insider-rows paragraph). The snapshot also carries the serve-time flag `caydex_estimate_unavailable` (only for a transient unavailability; never in its 24 h row or a degraded list), and iOS then says "temporarily unavailable" instead of drawing no row. One value per (ticker, date, model version) for every caller. On iOS both surfaces show it RANGE FIRST (`CaydexFairValueRow`) over a price chart whose right-edge pole is the range, Low / Estimate / High (`CaydexFairValueRangeChart`): the Analysis tab's Valuation card, and the report section renamed "Valuation & Institutions" (2026-09-26), which no longer draws any analyst UI — heading, Buy/Hold/Sell, targets, Momentum. The section's AI insight is shown (app, PDF, chat grounding) only beside the estimate it was written with (`dcf_report_gate.wall_street_insight_is_for_this_card`), so analyst-era and FMP-DCF-era insights stay hidden; the PDF's section 09 and hero match (no analyst target anywhere). The Overview tab's Price snapshot card carried a compact estimate row (`CaydexFairValueCompactRow`, shown on the collapsed card too) added 2026-10-23, removed 2026-10-25 by the owner; the app's report keeps "Valuation & Institutions" as its last deep-dive module, collapsed (moved first and expanded on 2026-10-23, then reverted the same day by the owner). The collection cache (`ticker_data_cache`) registers `caydex_dcf` and treats a row built under the other DCF setting as a miss — and, while `DCF_ENABLED`, a row whose estimate came from another `MODEL_VERSION`, so a version bump makes cached report COLLECTIONS a miss. The FREE report caches are deliberately NOT invalidated by a bump (a miss there charges the next opener 20 credits): a shared report keeps the old model's estimate until the next weekday 6 pm ET close. The PAID deep door's cross-user reuse (`research_service._lookup_shared_cache`) does skip a report whose estimate came from another model (`dcf_report_gate.report_dcf_model_is_current`, owner 2026-10-25): that buyer pays 20 credits on a reuse hit too, so a miss costs them the same and gives them today's model. | Live since 2026-09-26 (both switches on; the TestFlight shadow watch was skipped). Model `dcf-v2` built 2026-10-23 (no migration); its go-live steps are in `documents/OWNER_TASKS.md` §2.1. Kill switch: `DCF_ENABLED=false` drops the block and a Caydex-built report's insight on every stored-report read path and in new PDFs; PDF files already rendered are not withdrawn. The PDF hero's Undervalued/Overvalued verdict was replaced by a neutral price-vs-fair-value gap on 2026-09-25 regardless of the switch. **Plan gate (owner, 2026-10-25: "lock caydex fair value estimate for free accounts, it should show for Pro and Max only"):** `GET /stocks/{ticker}/overview` resolves the caller's tier (`get_watchlist_identity`) and serves a locked plan a per-request COPY of the Price snapshot with `caydex_estimate` and `caydex_estimate_unavailable` withheld and `caydex_estimate_locked=true` + `caydex_estimate_tier_required="pro"` ONLY when the card holds a real estimate (`status == "ok"`; owner, 2026-10-25: "Lock only real estimates (Recommended)"): a refusal ("Not modelled" + its reason), the "temporarily unavailable" flag and an estimate-less card reach a free account unchanged, so upgrading always reveals a number (`valuation_snapshot_service.gate_caydex_estimate`; floor `entitlements.CAYDEX_FAIR_VALUE_UNLOCKED_TIERS` = the signals frozenset, fail closed); the 120 s overview instance and `snapshot_cache` never carry the lock. Only while `DCF_ENABLED` (FMP's `dcf` row is not gated). The estimate is still computed once per (ticker, date, model) for everyone; AI research reports (free to open from the shared cache, otherwise 20 credits) and Ask Cay AI are NOT gated and carry the estimate on every tier (owner, 2026-10-25: "Leave reports as is (Recommended)" — a free account can read it in a shared cached report; known and accepted); the paywall row is `plan_features.KEY_CAYDEX_FAIR_VALUE`. |
+| FMP's DCF is replaced by the Caydex Fair Value Estimate | Built 2026-09-25 behind two fail-closed switches, `DCF_SHADOW` (compute and record, show nobody) and `DCF_ENABLED` (publish to every client; off again = kill switch at serve time): `app/services/dcf_fair_value_service.py`, a 2-stage FCFE model frozen in `documents/research/dcf-methodology-v2.md` (model `dcf-v2` since 2026-10-23; `documents/research/dcf-methodology-v1.md` stays frozen as the record of the `dcf-v1` history rows), with migration 178's cache and append-only history tables. Model v2 values a company whose revenue drop has recovered, blends in the last 3 fiscal years when the five trailing ratios disagree, widens the growth band to +40 %/yr with the extrapolated tail capped at 30 %/yr, and re-bases consensus net income to today's diluted share count (large caps valued 46 → 49 of 95; the research brief's §9.11). When FRED cannot supply the 5-year Treasury average, the newest one stored in the dcf_fair_value_history table stands in if its source date is at most 7 days old (only while either switch is on; `rf_source = "history_fallback"`), so one FRED failure no longer blanks every estimate as on 2026-10-21. With the switch on, FMP's `discounted-cash-flow` is not fetched: the valuation snapshot carries `caydex_estimate`, attached at serve time and never frozen into its 24 h row (never the `dcf` slot shipped builds label as FMP's), the report collector derives fair value, persona margin of safety and `fair_value_estimate` from it, and the report's `wall_street_consensus` block carries it as published. A TRANSIENT input outage (`DcfInputsUnavailableError` not marked `permanent`) records `caydex_dcf:<reason>` on the collection's `degraded_sections`, so that report is delivered without the estimate but never shared-cached; a permanent refusal is logged only (§7.1, the Insider-rows paragraph). The snapshot also carries the serve-time flag `caydex_estimate_unavailable` (only for a transient unavailability; never in its 24 h row or a degraded list), and iOS then says "temporarily unavailable" instead of drawing no row. One value per (ticker, date, model version) for every caller. On iOS both surfaces show it RANGE FIRST (`CaydexFairValueRow`) over a price chart whose right-edge pole is the range, Low / Estimate / High (`CaydexFairValueRangeChart`): the Analysis tab's Valuation card, and the report section renamed "Valuation & Institutions" (2026-09-26), which no longer draws any analyst UI — heading, Buy/Hold/Sell, targets, Momentum. The section's AI insight is shown (app, PDF, chat grounding) only beside the estimate it was written with (`dcf_report_gate.wall_street_insight_is_for_this_card`), so analyst-era and FMP-DCF-era insights stay hidden; the PDF's section 09 and hero match (no analyst target anywhere). The Overview tab's Price snapshot card carried a compact estimate row (`CaydexFairValueCompactRow`, shown on the collapsed card too) added 2026-10-23, removed 2026-10-25 by the owner; the app's report keeps "Valuation & Institutions" as its last deep-dive module, collapsed (moved first and expanded on 2026-10-23, then reverted the same day by the owner). The collection cache (`ticker_data_cache`) registers `caydex_dcf` and treats a row built under the other DCF setting as a miss — and, while `DCF_ENABLED`, a row whose estimate came from another `MODEL_VERSION`, so a version bump makes cached report COLLECTIONS a miss. The FREE report caches are deliberately NOT invalidated by a bump (a miss there charges the next opener 20 credits): a shared report keeps the old model's estimate until the next weekday 6 pm ET close. The PAID deep door's cross-user reuse (`research_service._lookup_shared_cache`) does skip a report whose estimate came from another model (`dcf_report_gate.report_dcf_model_is_current`, owner 2026-10-25): that buyer pays 20 credits on a reuse hit too, so a miss costs them the same and gives them today's model. | Live since 2026-09-26 (both switches on; the TestFlight shadow watch was skipped). Model `dcf-v2` built 2026-10-23 (no migration); its go-live steps are in `documents/OWNER_TASKS.md` §2.1. Kill switch: `DCF_ENABLED=false` drops the block and a Caydex-built report's insight on every stored-report read path and in new PDFs; PDF files already rendered are not withdrawn. The PDF hero's Undervalued/Overvalued verdict was replaced by a neutral price-vs-fair-value gap on 2026-09-25 regardless of the switch. **Plan gate (owner, 2026-10-25: "lock caydex fair value estimate for free accounts, it should show for Pro and Max only"):** `GET /stocks/{ticker}/overview` resolves the caller's tier (`get_watchlist_identity`) and serves a locked plan a per-request COPY of the Price snapshot with `caydex_estimate` and `caydex_estimate_unavailable` withheld and `caydex_estimate_locked=true` + `caydex_estimate_tier_required="pro"` ONLY when the card holds a real estimate (`status == "ok"`; owner, 2026-10-25: "Lock only real estimates (Recommended)"): a refusal ("Not modelled" + its reason), the "temporarily unavailable" flag and an estimate-less card reach a free account unchanged, so upgrading always reveals a number (`valuation_snapshot_service.gate_caydex_estimate`; floor `entitlements.CAYDEX_FAIR_VALUE_UNLOCKED_TIERS` = the signals frozenset, fail closed); the 120 s overview instance and `snapshot_cache` never carry the lock. Only while `DCF_ENABLED` (FMP's `dcf` row is not gated). The estimate is still computed once per (ticker, date, model) for everyone; AI research reports (free to open from the shared cache, otherwise 20 credits) and Ask Cay AI are NOT gated for the estimate and carry it on every tier (the report's Congress block IS gated since 2026-12-21: ENT-1, §9b.11) (owner, 2026-10-25: "Leave reports as is (Recommended)" — a free account can read it in a shared cached report; known and accepted); the paywall row is `plan_features.KEY_CAYDEX_FAIR_VALUE`. |
 | "At least 3" behind Trending searches is de-duplicated picks, not proven people | The counters store no identity by design, so the server cannot count distinct people. An account counts once per ticker per 7 ET days (device + in-memory de-dup, keyed on the security class), but the server's memory resets on every deploy: a client that bypasses the app's own de-dup, or a second device, can count again after a restart, and colluding accounts can reach the floor. The first minute after a deploy is also served without the active-listing directory (grammar rules only), cached as degraded. "Most added" is exact (distinct accounts over `watchlist_items`, onboarding's first 24 h and admins excluded). | The user chose anonymous counters over per-user rows (2026-09-26). Mitigations: sign-in, a 30/min pick limit, a 50/day per-account cap, active-listing validation, the floor inside SQL, and the server-side `blocked` list in `backend/data/search_trending_popular.json`. |
 | `monitorResearch(reportId:)` is dead | `TaskPollingManager` exposes it; nothing calls it | Recovery is the 5 s reports-list poll (§5.4). Delete or wire. |
 | The Tracking feed and the watchlist had no per-account bound | One scripted free account could star 2,000 tickers (a profile call each) and poll `GET /tracking/assets` — one insider call per ticker per build, plus a chart call every 2 min — for ~4,000–6,000 FMP requests a minute from one identity, surfacing `FMP_RATE_LIMITED` on every other user's screens (F15-3, 2026-09-17). Now: `WATCHLIST_MAX_ITEMS` on BOTH insert paths (`POST /watchlist` and `POST /tracking/holdings`), `TRACKING_FEED_MAX_TICKERS` on the per-ticker sparkline/insider passes (every row still renders), a per-user `_feed_inflight` future so two clients of one account share one build, a 16-wide semaphore on the per-ticker gathers (under the feed's time budget, one 16-wide gate per shared-read pool, §7.1), a 10-min tier-1 insider cache, and `StandardRateLimit` on `GET /tracking/assets` / `POST /watchlist`. The five market-data routers carry `MarketRateLimit` (300/min per account, token-keyed, no DB read) and the ~5-call-on-miss stock handlers `MarketFanoutRateLimit` (60/min) — S04-3; Earnings and Signal of Confidence (~4 and ~9 calls on a miss) share their own `MarketFanoutHeavyRateLimit` (30/min per account, 2026-12-21, FIN-X-2). A DEEP news page (`offset > 0` on the five detail `GET /{symbol}/news` routes and `GET /updates/feed`) also spends `NewsHistoryRateLimit` (60/min per account, one shared bucket; page 0 never pays): it can cost 3 FMP history calls (2026-12-21, review #4). The six news-enrich routes spend their own `NewsEnrichRateLimit` (60/min per account), never `StandardRateLimit` (review #5). | Cost is metered per REQUEST, not per cache miss; a per-user token bucket consumed only on a Tier-1/Tier-2 miss would be tighter and is the next step if abuse appears. |

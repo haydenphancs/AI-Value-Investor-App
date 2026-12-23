@@ -39,6 +39,7 @@ import ast
 import inspect
 import json
 import logging
+import re
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -110,17 +111,39 @@ def _install(monkeypatch, service):
     return service
 
 
+_PLAIN_COLUMN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _selected_columns(args):
+    """`select()`'s arguments → the column list, or None for every column, as `postgrest-py`
+    builds it (joined with commas, whitespace dropped, no argument = `*`). Anything but plain
+    column names is refused with `pytest.fail`, a BaseException the service cannot swallow."""
+    columns = [c for c in "".join(",".join(args).split()).split(",") if c]
+    if not columns or columns == ["*"]:
+        return None
+    unsupported = [c for c in columns if not _PLAIN_COLUMN.fullmatch(c)]
+    if unsupported:
+        pytest.fail(f"the fake cannot honour select{args!r}: {unsupported} — teach it first")
+    return columns
+
+
 class _FakeQuery:
     """Order-INDEPENDENT, like PostgREST: the limit is deferred to `execute()` so an early
-    `.limit()` cannot truncate before a later `.lt()` filter and fake a paging bug."""
+    `.limit()` cannot truncate before a later `.lt()` filter and fake a paging bug.
+
+    And, like PostgREST, it answers ONLY the selected columns: filters and the order run on whole
+    rows, then `execute()` drops every other column (a named column a row lacks reads None). With
+    whole rows, a query that stopped selecting a column the service reads stayed green here."""
 
     def __init__(self, rows, log):
         self._rows = rows
         self._log = log
         self._limit = None
+        self._columns = None  # None = every column
 
     def select(self, *a, **k):
         self._log.append(("select", a))
+        self._columns = _selected_columns(a)
         return self
 
     def eq(self, col, val):
@@ -151,6 +174,8 @@ class _FakeQuery:
 
     def execute(self):
         rows = self._rows if self._limit is None else self._rows[: self._limit]
+        if self._columns is not None:
+            rows = [{c: r.get(c) for c in self._columns} for r in rows]
         return type("R", (), {"data": list(rows)})()
 
 
@@ -357,6 +382,45 @@ def test_the_route_is_registered_as_ios_expects():
     assert mounted[0].endpoint is list_my_credit_history
 
 
+@pytest.mark.asyncio
+async def test_refunded_reaches_the_statement_only_for_a_whole_refund(monkeypatch):
+    """Through the handler and the REAL service, over a fake that answers only the selected
+    columns: "Refunded" needs the probe's `delta` AND `covered` (SUM(delta + covered) reaches the
+    charge). Checked in memory: a probe selecting only `reverses_id`, or `reverses_id, delta`,
+    fails here; with whole rows it did not."""
+    rows = [
+        _ledger_row(1, delta=-20, reason="report_charge", ref_id="ORCL:r1", granted_delta=-20),
+        _ledger_row(2, delta=1, reason="report_refund_reconciled", ref_id="ORCL:r1",
+                    granted_delta=1, reverses_id=1, covered=0),       # 19 still owed
+        _ledger_row(3, delta=-1),
+        _ledger_row(4, delta=1, reason="chat_cache_hit", granted_delta=1, reverses_id=3,
+                    covered=0),                                       # the whole charge back
+        _ledger_row(5, delta=-20, reason="report_charge", ref_id="ORCL:r5", granted_delta=-20),
+        _ledger_row(6, delta=0, reason="report_refund_reconciled", ref_id="ORCL:r5",
+                    granted_delta=0, reverses_id=5, covered=20),      # a clawback covered it
+    ]
+    _install(monkeypatch, _real_service({"credit_transactions": rows}))
+    page = await list_my_credit_history(user=_USER)
+    assert {i.id: i.is_reversed for i in page.items} == {
+        "6": False, "5": True, "4": False, "3": True, "2": False, "1": False,
+    }
+
+
+def test_the_fake_answers_only_the_selected_columns():
+    row = {"id": 1, "user_id": "u1", "reverses_id": 7, "delta": 3, "covered": 2}
+
+    def answer(*columns, user="u1"):
+        return _FakeQuery([dict(row)], []).select(*columns).eq("user_id", user).execute().data
+
+    assert answer("reverses_id, delta") == [{"reverses_id": 7, "delta": 3}]
+    assert answer("id", "covered") == [{"id": 1, "covered": 2}]
+    assert answer("reverses_id, ref_id") == [{"reverses_id": 7, "ref_id": None}]
+    assert answer("*") == [row] and answer() == [row]
+    assert answer("delta", user="someone-else") == []   # the filter still sees every column
+    with pytest.raises(pytest.fail.Exception, match="cannot honour"):
+        _FakeQuery([], []).select("id, given:delta")
+
+
 # ── 4. Both halves of the degrade path ───────────────────────────────────────
 
 
@@ -474,6 +538,63 @@ def test_over_the_wire_an_outage_is_a_409_body_ios_can_decode(client, signed_in,
     body = resp.json()
     assert body["error_code"] == ErrorCode.SYSTEM_BUSY.value
     assert set(body) == _ERROR_KEYS
+
+
+@pytest.mark.parametrize("before, expected_ids", [
+    ("9223372036854775808", ["5", "4", "3", "2", "1"]),   # 2^63: the first value Postgres refuses
+    ("99999999999999999999", ["5", "4", "3", "2", "1"]),
+    ("-9223372036854775809", []),                         # below the range: nothing is older
+    ("0", []),
+])
+def test_over_the_wire_an_out_of_range_cursor_is_a_page_not_an_outage(
+    signed_in, monkeypatch, caplog, before, expected_ids,
+):
+    """2026-12-21 (finding read-apis:3). Out of the bigint range, the literal reached Postgres
+    (22003 → PostgREST 400) and came back as a 409 SYSTEM_BUSY "try again" that could never
+    succeed, plus an ERROR with a stack per request. Now: a 200 page, no out-of-range literal
+    ever sent, and nothing above WARNING in the log."""
+    rows = [_ledger_row(i) for i in range(1, 6)]
+    svc = _install(monkeypatch, _real_service({"credit_transactions": rows}))
+    with caplog.at_level("DEBUG"):
+        resp = TestClient(app).get(_PATH, params={"before": before})
+    assert resp.status_code == 200, resp.text
+    assert [i["id"] for i in resp.json()["items"]] == expected_ids
+    assert resp.json()["next_cursor"] is None
+    sent = [entry[2] for entry in svc.supabase.log if entry[0] == "lt"]
+    assert all(-(2**63) <= v <= 2**63 - 1 for v in sent), f"out-of-range keyset literal: {sent}"
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR], [
+        r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+@pytest.mark.asyncio
+async def test_the_409_message_never_carries_the_exceptions_text(monkeypatch):
+    """The developer `message` names the failure's TYPE, as `/me/credits` does — never its text,
+    which for a PostgREST error is the raw error dict. Pinned on the handler, so a service that
+    one day puts detail in the exception still cannot put it on the wire."""
+    _install(monkeypatch, _RecordingService(raises=CreditHistoryUnavailable("secret-detail")))
+    resp = await list_my_credit_history(user=_USER)
+    body = json.loads(resp.body)
+    assert resp.status_code == 409 and body["error_code"] == ErrorCode.SYSTEM_BUSY.value
+    assert "secret-detail" not in json.dumps(body)
+    assert body["message"] == "credit history read failed: CreditHistoryUnavailable"
+
+
+@pytest.mark.asyncio
+async def test_a_real_read_failure_names_the_database_errors_type_only(monkeypatch):
+    """Through the REAL service: the cause's type reaches `message`, its text does not."""
+
+    class _Boom:
+        def table(self, _name):
+            raise ConnectionError("{'message': 'value \"x\" is out of range', 'code': '22003'}")
+
+    svc = CreditHistoryService.__new__(CreditHistoryService)
+    svc.supabase = _Boom()
+    _install(monkeypatch, svc)
+    resp = await list_my_credit_history(user=_USER)
+    body = json.loads(resp.body)
+    assert resp.status_code == 409
+    assert body["message"] == "credit history read failed: ConnectionError"
+    assert "22003" not in json.dumps(body) and "out of range" not in json.dumps(body)
 
 
 def test_over_the_wire_a_bug_stays_a_500_not_a_retry_prompt(signed_in, monkeypatch):

@@ -72,11 +72,14 @@ def _install_fakes(
     fake_service.generate_fresh_report = gen
     monkeypatch.setattr(tr, "TickerReportService", lambda: fake_service)
 
-    # Bypass the real (heavy) schema: success → (report, None), drift → (None, err).
+    # Bypass the real (heavy) schema: success → (report, None), drift → (None, err). The err is
+    # a real error Response, as `_validate_report` returns: every report exit passes a Response
+    # through and gates anything else (`_for_caller`, which refuses an unknown shape).
     def _fake_validate(report, ticker, persona):
         if validate_ok:
             return report, None
-        return None, MagicMock(name="error_response")
+        from app.api.error_response import ErrorCode, make_error_response
+        return None, make_error_response(ErrorCode.DATA_INCOMPLETE, message="schema drift (test)")
 
     monkeypatch.setattr(tr, "_validate_report", _fake_validate)
 

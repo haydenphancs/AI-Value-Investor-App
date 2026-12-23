@@ -379,3 +379,152 @@ def test_the_webhook_call_site_opts_out_of_the_token_check():
         f"the webhook was refused on a cross-account check: {outcome}"
     )
     assert store[0]["user_id"] == "user-B"
+
+
+# ── A token naming a DELETED account (2026-12-21, ios-storekit finding 11, backend half) ──
+#
+# Before: the token check could only say "this purchase belongs to a different account — sign
+# in with it", even when that account had been DELETED, so the user was sent looking for an
+# account that no longer exists, on every launch. The refusal itself must NOT change: deletion
+# purges every dedup row, so the Apple-signed token is the only thing stopping a saved JWS from
+# being granted again to a new account (buy, delete, sign up again, replay — on every cycle).
+# What changes is the answer: `PurchaseOwnerDeleted` (409 PURCHASE_OWNER_DELETED) when
+# `public.users` has no row for the token, the plain mismatch when it has one, a retryable
+# `IAPError` when the read fails. Nothing is written in any of the three.
+
+from app.services.iap_service import PurchaseOwnerDeleted  # noqa: E402
+
+_A = "aaaaaaaa-0000-4000-8000-00000000000a"   # the buyer named by the token
+_B = "bbbbbbbb-0000-4000-8000-00000000000b"   # the account submitting it
+
+
+class _UsersTable:
+    def __init__(self, db):
+        self._db, self._filters = db, {}
+
+    def select(self, *_a):
+        return self
+
+    def eq(self, col, val):
+        self._filters[col] = val
+        return self
+
+    def limit(self, *_a):
+        return self
+
+    def execute(self):
+        self._db.users_reads.append(dict(self._filters))
+        if self._db.users_fail:
+            raise RuntimeError("APIError 520: users JSON could not be generated")
+        if self._db.users_answer_none:
+            return type("R", (), {"data": None})()
+        rows = [{"id": u} for u in self._db.users
+                if all(u == v for k, v in self._filters.items() if k == "id")]
+        return type("R", (), {"data": rows})()
+
+
+class _UsersSB(_SB):
+    """`_SB` plus a real `users` table (ids only) for the token's owner lookup."""
+
+    def __init__(self, store, users=(), users_fail=False):
+        super().__init__(store)
+        self.users, self.users_fail = list(users), users_fail
+        self.users_answer_none = False
+        self.users_reads: list = []
+
+    def table(self, name):
+        if name == "users":
+            return _UsersTable(self)
+        return super().table(name)
+
+
+def _svc_with_users(store, **kw):
+    svc = IAPService.__new__(IAPService)
+    svc.supabase = _UsersSB(store, **kw)
+    svc.reconcile_user_tier = lambda uid: "pro"
+    return svc
+
+
+def _sub_txn(token, txn="TXN-DEL"):
+    return {**_PRO, "originalTransactionId": txn, "transactionId": txn, "appAccountToken": token}
+
+
+def test_a_token_naming_a_deleted_account_is_refused_as_owner_deleted_writing_nothing():
+    store = []
+    svc = _svc_with_users(store, users=[_B])          # A was deleted; B is signed in
+    with pytest.raises(PurchaseOwnerDeleted):
+        svc.apply_transaction(_B, _sub_txn(_A))
+    assert store == [] and svc.supabase.log == [], "a refused delivery must write nothing"
+    assert svc.supabase.users_reads == [{"id": _A}], "exactly one lookup, by the token"
+
+
+def test_a_token_naming_a_live_other_account_stays_the_plain_mismatch():
+    """Review #11 / the A-signs-out-B-signs-in guard, unchanged: A exists, so A can still sign
+    in and claim it — `PURCHASE_ACCOUNT_MISMATCH`, never the deleted-owner answer."""
+    store = []
+    svc = _svc_with_users(store, users=[_A, _B])
+    with pytest.raises(PurchaseAccountMismatch) as ei:
+        svc.apply_transaction(_B, _sub_txn(_A.upper()))   # Apple may vary the case
+    assert type(ei.value) is PurchaseAccountMismatch, "a LIVE owner was reported as deleted"
+    assert store == [] and svc.supabase.log == []
+
+
+def test_a_failed_owner_lookup_is_retryable_and_never_a_verdict():
+    """Guessing "deleted" would show a false terminal message; guessing "live" would send the
+    user after an account that may be gone. `IAPError` → 503 keeps the transaction unfinished."""
+    store = []
+    svc = _svc_with_users(store, users=[_A, _B], users_fail=True)
+    with pytest.raises(IAPError) as ei:
+        svc.apply_transaction(_B, _sub_txn(_A))
+    assert not isinstance(ei.value, PurchaseBoundToAnotherAccount), type(ei.value)
+    assert store == [] and svc.supabase.log == []
+
+
+def test_a_lookup_answering_no_list_is_retryable_never_deleted():
+    """"Deleted" is TERMINAL (the client may finish the transaction for good), so only an
+    answered LIST that is empty proves it. A reply of any other shape (`data` None) is unknown:
+    `IAPError` → 503, never a guess that would let the purchase be finished and lost."""
+    store = []
+    svc = _svc_with_users(store, users=[_A, _B])
+    svc.supabase.users_answer_none = True
+    with pytest.raises(IAPError) as ei:
+        svc.apply_transaction(_B, _sub_txn(_A))
+    assert not isinstance(ei.value, PurchaseBoundToAnotherAccount), type(ei.value)
+    assert store == [] and svc.supabase.log == []
+
+
+def test_a_non_uuid_token_is_the_plain_mismatch_without_any_lookup():
+    """`users.id` is a uuid column: a lookup by a non-UUID would fail (22P02) on every
+    redelivery — a 503 loop — and the token names no account anyway, so "deleted" would be a
+    guess. Today's refusal stands, with no read."""
+    store = []
+    svc = _svc_with_users(store, users=[_B], users_fail=True)
+    with pytest.raises(PurchaseAccountMismatch) as ei:
+        svc.apply_transaction(_B, _sub_txn("user-A"))
+    assert type(ei.value) is PurchaseAccountMismatch
+    assert svc.supabase.users_reads == [] and store == []
+
+
+def test_the_owners_own_purchase_never_reads_users():
+    """The lookup runs only on a MISMATCH: a users read failing must never block a buyer's
+    own purchase."""
+    store = []
+    svc = _svc_with_users(store, users=[_B], users_fail=True)
+    result = svc.apply_transaction(_B, _sub_txn(_B.upper(), txn="TXN-MINE"))
+    assert result["was_replay"] is False and store and store[0]["user_id"] == _B
+    assert svc.supabase.users_reads == []
+
+
+def test_the_webhook_never_runs_the_owner_lookup():
+    """Apple's notification is not client-submitted (`client_submitted=False`), so neither the
+    token check nor its users read runs there — the webhook path is unchanged."""
+    store = [{
+        "id": "sub-1", "user_id": _B, "tier": "pro", "status": "active",
+        "original_transaction_id": "TXN-HOOK2", "current_period_end": None,
+    }]
+    svc = _svc_with_users(store, users=[_B], users_fail=True)
+    notification = {"notificationType": "DID_RENEW", "signedDate": 1_700_000_000_000,
+                    "data": {"signedTransactionInfo": "ignored-by-the-fake"}}
+    outcome, _ = svc.apply_notification(notification, _sub_txn(_A, txn="TXN-HOOK2"))
+    assert "account" not in str(outcome).lower(), outcome
+    assert svc.supabase.users_reads == []

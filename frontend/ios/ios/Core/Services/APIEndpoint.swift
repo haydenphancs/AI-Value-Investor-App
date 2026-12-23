@@ -244,6 +244,13 @@ enum APIEndpoint: Sendable {
     case getSignalOfConfidence(ticker: String)
     case getHoldersData(ticker: String)
     case getTickerReport(ticker: String, persona: String)
+    /// The report's CACHED READ, a route of its own (`GET /stocks/{ticker}/report/cached`): 200
+    /// with the report from the free cache paths only, shaped for the caller's plan, else 404
+    /// REPORT_NOT_FOUND. It never charges, generates or joins a running generation. A PATH, not
+    /// a flag on the paid route: a server from before it answers 404 (the report on screen
+    /// stays), where it would ignore an unknown query parameter and charge. The plan-change
+    /// re-read of a report with no saved row (`TickerReportViewModel.reloadAfterEntitlementChange`).
+    case getCachedTickerReport(ticker: String, persona: String)
     /// Fire-and-forget: warm the report's persona-neutral ticker_data_cache when
     /// the user opens the detail view, so a later Generate Analysis skips the
     /// ~20-call FMP fan-out. Best-effort — the result is ignored.
@@ -657,6 +664,8 @@ enum APIEndpoint: Sendable {
             return "/api/v1/stocks/\(ticker)/holders"
         case .getTickerReport(let ticker, _):
             return "/api/v1/stocks/\(ticker)/report"
+        case .getCachedTickerReport(let ticker, _):
+            return "/api/v1/stocks/\(ticker)/report/cached"
 
         // Crypto
         case .getCryptoDetail(let symbol, _, _):
@@ -900,6 +909,9 @@ enum APIEndpoint: Sendable {
     /// `nonisolated` for the same reason as `method`: `APIClient` is a plain `actor`.
     nonisolated var isBillableRead: Bool {
         if case .getTickerReport = self { return true }
+        // The report's cached read never charges (its own path: a server from before it answers
+        // 404), but it sits beside the paid door: never auto-resent either.
+        if case .getCachedTickerReport = self { return true }
         return false
     }
 
@@ -1040,6 +1052,9 @@ enum APIEndpoint: Sendable {
             return params
 
         case .getTickerReport(_, let persona):
+            return ["persona": persona]
+
+        case .getCachedTickerReport(_, let persona):
             return ["persona": persona]
 
         case .getCryptoDetail(_, let range, let interval):
@@ -1569,6 +1584,10 @@ enum APIEndpoint: Sendable {
         // `prewarmReportCollection` fires ~20 FMP calls on detail view to warm the collection
         // cache — pure waste for a caller who can no longer generate.
         case .getTickerReport, .prewarmReportCollection:
+            return .signInRequired
+
+        // The report's cached read: account-only like `getTickerReport`, its free caches only.
+        case .getCachedTickerReport:
             return .signInRequired
 
         case .getCurrentUser, .updateProfile, .deleteAccount, .claimGuestData,

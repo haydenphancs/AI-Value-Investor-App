@@ -139,6 +139,36 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
     /// alternative is discarding something we cannot prove is not a real purchase.
     case purchaseUnverified(message: String)
 
+    /// The transaction's `appAccountToken` names a Caydex account that has since been DELETED
+    /// (409 `PURCHASE_OWNER_DELETED`). Nobody can be credited for it here: the buyer's account
+    /// is gone, and granting it to whoever is signed in now would hand one person's purchase to
+    /// another.
+    ///
+    /// Its own case because the copy must say what the user CAN do — ask Apple or support for a
+    /// refund, and for a subscription, cancel it so it stops charging — and neither neighbour
+    /// says that: `.purchaseAccountMismatch` says "sign in with the account that bought it"
+    /// (that account no longer exists), `.apiError` offers `.retry` (the next attempt fails
+    /// identically). The copy is the SERVER's `user_message`, because it differs by product: a
+    /// credit pack has no renewal to cancel. `mapAPIError` falls back to a product-neutral line
+    /// of the app's only when the server's is blank.
+    ///
+    /// TERMINAL AND FINISHABLE (owner decision 2026-12-21, "Finish it"): `StoreKitService.handle`
+    /// finishes it, so Apple stops redelivering a purchase that no account can ever claim.
+    case purchaseOwnerDeleted(message: String)
+
+    /// A TestFlight / App Review (Sandbox) credit pack the server refused because that pack was
+    /// already granted to this account this month (409 `SANDBOX_PURCHASE_LIMIT`). Sandbox
+    /// purchases are never charged, so nobody paid for it and nothing is owed.
+    ///
+    /// Its own case rather than `.apiError`, whose `.retry` would resend a purchase refused the
+    /// same way until the month turns. Carries the server's `user_message`; `mapAPIError` falls
+    /// back to the app's own sentence only when that is blank. TERMINAL AND FINISHABLE outside
+    /// Production: `StoreKitService.handle` finishes it only while `transaction.environment !=
+    /// .production`, or the refused test purchase would come back with this error on every
+    /// launch; a Production transaction answered with it stays unfinished and is logged at error
+    /// level.
+    case sandboxPurchaseLimit(message: String)
+
     /// No installed app can handle a URL we tried to open — `mailto:` with no mail client,
     /// an App Store link on a device without the App Store, and so on.
     ///
@@ -233,6 +263,8 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
         case .purchaseAccountMismatch: return "purchase_account_mismatch"
         case .purchaseRevoked: return "purchase_revoked"
         case .purchaseUnverified: return "purchase_unverified"
+        case .purchaseOwnerDeleted: return "purchase_owner_deleted"
+        case .sandboxPurchaseLimit: return "sandbox_purchase_limit"
         case .noAppToOpenURL: return "no_app_to_open_url"
         case .featureUnavailable: return "feature_unavailable"
         case .tickerDelisted: return "ticker_delisted"
@@ -287,6 +319,10 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
             return "Purchase Refunded"
         case .purchaseUnverified:
             return "Couldn’t Verify Purchase"
+        case .purchaseOwnerDeleted:
+            return "Can't add this purchase"
+        case .sandboxPurchaseLimit:
+            return "Test Purchase Limit"
         case .noAppToOpenURL:
             return "Can’t Open That Here"
         case .featureUnavailable:
@@ -370,6 +406,10 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
         case .purchaseRevoked(let message):
             return message
         case .purchaseUnverified(let message):
+            return message
+        case .purchaseOwnerDeleted(let message):
+            return message
+        case .sandboxPurchaseLimit(let message):
             return message
         case .noAppToOpenURL(let what):
             return "This device has no app set up to open \(what)."
@@ -474,6 +514,14 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
         // support is the only route to it.
         case .purchaseUnverified:
             return .contactSupport
+        // NOT .retry (the owning account is gone for good, so every attempt fails the same) and
+        // NOT .signIn (there is no account left to sign in to): a refund is Apple's or support's.
+        case .purchaseOwnerDeleted:
+            return .contactSupport
+        // NOT .retry: the same pack is refused again until the month turns. Not .contactSupport
+        // either: a Sandbox purchase is never charged, so there is nothing to put right.
+        case .sandboxPurchaseLimit:
+            return .goBack
         // NOT .retry: nothing on the device can service the URL, so a retry is guaranteed to
         // fail. NOT .contactSupport either — the link that failed may BE contact support.
         case .noAppToOpenURL:
@@ -817,6 +865,32 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
             // finish, so the transaction was redelivered on every launch forever.
             if code == "PURCHASE_REVOKED" {
                 return .purchaseRevoked(message: message)
+            }
+            // The account that bought it was deleted (HTTP 409). Terminal for everyone, so not
+            // `.apiError` (`.retry`) and not the mismatch case (`.signIn`: nobody can). The
+            // server's copy, which knows the product (a credit pack has no future charges to
+            // cancel); the app's product-neutral line only when it is blank. FINISHED by
+            // `StoreKitService.handle` (see `AppError.purchaseOwnerDeleted`).
+            if code == "PURCHASE_OWNER_DELETED" {
+                return .purchaseOwnerDeleted(
+                    message: message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? "This purchase belongs to a Caydex account that was deleted, so it "
+                            + "can't be added here. For a refund, ask Apple or contact support."
+                        : message
+                )
+            }
+            // 409 SANDBOX_PURCHASE_LIMIT: a TestFlight / App Review credit pack refused because
+            // that pack was already granted to this account this month. Never `.apiError`: its
+            // `.retry` meets the same refusal. The server's copy, the app's when it is blank.
+            // FINISHED by `StoreKitService.handle` only outside Production (see
+            // `AppError.sandboxPurchaseLimit`).
+            if code == "SANDBOX_PURCHASE_LIMIT" {
+                return .sandboxPurchaseLimit(
+                    message: message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? "Test purchases add credits once per credit pack each month. This test "
+                            + "purchase wasn't added, and TestFlight purchases are never charged."
+                        : message
+                )
             }
             // A theme card tapped after it was deleted → a typed .notFound rather
             // than a generic .apiError (per the "don't fall through" rule).
@@ -1270,6 +1344,8 @@ extension AppError {
         case .purchaseAccountMismatch: return "purchase_account_mismatch"
         case .purchaseRevoked:        return "purchase_revoked"
         case .purchaseUnverified:     return "purchase_unverified"
+        case .purchaseOwnerDeleted:   return "purchase_owner_deleted"
+        case .sandboxPurchaseLimit:   return "sandbox_purchase_limit"
         case .noAppToOpenURL:      return "no_app_to_open_url"
         case .featureUnavailable:  return "feature_unavailable"
         case .tickerDelisted:      return "ticker_delisted"

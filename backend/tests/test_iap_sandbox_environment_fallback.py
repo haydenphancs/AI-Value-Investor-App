@@ -25,6 +25,8 @@ No network, no Apple, no Supabase — the verifiers are stubbed at the library b
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from appstoreserverlibrary.signed_data_verifier import (
@@ -298,3 +300,99 @@ def test_no_local_environment_is_ever_offered_as_a_sibling():
     for env_name in ["PRODUCTION", "SANDBOX", "XCODE", "LOCALTESTING"]:
         names = {n for _, n in app_store._sibling_environments(env_name)}
         assert not (names & app_store._LOCAL_ENVIRONMENTS)
+
+
+# ── Apple's OCSP responder unreachable (2026-12-21, iap-verify finding 1) ─────────────
+#
+# The library raises RETRYABLE_VERIFICATION_FAILURE when its revocation check cannot reach
+# Apple. That is "try again", never "forged" — and never a reason to ask the OTHER
+# environment either (`_is_environment_mismatch` above stays strict). Each verifier keeps its
+# own 15-minute chain cache, so the SIBLING can hit the outage while the primary's warm cache
+# does not: an App Review Sandbox purchase on a Production server then answered 400 "contact
+# support" (the primary's environment mismatch) for what was only an outage.
+
+class _OcspVerifier:
+    """Blob = the environment the payload was signed for. `outage=True` models a cold chain
+    cache whose OCSP request fails; otherwise the environment check runs as the library's."""
+
+    def __init__(self, environment: str, calls: list, *, outage=False, refusal=None):
+        self._environment, self._calls = environment, calls
+        self._outage, self._refusal = outage, refusal
+
+    def _check(self, blob, kind):
+        self._calls.append(self._environment)
+        if self._outage:
+            raise VerificationException(VerificationStatus.RETRYABLE_VERIFICATION_FAILURE)
+        if self._refusal is not None:
+            raise VerificationException(self._refusal)
+        if blob != self._environment:
+            # A Sandbox notification on a Production verifier trips the appAppleId check
+            # first (see `_NotificationVerifier`); a transaction reaches the environment one.
+            raise VerificationException(
+                VerificationStatus.INVALID_APP_IDENTIFIER if kind == "notification"
+                else VerificationStatus.INVALID_ENVIRONMENT)
+        # A model-like object: `_to_dict` flattens an object's fields (a bare dict reads empty).
+        if kind == "notification":
+            return SimpleNamespace(notificationType="DID_RENEW", environment=blob)
+        return SimpleNamespace(**_TXN, environment=blob)
+
+    def verify_and_decode_signed_transaction(self, blob):
+        return self._check(blob, "transaction")
+
+    def verify_and_decode_notification(self, blob):
+        return self._check(blob, "notification")
+
+
+def _ocsp_wired(monkeypatch, *, primary, sibling):
+    calls: list = []
+    p = _OcspVerifier("Production", calls, **primary)
+    s = _OcspVerifier("Sandbox", calls, **sibling)
+    monkeypatch.setattr(app_store, "get_verifier", lambda: p)
+    monkeypatch.setattr(app_store, "_get_sibling_verifiers", lambda: {"SANDBOX": s})
+    monkeypatch.setattr(app_store, "_resolve_environment", lambda: (None, "PRODUCTION"))
+    return calls
+
+
+def test_a_primary_outage_is_never_retried_in_the_sibling_environment(monkeypatch):
+    calls = _ocsp_wired(monkeypatch, primary={"outage": True}, sibling={})
+    with pytest.raises(app_store.AppStoreVerificationUnavailable):
+        app_store.verify_signed_transaction("Sandbox")
+    assert calls == ["Production"], "an outage must not be retried against the sibling"
+
+
+def test_an_outage_on_the_sibling_is_a_retry_not_the_primarys_mismatch(monkeypatch):
+    """THE App Review case during an Apple outage: Production says "wrong environment" (its
+    chain cache warm), the Sandbox sibling cannot reach OCSP. Answering the primary's
+    mismatch is a 400 telling a reviewer whose purchase is fine to contact support."""
+    calls = _ocsp_wired(monkeypatch, primary={}, sibling={"outage": True})
+    with pytest.raises(app_store.AppStoreVerificationUnavailable):
+        app_store.verify_signed_transaction("Sandbox")
+    assert calls == ["Production", "Sandbox"]
+
+
+def test_a_sibling_outage_on_a_notification_is_a_retry_too(monkeypatch):
+    calls = _ocsp_wired(monkeypatch, primary={}, sibling={"outage": True})
+    with pytest.raises(app_store.AppStoreVerificationUnavailable):
+        app_store.verify_notification("Sandbox")
+    assert calls == ["Production", "Sandbox"]
+
+
+@pytest.mark.parametrize("refusal", [VerificationStatus.VERIFICATION_FAILURE,
+                                     VerificationStatus.INVALID_CERTIFICATE,
+                                     VerificationStatus.INVALID_ENVIRONMENT],
+                         ids=lambda s: s.name)
+def test_a_sibling_that_REFUSES_still_ends_in_a_rejection(monkeypatch, refusal):
+    """The twin: only the outage status changes the answer. A sibling that genuinely refuses
+    leaves the primary's mismatch standing — a 400, never a "try again" for a bad payload."""
+    _ocsp_wired(monkeypatch, primary={}, sibling={"refusal": refusal})
+    with pytest.raises(app_store.AppStoreVerificationFailed) as ei:
+        app_store.verify_signed_transaction("Sandbox")
+    assert not isinstance(ei.value, app_store.AppStoreNotConfigured)
+    assert "INVALID_ENVIRONMENT" in str(ei.value), "the PRIMARY's mismatch is the answer"
+
+
+def test_the_sibling_fallback_still_accepts_when_nobody_is_down(monkeypatch):
+    """Control: the outage bookkeeping must not disturb the ordinary acceptance."""
+    calls = _ocsp_wired(monkeypatch, primary={}, sibling={})
+    assert app_store.verify_signed_transaction("Sandbox")["transactionId"] == _TXN["transactionId"]
+    assert calls == ["Production", "Sandbox"]

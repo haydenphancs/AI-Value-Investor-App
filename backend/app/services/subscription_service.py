@@ -207,6 +207,21 @@ def reset_catalog_cache() -> None:
     _catalog_cache.clear()
 
 
+class SubscriptionUnreadable(Exception):
+    """The `subscriptions` read FAILED — as opposed to succeeding with zero rows.
+
+    Both used to come back as `None`, and `GET /users/me/subscription` answered both with the
+    hand-set-tier body (`store: null`). The paywall reads `store: null` as "not paid for", so a
+    transient PostgREST error showed a store-backed Max subscriber every lower plan and "Choose
+    Max" on the plan they already pay for, and the app's fail-closed catch
+    (`PaywallViewModel.loadSubscription`) could never fire: the backend never failed. Raised so
+    the route answers SYSTEM_BUSY instead.
+
+    `str()` is the failing exception's TYPE name only. The full text is in the ERROR log; raw
+    PostgREST text never goes on the wire.
+    """
+
+
 class SubscriptionService:
     def __init__(self):
         self.supabase = get_supabase()
@@ -297,13 +312,36 @@ class SubscriptionService:
         return out
 
     def get_user_subscription(self, user_id: str) -> Optional[dict]:
-        """The user's subscription row, or None (caller falls back to Free).
+        """The user's subscription row, or None when the read SUCCEEDED and found no row (the
+        caller then falls back to the tier on the users row — App Review's hand-set tier).
+
+        Raises `SubscriptionUnreadable` when the read itself fails: a failure is never
+        reported as "no row" (see the exception's docstring).
 
         Since migration 198 an account holds one row per Apple subscription lineage (a second
         Apple ID adds a row), so this returns the one `winning_tier` would pick —
         `iap_service.pick_display_subscription` — never whichever row came back first. One row:
-        that row, as before."""
-        from app.services.iap_service import pick_display_subscription
+        that row, as before.
+
+        THE DOWNGRADE HOLD (migration 225): while a Max-to-Pro downgrade's early renewal waits for
+        the Max period to end, users.tier stays Max (`IAPService._downgrade_hold`) but the
+        lineage's row already says Pro. The paywall treats a plan as paid for only when this row's
+        tier equals users.tier (`PaywallViewModel.isPayingFor`), so the Pro row offered a Max
+        payer a buy button on their own plan. The picked row is therefore shown with the held tier
+        and the held period's end. The hold is read only for a row below the top tier whose status
+        still entitles: no hold outranks the top one, and a hold needs an entitling renewal row,
+        which the picker would have picked over any lapsed one. So a Max row, a lapsed row (a
+        once-paying Free account opening the paywall) or no row costs no extra read; a renewal
+        written between the two reads shows on the next open. A FAILED hold read
+        (`IAPError`) is logged at WARNING and the row is shown as stored — never a 5xx, never
+        "no row"; any other exception stays loud."""
+        from app.services.iap_service import (
+            _ENTITLING_STATUSES,
+            _TIER_RANK,
+            IAPError,
+            get_iap_service,
+            pick_display_subscription,
+        )
 
         try:
             result = (
@@ -313,10 +351,31 @@ class SubscriptionService:
                 .execute()
             )
             rows = list(result.data or [])
-            return pick_display_subscription(rows)
         except Exception as e:
             logger.error(
                 "subscriptions read failed for user=%s (%s: %s)",
                 user_id, type(e).__name__, e,
             )
-            return None
+            raise SubscriptionUnreadable(type(e).__name__) from e
+        # Outside the `try` on purpose: the picker is total, so only the READ can fail, and a
+        # bug in the picker must stay a loud 500 rather than pass as a retryable outage.
+        picked = pick_display_subscription(rows)
+        if (picked is None
+                or str(picked.get("status") or "").lower() not in _ENTITLING_STATUSES
+                or _TIER_RANK.get(str(picked.get("tier") or "free").lower(), 0)
+                >= max(_TIER_RANK.values())):
+            return picked
+        try:
+            hold = get_iap_service().downgrade_hold(user_id)
+        except IAPError as e:
+            # The failed read itself is already logged at ERROR by iap_service. The row as stored
+            # is today's answer, and the right one for every account that holds nothing: a 5xx
+            # would fail this display for all of them over an extra read, and "no row" would say
+            # no store stands behind a plan someone pays for.
+            logger.warning(
+                "subscription display: downgrade hold unreadable for user=%s (%s: %s) — showing "
+                "the stored tier=%s row, which may disagree with users.tier until the next read",
+                user_id, type(e).__name__, e, picked.get("tier"),
+            )
+            return picked
+        return pick_display_subscription(rows, hold=hold)

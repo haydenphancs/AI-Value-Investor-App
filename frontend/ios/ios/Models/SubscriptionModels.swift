@@ -557,7 +557,10 @@ enum PaywallContext: String, Sendable, CaseIterable {
     var subheadline: String {
         switch self {
         case .general:
-            return "More credits each month, the full investor detail, and narrated lessons."
+            // The paid narration row's own words. Investor Journey lessons narrate on every
+            // plan (the "Included on every plan" block on this same sheet), so "narrated
+            // lessons" sold the reader something Free already has.
+            return "More credits each month, the full investor detail, and Money Moves & book narration."
         case .moreCredits:
             return "A plan refills your balance every month — and unlocks the paid screens with it."
         case .updatesTickers:

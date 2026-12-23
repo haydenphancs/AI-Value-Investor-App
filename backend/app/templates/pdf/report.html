@@ -511,14 +511,15 @@
   {# The app drops this module when the report carries no block (TickerReportView); so does the PDF. #}
   {% if hidden.present %}
   <div class="section-bar"><span class="n">{{ secno(sec) }}</span>Hidden Market Signals</div>
-  {% if hidden.congress or hidden.short_interest or hidden.congress_unavailable %}
+  {% if hidden.congress or hidden.short_interest or hidden.congress_unavailable or hidden.congress_locked %}
   <table class="two-col">
     <td class="col-l"{% if not hidden.short_interest %} style="width:100%;padding-right:0"{% endif %}>
-      {# The app's card header (`congressCard` / `congressEmptyCard`, 2026-12-21
+      {# The app's card header (`congressCard` / `congressEmptyCard` / the lock card, 2026-12-21
          parity): "Congressional Trades" over the block's own period when it has trades, else
          "Last 12 Months". #}
       <div class="sub-h has-sub">Congressional Trades</div><div class="sub-sub">{% if hidden.congress %}{{ hidden.congress_strip.period }}{% else %}Last 12 Months{% endif %}</div>
-      {% if hidden.congress %}{% set c = hidden.congress %}
+      {% if hidden.congress_locked %}<div class="no-data">{{ hidden.congress_lock_line }}</div>
+      {% elif hidden.congress %}{% set c = hidden.congress %}
       <table class="strip" style="margin-top:0">
         <tr>
           {# Typed in build_context (`_congress_strip`): whole counts or "—", Net as the app's `capitalized` word. #}

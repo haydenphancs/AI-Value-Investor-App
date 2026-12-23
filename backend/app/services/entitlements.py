@@ -114,12 +114,21 @@ FREE_TIER_WHALE_NAME = "Bill Gates"
 #             their drill-down), and the AI Sentiment Summary — the position-level detail.
 WHALE_DETAIL_UNLOCKED_TIERS = SIGNALS_UNLOCKED_TIERS
 
-# ── Holders tab: the Congress segment is paid ────────────────────────────────────────
+# ── Congress trades are paid: the Holders tab's segment and the Tracking cards ───────
 #
 # Product decision (2026-09-17): "Congress is for the paid plan only (Pro and Max)".
-# Deliberately the SAME frozenset as signals and whale detail, so the three paid
-# surfaces that show congressional trades cannot drift apart. Insider and Institutions
-# on the same card stay free on every tier.
+# Deliberately the SAME frozenset as signals and whale detail, so the paid surfaces
+# that show congressional trades cannot drift apart. Insider and Institutions on the
+# same card stay free on every tier. Gated by `congress_holders_unlocked`: the Holders
+# tab's Congress segment (`holders_service.get_holders_for_tier`; the chat ownership
+# tool applies the same `redact_congress`) and the Tracking tab's "Whales Bought /
+# Sold" cards, whose Congress items `GET /tracking/assets` withholds per request
+# (`tracking_congress_gate`; ENT-1, 2026-12-21: they reached Free accounts with the
+# member's name and range). The 13F items on those cards stay free. Also the AI report's
+# Hidden Market Signals Congress block and the report chat grounded on it (owner
+# 2026-12-21, "Gate it like Holders"): `report_congress_gate` withholds it per request on
+# `GET /stocks/{ticker}/report`, `GET /research/reports/{id}/ticker-report`, the report PDF
+# and the report chat's grounding; short selling on the same card stays free.
 CONGRESS_HOLDERS_UNLOCKED_TIERS = SIGNALS_UNLOCKED_TIERS
 
 # ── Analysis tab: the Caydex Fair Value Estimate is paid ─────────────────────────────

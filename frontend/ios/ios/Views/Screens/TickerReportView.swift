@@ -93,6 +93,15 @@ struct TickerReportView: View {
             guard status == .authenticated, viewModel.awaitingSession else { return }
             viewModel.loadReport()
         }
+        // A plan change must reach the report on screen: its Congress block is plan-shaped
+        // (owner 2026-12-21), so a purchase from the lock kept the lock, and a lapse kept
+        // Congress, until the screen closed. Keyed on `entitlementGeneration`, never
+        // `user.tier`, which hydrates from its `.free` default on every session restore. The
+        // re-read never bills (the saved row, else the report's cached read, its own route), and
+        // a failure keeps the report.
+        .onChange(of: appState.entitlementGeneration) {
+            Task { await viewModel.reloadAfterEntitlementChange() }
+        }
         .navigationBarHidden(true)
         // The player is the square beside "Ask Cay AI" (`ChatBarAudioControl`) while this report
         // screen is open; forceCompact stands the root's floating player down so it never lands on

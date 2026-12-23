@@ -52,6 +52,22 @@ class AppStoreVerificationFailed(AppStoreException):
     """
 
 
+class AppStoreVerificationUnavailable(AppStoreNotConfigured):
+    """Apple's OCSP responder could not be reached, so the purchase cannot be verified NOW.
+
+    The library raises `RETRYABLE_VERIFICATION_FAILURE` when its certificate-revocation request
+    fails (a network error, a timeout or a non-200 answer). That says nothing about the
+    purchase, so it must not be reported as a rejected one: before this class it was wrapped as
+    `AppStoreVerificationFailed`, and `POST /billing/verify` told every buyer during an Apple
+    outage "we couldn't verify that purchase — contact support", at WARNING, so no alert fired.
+
+    A SUBCLASS of `AppStoreNotConfigured` on purpose: every caller already answers that with a
+    retryable 503 and an ERROR log, which is exactly the handling an outage needs, and a caller
+    that does not know this class still lands on the 503 arm — never on the 400 one.
+    Still fail-closed: nothing is granted, and the client keeps the transaction unfinished.
+    """
+
+
 # Environments where Apple's library does not validate against the real root CAs, because
 # the data is signed by a local Xcode/StoreKit test certificate.
 _LOCAL_ENVIRONMENTS = {"XCODE", "LOCALTESTING"}
@@ -117,6 +133,35 @@ def _is_environment_mismatch(exc: Exception, method_name: str = "") -> bool:
     if method_name == _NOTIFICATION_METHOD:
         return name in _RETRYABLE_NOTIFICATION_STATUS_NAMES
     return name == _RETRYABLE_STATUS_NAME
+
+
+# The library's status for "Apple's OCSP responder could not be reached" (`check_ocsp_status`:
+# a RequestException / OSError, or any non-200). Read BY NAME, like `_is_environment_mismatch`,
+# so this module never imports the library's enum at load time. NOT an environment mismatch:
+# it is never retried against a sibling verifier (`_is_environment_mismatch` stays strict).
+_OUTAGE_STATUS_NAME = "RETRYABLE_VERIFICATION_FAILURE"
+
+
+def _is_apple_outage(exc: BaseException) -> bool:
+    return getattr(getattr(exc, "status", None), "name", None) == _OUTAGE_STATUS_NAME
+
+
+def _apple_unreachable(what: str, exc: BaseException) -> AppStoreVerificationUnavailable:
+    """Log the outage at ERROR (greppable: "Apple OCSP unreachable") and build the 503 error.
+
+    Logs the status and the cause's TYPE only — never the JWS. Chain validation and OCSP run
+    BEFORE the JWS signature check in Apple's library, so during an outage a forged payload
+    under a genuine Apple certificate chain gets this answer too: it is still refused (nothing
+    is granted) and fails as VERIFICATION_FAILURE once OCSP answers again.
+    """
+    cause = exc.__cause__
+    logger.error(
+        "Apple OCSP unreachable while verifying a %s (%s status=%s cause=%s) — answering 503 "
+        "so it is retried; nothing was granted or recorded",
+        what, type(exc).__name__, getattr(getattr(exc, "status", None), "name", None),
+        type(cause).__name__ if cause is not None else None,
+    )
+    return AppStoreVerificationUnavailable(f"Apple OCSP unreachable ({what})")
 
 
 def _resolve_environment():
@@ -375,10 +420,18 @@ def _verify_with_environment_fallback(method_name: str, blob: str):
         if not _is_environment_mismatch(first, method_name):
             raise
 
+        outage = None
         for name, verifier in _get_sibling_verifiers().items():
             try:
                 decoded = getattr(verifier, method_name)(blob)
-            except Exception:
+            except Exception as e:
+                # A sibling whose OCSP request could not reach Apple has not REJECTED the
+                # payload — its 15-minute chain cache is its own, so it can be cold while the
+                # primary's is warm. Kept, so the caller answers "try again" (503) rather than
+                # the primary's environment mismatch (400 "contact support") for an App Review
+                # Sandbox purchase made during an Apple outage.
+                if _is_apple_outage(e):
+                    outage = e
                 continue
             logger.info(
                 "Accepted a %s-signed payload while configured for %s (expected during "
@@ -386,6 +439,8 @@ def _verify_with_environment_fallback(method_name: str, blob: str):
                 name, _resolve_environment()[1],
             )
             return decoded
+        if outage is not None:
+            raise outage
         raise
 
 
@@ -431,10 +486,13 @@ def verify_signed_transaction(signed_transaction: str) -> Dict[str, Any]:
     """Verify a StoreKit 2 `Transaction` JWS and return its decoded payload.
 
     Raises `AppStoreVerificationFailed` for anything Apple's verifier rejects — bad
-    signature, untrusted chain, wrong bundle id, wrong environment — and
-    `AppStoreNotConfigured` when we cannot verify at all.
+    signature, untrusted chain, wrong bundle id, wrong environment, or input that is not a
+    non-blank string — and `AppStoreNotConfigured` when we cannot verify at all, including
+    its `AppStoreVerificationUnavailable` subclass when Apple's OCSP responder is unreachable.
     """
-    if not signed_transaction or not signed_transaction.strip():
+    # `isinstance` first: a caller handing over parsed JSON (a list, a number, a dict) must get
+    # the typed refusal, never an AttributeError from `.strip()` (→ an unhandled 500).
+    if not isinstance(signed_transaction, str) or not signed_transaction.strip():
         raise AppStoreVerificationFailed("empty signed transaction")
 
     try:
@@ -444,6 +502,10 @@ def verify_signed_transaction(signed_transaction: str) -> Dict[str, Any]:
     except AppStoreException:
         raise
     except Exception as e:
+        if _is_apple_outage(e):
+            # BEFORE the generic wrap below: an unreachable OCSP responder is not a rejected
+            # purchase, and the 400 that wrap leads to tells a paying user to contact support.
+            raise _apple_unreachable("signed transaction", e) from e
         # Includes the library's VerificationException. Logged with the type but NOT echoed
         # to the client — a verifier that explains why it rejected you is an oracle.
         logger.warning(
@@ -458,8 +520,13 @@ def verify_signed_transaction(signed_transaction: str) -> Dict[str, Any]:
 
 
 def verify_notification(signed_payload: str) -> Dict[str, Any]:
-    """Verify an App Store Server Notification V2 JWS and return its decoded payload."""
-    if not signed_payload or not signed_payload.strip():
+    """Verify an App Store Server Notification V2 JWS and return its decoded payload.
+
+    Same contract as `verify_signed_transaction`: `AppStoreVerificationFailed` for a rejected
+    or non-string payload, `AppStoreVerificationUnavailable` (an `AppStoreNotConfigured`) when
+    Apple's OCSP responder is unreachable.
+    """
+    if not isinstance(signed_payload, str) or not signed_payload.strip():
         raise AppStoreVerificationFailed("empty signed notification")
 
     try:
@@ -469,6 +536,8 @@ def verify_notification(signed_payload: str) -> Dict[str, Any]:
     except AppStoreException:
         raise
     except Exception as e:
+        if _is_apple_outage(e):
+            raise _apple_unreachable("notification", e) from e
         logger.warning("Notification verification failed: %s: %s", type(e).__name__, e)
         raise AppStoreVerificationFailed(f"{type(e).__name__}: {e}") from e
 
@@ -486,6 +555,11 @@ def extract_transaction_from_notification(
     Notifications carry the transaction as its own JWS, so it needs verifying in turn —
     trusting the outer envelope's contents without checking the inner signature would
     accept a notification with a swapped-in transaction.
+
+    None when the notification carries no transaction (TEST, RENEWAL_EXTENSION/SUMMARY, ...).
+    Otherwise raises what `verify_signed_transaction` raises, including
+    `AppStoreVerificationUnavailable` during an Apple OCSP outage — a caller must answer that
+    one "retry" (it is an `AppStoreNotConfigured`), not "invalid signature".
     """
     data = notification.get("data")
     signed = None

@@ -209,22 +209,45 @@ def test_a_whitespace_payload_is_refused_by_the_integration_guard(monkeypatch):
     assert extract.calls == [] and service.calls == []
 
 
-@pytest.mark.parametrize("body", [["<jws>"], "<jws>", 123])
-def test_a_non_object_body_never_reaches_verification(monkeypatch, body):
-    """Apple never sends a JSON array / string / number, but anyone can. `(body or {}).get`
-    surfaces these as an `AttributeError` today — the generic handler's 500, not the 400
-    they deserve — so this pins only the part that matters: no verifier runs and nothing
-    is applied. (A 400 would be an improvement; treating the body AS the payload — the
-    tempting `body if isinstance(body, str) else ...` — is the mutation this catches.)
-
-    Exactly those two outcomes are accepted. A bare `pytest.raises(Exception)` would also
-    bless a 503 (Apple retries a body that can never parse) or any unrelated crash."""
+@pytest.mark.parametrize("body", [["<jws>"], "<jws>", 123, 5, True, [1], 0, False, [], ""])
+def test_a_non_object_body_never_reaches_verification(monkeypatch, caplog, body):
+    """Apple never sends a JSON array / string / number / bool, but anyone can. `(body or
+    {}).get` used to surface these as an `AttributeError` — the generic handler's 500, with an
+    ERROR log and a Sentry event per anonymous request (2026-12-21, iap-verify finding 3). Now
+    exactly a 400 "Malformed body": no verifier runs, nothing is applied, nothing at ERROR.
+    Treating the body AS the payload (the tempting `body if isinstance(body, str) else ...`)
+    is the other mutation this catches. Falsy non-objects (0, false, [], "") are malformed
+    too — only JSON `null` still reads as an empty object (the test above)."""
     verify, _, service = _wire(monkeypatch)
-    with pytest.raises((AttributeError, HTTPException)) as excinfo:
-        _post(body)
-    if isinstance(excinfo.value, HTTPException):
-        assert excinfo.value.status_code == 400, "a non-object body must not invite retries"
+    with caplog.at_level("WARNING"):
+        assert _refused(body) == (400, "Malformed body")
     assert verify.calls == [] and service.calls == []
+    assert not [r for r in caplog.records if r.levelno >= 40], caplog.text
+
+
+@pytest.mark.parametrize("payload", [123, ["a"], {"a": 1}, True, 1.5])
+def test_a_non_string_signed_payload_is_400_and_never_verified(monkeypatch, caplog, payload):
+    """It passed the presence check and reached `verify_notification`, whose `.strip()` raised
+    AttributeError in the worker thread → the same unhandled 500 + ERROR as above. Refused at
+    the endpoint now, before the verifier; the integration refuses a non-string too (defence
+    in depth, `test_the_integration_refuses_a_non_string_payload_itself`)."""
+    verify, _, service = _wire(monkeypatch)
+    with caplog.at_level("WARNING"):
+        assert _refused({"signedPayload": payload}) == (400, "Malformed body")
+    assert verify.calls == [] and service.calls == []
+    assert not [r for r in caplog.records if r.levelno >= 40], caplog.text
+
+
+@pytest.mark.parametrize("payload", [123, ["a"], {"a": 1}, True, None, "", "   "])
+def test_the_integration_refuses_a_non_string_payload_itself(payload):
+    """Defence in depth: `verify_notification` / `verify_signed_transaction` raise the TYPED
+    refusal for anything that is not a non-blank string — before any verifier is built, so
+    no caller can turn junk into an AttributeError (→ 500)."""
+    app_store.reset_verifier_cache()
+    with pytest.raises(AppStoreVerificationFailed):
+        app_store.verify_notification(payload)
+    with pytest.raises(AppStoreVerificationFailed):
+        app_store.verify_signed_transaction(payload)
 
 
 # ── 2. The envelope check — 503 says "retry", 400 says "stop" ────────────────────
@@ -248,6 +271,107 @@ def test_an_unverifiable_envelope_answers_400_so_apple_stops(monkeypatch):
     _, extract, service = _wire(monkeypatch, verify=AppStoreVerificationFailed("bad chain"))
     assert _refused() == (400, "Invalid signature")
     assert extract.calls == [] and service.calls == []
+
+
+class _LibraryVerifier:
+    """Apple's `SignedDataVerifier`, reduced to the two calls the integration makes. Each
+    raises `VerificationException(<status>)` when given one, else returns the values as a
+    model-like object (`_to_dict` flattens an object's fields; a bare dict reads as empty)."""
+
+    def __init__(self, *, notification=None, transaction=None):
+        self._notification, self._transaction = notification, transaction
+        self.calls: list[str] = []
+
+    def _answer(self, what, value):
+        from types import SimpleNamespace
+
+        from appstoreserverlibrary.signed_data_verifier import VerificationException
+
+        self.calls.append(what)
+        if not isinstance(value, dict):
+            raise VerificationException(value)
+        return SimpleNamespace(**value)
+
+    def verify_and_decode_notification(self, _blob):
+        return self._answer("notification", self._notification)
+
+    def verify_and_decode_signed_transaction(self, _blob):
+        return self._answer("transaction", self._transaction)
+
+
+def _real_integration(monkeypatch, lib):
+    """Bind the REAL integration functions on `billing`, over a stubbed library verifier.
+    Sibling verifiers are a tripwire: an OCSP outage must never be retried in the other
+    environment (`_is_environment_mismatch` stays strict)."""
+    def _no_siblings():
+        raise AssertionError("an outage was retried against the sibling environment")
+
+    monkeypatch.setattr(app_store, "get_verifier", lambda: lib)
+    monkeypatch.setattr(app_store, "_get_sibling_verifiers", _no_siblings)
+    monkeypatch.setattr(billing, "verify_notification", app_store.verify_notification)
+    monkeypatch.setattr(billing, "extract_transaction_from_notification",
+                        app_store.extract_transaction_from_notification)
+
+
+def test_an_apple_ocsp_outage_on_the_envelope_answers_503(monkeypatch, caplog):
+    """2026-12-21 (iap-verify finding 1). The library's RETRYABLE_VERIFICATION_FAILURE — Apple's
+    OCSP responder unreachable — was wrapped as a bad signature: 400, so Apple was told the
+    notification was malformed. Now `AppStoreVerificationUnavailable` → the 503 arm, so Apple
+    redelivers the REFUND once OCSP answers again; ERROR with the greppable marker."""
+    from appstoreserverlibrary.signed_data_verifier import VerificationStatus
+
+    _, _, service = _wire(monkeypatch)
+    lib = _LibraryVerifier(notification=VerificationStatus.RETRYABLE_VERIFICATION_FAILURE)
+    _real_integration(monkeypatch, lib)
+    with caplog.at_level("WARNING"):
+        assert _refused() == (503, "Verification unavailable")
+    assert lib.calls == ["notification"] and service.calls == []
+    assert any(r.levelname == "ERROR" and "Apple OCSP unreachable" in r.getMessage()
+               for r in caplog.records), caplog.text
+    assert "<outer-jws>" not in caplog.text, "the JWS itself must never be logged"
+
+
+def test_a_real_bad_signature_on_the_envelope_still_answers_400(monkeypatch):
+    """The twin: widen the outage check to every `VerificationException` and this goes 503 —
+    Apple would retry a forged payload for days."""
+    from appstoreserverlibrary.signed_data_verifier import VerificationStatus
+
+    _, _, service = _wire(monkeypatch)
+    _real_integration(
+        monkeypatch, _LibraryVerifier(notification=VerificationStatus.VERIFICATION_FAILURE))
+    assert _refused() == (400, "Invalid signature")
+    assert service.calls == []
+
+
+def test_an_apple_ocsp_outage_on_the_inner_transaction_answers_503(monkeypatch, caplog):
+    """The inner `signedTransactionInfo` is verified on its own, so the outage can strike
+    there after the envelope passed. The inner site caught only `AppStoreVerificationFailed`,
+    so the new outage class would have escaped as an unhandled 500 (and before it existed the
+    outage was a 400 — Apple stops). Now 503, and the service never runs."""
+    from appstoreserverlibrary.signed_data_verifier import VerificationStatus
+
+    _, _, service = _wire(monkeypatch)
+    lib = _LibraryVerifier(
+        notification=_NOTIFICATION,
+        transaction=VerificationStatus.RETRYABLE_VERIFICATION_FAILURE,
+    )
+    _real_integration(monkeypatch, lib)
+    with caplog.at_level("WARNING"):
+        assert _refused() == (503, "Verification unavailable")
+    assert lib.calls == ["notification", "transaction"]
+    assert service.calls == []
+    assert any(r.levelname == "ERROR" and "Apple OCSP unreachable" in r.getMessage()
+               for r in caplog.records), caplog.text
+
+
+def test_a_forged_inner_transaction_through_the_real_integration_still_answers_400(monkeypatch):
+    from appstoreserverlibrary.signed_data_verifier import VerificationStatus
+
+    _, _, service = _wire(monkeypatch)
+    _real_integration(monkeypatch, _LibraryVerifier(
+        notification=_NOTIFICATION, transaction=VerificationStatus.INVALID_CERTIFICATE))
+    assert _refused() == (400, "Invalid signature")
+    assert service.calls == []
 
 
 def test_an_unexpected_verifier_exception_is_neither_swallowed_nor_a_400(monkeypatch):
@@ -408,6 +532,28 @@ def test_on_the_wire_a_body_the_real_parser_rejects_is_400(client, monkeypatch, 
     r = client.post(_WEBHOOK, content=raw, headers={"content-type": "application/json"})
     assert (r.status_code, r.json()["detail"]) == (400, "Malformed body")
     assert verify.calls == [] and service.calls == []
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [b'"x"', b"[1]", b"5", b"true", b'{"signedPayload": 123}', b'{"signedPayload": ["a"]}',
+     b'{"signedPayload": {"a": 1}}', b'{"signedPayload": true}'],
+    ids=["string", "list", "number", "bool", "payload-int", "payload-list", "payload-object",
+         "payload-bool"],
+)
+def test_on_the_wire_valid_json_of_the_wrong_shape_is_400_with_no_error_log(
+    client, monkeypatch, caplog, raw
+):
+    """2026-12-21 (iap-verify finding 3): each of these was a 500 from `main.py`'s
+    `general_handler`, which logs at ERROR with the stack — a Sentry event per anonymous
+    request, from the one route that takes no credential, drowning the "IAP webhook … failed
+    to apply" lines that flag a lost REFUND. Real parser, real exception handlers."""
+    verify, _, service = _wire(monkeypatch)
+    with caplog.at_level("WARNING"):
+        r = client.post(_WEBHOOK, content=raw, headers={"content-type": "application/json"})
+    assert (r.status_code, r.json()["detail"]) == (400, "Malformed body")
+    assert verify.calls == [] and service.calls == []
+    assert not [rec for rec in caplog.records if rec.levelno >= 40], caplog.text
 
 
 # ── 6. The REAL service: a failed user lookup is transient, not "unknown transaction" ──

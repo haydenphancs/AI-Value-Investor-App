@@ -11,11 +11,13 @@ Routes:
   DELETE /whales/{whale_id}/follow            → Unfollow a whale
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from typing import Optional, List
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from typing import Annotated, Optional, List
 import asyncio
 import logging
+import secrets
 
+from app.config import settings
 from app.dependencies import get_current_user, get_watchlist_identity
 from app.api.error_response import ErrorCode, make_error_body, make_error_response
 from app.schemas.whale import (
@@ -163,11 +165,39 @@ async def get_whale_alerts(
 # ── Whale Profile ────────────────────────────────────────────────────
 
 
+def _is_operator(user: Optional[dict], x_admin_token: Optional[str]) -> bool:
+    """True only for an operator: `users.is_admin is True`, or an `X-Admin-Token` header
+    equal to `settings.ADMIN_TOKEN`.
+
+    The same two tests as `admin._authorize_admin`, as a predicate instead of a raise,
+    because a non-operator's `?force_refresh=true` is ignored here, not refused.
+    `tests/test_whale_force_refresh_operator_only.py` pins the two to agree on every input.
+
+    - `is True`, never truthiness: a NULL column or the string "false" is not permission.
+    - The token is compared as BYTES: `secrets.compare_digest` raises TypeError on a
+      non-ASCII `str`, and Starlette decodes headers as latin-1, so a junk byte would be a
+      500. An unset or empty ADMIN_TOKEN never matches.
+    - Never an email allow-list (`tests/test_users_endpoint_guards.py`).
+    """
+    token = settings.ADMIN_TOKEN
+    if (
+        isinstance(token, str) and token
+        and isinstance(x_admin_token, str) and x_admin_token
+        and secrets.compare_digest(
+            x_admin_token.encode("utf-8", "ignore"), token.encode("utf-8", "ignore")
+        )
+    ):
+        return True
+    return bool(user) and user.get("is_admin") is True
+
+
 @router.get("/{whale_id}/profile", response_model=WhaleProfileResponse)
 async def get_whale_profile(
     whale_id: str,
     user: dict = Depends(get_watchlist_identity),
     force_refresh: bool = False,
+    # `Annotated`, so a direct call (the tests) gets None, not the `Header` marker.
+    x_admin_token: Annotated[Optional[str], Header(alias="X-Admin-Token")] = None,
 ):
     """Get full whale profile with holdings, trades, and summaries.
 
@@ -178,7 +208,9 @@ async def get_whale_profile(
     Free has the POSITION-LEVEL detail withheld server-side (holdings / trade groups /
     sentiment) — see `redact_whale_profile`.
 
-    Pass ?force_refresh=true to bypass all caches and rebuild from FMP.
+    ?force_refresh=true bypasses all caches and rebuilds from FMP, for an OPERATOR only
+    (`users.is_admin`, or the `X-Admin-Token` header). Anyone else's flag is ignored: they
+    get the normal cached path, not a 403. iOS never sends it.
     """
     user_id = user.get("id")
     service = WhaleService()
@@ -193,6 +225,11 @@ async def get_whale_profile(
             # destructive force_refresh lever could never fire. Defaults to True in the
             # service, so a forgotten argument denies rather than allows.
             is_guest=bool(user.get("is_guest", True)),
+            # Not a guest is not enough: since the account wall EVERY signed-in account,
+            # Free included, is `is_guest: False`. force_refresh deletes the whale's stored
+            # snapshots and runs an un-deduped FMP rebuild, so only an operator may pull it.
+            # Defaults to False in the service. Checked only when the flag is set.
+            is_operator=bool(force_refresh) and _is_operator(user, x_admin_token),
         )
     except HTTPException:
         raise

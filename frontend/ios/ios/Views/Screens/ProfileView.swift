@@ -273,6 +273,16 @@ struct ProfileView: View {
                     }
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel("Reconnecting. You are still signed in as \(viewModel.displayName).")
+                } else if viewModel.appState == nil {
+                    // Not a guest either: the FIRST body runs before `.onAppear` hands the view
+                    // model its AppState, so both flags above read false for everyone. Drawing
+                    // the Guest arm here offered Sign In to a signed-in user (auth.md §5). The
+                    // injection publishes (`BaseViewModel.appState`), and the real arm replaces
+                    // this on the next render.
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(AppColors.textMuted)
+                        .accessibilityLabel("Loading your account")
                 } else {
                     // Guest: prompt to sign in.
                     VStack(spacing: AppSpacing.xs) {
@@ -331,9 +341,20 @@ struct ProfileView: View {
 
                         Spacer()
 
-                        Text("\(viewModel.creditsUsed)/\(viewModel.creditsTotal)")
-                            .font(AppTypography.dataHeading)
-                            .foregroundColor(AppColors.primaryBlue)
+                        // An UNKNOWN balance (the first read is still in flight, or it failed) is
+                        // never drawn as a number: the `?? 0` fallbacks made it "0/0", a balance
+                        // the user does not have — the rule Buy Credits and the Research card
+                        // already follow. The dash keeps the row's height, so nothing jumps when
+                        // the real figure lands. VoiceOver says "Not loaded" for the same state.
+                        if viewModel.hasCreditBalance {
+                            Text("\(viewModel.creditsUsed)/\(viewModel.creditsTotal)")
+                                .font(AppTypography.dataHeading)
+                                .foregroundColor(AppColors.primaryBlue)
+                        } else {
+                            Text("—")
+                                .font(AppTypography.dataHeading)
+                                .foregroundColor(AppColors.textMuted)
+                        }
                     }
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Monthly credits")
@@ -346,12 +367,16 @@ struct ProfileView: View {
                                 .fill(AppColors.cardBackgroundLight)
                                 .frame(height: 8)
 
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(usageBarColor)
-                                .frame(
-                                    width: geometry.size.width * min(viewModel.creditUsagePercent, 1.0),
-                                    height: 8
-                                )
+                            // The fill only for a KNOWN balance; an unknown one keeps the empty
+                            // track (same height) beside the dash above.
+                            if viewModel.hasCreditBalance {
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(usageBarColor)
+                                    .frame(
+                                        width: geometry.size.width * min(viewModel.creditUsagePercent, 1.0),
+                                        height: 8
+                                    )
+                            }
                         }
                     }
                     .frame(height: 8)
@@ -961,8 +986,10 @@ struct UpgradeCard: View {
                     // Names things the app actually gates. The previous line promised
                     // "priority AI and advanced analytics" — there is no priority tier
                     // (report scheduling is global; no code path reads `tier`) and no
-                    // analytics surface is gated at all.
-                    Text("More credits each month, plus investor holdings, signal tickers and narrated lessons.")
+                    // analytics surface is gated at all. The narration it sells is the PAID
+                    // row's ("Money Moves & book narration"): Investor Journey lessons narrate on
+                    // every plan, Free included, so "narrated lessons" sold what Free already has.
+                    Text("More credits each month, plus investor holdings, signal tickers and Money Moves & book narration.")
                         .font(AppTypography.caption)
                         .foregroundColor(AppColors.textOnAccent)
                         .fixedSize(horizontal: false, vertical: true)

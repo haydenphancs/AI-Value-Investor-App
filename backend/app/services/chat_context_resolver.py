@@ -41,6 +41,13 @@ from app.utils.display_score import display_score
 # Also a leaf module: a stored card's yield reaches the model only beside the P/E it inverts.
 from app.utils.earnings_yield import without_unpaired_yield
 from app.utils.macro_threat import macro_level_unmeasured
+# A leaf too (entitlements only): the report's Congress block as the caller's plan may see it.
+from app.services.report_congress_gate import (
+    CONGRESS_LOCKED_LINE,
+    LOCK_KEYS as _CONGRESS_LOCK_KEYS,
+    gate_report_congress,
+    is_congress_locked,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -438,7 +445,13 @@ def _screen_performance(payload: Dict[str, Any], head: str = "Performance",
 
 def _screen_benchmark(payload: Dict[str, Any]) -> Optional[str]:
     """The annualised-return row. `benchmark_available` False means the benchmark's 0.0 is a
-    placeholder: said, never printed."""
+    placeholder: said, never printed.
+
+    Its name follows the figures' basis (contract D1, 2026-12-21): `return_basis` "price" means
+    closes only, so the row is a PRICE change, never a "return" the card no longer claims; with a
+    `basis_note` (stocks, funds, indexes: things that pay dividends) it says the dividends are
+    left out, and without one (a coin, a commodity) it names no dividends at all. Any other or
+    missing basis (an older server, a row persisted before D1) keeps the old name."""
     b = _node(payload, "benchmark_summary")
     own = _pct2(b.get("avg_annual_return"))
     if own is None:
@@ -447,7 +460,14 @@ def _screen_benchmark(payload: Dict[str, Any]) -> Optional[str]:
     window = ", ".join(x for x in (_clean_label(b.get("window_label"), 30),
                                    f"since {since}" if since else None) if x)
     name = _clean_label(b.get("benchmark_name"), 40) or "S&P 500"
-    line = f"Average annual return{f' ({window})' if window else ''}: {own}"
+    basis = b.get("return_basis")
+    if isinstance(basis, str) and basis.strip().lower() == "price":
+        note = b.get("basis_note")
+        label = ("Average annual price change excluding dividends"
+                 if isinstance(note, str) and note.strip() else "Average annual price change")
+    else:
+        label = "Average annual return"
+    line = f"{label}{f' ({window})' if window else ''}: {own}"
     other = _pct2(b.get("sp_benchmark"))
     if b.get("benchmark_available") is False or other is None:
         line += f"; the {name} comparison is not available"
@@ -1979,6 +1999,12 @@ def _report_figures_lead(report: Any) -> List[str]:
 
 _CONGRESS_UNAVAILABLE_NOTE = "Congressional trading data couldn't be loaded for this report."
 _CONGRESS_PARTIAL_NOTE = "Congressional trading data may be incomplete."
+# The caller's plan does not include Congress (`report_congress_gate`, owner 2026-12-21): the
+# ownership tool's mechanism (a note where the block was) and its guard clause.
+_CONGRESS_LOCKED_NOTE = (
+    f"{CONGRESS_LOCKED_LINE} If asked about them, say they are included with Pro and Max; never "
+    "say there were none, and never name a member of Congress or describe any of their trades."
+)
 _YIELDS_UNKNOWN_NOTE = "Dividend and buyback yields are not available for this report."
 # With `yields_known` False the yields are 0.0 placeholders and both verdicts were read off them.
 _UNKNOWN_YIELD_KEYS = frozenset({
@@ -2002,14 +2028,25 @@ def _with_unread_data_said(report: Any) -> Any:
     with it). `capital_allocation.yields_known` False takes the 0.0 yields and the verdicts
     read off them out and says they are not available (the per-quarter series is never dumped).
     A macro threat level nobody measured is left out: the block's headline says so.
+    A Congress block the caller's plan does not include (`congress_locked`, set by
+    `report_congress_gate`) becomes the lock note, so the model answers "included with Pro and
+    Max" and never "there were none"; the gate already withheld the block itself.
     The bare flags never reach the dump. Never mutates its input."""
     if not isinstance(report, dict):
         return report
     out = dict(report)
     hidden = out.get("hidden_market_signals")
-    if isinstance(hidden, dict) and "congress_unavailable" in hidden:
-        node = {k: v for k, v in hidden.items() if k != "congress_unavailable"}
-        if hidden["congress_unavailable"] is True:
+    if is_congress_locked(hidden):
+        node = {k: v for k, v in hidden.items()
+                if k not in ("congress", "congress_unavailable", *_CONGRESS_LOCK_KEYS)}
+        node["congress_note"] = _CONGRESS_LOCKED_NOTE
+        out["hidden_market_signals"] = node
+    elif isinstance(hidden, dict) and (
+            "congress_unavailable" in hidden or any(k in hidden for k in _CONGRESS_LOCK_KEYS)):
+        # A lock pair that does not lock (None / False) is a bare flag too, dropped like it.
+        node = {k: v for k, v in hidden.items()
+                if k != "congress_unavailable" and k not in _CONGRESS_LOCK_KEYS}
+        if hidden.get("congress_unavailable") is True:
             if _has_congress_rows(node.get("congress")):
                 node["congress_note"] = _CONGRESS_PARTIAL_NOTE
             else:
@@ -2369,8 +2406,13 @@ class ChatContextResolver:
         client_context: Optional[str] = None,
         user_id: Optional[str] = None,
         meta: Optional[Dict[str, Any]] = None,
+        user_tier: Optional[str] = None,
     ) -> Optional[str]:
-        """`meta` (optional out-param): facts about WHAT was grounded, beside the block itself.
+        """`user_tier` is the caller's plan (`user["tier"]`). Only TICKER_REPORT reads it, to
+        gate the report's Congress block (`report_congress_gate`): None — the default — "free"
+        and anything unrecognised stay LOCKED, like the ownership tool's gate.
+
+        `meta` (optional out-param): facts about WHAT was grounded, beside the block itself.
         Two keys, both TICKER_REPORT only: `report_persona_key` — the persona of the row the block
         was built from (its stored `agent` tag), which decides the report chat's mode voice — and
         `report_as_of` — the report's own as-of date (`_report_date`), which the web-results
@@ -2408,6 +2450,7 @@ class ChatContextResolver:
         if ctype == "TICKER_REPORT":
             coro = self._resolve_ticker_report(
                 reference_id, client_context, user_id=user_id, meta=handler_meta,
+                user_tier=user_tier,
             )
         elif ctype == "PORTFOLIO":
             # Never the client's string (a CONTROL context): the handler builds the block from
@@ -2520,8 +2563,14 @@ class ChatContextResolver:
         client_context: Optional[str],
         user_id: Optional[str] = None,
         meta: Optional[Dict[str, Any]] = None,
+        user_tier: Optional[str] = None,
     ) -> Optional[str]:
         """Ground the chat in the report the user is ACTUALLY LOOKING AT.
+
+        `user_tier` (see `resolve`) gates the report's Congress block on the caller's plan
+        (owner 2026-12-21, "Gate it like Holders"): a plan without it grounds on the gated copy,
+        whose lock `_with_unread_data_said` turns into a note — never a member, a figure or the
+        Congress-derived insight. Applied to the loaded report only, never to a cache.
 
         `meta` (see `resolve`) receives `report_persona_key`: the persona of the row the block
         is built from, read from its stored `agent` tag — the report chat's mode voice follows
@@ -2589,6 +2638,8 @@ class ChatContextResolver:
                 ticker, persona, report_id,
             )
             return None
+        # A COPY when the plan is locked (the loaded row or cache entry is never changed).
+        report = gate_report_congress(report, user_tier, user_id=user_id)
 
         # The grounded report's OWN persona (its stored tag; legacy tags are a method, fine
         # for a voice). Logged when it disagrees with the reference — the visible trace of an

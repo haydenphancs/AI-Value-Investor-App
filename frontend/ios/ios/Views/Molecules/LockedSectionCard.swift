@@ -18,6 +18,7 @@ import SwiftUI
 struct LockedSectionCard: View {
     /// Used for the accessibility label only ("Congress, locked").
     let title: String
+    /// Drawn in the card, and read by VoiceOver as the card's value (the label hides the text).
     let message: String
     /// True when hosted INSIDE another card (the Holders tab's Smart Money and Recent
     /// Activities cards). A card nested in a card must take `cardBackgroundNested` — it
@@ -62,6 +63,9 @@ struct LockedSectionCard: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(title), locked")
+        // The label replaces the card's text, so without this VoiceOver never hears WHY it is
+        // locked. Here, not at a call site, so every host reads it (the Holders tab included).
+        .accessibilityValue(message)
         .accessibilityHint("Shows upgrade options")
     }
 }

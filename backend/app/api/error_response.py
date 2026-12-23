@@ -248,12 +248,23 @@ class ErrorCode(str, Enum):
     # credited. Finishing that one destroys a purchase the user paid for, with no redelivery
     # left to repair it — the client must keep it unfinished until the right account signs in.
     PURCHASE_ACCOUNT_MISMATCH = "PURCHASE_ACCOUNT_MISMATCH"
+    # The `appAccountToken` names an account that was DELETED. Refused like the mismatch above
+    # (nothing recorded, nobody credited — after a deletion the Apple-signed token is the only
+    # replay barrier left), but no sign-in can ever claim it, so "sign in with that account" is
+    # impossible advice: its own code and copy. See PurchaseOwnerDeleted in iap_service.py.
+    PURCHASE_OWNER_DELETED = "PURCHASE_OWNER_DELETED"
     # Apple refunded or cancelled this purchase. Terminal AND finishable — the third distinct
     # answer to "this purchase isn't grantable". It is separate from PURCHASE_ALREADY_LINKED
     # (someone else was credited) and from INVALID_INPUT (which the client reads as a
     # correctable caller error and never finishes, so a revoked transaction was redelivered on
     # every launch forever). See PurchaseRevoked in iap_service.py.
     PURCHASE_REVOKED = "PURCHASE_REVOKED"
+    # A SANDBOX credit pack (TestFlight / App Review, never charged by Apple) on a Production
+    # server, of a pack this account was already granted in Sandbox this ET month (owner
+    # 2026-12-21: "1 of each pack/month", migration 224). Nothing recorded. Terminal AND
+    # finishable like PURCHASE_REVOKED: left unfinished it would redeliver until next month and
+    # then be granted. See SandboxPurchaseLimit in iap_service.py.
+    SANDBOX_PURCHASE_LIMIT = "SANDBOX_PURCHASE_LIMIT"
     TOO_MANY_CONCURRENT_REPORTS = "TOO_MANY_CONCURRENT_REPORTS"
     # Global overload backstop — distinct from the per-user cap above. The
     # whole service is at capacity, not just this user. 409 (not 429) so iOS
@@ -690,9 +701,20 @@ _USER_MESSAGES: Dict[ErrorCode, str] = {
         "This purchase was made from a different Caydex account. Sign in with that account "
         "and it will be applied — nothing has been lost."
     ),
+    # Product-neutral: iOS shows it verbatim, and a credit pack can hit this code too (billing.py
+    # sends its own pack line when it can tell; this default must be true for either product).
+    ErrorCode.PURCHASE_OWNER_DELETED: (
+        "This purchase belongs to a Caydex account that was deleted, so it can't be added to "
+        "this account. If it's a subscription, cancel it in Settings > your name > "
+        "Subscriptions to stop future charges. For a refund, ask Apple or contact support."
+    ),
     ErrorCode.PURCHASE_REVOKED: (
         "This purchase was refunded, so its credits weren't added. If you think that's "
         "wrong, contact support and we'll sort it out."
+    ),
+    ErrorCode.SANDBOX_PURCHASE_LIMIT: (
+        "Test purchases add credits once per credit pack each month. This test purchase "
+        "wasn't added, and TestFlight purchases are never charged."
     ),
     # Number-free default so the cap value never drifts here; the endpoint
     # overrides user_message with the live cap (e.g. "up to 4 at once").
@@ -798,9 +820,16 @@ _DEFAULT_ACTIONS: Dict[ErrorCode, str] = {
     # `sign_in`, NOT `contact_support`: the purchase is intact and un-granted, and signing in
     # as the buying account is the action that claims it.
     ErrorCode.PURCHASE_ACCOUNT_MISMATCH: "sign_in",
+    # NOT "sign_in": the buying account is gone, so no sign-in can claim it. NOT "retry_later":
+    # retrying can never succeed.
+    ErrorCode.PURCHASE_OWNER_DELETED: "contact_support",
     # NOT "retry_later": a refund can never become grantable, and telling the client to wait
     # is exactly what kept the transaction unfinished and redelivering.
     ErrorCode.PURCHASE_REVOKED: "contact_support",
+    # SANDBOX_PURCHASE_LIMIT deliberately has NO action, like TICKER_DELISTED below: iOS answers
+    # it with `.goBack` (a Sandbox purchase is never charged, so support has nothing to put
+    # right), this vocabulary has no go-back value, and NOT "retry" / "retry_later" either —
+    # the same test purchase can never be added (a new one of the same pack can, next ET month).
     ErrorCode.TOO_MANY_CONCURRENT_REPORTS: "retry_later",
     ErrorCode.SYSTEM_BUSY: "retry_later",
     ErrorCode.CHAT_MESSAGE_TOO_LONG: "fix_input",
@@ -914,10 +943,14 @@ _DEFAULT_STATUS: Dict[ErrorCode, int] = {
     # Also 409 and also terminal for THIS account — but the client must NOT finish the
     # transaction, because no account has been credited for it yet. See the ErrorCode comment.
     ErrorCode.PURCHASE_ACCOUNT_MISMATCH: 409,
+    # 409: terminal — the token's account was deleted, so the condition can never clear.
+    ErrorCode.PURCHASE_OWNER_DELETED: 409,
     # 409 like its two siblings: terminal, and the client SHOULD finish the transaction.
     # Deliberately not 400 — `INVALID_INPUT` reads to the client as a correctable caller
     # error, so a revoked purchase was redelivered on every launch forever.
     ErrorCode.PURCHASE_REVOKED: 409,
+    # 409 like PURCHASE_REVOKED: terminal for this transaction, and the client finishes it.
+    ErrorCode.SANDBOX_PURCHASE_LIMIT: 409,
     # 409 (NOT 429): iOS APIClient intercepts 429 before decoding the body and
     # shows a generic "wait 60s", discarding our user_message. 409 falls
     # through to the structured-body decode so the cap copy is surfaced.

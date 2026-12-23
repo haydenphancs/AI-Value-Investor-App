@@ -570,3 +570,139 @@ def test_the_snapshots_naming_guard_is_not_vacuous(side):
         swift = swift.replace("portfolio Snapshots", "quality mix", 1)
     found = _free_portfolio_copy_problems(backend, swift)
     assert any("retired quality mix" in p for p in found) and any("does not name" in p for p in found)
+
+
+# ── 9. The general upgrade pitch sells only what a plan adds (2026-12-21) ──────────────────
+#
+# Account's `UpgradeCard` caption and the `.general` paywall subheadline (the header every
+# untargeted "Upgrade" opens) each list what a plan ADDS — and both ended "narrated lessons".
+# Lessons are the Investor Journey, whose narration is free on every plan
+# (`journey_audio_unlocked` fails OPEN, and the same sheet's "Included on every plan" block says
+# so), so the pitch sold a Free user something they already had. Each clause of the two pitches
+# now maps to the predicate that makes it a PAID addition, checked against `entitlements` itself:
+# a clause whose predicate is already True on Free fails, a clause the table does not know fails,
+# and narration must be named the way the served paid row names it.
+
+_UPGRADE_CARD_FILE = "Views/Screens/ProfileView.swift"
+
+# clause, lowercased as the pitch says it -> the `entitlements` predicate that makes it paid-only.
+# None = the monthly allowance, which is plan-catalogue DATA (subscription_plans), not an
+# entitlement; it is a paid addition because every paid plan's allowance exceeds Free's.
+_PITCH_CLAUSES: dict[str, str | None] = {
+    "more credits each month": None,
+    "the full investor detail": "whale_detail_unlocked",
+    "investor holdings": "whale_detail_unlocked",
+    "signal tickers": "signals_unlocked",
+    "money moves & book narration": "learn_audio_unlocked",
+}
+_PITCH_STRING = r'"((?:[^"\\\n]|\\.)*)"'
+
+
+def _general_subheadline(code: str | None = None) -> str:
+    code = _read(_MODELS) if code is None else code
+    m = re.search(r"enum PaywallContext[^{]*\{", code)
+    assert m, "PaywallContext not found — re-derive"
+    enum_body = _balanced_window(code, m.end() - 1)
+    v = re.search(r"var subheadline: String \{", enum_body)
+    assert v, "PaywallContext.subheadline not found — re-derive"
+    arms = re.findall(r"case \.general:\s*return " + _PITCH_STRING, _balanced_window(enum_body, v.end() - 1))
+    assert len(arms) == 1, f"PaywallContext.subheadline has {len(arms)} `.general` arms — re-derive"
+    return arms[0]
+
+
+def _upgrade_card_caption(code: str | None = None) -> str:
+    code = _read(_UPGRADE_CARD_FILE) if code is None else code
+    m = re.search(r"^struct UpgradeCard\b[^{]*\{", code, re.M)
+    assert m, "struct UpgradeCard not found — re-derive"
+    texts = re.findall(r"Text\(" + _PITCH_STRING + r"\)", _balanced_window(code, m.end() - 1))
+    pitches = [t for t in texts if t.lower().startswith("more credits")]
+    assert len(pitches) == 1, f"UpgradeCard has {len(pitches)} pitch captions ({texts!r}) — re-derive"
+    return pitches[0]
+
+
+def _pitch_problems(pitch: str) -> list[str]:
+    low = pitch.lower()
+    problems = []
+    free_has_journey = entitlements.journey_audio_unlocked(entitlements.TIER_FREE)
+    if "lesson" in low and free_has_journey:
+        problems.append(
+            "sells lessons as a plan addition, but lesson text and Investor Journey narration are "
+            "free on every plan (journey_audio_unlocked('free') is True)")
+    paid_title = pf._learn_audio_row(entitlements.TIER_PRO)["title"].lower()
+    if ("narrat" in low or "audio" in low or "listen" in low) and paid_title not in low:
+        problems.append(f"sells narration without the paid row's own words ({paid_title!r})")
+    rest = low
+    found = 0
+    for clause, predicate in _PITCH_CLAUSES.items():
+        if clause not in rest:
+            continue
+        found += 1
+        rest = rest.replace(clause, " ", 1)
+        if predicate is None:
+            continue
+        unlocked = getattr(entitlements, predicate)
+        if unlocked(entitlements.TIER_FREE) or not all(
+                unlocked(t) for t in (entitlements.TIER_PRO, entitlements.TIER_MAX)):
+            problems.append(f"sells {clause!r} as a plan addition, but {predicate} is not paid-only")
+    leftover = re.sub(r"\band\b|\bplus\b|[,.\s]", "", rest)
+    if leftover:
+        problems.append(f"names something no predicate backs: {rest.strip()!r}")
+    if found < 2:
+        problems.append(f"matched only {found} known clause(s) — re-derive the table")
+    return problems
+
+
+@pytest.mark.parametrize("where", ["general_subheadline", "upgrade_card"])
+def test_the_upgrade_pitch_sells_only_what_a_plan_adds(where):
+    pitch = _general_subheadline() if where == "general_subheadline" else _upgrade_card_caption()
+    assert _pitch_problems(pitch) == [], pitch
+
+
+def test_the_pitch_table_matches_the_served_rows():
+    """Anti-vacuity: the table's predicates are the ones the served paywall rows gate on, so a
+    clause cannot point at a predicate that no longer means what the row sells."""
+    for clause, predicate in _PITCH_CLAUSES.items():
+        if predicate is not None:
+            assert callable(getattr(entitlements, predicate, None)), f"{predicate} is gone — re-derive"
+    assert pf._learn_audio_row(entitlements.TIER_PRO)["title"] == "Money Moves & book narration"
+    assert pf._signals_row(entitlements.TIER_PRO)["title"] == "Signal tickers"
+    assert entitlements.journey_audio_unlocked(entitlements.TIER_FREE) is True, (
+        "Journey narration is no longer free — the lesson leg of _pitch_problems needs a rethink")
+
+
+_PITCH_MUTATIONS = [
+    # The shipped copy, on each surface.
+    ("general-narrated-lessons", "general_subheadline",
+     "the full investor detail, and Money Moves & book narration.",
+     "the full investor detail, and narrated lessons.", "lesson"),
+    ("card-narrated-lessons", "upgrade_card",
+     "signal tickers and Money Moves & book narration.", "signal tickers and narrated lessons.", "lesson"),
+    # Narration that does not say which.
+    ("general-bare-narration", "general_subheadline",
+     "and Money Moves & book narration.", "and narration.", "paid row's own words"),
+    ("card-audio-lessons", "upgrade_card",
+     "and Money Moves & book narration.", "and audio lessons.", "lesson"),
+    # A clause nothing backs.
+    ("card-unbacked-clause", "upgrade_card",
+     "signal tickers and", "signal tickers, priority support and", "no predicate backs"),
+]
+
+
+@pytest.mark.parametrize(
+    "where, old, new, expect", [m[1:] for m in _PITCH_MUTATIONS], ids=[m[0] for m in _PITCH_MUTATIONS])
+def test_the_pitch_guard_is_not_vacuous(where, old, new, expect):
+    rel = _MODELS if where == "general_subheadline" else _UPGRADE_CARD_FILE
+    extract = _general_subheadline if where == "general_subheadline" else _upgrade_card_caption
+    code = _read(rel)
+    assert code.count(old) == 1, f"the mutation anchor {old!r} moved — re-derive it"
+    problems = _pitch_problems(extract(code.replace(old, new, 1)))
+    assert any(expect in p for p in problems), problems
+
+
+def test_the_pitch_guard_reads_the_predicates_it_names(monkeypatch):
+    """A clause whose predicate turns True on Free is caught: the table is checked against
+    `entitlements`, not against a copy of its answers."""
+    pitch = _upgrade_card_caption()
+    assert _pitch_problems(pitch) == []
+    monkeypatch.setattr(entitlements, "signals_unlocked", lambda tier: True)
+    assert any("'signal tickers'" in p and "signals_unlocked" in p for p in _pitch_problems(pitch))

@@ -2953,6 +2953,9 @@ async def stream_chat_message(
                 context_is_replayed=context_is_replayed,
                 reader_lens=reader_lens,
                 user_id=user["id"],
+                # The caller's plan for report-chat grounding: without it the report's
+                # Congress block is locked for every plan (`report_congress_gate`).
+                user_tier=user.get("tier"),
             )
             # A pre-computed answer to one of today's suggestion chips, if this is one.
             #

@@ -24,6 +24,9 @@ Weighted toward what goes wrong:
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
 import pytest
 
 from app.config import settings
@@ -136,16 +139,30 @@ class _Q:
         return type("R", (), {"data": []})()
 
 
+_ET = ZoneInfo("America/New_York")
+_GUEST_USER_ID = "00000000-0000-4000-8000-00000000dead"
+
+
+def _et_month_bounds(now_utc: datetime) -> tuple[datetime, datetime]:
+    """Migration 224's month, in UTC: `date_trunc('month', now() AT TIME ZONE
+    'America/New_York') AT TIME ZONE 'America/New_York'` and the same plus one month."""
+    start = now_utc.astimezone(_ET).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    nxt = start.replace(year=start.year + (start.month == 12), month=start.month % 12 + 1)
+    return start.astimezone(timezone.utc), nxt.astimezone(timezone.utc)
+
+
 class FakeSupabase:
-    """Models `add_purchased_credits` / `revoke_purchased_credits` (migration 117).
+    """Models `add_purchased_credits` / `revoke_purchased_credits` (migration 117) and
+    `add_sandbox_pack_credits` (migration 224, the Sandbox pack monthly cap).
 
     Keep in step with the SQL. The full arithmetic — spend ordering, refund splits, the
     monthly-reset isolation — is exercised in `test_credit_pool_isolation.py`; here the model
     only needs to be faithful about the OUTCOMES the service branches on.
 
-    The `credit_purchases` TABLE is the single source of truth for both RPCs, exactly as in
-    the SQL: a row written by a direct INSERT (the refund tombstone) is what the grant's
-    `ON CONFLICT (environment, transaction_id)` and the revoke's lookup both see.
+    The `credit_purchases` TABLE is the single source of truth for all three RPCs, exactly as
+    in the SQL: a row written by a direct INSERT (the refund tombstone) is what the grant's
+    `ON CONFLICT (environment, transaction_id)`, the revoke's lookup and the cap's count see.
+    `now` is the database clock (`created_at` DEFAULT now(), and 224's month); tests move it.
     """
 
     def __init__(self, fail=(), packs=None, tier="free"):
@@ -167,6 +184,7 @@ class FakeSupabase:
         self.purchased_total = 0
         self.purchased_used = 0
         self.granted_remaining = 50
+        self.now = lambda: datetime.now(timezone.utc)
 
     def table(self, name):
         return _Q(self.db, name, self._fail)
@@ -186,6 +204,13 @@ class FakeSupabase:
             raise RuntimeError(f"rpc {name} unavailable")
         self.rpcs.append((name, params))
         result = None
+
+        if name == "add_sandbox_pack_credits":
+            # Migration 224 decides only the over-the-cap answer; every other case is handed
+            # to add_purchased_credits, exactly as the SQL delegates.
+            result = self._sandbox_cap(params)
+            if result is None:
+                name = "add_purchased_credits"
 
         if name == "add_purchased_credits":
             credits = params["p_credits"]
@@ -208,6 +233,7 @@ class FakeSupabase:
                     "product_id": params.get("p_product_id"),
                     "credits": credits,
                     "revoked_at": None,
+                    "created_at": self.now(),
                 })
                 self.purchased_total += credits
                 self.db["credit_transactions"].append({
@@ -239,6 +265,36 @@ class FakeSupabase:
                           "reclaimed": -delta}
 
         return type("R", (), {"execute": lambda *_a, **_k: type("D", (), {"data": result})()})()
+
+    def _sandbox_cap(self, params):
+        """`add_sandbox_pack_credits`, in the SQL's order. None = delegate.
+
+        Not a valid Sandbox grant (environment not exactly 'Sandbox' after the
+        `COALESCE(NULLIF(p_environment, ''), 'Production')`, guest / NULL user, empty
+        transaction, NULL product, non-positive credits) → delegate. A ('Sandbox', transaction)
+        row already present → delegate (replay / conflict). Otherwise a 'Sandbox' row of this
+        account and product created since the ET month began, revoked or not → refuse."""
+        env = params.get("p_environment") or "Production"
+        user = params.get("p_user_id")
+        if (env != "Sandbox" or user is None or user == _GUEST_USER_ID
+                or not params.get("p_transaction_id") or params.get("p_product_id") is None
+                or params.get("p_credits") is None or params["p_credits"] <= 0):
+            return None
+        if self.purchase_row(params["p_transaction_id"], "Sandbox") is not None:
+            return None
+        now = self.now()
+        start, nxt = _et_month_bounds(now)
+        used = [
+            r for r in self.db["credit_purchases"]
+            if r.get("user_id") == user and r.get("environment") == "Sandbox"
+            and r.get("product_id") == params["p_product_id"]
+            # A row INSERTed directly (the refund tombstone) gets the DEFAULT now().
+            and (r.get("created_at") or now) >= start
+        ]
+        if used:
+            return {"outcome": "sandbox_limit", "product_id": params["p_product_id"],
+                    "resets_at": nxt.isoformat()}
+        return None
 
     def rpc_names(self) -> list[str]:
         return [n for n, _ in self.rpcs]
@@ -419,13 +475,96 @@ def test_first_delivery_into_a_different_session_is_refused_via_app_account_toke
     """The case the dedup row CANNOT catch: A buys, the verify call fails, A signs out, B signs
     in on the same device, and `Transaction.updates` redelivers into B's session. There is no
     prior row, so `appAccountToken` — stamped by the client and returned inside Apple's SIGNED
-    payload — is the only evidence of who actually paid."""
-    with pytest.raises(svc.PurchaseAccountMismatch):
+    payload — is the only evidence of who actually paid.
+
+    `_USER` exists in the fake `users` table, so this is the LIVE-owner case: exactly the
+    plain mismatch ("sign in with that account"), never its deleted-owner subclass."""
+    with pytest.raises(svc.PurchaseAccountMismatch) as exc:
         _service(sb).apply_verified_transaction(
             _OTHER, _pack_txn(appAccountToken=_USER)
         )
+    assert type(exc.value) is svc.PurchaseAccountMismatch, (
+        "a token naming a LIVE account was reported as a deleted one"
+    )
     assert sb.purchased_total == 0
     assert "add_purchased_credits" not in sb.rpc_names(), "nothing may be recorded"
+
+
+# ── A token naming a DELETED account (2026-12-21, ios-storekit finding 11, backend half) ──
+#
+# Refused exactly as before — after a deletion the Apple-signed token is the only replay
+# barrier left (every dedup row went with the account) — but answered honestly: its own
+# `PurchaseOwnerDeleted` / 409 PURCHASE_OWNER_DELETED instead of "sign in with that account".
+
+_DELETED = "dddddddd-0000-4000-8000-0000000000dd"   # in no `users` row
+
+
+def test_a_token_naming_a_deleted_account_is_refused_and_records_nothing(sb):
+    with pytest.raises(svc.PurchaseOwnerDeleted):
+        _service(sb).apply_verified_transaction(_OTHER, _pack_txn(appAccountToken=_DELETED))
+    assert sb.purchased_total == 0
+    assert sb.db["credit_purchases"] == [] and sb.db["credit_transactions"] == []
+    assert "add_purchased_credits" not in sb.rpc_names(), "a deleted owner's pack was granted"
+
+
+def test_a_deleted_owner_is_still_a_mismatch_for_any_caller_that_does_not_know_it():
+    """Subclass, so a caller without the new arm still refuses and keeps it unfinished — the
+    safe reading — instead of falling to the generic retryable `IAPError` arm."""
+    assert issubclass(svc.PurchaseOwnerDeleted, svc.PurchaseAccountMismatch)
+
+
+def test_an_uppercase_token_naming_a_LIVE_account_is_never_reported_deleted(sb):
+    """Apple may vary the case. The lookup uses the canonical UUID, so a live owner written in
+    capitals is still found — the plain mismatch, never "this account was deleted"."""
+    with pytest.raises(svc.PurchaseAccountMismatch) as exc:
+        _service(sb).apply_verified_transaction(_OTHER, _pack_txn(appAccountToken=_USER.upper()))
+    assert type(exc.value) is svc.PurchaseAccountMismatch
+
+
+def test_a_failed_owner_lookup_is_retryable_and_records_nothing(sb):
+    """Neither verdict is known: `IAPError` (→ 503), so the transaction stays unfinished and is
+    redelivered — never a terminal answer guessed from a failed read."""
+    sb._fail.add("users")
+    with pytest.raises(svc.IAPError) as exc:
+        _service(sb).apply_verified_transaction(_OTHER, _pack_txn(appAccountToken=_USER))
+    assert not isinstance(exc.value, svc.PurchaseBoundToAnotherAccount), type(exc.value)
+    assert sb.purchased_total == 0 and sb.db["credit_purchases"] == []
+    assert "add_purchased_credits" not in sb.rpc_names()
+
+
+def test_the_buyers_own_pack_never_waits_on_the_owner_lookup(sb):
+    """The lookup runs only on a MISMATCH. With `users` unreadable, the buyer's own purchase
+    must still be granted (the pack path's later `users.tier` read degrades on its own)."""
+    sb._fail.add("users")
+    out = _service(sb).apply_verified_transaction(_USER, _pack_txn(appAccountToken=_USER.upper()))
+    assert out["credits_granted"] == 250
+
+
+def test_billing_catches_the_deleted_owner_arm_before_the_mismatch():
+    """Same shape as the mismatch-before-parent pin below: the parent's arm first would
+    swallow it and tell the user to sign in with an account that no longer exists."""
+    import inspect
+    from app.api.v1.endpoints import billing
+
+    src = inspect.getsource(billing.verify_purchase)
+    assert src.index("except PurchaseOwnerDeleted") < src.index("except PurchaseAccountMismatch")
+
+
+def test_the_owner_deleted_code_is_a_distinct_terminal_409():
+    from app.api.error_response import ErrorCode, _DEFAULT_STATUS, _DEFAULT_ACTIONS, _USER_MESSAGES
+
+    assert _DEFAULT_STATUS[ErrorCode.PURCHASE_OWNER_DELETED] == 409
+    # NOT sign_in (no account to sign into) and NOT retry_later (it can never clear).
+    assert _DEFAULT_ACTIONS[ErrorCode.PURCHASE_OWNER_DELETED] == "contact_support"
+    # Product-neutral (2026-12-21): iOS shows it verbatim and a credit pack can reach it too, so
+    # the cancel advice is conditional — a pack has no renewal to cancel.
+    copy = _USER_MESSAGES[ErrorCode.PURCHASE_OWNER_DELETED]
+    assert copy == (
+        "This purchase belongs to a Caydex account that was deleted, so it can't be added to "
+        "this account. If it's a subscription, cancel it in Settings > your name > "
+        "Subscriptions to stop future charges. For a refund, ask Apple or contact support."
+    )
+    assert "To stop future charges" not in copy, "an unconditional cancel line misleads a pack buyer"
 
 
 def test_the_two_409_cases_are_distinct_exceptions():
@@ -626,6 +765,24 @@ def test_unrelated_pack_notification_is_ignored_cleanly(sb):
     outcome, _u = service.apply_notification(notif, txn)
     assert outcome.startswith("credit_pack_ignored")
     assert sb.purchased_total == 250
+
+
+def test_a_one_time_charge_for_a_never_verified_pack_grants_nothing(sb):
+    """The webhook is a REFUND channel, never a purchase channel. Apple's ONE_TIME_CHARGE for a
+    pack the client never verified (the app died before `POST /billing/verify`) must NOT grant:
+    the grant belongs to the client's verify call, whose StoreKit redelivery carries the
+    signed-in account — the notification resolves its user only from rows WE wrote, and here
+    there are none. The appAccountToken it carries (a LIVE account here) must not be used to
+    guess one either. Acknowledged (200) so Apple stops; nothing recorded."""
+    service = _service(sb)
+    notif, txn = _notification(
+        "ONE_TIME_CHARGE", _pack_txn(txn_id="TXN-OTC", appAccountToken=_USER)
+    )
+    outcome, user_id = service.apply_notification(notif, txn)
+    assert outcome == "credit_pack_ignored:ONE_TIME_CHARGE"
+    assert user_id is None
+    assert "add_purchased_credits" not in sb.rpc_names()
+    assert sb.purchased_total == 0 and sb.db["credit_purchases"] == []
 
 
 def test_revoke_rpc_failure_raises_so_apple_redelivers(sb):

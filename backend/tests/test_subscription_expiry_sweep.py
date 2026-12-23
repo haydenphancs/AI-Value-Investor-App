@@ -692,8 +692,10 @@ def test_a_lost_expiry_reply_and_the_same_outage_heal_on_the_next_pass(
 
     first = s.sweep_expired_subscriptions()
     assert sb.db["subscriptions"][0]["status"] == "expired"
-    # The lost reply, the reconcile, and the pass's own re-check read: all inside the outage.
-    assert first == {"scanned": 1, "expired": 0, "users_reconciled": 0, "errors": 3}, first
+    # The lost reply, the reconcile, the downgrade-hold step's read of the paid periods that
+    # ended (migration 225, `_reconcile_ended_holds`) and the pass's own re-check read: all inside
+    # the outage, each counted once.
+    assert first == {"scanned": 1, "expired": 0, "users_reconciled": 0, "errors": 4}, first
     assert sb.db["users"][0]["tier"] == "premium"
 
     clear()

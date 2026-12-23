@@ -22,6 +22,7 @@ from app.config import settings
 import logging
 import math
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -45,6 +46,7 @@ from app.services.dcf_report_gate import (
     strip_caydex_if_disabled,
     wall_street_insight_is_for_this_card,
 )
+from app.services.report_congress_gate import CONGRESS_LOCKED_LINE, is_congress_locked
 
 logger = logging.getLogger(__name__)
 
@@ -2042,11 +2044,17 @@ def build_context(
     # `hidden.get(...)`; it reads as no block, exactly as `present` below does.
     hidden = data.get("hidden_market_signals")
     hidden = hidden if isinstance(hidden, dict) else {}
-    congress = hidden.get("congress") if hidden else None
+    # The caller's plan does not include Congress (`report_congress_gate`, owner 2026-12-21):
+    # the gate already withheld the block; the section prints the lock line in its place,
+    # never a table and never "No congressional activity." (withheld is not absent).
+    congress_locked = is_congress_locked(hidden)
+    congress = hidden.get("congress") if hidden and not congress_locked else None
     short_int = hidden.get("short_interest") if hidden else None
     # A chamber's feed could not be read for this report. With no rows the section says so,
     # never "No congressional activity."; with rows it says they may be incomplete.
-    congress_unavailable = bool(hidden) and hidden.get("congress_unavailable") is True
+    congress_unavailable = (
+        bool(hidden) and not congress_locked and hidden.get("congress_unavailable") is True
+    )
     if congress_unavailable and not _has_congress_rows(congress):
         congress = None
     # Congress rows in the app's columns: the signed STOCK Act band, owner, price, MM/dd/yyyy.
@@ -2390,6 +2398,8 @@ def build_context(
         "hidden": {
             "congress": congress,
             "congress_unavailable": congress_unavailable,
+            "congress_locked": congress_locked,
+            "congress_lock_line": CONGRESS_LOCKED_LINE if congress_locked else "",
             "short_interest": short_int,
             # The app's congress row columns and short-selling cells / trend rule.
             "congress_rows": congress_rows,
@@ -2567,6 +2577,41 @@ def render_pdf_bytes(html: str) -> bytes:
     from app.utils.weasyprint_loader import load_weasyprint  # noqa: PLC0415 — lazy, as above
 
     return load_weasyprint().HTML(string=html, base_url=str(_TEMPLATE_DIR)).write_pdf()
+
+
+def _render_report_pdf_sync(ticker_report_data: dict, fair_value_estimate: Optional[float]) -> bytes:
+    return render_pdf_bytes(render_html(build_context(ticker_report_data, fair_value_estimate)))
+
+
+# On-request renders get their OWN two threads. They run on every PDF open by a plan without
+# Congress, so a burst of them must never occupy the default executor that every sync
+# Supabase call in the process shares (`asyncio.to_thread`), and never more than two render
+# at once. Threads start on first use.
+_ON_REQUEST_RENDER_THREADS = 2
+_on_request_render_executor = ThreadPoolExecutor(
+    max_workers=_ON_REQUEST_RENDER_THREADS, thread_name_prefix="report-pdf-on-request",
+)
+
+
+async def render_report_pdf(
+    ticker_report_data: dict, fair_value_estimate: Optional[float],
+) -> bytes:
+    """Build -> render, NOT stored: the PDF bytes of ``ticker_report_data`` as given.
+
+    For a PDF that must never be kept — a plan without Congress gets one rendered on request
+    from its gated report (`report_congress_gate`), while the stored file stays the full render
+    (`generate_and_store_pdf`). The whole build and render are CPU work and run in ONE thread
+    of `_on_request_render_executor` (the caller's context copied, as `asyncio.to_thread`
+    does)."""
+    import asyncio
+    import contextvars
+    import functools
+
+    ctx = contextvars.copy_context()
+    return await asyncio.get_running_loop().run_in_executor(
+        _on_request_render_executor,
+        functools.partial(ctx.run, _render_report_pdf_sync, ticker_report_data, fair_value_estimate),
+    )
 
 
 async def generate_and_store_pdf(

@@ -80,6 +80,19 @@ def client_is_older_than(minimum: AppVersion) -> bool:
 # without the link would put web-only causes on a widget that cannot open their sources.
 WEB_ONLY_CAUSE_MIN_APP_VERSION = "1.03"
 
+# The first marketing version whose AI report draws the Congress LOCK card (owner 2026-12-21,
+# "Gate it like Holders"). 1.05 and every version before it ignore `congress_locked` and print
+# "No congressional trades in the last 12 months." over a withheld Congress block, which is false.
+# So for a plan without Congress and a caller BELOW this, both report doors send
+# `hidden_market_signals: null` instead of the lock ("Hide card on old versions (Recommended)"):
+# every shipped version decodes that as nil and hides the card
+# (`report_congress_gate.gate_report_congress(..., for_app=True)`). Read with
+# `client_is_older_than`, so no header or an unreadable one gets the lock card. A TUPLE: that
+# helper compares tuples, and a string here would raise on every request. ⚠️ The build that
+# carries the lock card must be archived as 1.06 or later: archived as 1.05 it would only lose
+# the card for Free accounts, but a 1.06 without the card would show them the false sentence.
+REPORT_CONGRESS_LOCK_MIN_APP_VERSION: AppVersion = (1, 6, 0)  # "1.06"
+
 
 def _as_minimum(minimum: object) -> Optional[AppVersion]:
     """A minimum given as `"1.04"` or `(1, 4, 0)`, or None when it is neither."""

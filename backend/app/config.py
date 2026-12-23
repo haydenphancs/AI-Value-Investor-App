@@ -661,6 +661,19 @@ class Settings(BaseSettings):
     # thing standing between a bad row (or a bad hand-edit in Studio) and an unbounded credit
     # mint on a verified purchase. Sized well above the largest real pack (1,200).
     IAP_MAX_PACK_CREDITS: int = 10_000
+    # Accounts exempt from the Sandbox credit-pack cap (migration 224, owner 2026-12-21: "1 of
+    # each pack/month"). App Review signs in to ONE shared demo account on every submission and is
+    # told to buy every pack from it (`scripts/asc_review_resubmit.py`), so a second review in the
+    # same ET month (a resubmission, or the next version) would be refused SANDBOX_PURCHASE_LIMIT
+    # for each pack an earlier reviewer bought. Comma-separated `public.users` ids; spaces and
+    # case are ignored, and an entry that is not a UUID is skipped with a WARNING. A listed
+    # account's SANDBOX packs on a Production server are granted uncapped, each with a WARNING;
+    # anyone signed in to it on a TestFlight build mints free credits, so list only the App Review
+    # demo account. EMPTY BY DEFAULT = the cap applies to every account. It never touches a
+    # Production purchase, a Sandbox-configured server or a refund, and it is never keyed on
+    # `comp_tier` (TestFlight testers hold that too). Read at call time
+    # (`iap_service.sandbox_pack_cap_exempt_user_ids`).
+    IAP_SANDBOX_PACK_CAP_EXEMPT_USER_IDS: str = ""
     # No webhook shared secret: App Store Server Notifications V2 carry only `signedPayload` (a
     # JWS), so the webhook's control is Apple's verification of it and of the inner transaction
     # (billing.app_store_notifications). The old IAP_WEBHOOK_SHARED_SECRET field promised a check

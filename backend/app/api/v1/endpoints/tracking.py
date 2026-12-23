@@ -58,6 +58,7 @@ from app.services.asset_class import (
 )
 from app.services.crypto_names import crypto_display_name
 from app.services.portfolio_insights_service import PortfolioInsightsService
+from app.services.tracking_congress_gate import gate_congress_trades
 from app.services.tracking_service import (
     TrackingService,
     _ReportDateOutOfWindow,
@@ -89,10 +90,20 @@ async def get_tracking_assets(
     successful empty feed: the iOS Assets tab purges any portfolio ticker missing
     from this response, so "couldn't read" MUST be distinguishable from "you have
     nothing" or a datastore blip permanently deletes the user's portfolios.
+
+    Congress trades on the "Whales Bought / Sold" cards are Pro/Max
+    (`entitlements.congress_holders_unlocked`): a locked plan gets the feed without
+    them (`tracking_congress_gate`).
     """
     service = TrackingService()
     try:
-        return await service.get_tracking_feed(user["id"])
+        feed = await service.get_tracking_feed(user["id"])
+        # Per request, AFTER every cache layer the feed came through (the 30 s per-user
+        # cache, an in-flight join, the leader's own build): none of them knows the plan,
+        # so a gate inside the build would serve an upgrade or downgrade late. Copy on
+        # read; the cached feed is shared. Inside the `try`: a gate failure answers an
+        # error, never the ungated feed.
+        return gate_congress_trades(feed, user.get("tier"), user_id=user["id"])
     except Exception as e:
         # SINGLE Sentry reporter for this route. `tracking_service` deliberately does
         # not log (see its comment): it used to logger.exception the raw postgrest

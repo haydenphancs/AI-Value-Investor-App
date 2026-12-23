@@ -51,6 +51,14 @@ class ProfileViewModel: BaseViewModel {
 
     // MARK: - Credit Usage
 
+    /// Whether a real balance has been read this session. `user.credits` stays nil until the
+    /// first `GET /users/me/credits` lands, and a FAILED read never writes it — so nil means
+    /// UNKNOWN, never zero. The figures below fall back to 0 for nil; the card draws them only
+    /// when this is true, and a placeholder otherwise (never "0/0").
+    var hasCreditBalance: Bool {
+        appState?.user.credits != nil
+    }
+
     /// Fraction of the MONTHLY allowance consumed, clamped to 0...1.
     ///
     /// Reads the GRANTED pool, not the combined one. `credits.total` / `.used` are
@@ -94,7 +102,7 @@ class ProfileViewModel: BaseViewModel {
     /// says which, from the same monthly figures the visual draws, and folds in the bar, the
     /// purchased row and the reset label, which are hidden from VoiceOver.
     var creditUsageAccessibilityValue: String {
-        guard appState?.user.credits != nil else { return "Not loaded" }
+        guard hasCreditBalance else { return "Not loaded" }
         var parts = ["\(creditsUsed) of \(creditsTotal) used", creditResetLabel]
         if purchasedCredits > 0 {
             let tail = purchasedCredits == 1 ? "credit that never expires" : "credits that never expire"
@@ -106,14 +114,18 @@ class ProfileViewModel: BaseViewModel {
     /// "Renews on <date>" — the day the monthly allowance comes back. From the backend
     /// `resets_at`: for a Pro/Max subscriber that is Apple's renewal day (migration 196 ties the
     /// allowance to the paid period), for Free and complimentary accounts the ET 1st.
-    /// `CreditRenewalDate` picks the right time zone for each. "Renews monthly" when the date is
-    /// absent (a brand-new row) or unparseable.
+    /// `CreditRenewalDate` picks the right time zone for each. "Renews monthly" when the balance
+    /// is known but the date is absent (a brand-new row) or unparseable.
+    ///
+    /// No renewal at all for an UNKNOWN balance (`hasCreditBalance` false): "Renews monthly"
+    /// under a balance we never read stated a fact about it, next to the card's "0/0".
     ///
     /// "Renews", not "Resets" (owner, 2026-10-13): it reads as the plan's renewal date, which for
     /// a subscriber it now is. Every account's allowance does come back that day — a lapsed plan
     /// falls to the Free allowance — so the sentence is true even after a cancellation.
     var creditResetLabel: String {
-        guard let resetsAt = appState?.user.credits?.resetsAt,
+        guard let credits = appState?.user.credits else { return "Balance not loaded" }
+        guard let resetsAt = credits.resetsAt,
               let date = Self.parseISODate(resetsAt) else {
             return "Renews monthly"
         }
@@ -269,7 +281,7 @@ class ProfileViewModel: BaseViewModel {
         performTask("updateProfile", showLoading: false) { [weak self] in
             defer { self?.isSavingName = false }
             let updated = try await AccountRepository.shared.updateProfile(displayName: trimmed)
-            self?.appState?.user.profile = updated
+            self?.adoptEditedProfile(updated)
             self?.isEditingName = false
         }
     }
@@ -287,7 +299,7 @@ class ProfileViewModel: BaseViewModel {
         performTask("saveAvatar", showLoading: false) { [weak self] in
             defer { self?.isUploadingAvatar = false }
             let updated = try await AccountRepository.shared.uploadAvatar(jpeg: jpeg)
-            self?.appState?.user.profile = updated
+            self?.adoptEditedProfile(updated)
         }
     }
 
@@ -303,8 +315,34 @@ class ProfileViewModel: BaseViewModel {
         performTask("removeAvatar", showLoading: false) { [weak self] in
             defer { self?.isUploadingAvatar = false }
             let updated = try await AccountRepository.shared.deleteAvatar()
-            self?.appState?.user.profile = updated
+            self?.adoptEditedProfile(updated)
         }
+    }
+
+    /// Adopt the profile a name or picture edit answered with — only for the account that is
+    /// still the one on this device.
+    ///
+    /// The three edit routes (PATCH /users/me, POST and DELETE /users/me/avatar) answer a whole
+    /// `UserResponse`, but a backend without the 2026-12-21 fix builds it WITHOUT `has_password`
+    /// and `auth_providers`, so both arrive null (and a failed auth-methods probe nulls them too).
+    /// Adopting that wholesale turned an Apple/Google-only account's "Set a Password" row into a
+    /// dead-end "Change Password" until the next `/users/me` read. A nil there means "not said",
+    /// never "no": the server's value wins whenever it sends one, and only a nil is filled from
+    /// the profile on screen (`keepingAuthMethods(of:)`).
+    ///
+    /// An answer for any OTHER account — a sign-out or a switch landed while the request was out
+    /// — is not adopted at all: writing it would put an ended account's name and photo back on
+    /// this device (auth.md §7). `.authenticated` always follows an applied profile, so a live
+    /// edit always finds its own account here.
+    private func adoptEditedProfile(_ updated: UserProfile) {
+        guard let appState else { return }
+        guard let current = appState.user.profile, current.isSameAccount(as: updated) else {
+            #if DEBUG
+            print("ℹ️ [Profile] an edit's answer is not for the account on this device — not adopted")
+            #endif
+            return
+        }
+        appState.user.profile = updated.keepingAuthMethods(of: current)
     }
 
     /// The picker handed back something we could not turn into a JPEG — an iCloud photo that
@@ -347,6 +385,40 @@ class ProfileViewModel: BaseViewModel {
 
     override func loadData() {
         loadCredits()
+    }
+}
+
+// MARK: - An edit's answer keeps what it did not say
+
+private extension UserProfile {
+    /// The same account. User ids are Postgres UUIDs, compared trimmed and in any case, the way
+    /// the snapshot stores' owner checks compare them (`normalizedOwner`). An empty id matches
+    /// nothing.
+    func isSameAccount(as other: UserProfile) -> Bool {
+        let mine = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let theirs = other.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !mine.isEmpty && mine.caseInsensitiveCompare(theirs) == .orderedSame
+    }
+
+    /// This answer, with an auth method it left out (nil) taken from `current` — the profile on
+    /// screen for the SAME account. A value the server sent always wins, even `false` or `[]`,
+    /// and nothing ever crosses accounts. Built field by field because the fields are `let`;
+    /// a new stored property must be passed through here too
+    /// (`test_ios_account_card_hardening_2026_12_21.py` fails until it is).
+    func keepingAuthMethods(of current: UserProfile) -> UserProfile {
+        guard isSameAccount(as: current), hasPassword == nil || authProviders == nil else {
+            return self
+        }
+        return UserProfile(
+            id: id,
+            email: email,
+            displayName: displayName,
+            avatarUrl: avatarUrl,
+            tier: tier,
+            createdAt: createdAt,
+            hasPassword: hasPassword ?? current.hasPassword,
+            authProviders: authProviders ?? current.authProviders
+        )
     }
 }
 

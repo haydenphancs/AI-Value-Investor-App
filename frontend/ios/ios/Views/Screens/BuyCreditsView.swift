@@ -86,7 +86,9 @@ struct BuyCreditsView: View {
                         if !viewModel.packs.isEmpty {
                             // The notice sits ABOVE the packs and never instead of them. When
                             // Apple has no products the cards still say what each pack grants;
-                            // only the price and the Buy button are withheld.
+                            // only the price and the Buy button are withheld. Nothing while
+                            // Apple's answer is still out (`storefrontNotice` is nil then): the
+                            // cards show a spinner, not a failure that has not happened.
                             if let notice = viewModel.storefrontNotice,
                                appState.auth.isAuthenticated {
                                 InlineRetryNotice(message: notice) {
@@ -267,12 +269,21 @@ struct BuyCreditsView: View {
     /// `credits` on the card below is the opposite case — it is the server's authoritative
     /// grant value, read from the DB on every purchase, so the card can still say exactly what
     /// you would get. Assert what we know; visibly refuse to assert what we don't.
+    ///
+    /// Same order as `PlanSelectorRow.priceLabel`: Apple's price wins, even during a refresh; a
+    /// spinner while Apple's answer is still out; "Price unavailable" only after it came back
+    /// without this pack. Every first load used to read "Price unavailable" on every card.
     @ViewBuilder
     private func priceLabel(_ pack: CreditPackDTO) -> some View {
         if let price = viewModel.displayPrice(for: pack) {
             Text(price)
                 .font(AppTypography.headingSmall)
                 .foregroundColor(AppColors.textPrimary)
+        } else if store.isLoadingProducts {
+            ProgressView()
+                .controlSize(.small)
+                .tint(AppColors.textMuted)
+                .accessibilityLabel("Price loading")
         } else {
             Text("Price unavailable")
                 .font(AppTypography.bodySmall)
@@ -363,15 +374,26 @@ struct BuyCreditsView: View {
                 // accessibility button and still invites the tap that cannot do anything.
                 // Same height and radius as the Buy button so a partial App Store Connect
                 // drift leaves a visible hole in the ladder rather than reflowing the list.
-                Text("Unavailable")
-                    .font(AppTypography.bodyEmphasis)
-                    .foregroundColor(AppColors.textMuted)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, AppSpacing.md)
-                    .background(
-                        RoundedRectangle(cornerRadius: AppCornerRadius.medium)
-                            .fill(AppColors.cardBackgroundLight)
-                    )
+                // While Apple's answer is still out it says so, as `PaywallView`'s button
+                // does: "Unavailable" before the answer claims a failure that has not happened.
+                // A pack that already has its product keeps its Buy button above, refresh or not.
+                HStack(spacing: AppSpacing.xs) {
+                    if store.isLoadingProducts {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(AppColors.textMuted)
+                            .accessibilityHidden(true)
+                    }
+                    Text(store.isLoadingProducts ? "Loading price\u{2026}" : "Unavailable")
+                }
+                .font(AppTypography.bodyEmphasis)
+                .foregroundColor(AppColors.textMuted)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, AppSpacing.md)
+                .background(
+                    RoundedRectangle(cornerRadius: AppCornerRadius.medium)
+                        .fill(AppColors.cardBackgroundLight)
+                )
             }
         }
         .padding(AppSpacing.lg)

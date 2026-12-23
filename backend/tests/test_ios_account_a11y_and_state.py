@@ -14,16 +14,27 @@ Three defects, all of which look fine to a sighted user on a healthy connection:
 
 And the quiet-hours pickers, which stayed live and undimmed when iOS notifications are denied —
 the only interactive controls on a screen where every Toggle is dimmed for exactly that reason.
+
+2026-12-21: the `.restoring` branch above was correct and still never drawn. `ProfileView` builds
+its view model in `@StateObject` and hands it the AppState in `.onAppear`, AFTER the first body
+ran with `appState == nil` — and `BaseViewModel.appState` was a plain `weak var`, so the
+injection published nothing. During `.restoring` nothing else re-rendered the screen (the
+credit load skips, the consent prefetch returns, and the status re-set to an equal value
+notifies no one), so Account showed "Guest" with a working Sign In button and no Sign Out for
+the whole restoring window. Pinned at both ends: the injection publishes, and the Guest arm is
+never reachable while the AppState is missing.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
 
 _IOS = Path(__file__).resolve().parents[2] / "frontend" / "ios" / "ios"
 _PROFILE = _IOS / "Views" / "Screens" / "ProfileView.swift"
+_BASE_VM = _IOS / "Core" / "ViewModels" / "BaseViewModel.swift"
 _NOTIFS = _IOS / "Views" / "Screens" / "NotificationsSettingsView.swift"
 # `NotificationInboxView.swift` (Profile -> Notification History) was DELETED: it was a
 # second copy of the list Tracking -> Alerts already shows. The badge invariant it carried
@@ -169,3 +180,198 @@ def test_the_inbox_badge_is_not_published_before_the_first_load():
         "is the SINGLE writer of the badge and the view model already calls it on every real "
         "count; a second reader here is one refactor away from being a second writer"
     )
+
+
+# ── The AppState injection is observable, and the Guest arm waits for it (2026-12-21) ──────
+#
+# The checks take raw source and strip it themselves, so the mutation table below can feed them
+# an in-memory broken copy; the Swift files on disk are never rewritten.
+
+
+def _strip_swift(src: str) -> str:
+    """Drop `/* */` blocks and `//` comments, whole-line AND trailing — a `//` inside a string
+    literal is kept. The trailing half matters here: a reverted line with the fix quoted in a
+    trailing comment must not pass."""
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+    out = []
+    for line in src.splitlines():
+        in_str, cut, i = False, len(line), 0
+        while i < len(line):
+            ch = line[i]
+            if ch == "\\" and in_str:
+                i += 2
+                continue
+            if ch == '"':
+                in_str = not in_str
+            elif not in_str and line.startswith("//", i):
+                cut = i
+                break
+            i += 1
+        out.append(line[:cut])
+    return "\n".join(out)
+
+
+def _block_at(src: str, open_brace: int) -> str:
+    assert src[open_brace] == "{", src[open_brace: open_brace + 40]
+    depth = 0
+    for i in range(open_brace, len(src)):
+        if src[i] == "{":
+            depth += 1
+        elif src[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[open_brace: i + 1]
+    raise AssertionError("unbalanced braces")
+
+
+def _if_chain(src: str, if_at: int) -> list[tuple[str | None, str]]:
+    """[(condition, block), ...] for the `if` / `else if` / `else` chain whose `if` is at
+    `if_at`; the final `else` arm has condition None."""
+    m = re.compile(r"if\s+([^{\n]+?)\s*\{").match(src, if_at)
+    assert m, f"no `if` at offset {if_at}"
+    arms: list[tuple[str | None, str]] = []
+    cond, brace = m.group(1), m.end() - 1
+    while True:
+        block = _block_at(src, brace)
+        arms.append((cond, block))
+        after = brace + len(block)
+        elif_m = re.compile(r"\s*else\s+if\s+([^{\n]+?)\s*\{").match(src, after)
+        if elif_m:
+            cond, brace = elif_m.group(1), elif_m.end() - 1
+            continue
+        else_m = re.compile(r"\s*else\s*\{").match(src, after)
+        if else_m:
+            arms.append((None, _block_at(src, else_m.end() - 1)))
+        return arms
+
+
+def _check_injection_publishes(base_src: str) -> None:
+    code = _strip_swift(base_src)
+    cls = re.search(r"\bclass\s+BaseViewModel\s*:\s*ObservableObject\s*\{", code)
+    assert cls, "class BaseViewModel not found — re-derive this guard"
+    body = _block_at(code, cls.end() - 1)
+    decl = re.search(r"\bweak\s+var\s+appState\s*:\s*AppState\?\s*\{", body)
+    assert decl, (
+        "BaseViewModel.appState has no observer: injecting the AppState in `.onAppear` publishes "
+        "nothing, so the first body (appState == nil) stays on screen — Account during "
+        "`.restoring` shows 'Guest' and Sign In, with Sign Out hidden"
+    )
+    observers = _block_at(body, decl.end() - 1)
+    did_set = re.search(r"\bdidSet\s*\{", observers)
+    assert did_set, "BaseViewModel.appState's observer block has no didSet — the injection publishes nothing"
+    on_set = _block_at(observers, did_set.end() - 1)
+    publishes = re.search(
+        r"if\s+oldValue\s*!==\s*appState\s*\{\s*objectWillChange\.send\(\)\s*\}"
+        r"|guard\s+oldValue\s*!==\s*appState\s+else\s*\{\s*return\s*\}\s*objectWillChange\.send\(\)",
+        on_set,
+    )
+    assert publishes, (
+        "BaseViewModel.appState's didSet must publish (`objectWillChange.send()`) exactly when the "
+        "reference CHANGES (`oldValue !== appState`): without the send the injection is invisible, "
+        f"without the guard every `.onAppear` re-render publishes again. Got: {on_set!r}"
+    )
+
+
+def _check_guest_waits_for_injection(view_src: str) -> None:
+    code = _strip_swift(view_src)
+    head = code.index("private var userIdentitySection: some View {")
+    identity = _block_at(code, code.index("{", head))
+    chains = [
+        _if_chain(identity, m.start())
+        for m in re.finditer(r"\bif\s+viewModel\.isAuthenticated\s*\{", identity)
+    ]
+    guest = [c for c in chains if c[-1][0] is None and 'Text("Guest")' in c[-1][1]]
+    assert len(guest) == 1, (
+        f"expected ONE identity chain ending in the Guest arm, found {len(guest)} — re-derive"
+    )
+    chain = guest[0]
+    conditions = [cond.strip() if cond else None for cond, _ in chain]
+    assert conditions == [
+        "viewModel.isAuthenticated",
+        "viewModel.isRestoring",
+        "viewModel.appState == nil",
+        None,
+    ], (
+        "the Guest arm is reachable while the AppState is not yet injected: the identity chain "
+        "must run isAuthenticated -> isRestoring -> `viewModel.appState == nil` -> Guest, or the "
+        f"first body offers Sign In to a signed-in user. Got: {conditions}"
+    )
+    waiting = chain[2][1]
+    for offer in ('Text("Guest")', "showSignIn", "Sign In"):
+        assert offer not in waiting, (
+            f"the arm drawn before the AppState arrives offers `{offer}` — it must be neutral"
+        )
+    assert "showSignIn = true" in chain[3][1], "the Guest arm lost its Sign In button — re-derive"
+
+
+def test_injecting_the_app_state_publishes_a_change():
+    _check_injection_publishes(_BASE_VM.read_text(encoding="utf-8"))
+
+
+def test_the_guest_arm_is_never_drawn_before_the_app_state_arrives():
+    _check_guest_waits_for_injection(_PROFILE.read_text(encoding="utf-8"))
+
+
+def test_the_injection_window_is_really_the_on_appear_assignment():
+    """Anti-vacuity: the window the two guards above defend exists. If Profile stops injecting
+    in `.onAppear` (say it reads the environment directly), re-derive them rather than letting
+    them guard a code path nobody runs."""
+    code = _strip_swift(_PROFILE.read_text(encoding="utf-8"))
+    assert "@StateObject private var viewModel = ProfileViewModel()" in code
+    on_appear = _block_at(code, code.index("{", code.index(".onAppear {")))
+    assert "viewModel.appState = appState" in on_appear, (
+        "ProfileView no longer injects the AppState in .onAppear — re-derive these guards"
+    )
+
+
+def _drop_waiting_arm(src: str) -> str:
+    out, n = re.subn(
+        r"\} else if viewModel\.appState == nil \{.*?(?=\} else \{)", "", src, count=1, flags=re.S
+    )
+    assert n == 1, "the waiting arm moved — re-derive this mutation"
+    return out
+
+
+_PUBLISH_FIX = (
+    "    weak var appState: AppState? {\n"
+    "        didSet {\n"
+    "            if oldValue !== appState { objectWillChange.send() }\n"
+    "        }\n"
+    "    }\n"
+)
+
+_INJECTION_MUTATIONS = [
+    # The shipped defect: a plain stored property.
+    ("plain-weak-var", _BASE_VM, _check_injection_publishes,
+     lambda s: s.replace(_PUBLISH_FIX, "    weak var appState: AppState?\n", 1)),
+    # Reverted, with the fix quoted in a trailing comment.
+    ("reverted-behind-a-comment", _BASE_VM, _check_injection_publishes,
+     lambda s: s.replace(_PUBLISH_FIX, "    weak var appState: AppState? // { didSet { if oldValue !== "
+                                       "appState { objectWillChange.send() } } }\n", 1)),
+    ("observer-sends-nothing", _BASE_VM, _check_injection_publishes,
+     lambda s: s.replace("if oldValue !== appState { objectWillChange.send() }",
+                         "if oldValue !== appState { }", 1)),
+    ("publishes-on-every-assignment", _BASE_VM, _check_injection_publishes,
+     lambda s: s.replace("if oldValue !== appState { objectWillChange.send() }",
+                         "objectWillChange.send()", 1)),
+    ("guest-before-injection", _PROFILE, _check_guest_waits_for_injection, _drop_waiting_arm),
+    ("waiting-arm-after-guest", _PROFILE, _check_guest_waits_for_injection,
+     lambda s: s.replace("} else if viewModel.appState == nil {", "} else if viewModel.appState != nil {", 1)),
+    ("waiting-arm-offers-sign-in", _PROFILE, _check_guest_waits_for_injection,
+     lambda s: s.replace('.accessibilityLabel("Loading your account")',
+                         '.accessibilityLabel("Loading your account")\n'
+                         "                    Button(\"Sign In\") { showSignIn = true }", 1)),
+]
+
+
+@pytest.mark.parametrize(
+    "path, check, mutate", [m[1:] for m in _INJECTION_MUTATIONS],
+    ids=[m[0] for m in _INJECTION_MUTATIONS],
+)
+def test_each_injection_mutation_is_killed(path, check, mutate):
+    src = path.read_text(encoding="utf-8")
+    check(src)  # the real source passes
+    mutated = mutate(src)
+    assert mutated != src, "the mutation anchor moved — re-derive it against the new source"
+    with pytest.raises(AssertionError):
+        check(mutated)

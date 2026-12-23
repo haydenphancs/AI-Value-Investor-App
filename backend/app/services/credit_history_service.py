@@ -44,6 +44,12 @@ PACKS_TABLE = "credit_packs"
 MAX_PAGE = 100
 DEFAULT_PAGE = 30
 
+# `credit_transactions.id` is a Postgres BIGINT bigserial: every real id is in this range.
+# The keyset cursor arrives as client text and Python ints are unbounded, so `list_for_user`
+# checks it against these before it can reach a `.lt()` filter.
+_ID_MIN = 1
+_ID_MAX = 2**63 - 1
+
 # ── kinds ────────────────────────────────────────────────────────────────────
 # The vocabulary iOS switches on for the row's glyph and colour. Additive only:
 # removing one silently changes an already-shipped build's rendering.
@@ -334,34 +340,63 @@ class CreditHistoryService:
     # ── enrichment (best-effort; never fails the page) ───────────────────
 
     def _reversed_ids(self, user_id: str, rows: List[Dict[str, Any]]) -> set:
-        """Which of these debits already have a refund row pointing at them.
+        """Which of these debits the refund rows pointing at them have FULLY given back.
 
         Without this a cache-hit chat turn reads as an unexplained −1 next to a +1, and
         the whole screen looks like noise rather than a statement. Served by the existing
         partial `idx_credit_transactions_reverses`.
 
+        ⚠️ Given back means SUM(delta + covered) over the caller's rows whose `reverses_id` is
+        the debit reaches the debit's own amount: the rule `refund_credits` itself uses to judge
+        a replay (`v_settled`), and OWNER_TASKS §2.4's "owed = charge − SUM(delta + covered)".
+        A pointer alone is not enough. A refund capped at a month roll writes +1 against a −20
+        (`credit_service.refund_ledgered` relabels it 'partial': 19 still owed), and a partly
+        covered clawback writes a 0/0/0 row whose `covered` is below the charge; both point at
+        the debit, and the statement said "Refunded" over credits the user is still owed. Still
+        given back: a full refund, a wholly covered clawback (delta 0, covered = the charge),
+        and several rows that add up (the owner's by-hand remainder correction).
+
         Best-effort: on failure every row simply renders un-reversed, which is the
         pre-enrichment view rather than a wrong one.
         """
-        debit_ids = [str(r.get("id")) for r in rows if _is_debit(r) and r.get("id") is not None]
-        if not debit_ids:
+        # debit id → its amount. `_is_debit` has already proved `int(delta)` reads.
+        charged = {
+            str(r.get("id")): abs(int(r.get("delta") or 0))
+            for r in rows
+            if _is_debit(r) and r.get("id") is not None
+        }
+        if not charged:
             return set()
         try:
             found = (
                 self.supabase.table(TABLE)
-                .select("reverses_id")
+                .select("reverses_id, delta, covered")
                 # Scoped to the caller IN ADDITION to the id filter. Ids are globally
                 # unique so a cross-user match is not reachable today, but filtering on
                 # ids alone is the IDOR shape this codebase refuses everywhere else
                 # (notification_inbox_service.mark_read), and the service-role key means
                 # RLS will not catch a regression here.
                 .eq("user_id", user_id)
-                .in_("reverses_id", debit_ids)
+                .in_("reverses_id", list(charged))
                 .execute()
                 .data
                 or []
             )
-            return {str(r.get("reverses_id")) for r in found if r.get("reverses_id") is not None}
+            given_back: Dict[str, int] = {}
+            for r in found:
+                target = r.get("reverses_id")
+                if target is None:
+                    continue
+                key = str(target)
+                given_back[key] = (
+                    given_back.get(key, 0)
+                    + _ledger_int(r.get("delta"))
+                    + _ledger_int(r.get("covered"))
+                )
+            return {
+                debit_id for debit_id, amount in charged.items()
+                if given_back.get(debit_id, 0) >= amount
+            }
         except Exception as e:
             logger.warning(
                 "credit history: reversal probe failed (%s: %s) — rows render un-reversed",
@@ -446,6 +481,41 @@ class CreditHistoryService:
         would drop one at a page boundary. `id` is a monotonic bigserial and unique.
         """
         size = max(1, min(_coerce_int(limit, DEFAULT_PAGE), MAX_PAGE))
+
+        # The keyset cursor is CLIENT text. The app only echoes the server's `next_cursor`, but
+        # nothing stops a caller sending anything, so it is checked against the id range before
+        # any query is built — a buggy or hostile client gets a WARNING, never an ERROR. Logged
+        # bounded: a URL can carry kilobytes of it.
+        cursor: Optional[int] = None
+        if before:
+            cursor = _coerce_int(before, None)
+            if cursor is None:
+                logger.warning(
+                    "credit history: ignoring non-numeric cursor %r (%d chars) for user=%s",
+                    str(before)[:24], len(str(before)), user_id,
+                )
+            elif cursor > _ID_MAX:
+                # Past the bigint range every row is older, so the filter would keep them all:
+                # the first page IS the answer. Never sent, because Postgres cannot read the
+                # literal as a bigint (22003): PostgREST's 400 landed in the `except` below as
+                # an "outage" — a SYSTEM_BUSY "try again" that can never succeed, plus an ERROR
+                # with a stack per request, at any caller's will.
+                logger.warning(
+                    "credit history: cursor above the bigint range %r (%d chars) for user=%s "
+                    "— serving the first page",
+                    str(before)[:24], len(str(before)), user_id,
+                )
+                cursor = None
+            elif cursor < _ID_MIN:
+                # Ids are a bigserial starting at 1, so nothing is older than this: the empty
+                # last page, with no query at all (so nothing below the bigint range is sent).
+                logger.warning(
+                    "credit history: cursor below the first id %r (%d chars) for user=%s "
+                    "— serving an empty page",
+                    str(before)[:24], len(str(before)), user_id,
+                )
+                return CreditHistoryResponse(items=[], next_cursor=None)
+
         try:
             query = (
                 self.supabase.table(TABLE)
@@ -459,15 +529,8 @@ class CreditHistoryService:
             # evaluates it. PostgREST serializes filters and the limit into one request,
             # so builder-call order does not actually matter — but writing it the other
             # way invites a reader (or a test double) to believe it truncates first.
-            if before:
-                cursor = _coerce_int(before, None)
-                if cursor is not None:
-                    query = query.lt("id", cursor)
-                else:
-                    logger.warning(
-                        "credit history: ignoring non-numeric cursor %r for user=%s",
-                        before, user_id,
-                    )
+            if cursor is not None:
+                query = query.lt("id", cursor)
             query = query.order("id", desc=True).limit(size + 1)  # +1 probes for a next page
             rows = query.execute().data or []
         except Exception as e:
@@ -475,7 +538,9 @@ class CreditHistoryService:
                 "credit history: list failed for user=%s (%s: %s)",
                 user_id, type(e).__name__, e, exc_info=True,
             )
-            raise CreditHistoryUnavailable(str(e)) from e
+            # The TYPE only: the endpoint's error body is built from this, and a PostgREST
+            # error's text is its raw error dict. The full text is in the log line above.
+            raise CreditHistoryUnavailable(type(e).__name__) from e
 
         has_more = len(rows) > size
         rows = rows[:size]
@@ -521,6 +586,15 @@ def _coerce_int(value: Any, default: Optional[int]) -> Optional[int]:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def _ledger_int(value: Any) -> int:
+    """An integer ledger amount (`delta`, `covered`) for the reversal probe's sums; anything
+    else — None, text, a float, a bool — counts as 0, i.e. nothing given back. Never raises,
+    so one malformed row cannot sink the probe, and it is never read as credits returned."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return value
 
 
 _service: Optional[CreditHistoryService] = None

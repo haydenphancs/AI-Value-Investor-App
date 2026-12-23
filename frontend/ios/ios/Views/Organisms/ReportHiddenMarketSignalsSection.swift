@@ -6,17 +6,32 @@
 //  from the Holders tab data, so numbers match) + short interest snapshot and
 //  a 12-point trend chart + an AI insight.
 //
+//  Congress is Pro/Max (owner 2026-12-21, "Gate it like Holders"): for any other plan the
+//  server withholds the block and raises `congress_locked`, and this section shows the
+//  Holders tab's lock card (`LockedSectionCard`, its plan sheet) in its place, with the
+//  report's own sentence (`congressLockedMessage`, the PDF's and the report chat's).
+//
 
 import SwiftUI
 import Charts
 
 struct ReportHiddenMarketSignalsSection: View {
     let data: ReportHiddenMarketSignals
+    /// Keyed: `PaywallView` reads `\.appState`, and a sheet inherits neither environment.
+    @Environment(\.appState) private var appState
     @State private var showAllCongress = false
+    /// The plan sheet behind the Congress lock.
+    @State private var showPaywall = false
     // When expanded, a long disclosure list scrolls INSIDE this bounded height
     // instead of stretching the report — same behavior as Insider Activity's
     // "Show N more". A short list (≤ 3) never shows the toggle, so it's unaffected.
     private let expandedListHeight: CGFloat = 420
+
+    /// What the lock card says (owner 2026-12-21, "Pro and Max on report"): the sentence the
+    /// report's PDF and chat use, the backend's `report_congress_gate.CONGRESS_LOCKED_LINE`
+    /// (a test keeps the two equal). The Holders tab keeps its own
+    /// (`SmartMoneySection.congressLockedMessage`).
+    static let congressLockedMessage = "Congressional trades are included with Pro and Max."
 
     private static let dateParser: DateFormatter = {
         let f = DateFormatter()
@@ -32,7 +47,11 @@ struct ReportHiddenMarketSignalsSection: View {
             // trades (e.g. PLUG — its only disclosed trades are >12 months old), an
             // explicit empty state reads as "none in the window" — unless the feed could not
             // be read, which the card says instead (`congressUnavailable`, 2026-12-20).
-            if let congress = data.congress, !congress.trades.isEmpty {
+            // The LOCK comes first: a plan without Congress gets `congress` nil by design, and
+            // the empty state would read that as "no trades" — a lie, and a lock is no failed read.
+            if data.congressLocked {
+                congressLockedCard()
+            } else if let congress = data.congress, !congress.trades.isEmpty {
                 congressCard(congress)
             } else {
                 congressEmptyCard()
@@ -40,9 +59,18 @@ struct ReportHiddenMarketSignalsSection: View {
             if let si = data.shortInterest {
                 shortInterestCard(si)
             }
+            // A locked plan's insight arrives EMPTY when it was written from Congress rows
+            // (one sentence over Congress and short selling together), so it hides here.
             if !data.insight.isEmpty {
                 insightView(data.insight)
             }
+        }
+        // A PLAN gate, so the plan sheet (the Holders tab's own), not the BuyCredits route a
+        // 402 takes. `.environment(\.appState, appState)` is REQUIRED: PaywallView reads the
+        // custom `\.appState` key and a sheet inherits neither environment automatically.
+        .sheet(isPresented: $showPaywall) {
+            PaywallView(context: .congressHolders)
+                .environment(\.appState, appState)
         }
     }
 
@@ -141,6 +169,28 @@ struct ReportHiddenMarketSignalsSection: View {
                 .foregroundColor(AppColors.textMuted)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, AppSpacing.xs)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // Not on this plan — the Holders tab's lock card under the same title the other two
+    // states carry. It renders nothing from the report's Congress block.
+    private func congressLockedCard() -> some View {
+        VStack(alignment: .leading, spacing: AppSpacing.sm) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Congressional Trades")
+                    .font(AppTypography.bodySmallEmphasis)
+                    .foregroundColor(AppColors.textSecondary)
+                Text("Last 12 Months")
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.textMuted)
+            }
+            // `nested: true`: it sits on the deep-dive card (`cardBackground`), and a card in a
+            // card must take `cardBackgroundNested` or it vanishes in dark. VoiceOver reads
+            // "Congress, locked" and the message (the card's own value).
+            LockedSectionCard(title: "Congress", message: Self.congressLockedMessage, nested: true) {
+                showPaywall = true
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -497,4 +547,21 @@ private struct ShortInterestTrendChart: View {
     return ReportHiddenMarketSignalsSection(data: model)
         .padding()
         .background(AppColors.background)
+}
+
+#Preview("Congress locked — Free plan") {
+    let signal = ShortInterestSignal(
+        percentOfFloat: 2.1, daysToCover: 1.6, sharesShort: 38_000_000,
+        change3m: 8.0, settlementDate: "2025-12-15", history: []
+    )
+    // What a Free account receives (owner 2026-12-21): no Congress block, no read failure, the
+    // lock pair raised, and the insight withheld (it was written from Congress rows too).
+    let model = ReportHiddenMarketSignals(
+        congress: nil, shortInterest: signal, insight: "",
+        congressLocked: true, congressTierRequired: "pro"
+    )
+    // On the deep-dive card's own surface, which the nested lock card steps up from.
+    return ReportHiddenMarketSignalsSection(data: model)
+        .padding()
+        .background(AppColors.cardBackground)
 }

@@ -112,6 +112,51 @@ class PurchaseAccountMismatch(PurchaseBoundToAnotherAccount):
     """
 
 
+class PurchaseOwnerDeleted(PurchaseAccountMismatch):
+    """The `appAccountToken` names an account that NO LONGER EXISTS. Nothing was recorded.
+
+    Raised in place of its parent when `public.users` has no row for the token. The refusal
+    itself does not change, and must not: account deletion purges every dedup row
+    (`credit_purchases`, the subscription rows), so the Apple-signed token is the ONLY thing
+    left stopping a saved JWS from being granted again — accept it here and a user could buy,
+    spend, delete the account, sign up again and replay the JWS on every cycle (SDG §9b.12
+    accepts that gap for token-LESS purchases only).
+
+    What changes is the honesty of the answer. The parent's copy says "sign in with the account
+    that bought it", which is impossible here, so the user was sent looking for an account that
+    is gone, on every launch. This carries its own `ErrorCode.PURCHASE_OWNER_DELETED` (409).
+
+    A subclass so that any caller that does not know it still refuses as a mismatch (nothing
+    recorded, transaction left unfinished — the safe reading). `billing.py` must catch this arm
+    BEFORE `PurchaseAccountMismatch`.
+    """
+
+
+class SandboxPurchaseLimit(IAPError):
+    """A SANDBOX credit pack (TestFlight / App Review — Apple never charges it) whose product
+    this account was already granted in Sandbox this America/New_York calendar month, on a
+    server configured for PRODUCTION. Nothing was recorded. TERMINAL, and finishable.
+
+    Finding SEC-5, owner decision 2026-12-21: "1 of each pack/month". The verified Sandbox
+    purchase used to be granted as real, never-expiring purchased credits with no limit. The
+    cap is atomic in SQL (`add_sandbox_pack_credits`, migration 224). A Production purchase, a
+    Sandbox-configured server, a payload without `environment` and an account listed in
+    `IAP_SANDBOX_PACK_CAP_EXEMPT_USER_IDS` (the App Review demo account) never reach it.
+
+    Its own `ErrorCode.SANDBOX_PURCHASE_LIMIT` (409), never `UnknownProduct`: that one keeps the
+    transaction UNFINISHED so a fixed catalogue row grants it on the next redelivery. This
+    refusal lifts only with the next ET month, so an unfinished transaction would be redelivered
+    on every launch until then, and granted after all.
+
+    ⚠️ `billing.py` must catch this arm BEFORE the generic `IAPError`.
+    """
+
+    def __init__(self, message: str, *, product_id: str, resets_at: Optional[str] = None):
+        super().__init__(message)
+        self.product_id = product_id
+        self.resets_at = resets_at
+
+
 # Tier ordering, worst → best. Used to pick the winning entitlement, so a user holding both
 # Pro and Max gets Max. Kept explicit rather than relying on the DB enum's declaration order.
 _TIER_RANK: Dict[str, int] = {"free": 0, "pro": 1, "premium": 2}
@@ -138,11 +183,50 @@ def product_tier_map() -> Dict[str, str]:
     }
 
 
+def _token_names_a_deleted_account(
+    supabase: Any, token: Any, *, kind: str, transaction_id: Optional[str], user_id: str,
+) -> bool:
+    """True only when `token` is a UUID and `public.users` holds no row for it.
+
+    False for a live account AND for a token that is not a UUID: that one names no account at
+    all, so calling it "deleted" would be a guess (and `users.id` is a uuid column, so the
+    lookup itself would fail with 22P02 on every redelivery). Today's mismatch stands for it.
+
+    A failed lookup raises `IAPError` (→ 503, the transaction stays unfinished). Guessing
+    "deleted" there would show a false, terminal message; guessing "live" would send the user
+    looking for an account that may be gone.
+    """
+    owner = _uuid_or_none(token)
+    if owner is None:
+        return False
+    try:
+        found = supabase.table("users").select("id").eq("id", owner).limit(1).execute()
+    except Exception as e:
+        logger.error(
+            "IAP: users lookup for the appAccountToken of %s txn=%s submitted by user=%s "
+            "failed: %s: %s — answering 503 so the purchase is retried",
+            kind, transaction_id, user_id, type(e).__name__, e,
+        )
+        raise IAPError("account lookup failed") from e
+    rows = getattr(found, "data", None)
+    if not isinstance(rows, list):
+        # Only an answered list is evidence. "Deleted" is terminal (the client may finish the
+        # transaction for good), so a reply of any other shape is "unknown", never "no row".
+        logger.error(
+            "IAP: users lookup for the appAccountToken of %s txn=%s submitted by user=%s "
+            "returned %s, not a list — answering 503 so the purchase is retried",
+            kind, transaction_id, user_id, type(rows).__name__,
+        )
+        raise IAPError("account lookup returned an unexpected shape")
+    return not rows
+
+
 def _assert_app_account_token_matches(
     payload: Dict[str, Any],
     user_id: str,
     *,
     kind: str,
+    supabase: Any,
     transaction_id: Optional[str] = None,
     product_id: Optional[str] = None,
 ) -> Optional[str]:
@@ -166,10 +250,25 @@ def _assert_app_account_token_matches(
     and its `user_id` is resolved from our OWN subscriptions row rather than from a bearer
     token, so there is no cross-account question to answer — and raising there would return a
     non-200 that Apple retries for days.
+
+    On a mismatch, `public.users` is read (through `supabase`, the service-role client) to tell
+    a LIVE other account (`PurchaseAccountMismatch`) from a DELETED one (`PurchaseOwnerDeleted`).
+    Both refuse, and nothing is written either way; only the answer differs. A failed read
+    raises `IAPError` (→ 503).
     """
     token = payload.get("appAccountToken")
     if token:
         if str(token).lower() != str(user_id).lower():
+            if _token_names_a_deleted_account(
+                supabase, token, kind=kind, transaction_id=transaction_id, user_id=user_id,
+            ):
+                logger.error(
+                    "IAP: %s txn=%s product=%s carries appAccountToken=%s, an account that no "
+                    "longer exists, and was submitted by user=%s — refusing: after a deletion "
+                    "the token is the only replay barrier left",
+                    kind, transaction_id, product_id, token, user_id,
+                )
+                raise PurchaseOwnerDeleted("this purchase belongs to a deleted account")
             logger.error(
                 "IAP: %s txn=%s carries appAccountToken=%s but was submitted by user=%s — "
                 "refusing to credit a different account",
@@ -351,6 +450,32 @@ _LINEAGE_REPROBE_SECONDS = 300.0
 # renewal would otherwise grant a full allocation.
 _ENVIRONMENT_COLUMN = "environment"
 _OPTIONAL_SUBSCRIPTION_COLUMNS = (_EVENT_AT_COLUMN, _ENVIRONMENT_COLUMN)
+
+# Column added by migration 225: Apple's `transactionReason` of the transaction the row
+# describes. Written only once the column exists (`IAPService._reason_column`, probed like 198)
+# and read only by the downgrade hold (`IAPService._downgrade_hold`). NOT one of the optional
+# columns above: a write that fails on it is retried without IT alone (`_write_subscription`),
+# never without the ordering key and the environment.
+_REASON_COLUMN = "transaction_reason"
+# The values Apple documents. Anything else is stored as NULL (warned), and NULL holds nothing.
+_TRANSACTION_REASONS = frozenset({"PURCHASE", "RENEWAL"})
+
+
+def _transaction_reason(payload: Dict[str, Any]) -> Optional[str]:
+    """The payload's `transactionReason` as stored in `subscriptions.transaction_reason`:
+    "PURCHASE" / "RENEWAL", else None (none in the payload, or a value Apple does not document —
+    logged, so a new value shows up before anything should read it)."""
+    raw = payload.get("transactionReason")
+    reason = str(raw or "").strip().upper()
+    if not reason:
+        return None
+    if reason not in _TRANSACTION_REASONS:
+        logger.warning(
+            "IAP: unknown transactionReason %r on txn=%s — stored as NULL (no downgrade hold "
+            "reads it)", raw, payload.get("transactionId"),
+        )
+        return None
+    return reason
 
 
 def _stale_delivery_reason(
@@ -1369,12 +1494,19 @@ def _superseded_overwrite_reason(
 
 
 def pick_display_subscription(
-    rows: list, now: Optional[datetime] = None
+    rows: list, now: Optional[datetime] = None, hold: Optional[Dict[str, Any]] = None
 ) -> Optional[Dict[str, Any]]:
     """The row `/users/me/subscription` shows, now that an account can hold one row per Apple
     lineage (migration 198): the one `winning_tier` would pick — entitling (an `active` row only
     before its period end; grace and billing retry always), best tier, later end — else the most
-    recently written. One row: that row, exactly as before."""
+    recently written. One row: that row, exactly as before.
+
+    `hold` is `IAPService.downgrade_hold`'s answer for the account. While a downgrade's early
+    renewal waits for the higher-tier period it replaces, users.tier keeps that period's tier
+    (`IAPService._downgrade_hold`), so the picked row is shown with the held tier and the held
+    period's end: the row agrees with the mirrored tier (the app's paywall names the plan
+    users.tier names as the current one). None, or a hold that does not outrank the picked
+    row: exactly as before."""
     if not rows:
         return None
     now = now or datetime.now(timezone.utc)
@@ -1391,9 +1523,15 @@ def pick_display_subscription(
 
     live = [r for r in rows if entitles(r)]
     if live:
-        return max(live, key=lambda r: (_TIER_RANK.get(str(r.get("tier") or "free").lower(), 0),
-                                        _parse_iso(r.get("current_period_end")) or floor))
-    return max(rows, key=lambda r: _parse_iso(r.get("updated_at")) or floor)
+        picked = max(live, key=lambda r: (_TIER_RANK.get(str(r.get("tier") or "free").lower(), 0),
+                                          _parse_iso(r.get("current_period_end")) or floor))
+    else:
+        picked = max(rows, key=lambda r: _parse_iso(r.get("updated_at")) or floor)
+    held = str((hold or {}).get("tier") or "").lower()
+    if held and _TIER_RANK.get(held, 0) > _TIER_RANK.get(
+            str(picked.get("tier") or "free").lower(), 0):
+        return {**picked, "tier": held, "current_period_end": hold.get("period_end")}
+    return picked
 
 
 # How long past `current_period_end` the expiry sweep leaves an entitling row (`_sweep_windows`).
@@ -1439,6 +1577,25 @@ def _sweep_windows() -> Dict[str, timedelta]:
     return windows
 
 
+def _renewal_verdict_pending(rows: list, check_now: datetime) -> bool:
+    """Is Apple's renewal verdict still out for one of the account's rows: an `active` row inside
+    the sweep's own `active` window past its end, or ending within the next minute?
+
+    `winning_tier` already drops such a row, but nothing demotes an account that early: the
+    sweep decides at +24 h. So the sweep's re-checks (`_recheck_recent_expiries`,
+    `_reconcile_ended_holds`) leave the account alone while it holds, judged on `check_now`, a
+    clock read per account right before the tier is computed (review round 2: a row ending
+    during the pass was demoted on the pass's own start time). The minute ahead covers
+    `winning_tier` reading its own clock a moment later."""
+    active_window = _sweep_windows()["active"]
+    for row in rows:
+        end = _parse_iso(row.get("current_period_end"))
+        if (str(row.get("status") or "").lower() == "active" and end is not None
+                and check_now - active_window < end <= check_now + _OLDER_PERIOD_MARGIN):
+            return True
+    return False
+
+
 def _is_upgraded(payload: Dict[str, Any]) -> bool:
     """Apple's `isUpgraded`: this transaction was SUPERSEDED by an upgrade in its group.
 
@@ -1463,6 +1620,48 @@ def _uuid_or_none(value: Any) -> Optional[str]:
         return str(uuid.UUID(str(value).strip()))
     except (TypeError, ValueError, AttributeError):
         return None
+
+
+def sandbox_pack_cap_exempt_user_ids() -> frozenset[str]:
+    """`settings.IAP_SANDBOX_PACK_CAP_EXEMPT_USER_IDS` as canonical (lowercase) account UUIDs.
+
+    Read at call time, never cached here; `settings` itself is an lru_cache'd singleton built at
+    start-up, so a changed Railway value applies after the redeploy (restart) it triggers. Split
+    on commas; each entry is stripped and
+    lowercased, and only a UUID is kept. A blank entry (a trailing comma) is skipped silently;
+    any other entry that is not a UUID is ignored, and ONE WARNING names the positions (1-based)
+    of all of them, never their text (it may be anything pasted by mistake). Unset, empty or not
+    a string → the empty set: the cap applies to every account, as before the setting existed.
+    """
+    raw = settings.IAP_SANDBOX_PACK_CAP_EXEMPT_USER_IDS
+    if raw is None:
+        return frozenset()
+    if not isinstance(raw, str):
+        logger.warning(
+            "IAP: IAP_SANDBOX_PACK_CAP_EXEMPT_USER_IDS is a %s, not a comma-separated string — "
+            "ignored, so the Sandbox pack cap applies to every account",
+            type(raw).__name__,
+        )
+        return frozenset()
+    exempt = set()
+    invalid = []
+    for position, entry in enumerate(raw.split(","), start=1):
+        entry = entry.strip().lower()
+        if not entry:
+            continue
+        canonical = _uuid_or_none(entry)
+        if canonical is None:
+            invalid.append(position)
+        else:
+            exempt.add(canonical)
+    if invalid:
+        logger.warning(
+            "IAP: IAP_SANDBOX_PACK_CAP_EXEMPT_USER_IDS entries at position(s) %s (1-based, "
+            "comma-separated) are not account UUIDs and were ignored — the Sandbox pack cap "
+            "still applies to the accounts they were meant to name",
+            ", ".join(str(position) for position in invalid),
+        )
+    return frozenset(exempt)
 
 
 # Postgres SQLSTATEs the consumable refund tombstone branches on (read from `.code`, never
@@ -1636,10 +1835,45 @@ class IAPService:
         #
         token = _assert_app_account_token_matches(
             payload, user_id, kind="consumable", transaction_id=transaction_id,
-            product_id=product_id,
+            product_id=product_id, supabase=self.supabase,
         )
 
-        from app.services.credit_service import CreditService, PackGrantConflict
+        # THE SANDBOX PACK CAP (finding SEC-5, owner 2026-12-21: "1 of each pack/month").
+        #
+        # A Production server also accepts SANDBOX purchases (the sibling verifier exists for
+        # App Review), and Apple never charges one, yet each was granted as real purchased
+        # credits with no limit. Now each pack product is granted at most once per account per
+        # America/New_York month when the VERIFIED payload says Sandbox and this server is
+        # configured for Production. The cap itself is atomic in SQL (migration 224).
+        #
+        # Decided from the RAW payload, never from `environment` above: its fallback to
+        # `settings.IAP_ENVIRONMENT` must never turn a payload WITHOUT the field into
+        # "Sandbox". The setting is normalised exactly as `app_store._resolve_environment`
+        # normalises it (pinned by tests/test_sandbox_pack_cap.py). On a Production server the
+        # library verifier refuses a payload whose environment is not its own, so "Sandbox"
+        # here can only have come through the Sandbox sibling verifier.
+        configured_env = (
+            (settings.IAP_ENVIRONMENT or "").strip().replace("_", "").replace(" ", "").upper()
+        )
+        sandbox_on_production = (
+            payload.get("environment") == "Sandbox" and configured_env == "PRODUCTION"
+        )
+        # THE APP REVIEW EXEMPTION (2026-12-21, decided on the owner's behalf at his request). App
+        # Review buys every pack from ONE shared demo account on each submission, so a second
+        # review in the same ET month would meet the cap. An account listed in
+        # IAP_SANDBOX_PACK_CAP_EXEMPT_USER_IDS (EMPTY by default: the owner's cap is unchanged
+        # until he lists one) is granted through today's uncapped `add_purchased_credits`. The
+        # list is read only here, for a Sandbox pack on a Production server; by account id, never
+        # by `comp_tier` (TestFlight testers hold that too).
+        cap_exempt = sandbox_on_production and (
+            _uuid_or_none(user_id) in sandbox_pack_cap_exempt_user_ids()
+        )
+
+        from app.services.credit_service import (
+            CreditService,
+            PackGrantConflict,
+            SandboxPackMonthlyLimit,
+        )
 
         try:
             outcome = CreditService().grant_purchased(
@@ -1652,17 +1886,47 @@ class IAPService:
                 price_cents=pack.get("price_cents"),
                 app_account_token=str(token) if token else None,
                 purchased_at=purchased_at.isoformat() if purchased_at else None,
+                sandbox_monthly_cap=sandbox_on_production and not cap_exempt,
             )
         except PackGrantConflict as e:
             # Translate to the IAP-layer exception billing.py already maps to 409, so the
             # client finishes the transaction instead of redelivering forever.
             raise PurchaseBoundToAnotherAccount(str(e)) from e
+        except SandboxPackMonthlyLimit as e:
+            # Ahead of the catch-all below, which would answer a retryable 503 and leave the
+            # transaction redelivering until next month, when it would be granted after all.
+            logger.warning(
+                "IAP: refusing SANDBOX credit pack on a Production server: user=%s txn=%s "
+                "product=%s — this pack was already granted to this account in Sandbox this "
+                "ET month (resets_at=%s); nothing recorded, terminal and finishable",
+                user_id, transaction_id, product_id, e.resets_at,
+            )
+            raise SandboxPurchaseLimit(
+                str(e), product_id=product_id, resets_at=e.resets_at,
+            ) from e
         except Exception as e:
             # CreditServiceUnavailable and anything else: the user WAS charged, so this must
             # surface as retryable (503) and the transaction must stay unfinished.
             raise IAPError(f"could not apply credit pack {product_id}: {e}") from e
 
         was_replay = outcome.get("outcome") == "replay"
+
+        if cap_exempt and not was_replay:
+            logger.warning(
+                "IAP: Sandbox pack cap SKIPPED for an exempt account "
+                "(IAP_SANDBOX_PACK_CAP_EXEMPT_USER_IDS): user=%s txn=%s product=%s (+%s credits) "
+                "granted UNCAPPED on a Production server — a TestFlight / App Review purchase "
+                "Apple never charged",
+                user_id, transaction_id, product_id, credits,
+            )
+        elif sandbox_on_production and not was_replay:
+            # One line per free grant, so a tester minting credits is visible in the logs.
+            logger.warning(
+                "IAP: SANDBOX credit pack GRANTED on a Production server: user=%s txn=%s "
+                "product=%s (+%s credits) — a TestFlight / App Review purchase Apple never "
+                "charged; capped at one per pack per account per ET month (migration 224)",
+                user_id, transaction_id, product_id, credits,
+            )
 
         return {
             "kind": "credit_pack",
@@ -1758,7 +2022,7 @@ class IAPService:
             _assert_app_account_token_matches(
                 payload, user_id, kind="subscription",
                 transaction_id=str(payload.get("transactionId") or ""),
-                product_id=payload.get("productId"),
+                product_id=payload.get("productId"), supabase=self.supabase,
             )
         # An App Store Server Notification knows things the transaction alone does not: a
         # DID_FAIL_TO_RENEW/GRACE_PERIOD carries a transaction whose expiresDate has already
@@ -2385,6 +2649,13 @@ class IAPService:
                 "rewriting it", original_txn_id, user_id, source,
             )
         else:
+            # MIGRATION 225: every write stores THIS transaction's own `transactionReason`, NULL
+            # when it carries none, so the stored reason always describes the stored transaction
+            # (a PURCHASE never inherits the RENEWAL it replaced). Only the downgrade hold reads it
+            # (`_downgrade_hold`); written only while the column exists (`_reason_column`).
+            if self._reason_column(prior):
+                row[_REASON_COLUMN] = _transaction_reason(payload)
+
             # SETTLE BEFORE OVERWRITING A REVOKED ROW. Migration 196 claws a refund back only
             # while the row still names the refunded period (same original transaction AND
             # period end as the credit period in force). A write that replaces a revoked row —
@@ -2563,6 +2834,13 @@ class IAPService:
         MISSING-COLUMN error, and only that (classified by `.code`), retries once without them,
         under the same fence. Anything else raises: retrying a transient error without the
         columns stored a revocation with no ordering key, and a Sandbox purchase as Production.
+
+        Migration 225's `transaction_reason` is named only once the probe saw the column
+        (`_reason_column`), but PostgREST answers a write naming a column its schema cache has
+        not reloaded yet with PGRST204. So a missing-column error on a write naming it retries
+        FIRST without that column alone (same fence; the ordering key and the environment stay),
+        and the column is re-probed `_LINEAGE_REPROBE_SECONDS` later. The purchase never waits
+        for it: only the downgrade hold reads it, and a NULL reason holds nothing.
         """
         def _once(values: Dict[str, Any]) -> bool:
             if prior:
@@ -2578,27 +2856,42 @@ class IAPService:
         try:
             return _once(row)
         except Exception as e:
-            optional = [c for c in _OPTIONAL_SUBSCRIPTION_COLUMNS if c in row]
-            if not optional or getattr(e, "code", None) not in _MISSING_COLUMN_CODES:
-                logger.error(
-                    "IAP: subscriptions write failed for txn=%s user=%s: %s: %s",
-                    original_txn_id, user_id, type(e).__name__, e,
-                )
-                raise IAPError("could not record the subscription") from e
+            failure = e
+        if _REASON_COLUMN in row and getattr(failure, "code", None) in _MISSING_COLUMN_CODES:
             logger.warning(
-                "IAP: subscriptions write with %s failed (%s: %s) — retrying without them. "
-                "Apply migrations 114 (out-of-order notification protection) and 196 "
-                "(Production-only paid credit periods).",
-                ", ".join(optional), type(e).__name__, e,
+                "IAP: subscriptions write naming %s failed for txn=%s user=%s (%s: %s) — "
+                "retrying without it; the column is probed again in %d s (migration 225 not "
+                "applied, or a schema cache that has not reloaded since)",
+                _REASON_COLUMN, original_txn_id, user_id, type(failure).__name__, failure,
+                int(_LINEAGE_REPROBE_SECONDS),
             )
+            self._reason_col, self._reason_col_probed_at = False, time.monotonic()
+            row = {k: v for k, v in row.items() if k != _REASON_COLUMN}
             try:
-                return _once({k: v for k, v in row.items() if k not in optional})
-            except Exception as e2:
-                logger.error(
-                    "IAP: subscriptions write failed for txn=%s user=%s: %s: %s",
-                    original_txn_id, user_id, type(e2).__name__, e2,
-                )
-                raise IAPError("could not record the subscription") from e2
+                return _once(row)
+            except Exception as e:
+                failure = e
+        optional = [c for c in _OPTIONAL_SUBSCRIPTION_COLUMNS if c in row]
+        if not optional or getattr(failure, "code", None) not in _MISSING_COLUMN_CODES:
+            logger.error(
+                "IAP: subscriptions write failed for txn=%s user=%s: %s: %s",
+                original_txn_id, user_id, type(failure).__name__, failure,
+            )
+            raise IAPError("could not record the subscription") from failure
+        logger.warning(
+            "IAP: subscriptions write with %s failed (%s: %s) — retrying without them. "
+            "Apply migrations 114 (out-of-order notification protection) and 196 "
+            "(Production-only paid credit periods).",
+            ", ".join(optional), type(failure).__name__, failure,
+        )
+        try:
+            return _once({k: v for k, v in row.items() if k not in optional})
+        except Exception as e2:
+            logger.error(
+                "IAP: subscriptions write failed for txn=%s user=%s: %s: %s",
+                original_txn_id, user_id, type(e2).__name__, e2,
+            )
+            raise IAPError("could not record the subscription") from e2
 
     def _settle_credit_period(self, user_id: str, original_txn_id: str) -> None:
         """Run `ensure_credit_period` NOW, before a write replaces a REVOKED row (see its call
@@ -2652,6 +2945,46 @@ class IAPService:
         if state is not True:
             logger.info("IAP: migration 198 detected — one subscriptions row per Apple lineage")
         self._lineage = True
+        return True
+
+    def _reason_column(self, prior: Optional[Dict[str, Any]] = None) -> bool:
+        """Does `subscriptions.transaction_reason` (migration 225) exist, so a write may name it?
+
+        Probed like `_lineage_schema`, on the column itself: "present" is cached for good (225 is
+        never rolled back), "absent" is re-probed after `_LINEAGE_REPROBE_SECONDS`, so applying
+        225 takes effect without a restart. Unlike that probe, a failure here NEVER blocks the
+        write it is asked for: a transient error answers from `prior` (the row as read with
+        `select("*")`, which carries every column the table has) and is not cached — so the
+        write names the column only when the database certainly has it.
+        """
+        state = getattr(self, "_reason_col", None)
+        if state is True:
+            return True
+        if state is False and (time.monotonic() - getattr(self, "_reason_col_probed_at", 0.0)
+                               < _LINEAGE_REPROBE_SECONDS):
+            return False
+        try:
+            self.supabase.table("subscriptions").select(_REASON_COLUMN).limit(1).execute()
+        except Exception as e:
+            if getattr(e, "code", None) in _MISSING_COLUMN_CODES:
+                if state is None:
+                    logger.warning(
+                        "IAP: subscriptions.%s is missing (%s) — migration 225 is not applied, so "
+                        "no transaction reason is stored and no downgrade hold applies",
+                        _REASON_COLUMN, getattr(e, "code", None),
+                    )
+                self._reason_col, self._reason_col_probed_at = False, time.monotonic()
+                return False
+            present = bool(prior) and _REASON_COLUMN in prior
+            logger.warning(
+                "IAP: could not probe subscriptions.%s (%s: %s) — this write %s it (from the row "
+                "as read); probed again on the next write",
+                _REASON_COLUMN, type(e).__name__, e, "names" if present else "leaves out",
+            )
+            return present
+        if state is not True:
+            logger.info("IAP: migration 225 detected — subscriptions.%s is stored", _REASON_COLUMN)
+        self._reason_col = True
         return True
 
     def _record_transaction(
@@ -3170,14 +3503,23 @@ class IAPService:
         Expired and revoked rows are ignored, and so is any row whose period has already
         ended — a stale row must never hold a user on a paid tier, nor demote them.
         """
+        rows = self._tier_rows(user_id)
+        return self._winning_from_rows(user_id, rows, datetime.now(timezone.utc))
+
+    def _tier_rows(self, user_id: str) -> list:
+        """Every `subscriptions` row of the account, as the tier is decided from them.
+
+        `select("*")`: migration 225's `transaction_reason` (read by the downgrade hold) comes
+        along whenever the column exists and is simply absent before, so the read path needs no
+        probe and cannot fail on a missing column. Raises `IAPError` on a failed read."""
         try:
             result = (
                 self.supabase.table("subscriptions")
-                .select("tier, status, current_period_end, original_transaction_id, environment")
+                .select("*")
                 .eq("user_id", user_id)
                 .execute()
             )
-            rows = result.data or []
+            return list(result.data or [])
         except Exception as e:
             # Fail SAFE for the user: on a read error, leave the tier alone rather than
             # guessing "free" and stripping a paying customer's access.
@@ -3187,7 +3529,8 @@ class IAPService:
             )
             raise IAPError("could not read subscriptions") from e
 
-        now = datetime.now(timezone.utc)
+    def _winning_from_rows(self, user_id: str, rows: list, now: datetime) -> str:
+        """`winning_tier` on rows already read (`_tier_rows`), at `now`."""
         best = "free"
         entitling_lineages: set = set()
         for row in rows:
@@ -3279,14 +3622,198 @@ class IAPService:
         return tier
 
     def effective_tier(self, user_id: str) -> str:
-        """max(winning subscription tier, complimentary floor) — what `users.tier` should be.
+        """max(winning subscription tier, complimentary floor, downgrade hold) — what
+        `users.tier` should be.
 
         A floor, never a ceiling: a comp-Pro account that buys Max gets Max, and when that
-        subscription lapses it returns to Pro, not Free.
+        subscription lapses it returns to Pro, not Free. The downgrade hold (`_downgrade_hold`)
+        is a floor too, and a short one: the higher tier of the paid period in force, for at
+        most its last 48 h, while the lower-tier renewal Apple charged early waits for it.
         """
-        paid = self.winning_tier(user_id)
+        return self._effective(user_id)[0]
+
+    def downgrade_hold(self, user_id: str) -> Optional[Dict[str, Any]]:
+        """The downgrade hold on the account now (`_downgrade_hold`), or None: what
+        `pick_display_subscription(rows, hold=...)` needs so `/users/me/subscription` shows the
+        tier users.tier mirrors. Raises `IAPError` on a failed read, like `effective_tier`."""
+        return self._effective(user_id)[1]
+
+    def _effective(self, user_id: str) -> tuple:
+        """(effective tier, downgrade hold or None), from ONE read of the account's rows."""
+        rows = self._tier_rows(user_id)
+        now = datetime.now(timezone.utc)
+        paid = self._winning_from_rows(user_id, rows, now)
         floor = self.comp_tier(user_id)
-        return floor if _TIER_RANK.get(floor, 0) > _TIER_RANK.get(paid, 0) else paid
+        tier = floor if _TIER_RANK.get(floor, 0) > _TIER_RANK.get(paid, 0) else paid
+        hold = self._downgrade_hold(user_id, rows, above=tier, now=now)
+        return (hold["tier"] if hold else tier), hold
+
+    def _downgrade_hold(
+        self, user_id: str, rows: list, *, above: str, now: datetime
+    ) -> Optional[Dict[str, Any]]:
+        """THE DOWNGRADE HOLD (owner, 2026-12-21, "Fix it now"; migration 225): the tier a
+        downgrade's early renewal must not take away yet, or None.
+
+        A Max subscriber who downgrades keeps Max until the Max period ends; the downgrade takes
+        effect at the renewal. Apple charges that renewal up to `_EARLY_RENEWAL_MAX` (24 h)
+        before the period ends, and its delivery moves the lineage's row to the lower tier at
+        once (198: one row per lineage), so `winning_tier` read Pro for the Max period's last
+        day — Pro limits and the PRO badge on an account that paid for Max, while its credits
+        stayed on the Max period (196 never cuts a running period short). This floor keeps the
+        tier of the paid credit period in force P (`user_credits.paid_period_id`) when ALL of
+        these hold:
+
+          * P outranks `above` (the winning tier, floored by comp), is not revoked and no
+            revoke is pending on it;
+          * P runs now (`period_start <= now < period_end`) and ends within
+            `_SUPERSEDED_CHARGE_LEAD` (48 h): the hold never outlives P and never starts long
+            before its end;
+          * an entitling PRODUCTION row of P's OWN lineage, of a paid tier below P's, that Apple
+            charged as a RENEWAL (`transaction_reason`, migration 225) already describes a later
+            period than P. A PURCHASE never holds (a lower tier bought on its own), a Sandbox row
+            never holds (no paid period exists there), and a NULL reason — every row written
+            before 225, or a payload without one — holds nothing: today's behaviour;
+          * the transaction register (198) holds no refund of P (`_register_refunded`, any
+            record of the lineage ending at P's end): a refunded Max never keeps the Max tier.
+            Checked on the register, not on P alone, because a REFUND's own reconcile runs
+            BEFORE its keyed clawback revokes P (`_unapplied`, then `_lineage_credit_steps`).
+
+        The first and the third are decided on `rows` (already read): an account with no lower
+        RENEWAL row, or already at the top tier, reads nothing more. Then 198's probe (cached),
+        `user_credits`, P, and only when everything else holds the register. Any failed read
+        raises `IAPError`, like `winning_tier`: guessing "no hold" would drop a Max payer for a
+        day, guessing "hold" could keep a refunded one on Max. The hold ends with P: the hourly
+        expiry sweep brings users.tier down after P's end (`_reconcile_ended_holds`), and the
+        credits were never touched (P stays the period in force until it ends either way).
+        """
+        top = max(_TIER_RANK.values())
+        above_rank = _TIER_RANK.get(above, 0)
+        if above_rank >= top:
+            return None
+        renewals = []
+        for r in rows:
+            if str(r.get(_REASON_COLUMN) or "").upper() != "RENEWAL":
+                continue
+            if (r.get("environment") or "Production") != "Production":
+                continue
+            if str(r.get("status") or "").lower() not in _ENTITLING_STATUSES:
+                continue
+            tier = str(r.get("tier") or "free").lower()
+            end = _parse_iso(r.get("current_period_end"))
+            if not (0 < _TIER_RANK.get(tier, 0) < top) or end is None or end <= now:
+                continue
+            renewals.append((r, tier, end))
+        if not renewals or not self._lineage_schema():
+            return None
+
+        period = self._hold_period(user_id)
+        if period is None:
+            return None
+        if str(period.get("user_id") or "") != str(user_id):
+            logger.warning(
+                "IAP: user_credits.paid_period_id of user=%s names period id=%s of user=%s — no "
+                "downgrade hold", user_id, period.get("id"), period.get("user_id"),
+            )
+            return None
+        if period.get("revoked_at") is not None or period.get("revoke_requested_at") is not None:
+            return None
+        p_tier = str(period.get("tier") or "free").lower()
+        p_rank = _TIER_RANK.get(p_tier, 0)
+        p_start = _parse_iso(period.get("period_start"))
+        p_end = _parse_iso(period.get("period_end"))
+        otid = str(period.get("original_transaction_id") or "")
+        if (p_rank <= above_rank or p_start is None or p_end is None or not otid
+                or not (p_start <= now < p_end) or p_end - now > _SUPERSEDED_CHARGE_LEAD):
+            return None
+        renewal = next(
+            ((r, tier, end) for r, tier, end in renewals
+             if str(r.get("original_transaction_id") or "") == otid
+             and _TIER_RANK.get(tier, 0) < p_rank and end - p_end > _OLDER_PERIOD_MARGIN),
+            None,
+        )
+        if renewal is None or self._hold_period_refunded(otid, p_end):
+            return None
+        row, r_tier, r_end = renewal
+        logger.info(
+            "IAP DOWNGRADE HOLD: user=%s keeps tier=%s until %s (paid period id=%s of lineage %s) "
+            "— the %s renewal Apple charged early (txn=%s, ends %s) takes over then",
+            user_id, p_tier, p_end.isoformat(), period.get("id"), otid, r_tier,
+            row.get("transaction_id"), r_end.isoformat(),
+        )
+        return {"tier": p_tier, "period_end": p_end.isoformat(), "original_transaction_id": otid,
+                "period_id": period.get("id")}
+
+    def _hold_period(self, user_id: str) -> Optional[Dict[str, Any]]:
+        """The paid credit period in force (`user_credits.paid_period_id`, migration 196) with
+        its revocation stamps, or None (no balance row, no paid period). A database without the
+        column (196 not applied) has no paid period: None, warned. Any other failure raises
+        `IAPError`."""
+        try:
+            balance = (
+                self.supabase.table("user_credits")
+                .select("paid_period_id")
+                .eq("user_id", user_id)
+                .limit(1)
+                .execute()
+            )
+        except Exception as e:
+            if getattr(e, "code", None) in _MISSING_COLUMN_CODES:
+                logger.warning(
+                    "IAP: user_credits.paid_period_id missing for user=%s (%s) — no downgrade "
+                    "hold (migration 196 not applied)", user_id, getattr(e, "code", None),
+                )
+                return None
+            logger.error(
+                "IAP: could not read the paid period in force for user=%s (%s: %s) — tier "
+                "unchanged", user_id, type(e).__name__, e,
+            )
+            raise IAPError("could not read the credit period in force") from e
+        period_id = ((balance.data or [None])[0] or {}).get("paid_period_id")
+        if period_id is None:
+            return None
+        try:
+            result = (
+                self.supabase.table("subscription_credit_periods")
+                .select("id, user_id, original_transaction_id, period_start, period_end, tier, "
+                        "revoked_at, revoke_requested_at")
+                .eq("id", period_id)
+                .limit(1)
+                .execute()
+            )
+        except Exception as e:
+            logger.error(
+                "IAP: could not read credit period id=%s for user=%s (%s: %s) — tier unchanged",
+                period_id, user_id, type(e).__name__, e,
+            )
+            raise IAPError("could not read the credit period in force") from e
+        return (result.data or [None])[0]
+
+    def _hold_period_refunded(self, original_txn_id: str, period_end: datetime) -> bool:
+        """Does the transaction register (198) hold a refund of the period ending `period_end` on
+        this lineage? Any record of the lineage that is refunded (`_register_refunded`) and ends
+        within `_OLDER_PERIOD_MARGIN` of it, whatever its tier — or ends at no known time —
+        counts: it can only answer "refunded" more often, and a refunded period never holds.
+        Raises `IAPError` on a failed read."""
+        try:
+            result = (
+                self.supabase.table(_REGISTER_TABLE)
+                .select("transaction_id, period_end, revoked_signed_at, reversed_signed_at")
+                .eq("original_transaction_id", original_txn_id)
+                .execute()
+            )
+        except Exception as e:
+            logger.error(
+                "IAP: could not read the transaction register for original=%s (%s: %s) — tier "
+                "unchanged", original_txn_id, type(e).__name__, e,
+            )
+            raise IAPError("could not read the transaction register") from e
+        for rec in result.data or []:
+            if not _register_refunded(rec):
+                continue
+            end = _parse_iso(rec.get("period_end"))
+            if end is None or abs(end - period_end) < _OLDER_PERIOD_MARGIN:
+                return True
+        return False
 
     def _revoke_tier_credits(self, user_id: str, original_txn_id: str = "") -> None:
         """Claw back the UNSPENT portion of a revoked tier's allocation. Best-effort.
@@ -3321,7 +3848,9 @@ class IAPService:
 
         Effective = the winning subscription tier, floored by `users.comp_tier` (migration 177)
         so a complimentary account (App Review's demo account, testers) is never demoted by a
-        sandbox purchase or its expiry. See `effective_tier`.
+        sandbox purchase or its expiry, and by the downgrade hold (migration 225) for the last
+        hours of a higher-tier paid period a downgrade's early renewal replaces. See
+        `effective_tier`.
 
         Since migration 196 `ensure_credit_period` sizes a PAID allocation from the
         `subscriptions` row itself — one allocation per Apple paid period, granted once — and
@@ -3549,11 +4078,19 @@ class IAPService:
                     user_id, type(e).__name__, e, _SWEEP_RECHECK_WINDOW.days,
                 )
 
-        healed, recheck_errors = self._recheck_recent_expiries(now, skip=affected, limit=limit)
+        # The downgrade hold's end (migration 225): no row expires and no notification arrives
+        # when a held higher-tier period ends, so this pass brings users.tier down itself.
+        released, hold_errors, hold_touched = self._reconcile_ended_holds(
+            now, skip=affected, limit=limit)
+        reconciled += released
+        errors += hold_errors
+
+        healed, recheck_errors = self._recheck_recent_expiries(
+            now, skip=affected | hold_touched, limit=limit)
         reconciled += healed
         errors += recheck_errors
 
-        if expired or errors or healed:
+        if expired or errors or healed or released:
             logger.info(
                 "IAP sweep: scanned=%d expired=%d users_reconciled=%d errors=%d",
                 len(rows), expired, reconciled, errors,
@@ -3564,6 +4101,158 @@ class IAPService:
             "users_reconciled": reconciled,
             "errors": errors,
         }
+
+    def _reconcile_ended_holds(
+        self, now: datetime, *, skip: set, limit: int
+    ) -> tuple:
+        """End the downgrade holds whose paid period has ended (migration 225). Returns
+        (reconciled, errors, accounts it decided on); never raises.
+
+        A hold (`_downgrade_hold`) keeps users.tier on the tier of a higher-tier paid period P
+        while the lower-tier renewal Apple charged early waits for P to end. P's end is a clock
+        event and nothing else: no row expires (the renewal row is `active` and stays so) and no
+        notification follows (Apple delivered the renewal already). So each pass brings users.tier
+        down itself.
+
+        THE SELECTION, and why it is this one. `subscription_credit_periods` is the only durable
+        record that a higher-tier paid period ended at a given time: the lineage's subscriptions
+        row already describes the lower renewal, and users.tier alone cannot tell a held account
+        from a paying Max subscriber. So it reads the periods of a tier something can be held at
+        (every paid tier above the lowest) that ENDED in the last `_SWEEP_RECHECK_WINDOW`
+        (`period_end` in [now - 7 days, now)), newest first with the primary key `id` breaking
+        ties (two lineages can end at the same instant), paged like `_recheck_recent_expiries`.
+        The window gives a failed reconcile a week of hourly retries, as the expiry re-check
+        does. A revoked period never held (`_downgrade_hold`) and is dropped, and so is an account
+        this pass already reconciled (`skip`). Only 196's columns are named, so the read works on
+        any database the hold can exist on. No index on `period_end`: the table holds one row per
+        paid period and this runs once an hour (migration 225's header).
+
+        Two batch reads narrow it before any per-account read: users.tier must still name an
+        ended period's tier (else nothing is held), and the account must carry the hold's
+        signature — a row of that period's own lineage that Apple charged as a RENEWAL at a lower
+        paid tier (`transaction_reason`, read through `select("*")`, so a database without
+        migration 225 simply has none). A Max period that ended because the next Max period began
+        — nearly every row this reads — has no such row and costs nothing more.
+
+        Each remaining account is decided like `_recheck_recent_expiries`: left alone while a
+        renewal verdict is out (`_renewal_verdict_pending`), reconciled only when users.tier
+        differs from `effective_tier` (an account a delivery or a credit read already brought down
+        is not rewritten). A failure is counted and logged; the period stays in the window and
+        users.tier keeps naming its tier, so the next pass selects the account again.
+        """
+        decided: set = set()
+        paid_ranks = sorted(rank for rank in _TIER_RANK.values() if rank > 0)
+        holdable = sorted(t for t, rank in _TIER_RANK.items()
+                          if paid_ranks and rank > paid_ranks[0])
+        if not holdable:
+            return 0, 0, decided
+        since = (now - _SWEEP_RECHECK_WINDOW).isoformat()
+        try:
+            ended = fetch_all_rows(
+                lambda: (
+                    self.supabase.table("subscription_credit_periods")
+                    .select("id, user_id, original_transaction_id, period_end, tier, revoked_at")
+                    .in_("tier", holdable)
+                    .gte("period_end", since)
+                    .lt("period_end", now.isoformat())
+                ),
+                order_by="period_end", desc=True, then_by="id",
+                what="IAP sweep: paid periods a downgrade hold may have outlived",
+                page_size=max(int(limit), 1), max_pages=_SWEEP_RECHECK_MAX_PAGES,
+            )
+        except Exception as e:
+            logger.error(
+                "IAP sweep: could not read the paid periods that ended in the last %d days (%s: "
+                "%s) — no downgrade hold is ended this pass; the next pass reads them again",
+                _SWEEP_RECHECK_WINDOW.days, type(e).__name__, e,
+            )
+            return 0, 1, decided
+
+        periods: Dict[str, list] = {}
+        for p in ended:
+            uid = str(p.get("user_id") or "")
+            if uid and uid not in skip and p.get("revoked_at") is None:
+                periods.setdefault(uid, []).append(p)
+        if not periods:
+            return 0, 0, decided
+
+        errors = 0
+        still: Dict[str, str] = {}
+        owners = list(periods)
+        for i in range(0, len(owners), _SWEEP_RECHECK_CHUNK):
+            chunk = owners[i:i + _SWEEP_RECHECK_CHUNK]
+            try:
+                users = (
+                    self.supabase.table("users").select("id, tier").in_("id", chunk).execute()
+                )
+            except Exception as e:
+                errors += 1
+                logger.error(
+                    "IAP sweep: could not read users.tier for %d accounts whose higher-tier paid "
+                    "period ended (%s: %s) — their downgrade holds end on a later pass",
+                    len(chunk), type(e).__name__, e,
+                )
+                continue
+            for u in users.data or []:
+                uid = str(u.get("id") or "")
+                tier = str(u.get("tier") or "free").lower()
+                if any(str(p.get("tier") or "").lower() == tier for p in periods.get(uid, ())):
+                    still[uid] = tier
+        if not still:
+            return 0, errors, decided
+
+        held: Dict[str, str] = {}
+        owners = list(still)
+        for i in range(0, len(owners), _SWEEP_RECHECK_CHUNK):
+            chunk = owners[i:i + _SWEEP_RECHECK_CHUNK]
+            try:
+                subs = (
+                    self.supabase.table("subscriptions").select("*").in_("user_id", chunk)
+                    .execute()
+                )
+            except Exception as e:
+                errors += 1
+                logger.error(
+                    "IAP sweep: could not read the subscriptions of %d accounts whose higher-tier "
+                    "paid period ended (%s: %s) — their downgrade holds end on a later pass",
+                    len(chunk), type(e).__name__, e,
+                )
+                continue
+            for r in subs.data or []:
+                uid = str(r.get("user_id") or "")
+                if uid not in still or str(r.get(_REASON_COLUMN) or "").upper() != "RENEWAL":
+                    continue
+                rank = _TIER_RANK.get(str(r.get("tier") or "free").lower(), 0)
+                otid = str(r.get("original_transaction_id") or "")
+                if rank > 0 and otid and any(
+                        str(p.get("original_transaction_id") or "") == otid
+                        and rank < _TIER_RANK.get(str(p.get("tier") or "free").lower(), 0)
+                        for p in periods[uid]):
+                    held[uid] = still[uid]
+
+        reconciled = 0
+        for uid, stored in held.items():
+            decided.add(uid)
+            try:
+                rows = self._account_rows(uid)
+                if _renewal_verdict_pending(rows, datetime.now(timezone.utc)):
+                    continue
+                effective = self.effective_tier(uid)
+                if effective == stored:
+                    continue
+                new_tier = self.reconcile_user_tier(uid)
+                reconciled += 1
+                logger.info(
+                    "IAP sweep: downgrade hold ENDED for user=%s — its %s paid period ended, "
+                    "users.tier %s → %s (no delivery needed)", uid, stored, stored, new_tier,
+                )
+            except Exception as e:
+                errors += 1
+                logger.error(
+                    "IAP sweep: ending the downgrade hold of user=%s (users.tier=%s) FAILED (%s: "
+                    "%s) — retried by the next pass", uid, stored, type(e).__name__, e,
+                )
+        return reconciled, errors, decided
 
     def _recheck_recent_expiries(
         self, now: datetime, *, skip: set, limit: int
@@ -3646,21 +4335,11 @@ class IAPService:
                 if tier != "free":
                     mirrored[str(u.get("id"))] = tier
 
-        active_window = _sweep_windows()["active"]
         reconciled = 0
         for uid, stored in mirrored.items():
             try:
                 rows = self._account_rows(uid)
-                check_now = datetime.now(timezone.utc)
-                pending = False
-                for row in rows:
-                    end = _parse_iso(row.get("current_period_end"))
-                    if (str(row.get("status") or "").lower() == "active" and end is not None
-                            and check_now - active_window < end
-                            <= check_now + _OLDER_PERIOD_MARGIN):
-                        pending = True
-                        break
-                if pending:
+                if _renewal_verdict_pending(rows, datetime.now(timezone.utc)):
                     continue
                 effective = self.effective_tier(uid)
                 if effective == stored:

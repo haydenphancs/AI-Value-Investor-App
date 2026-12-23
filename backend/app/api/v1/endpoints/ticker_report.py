@@ -18,7 +18,8 @@ Phase 3 error contract:
   Gemini quota, ValueError "no profile", etc.).
 
 Endpoints:
-  GET  /stocks/{ticker}/report?persona=warren_buffett
+  GET  /stocks/{ticker}/report?persona=warren_buffett          (billable on a cache miss)
+  GET  /stocks/{ticker}/report/cached?persona=warren_buffett   (free cache read, else 404)
 """
 
 import asyncio
@@ -40,6 +41,7 @@ from app.api.error_response import (
     ticker_delisted_error,
 )
 from app.config import settings
+from app.core.client_app_version import capture_client_app_version
 from app.database import get_supabase
 from app.dependencies import (
     get_current_user,
@@ -70,6 +72,7 @@ from app.services.ticker_report_cache import (
 )
 from app.services.ticker_report_service import TickerReportService
 from app.services.listing_status_service import PAID_DOOR_WAIT, get_delisted_for_symbols
+from app.services.report_congress_gate import gate_report_congress
 
 logger = logging.getLogger(__name__)
 
@@ -99,42 +102,28 @@ _USER_GENERATIONS: Dict[Tuple[str, str, str], "asyncio.Future[Any]"] = {}
 _LEADER_DIED = object()
 
 
-@router.get("/{ticker}/report")
-async def get_ticker_report(
-    ticker: str,
-    persona: str = Query("warren_buffett", description="Investor persona key"),
-    user: dict = Depends(get_current_user),  # account-only: a cache miss is a paid generation
-    _rate: None = ReportRateLimit,
-):
-    """
-    Generate a comprehensive ticker report.
+def _for_caller(answer: Any, user: dict) -> Any:
+    """``answer`` as THIS caller's plan may see it: the last step of every return that can
+    carry a report (owner 2026-12-21, "Gate it like Holders").
 
-    Billing: a cache HIT is free; a cache MISS runs the full AI pipeline and costs
-    `CreditService.DEEP_RESEARCH_COST` credits, charged upfront and refunded on ANY
-    non-delivery (generation error, a degraded report, schema drift, or a deploy cancelling
-    the request). A same-user request for a generation that is still running joins it and is
-    never charged a second time. A CONFIRMED delisting answers 409 `TICKER_DELISTED` before
-    any charge (a cached report for it is still served free; an undecided check proceeds).
+    An error Response carries no report content and passes as is; anything else goes through
+    `report_congress_gate.gate_report_congress` on the caller's CURRENT plan, read per request
+    (`user["tier"]`), so a report dict comes out gated and an unknown shape raises rather than
+    reach the wire ungated. ``for_app=True``: the app draws this answer, so a locked copy is
+    also shaped for the caller's `X-App-Version` (before 1.06 it carries no Hidden Market
+    Signals card at all — "Hide card on old versions"). Sync, and applied only on the way OUT:
+    the value a cache keeps, the single-flight future hands to a joiner and the leader settles
+    on is always the FULL report — a Free read never strips the block from the next Pro read,
+    and each joiner is gated on its own plan and its own app version."""
+    if isinstance(answer, Response):
+        return answer
+    return gate_report_congress(answer, user.get("tier"), user_id=user.get("id"), for_app=True)
 
-    ACCOUNT-ONLY. This used to accept guests, metered per install against
-    `GUEST_REPORT_MONTHLY_LIMIT` (migration 106) keyed off the `X-Guest-Id`-derived
-    uuid — but that header is chosen by the CLIENT, so rotating it handed out a fresh
-    allowance per request and left the most expensive call in the product effectively
-    unmetered. Credits are FK-bound to a real `public.users` row and cannot be rotated.
-    Two in-process controls still bound the blast radius even when Supabase is
-    unreachable:
-      * `ReportRateLimit` — a per-INSTALL window, so one abusive install cannot
-        spend anyone else's allowance.
-      * `REPORT_GET_MAX_INFLIGHT` — a global admission gate returning 409
-        SYSTEM_BUSY past a safe backlog.
 
-    Cache strategy: a recent completed `research_reports` row (legacy) AND the
-    dedicated `ticker_report_cache` (24h close-aligned) are both checked here — so
-    the charge and the admission gate fire strictly on a genuine generation, never
-    on a cache hit.
-    """
-    ticker = ticker.upper().strip()
-
+def _refuse_bad_request(ticker: str, persona: str) -> Optional[JSONResponse]:
+    """The input checks both report routes run first (`ticker` already upper-cased and
+    stripped): INVALID_INPUT for an empty or over-long symbol, INVALID_PERSONA for a key outside
+    `VALID_PERSONAS`, else None."""
     if not ticker or len(ticker) > 10:
         return make_error_response(
             ErrorCode.INVALID_INPUT,
@@ -151,7 +140,17 @@ async def get_ticker_report(
             # the hint the user needed was destroyed without an error anywhere.
             details={"persona": persona, "valid": ", ".join(sorted(VALID_PERSONAS))},
         )
+    return None
 
+
+async def _free_report(ticker: str, persona: str) -> Optional[Dict[str, Any]]:
+    """The two FREE paths both report routes share: the FULL, validated report a cache already
+    holds for (ticker, persona), or None.
+
+    It never charges, generates, joins a running generation or writes anything, and it never
+    gates: each route passes a hit through `_for_caller` itself, OUTSIDE any `try`, so a gate
+    error is a loud 500 — never "a cache check failed", which used to fall through to the next
+    free path and then into the billable door."""
     # ── FREE PATH 1: legacy back-compat cache (recent completed research_reports).
     try:
         cached = await _check_legacy_report_cache(ticker, persona)
@@ -209,6 +208,61 @@ async def get_ticker_report(
             "MISS rather than serving a payload iOS cannot decode",
             ticker, persona,
         )
+    return None
+
+
+@router.get("/{ticker}/report")
+async def get_ticker_report(
+    ticker: str,
+    persona: str = Query("warren_buffett", description="Investor persona key"),
+    user: dict = Depends(get_current_user),  # account-only: a cache miss is a paid generation
+    _rate: None = ReportRateLimit,
+    # Records X-App-Version: a plan without Congress on an app before 1.06 gets no Hidden
+    # Market Signals card (`_for_caller`, `REPORT_CONGRESS_LOCK_MIN_APP_VERSION`).
+    _app_version: None = Depends(capture_client_app_version),
+):
+    """
+    Generate a comprehensive ticker report.
+
+    Billing: a cache HIT is free; a cache MISS runs the full AI pipeline and costs
+    `CreditService.DEEP_RESEARCH_COST` credits, charged upfront and refunded on ANY
+    non-delivery (generation error, a degraded report, schema drift, or a deploy cancelling
+    the request). A same-user request for a generation that is still running joins it and is
+    never charged a second time. A CONFIRMED delisting answers 409 `TICKER_DELISTED` before
+    any charge (a cached report for it is still served free; an undecided check proceeds).
+
+    The app's re-read after a plan change is NOT a flag on this route: it is
+    `GET /{ticker}/report/cached` (`get_cached_ticker_report`), a path a server that predates
+    it answers with a 404 — an unknown QUERY parameter here would be ignored and bill.
+
+    ACCOUNT-ONLY. This used to accept guests, metered per install against
+    `GUEST_REPORT_MONTHLY_LIMIT` (migration 106) keyed off the `X-Guest-Id`-derived
+    uuid — but that header is chosen by the CLIENT, so rotating it handed out a fresh
+    allowance per request and left the most expensive call in the product effectively
+    unmetered. Credits are FK-bound to a real `public.users` row and cannot be rotated.
+    Two in-process controls still bound the blast radius even when Supabase is
+    unreachable:
+      * `ReportRateLimit` — a per-INSTALL window, so one abusive install cannot
+        spend anyone else's allowance.
+      * `REPORT_GET_MAX_INFLIGHT` — a global admission gate returning 409
+        SYSTEM_BUSY past a safe backlog.
+
+    Cache strategy: a recent completed `research_reports` row (legacy) AND the
+    dedicated `ticker_report_cache` (24h close-aligned) are both checked here — so
+    the charge and the admission gate fire strictly on a genuine generation, never
+    on a cache hit.
+    """
+    ticker = ticker.upper().strip()
+    bad = _refuse_bad_request(ticker, persona)
+    if bad is not None:
+        return bad
+
+    # ── FREE PATHS (`_free_report`): a report a cache already holds is served free. The gate
+    #    runs HERE, outside any `try`: a gate error is a loud 500, never a fall-through into the
+    #    billable door below.
+    hit = await _free_report(ticker, persona)
+    if hit is not None:
+        return _for_caller(hit, user)
 
     # ── PER-USER SINGLE-FLIGHT: one billable generation per (user, ticker, persona).
     #    A same-user request that finds its own generation still running JOINS it — no
@@ -233,7 +287,7 @@ async def get_ticker_report(
     key = (str(user["id"]), ticker, persona)
     leader = _USER_GENERATIONS.get(key)
     if leader is not None:
-        return await _join_logged(leader, ticker, persona, user)
+        return _for_caller(await _join_logged(leader, ticker, persona, user), user)
 
     # ── DELISTED: a NEW report on a confirmed delisting is refused, BEFORE the admission gate
     #    and the precharge (owner, 2026-11-13: "approve phase 2 too"). AFTER both free paths
@@ -248,18 +302,63 @@ async def get_ticker_report(
     # Re-read after the await above: a leader may have registered while the check ran.
     leader = _USER_GENERATIONS.get(key)
     if leader is not None:
-        return await _join_logged(leader, ticker, persona, user)
+        return _for_caller(await _join_logged(leader, ticker, persona, user), user)
     fut: "asyncio.Future[Any]" = asyncio.get_running_loop().create_future()
     _USER_GENERATIONS[key] = fut
     result: Any = _LEADER_DIED
     try:
         result = await _billable_generation(ticker, persona, user)
-        return result
+        # The future below settles on the FULL `result`: each joiner is gated on its own plan.
+        return _for_caller(result, user)
     finally:
         if _USER_GENERATIONS.get(key) is fut:
             _USER_GENERATIONS.pop(key, None)
         if not fut.done():
             fut.set_result(result)
+
+
+@router.get("/{ticker}/report/cached")
+async def get_cached_ticker_report(
+    ticker: str,
+    persona: str = Query("warren_buffett", description="Investor persona key"),
+    user: dict = Depends(get_current_user),  # account-only, exactly like the report door
+    # The SAME instance as the report door: one `report:` window per caller for both routes.
+    _rate: None = ReportRateLimit,
+    # Records X-App-Version, so a hit is shaped for the caller's app like the report door's.
+    _app_version: None = Depends(capture_client_app_version),
+):
+    """A report a cache already holds, else 404 `REPORT_NOT_FOUND` — the app's re-read of a
+    report on screen after a plan change (owner 2026-12-21), so the Congress block follows the
+    caller's new plan.
+
+    The two free paths (`_free_report`) alone, gated and shaped by `_for_caller` like every
+    return of the report door. It NEVER charges or pre-charges, generates, joins a running
+    generation (that answer is its leader's, not a stored report), runs the admission gate or
+    the delisted check, or writes anything.
+
+    A PATH of its own on purpose, not a flag on the billable route: a server that predates this
+    read answers an unknown path with a 404 (the app keeps the report it shows), where it would
+    IGNORE an unknown query parameter and run the paid door — a 20-credit generation nobody
+    tapped."""
+    ticker = ticker.upper().strip()
+    bad = _refuse_bad_request(ticker, persona)
+    if bad is not None:
+        return bad
+
+    hit = await _free_report(ticker, persona)
+    if hit is not None:
+        return _for_caller(hit, user)
+
+    logger.info(
+        "Report %s/%s cached read for user=%s: no cached report — 404, nothing generated or "
+        "charged", ticker, persona, user.get("id"),
+    )
+    return make_error_response(
+        ErrorCode.REPORT_NOT_FOUND,
+        message=f"no cached report for {ticker}/{persona} (cached read)",
+        user_message="No saved copy of this report is available to refresh.",
+        details={"ticker": ticker, "persona": persona, "step": "cache_only"},
+    )
 
 
 async def _refuse_if_delisted(ticker: str, persona: str, user: dict):

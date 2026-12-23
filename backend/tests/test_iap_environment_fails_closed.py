@@ -175,3 +175,87 @@ def test_online_revocation_checks_are_on_outside_local_environments():
     """A revoked certificate must not keep verifying; the local environments have nothing to
     check against, which is exactly why they must not be the default."""
     assert app_store._LOCAL_ENVIRONMENTS == {"XCODE", "LOCALTESTING"}
+
+
+# ── End to end: the forged Max purchase the module docstring describes, against Production ──
+#
+# Every test above checks a CONFIGURATION gate. This one posts the actual attack — an
+# UNSIGNED JWT claiming `environment: "Xcode"` and the Max product — through the real handler
+# and the real verifier built from the shipped root certificate, with the deploy configured
+# exactly like Railway (`IAP_ENVIRONMENT=Production`, `ENVIRONMENT=production`). The payload's
+# own environment claim must buy nothing: Production never takes the library's
+# skip-the-signature branch, so the missing x5c chain is refused before any certificate work,
+# before any OCSP request, and before the IAP service exists.
+
+def _b64url_json(obj) -> str:
+    import base64
+    import json
+
+    raw = json.dumps(obj, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+@pytest.mark.parametrize("header", [{"alg": "none", "typ": "JWT"}, {"alg": "ES256"}],
+                         ids=["alg-none", "es256-claimed-no-x5c"])
+def test_an_unsigned_xcode_jwt_is_refused_by_a_production_deploy_end_to_end(
+    monkeypatch, header
+):
+    import asyncio
+    import json
+
+    from appstoreserverlibrary import signed_data_verifier as library
+
+    from app.api.v1.endpoints import billing
+    from app.schemas.subscription import VerifyPurchaseRequest
+
+    forged = ".".join([
+        _b64url_json(header),
+        _b64url_json({
+            "transactionId": "2000000999999999",
+            "originalTransactionId": "2000000999999999",
+            "productId": "com.phan.caydex.max.monthly",
+            "bundleId": settings.IAP_BUNDLE_ID,
+            "environment": "Xcode",
+            "type": "Auto-Renewable Subscription",
+            "signedDate": 1_766_300_000_000,
+        }),
+        "",
+    ])
+
+    applied, ocsp_posts = [], []
+
+    class _RecordingService:
+        def apply_verified_transaction(self, *args, **kwargs):
+            applied.append((args, kwargs))
+            raise AssertionError("a forged purchase reached the entitlement service")
+
+    monkeypatch.setattr(billing, "get_iap_service", lambda: _RecordingService())
+    monkeypatch.setattr(library.requests, "post",
+                        lambda *a, **k: ocsp_posts.append(a) or (_ for _ in ()).throw(
+                            AssertionError("OCSP was contacted for an unsigned payload")))
+
+    saved = (settings.IAP_ENVIRONMENT, settings.ENVIRONMENT, settings.IAP_APP_APPLE_ID,
+             settings.IAP_ROOT_CERT_DIR)
+    try:
+        settings.IAP_ENVIRONMENT = "Production"
+        settings.ENVIRONMENT = "production"
+        settings.IAP_APP_APPLE_ID = 6740000001          # a Production verifier needs one
+        settings.IAP_ROOT_CERT_DIR = "certs/apple"
+        app_store.reset_verifier_cache()
+        # The real verifier really builds here (shipped AppleRootCA-G3) — not a 503 shortcut.
+        assert app_store.get_verifier() is not None
+
+        resp = asyncio.run(billing.verify_purchase(
+            request=VerifyPurchaseRequest(signed_transaction=forged),
+            user={"id": "aaaabbbb-cccc-4ddd-8eee-ffff00009999", "tier": "free"},
+        ))
+    finally:
+        (settings.IAP_ENVIRONMENT, settings.ENVIRONMENT, settings.IAP_APP_APPLE_ID,
+         settings.IAP_ROOT_CERT_DIR) = saved
+        app_store.reset_verifier_cache()
+
+    body = json.loads(resp.body)
+    assert resp.status_code == 400, body
+    assert body["error_code"] == "INVALID_INPUT"
+    assert applied == [], "the forged Max purchase was applied"
+    assert ocsp_posts == []

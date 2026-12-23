@@ -310,3 +310,29 @@ def test_a_request_with_no_forwarded_header_still_works():
     assert billing._webhook_rate_limited(_req("198.51.100.5")) is False
     assert "198.51.100.5" in billing._webhook_hits
 
+
+
+def test_the_429_log_line_names_the_edge_supplied_address_not_the_forged_one(monkeypatch, caplog):
+    """2026-12-21 (iap-verify finding 3, optional half). The limiter keys on
+    `trusted_client_ip`, but its WARNING logged `request.client.host` — the leftmost
+    X-Forwarded-For entry the caller wrote — so an operator reading the flood's log line was
+    shown whatever address the attacker chose, a different one per request."""
+    import asyncio
+
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(billing, "_webhook_rate_limited", lambda _request: True)
+    forged, real_peer = "10.66.66.66", "203.0.113.77"
+
+    async def _never_parsed():
+        raise AssertionError("a limited request's body was parsed")
+
+    req = _xff_req(forged, real_peer)
+    req.json = _never_parsed
+    with caplog.at_level("WARNING", logger="app.api.v1.endpoints.billing"):
+        with pytest.raises(HTTPException) as ei:
+            asyncio.run(billing.app_store_notifications(req))
+    assert ei.value.status_code == 429
+    lines = [r.getMessage() for r in caplog.records if "IAP webhook rate-limited" in r.getMessage()]
+    assert len(lines) == 1, caplog.text
+    assert real_peer in lines[0] and forged not in lines[0], lines[0]

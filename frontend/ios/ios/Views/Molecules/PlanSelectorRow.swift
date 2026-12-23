@@ -14,15 +14,43 @@ import SwiftUI
 
 struct PlanSelectorRow: View {
     let plan: PlanDTO
-    /// Apple's localized price. The catalog's `priceLabel` is USD cents from our own DB,
-    /// so it is a FALLBACK only — showing "$14.99" while the App Store charges €16.99 is
-    /// a refund request and an App Review note.
+    /// Apple's localized price, or nil when Apple has not quoted one. The catalog's
+    /// `priceLabel` is USD cents from our own DB, so a PAID row never shows it — "$14.99" while
+    /// the App Store charges €16.99 is a refund request and an App Review note. It used to be
+    /// the fallback, so a failed product load showed exactly that. Only the free plan reads the
+    /// catalog's label ("Free" is not a price Apple quotes).
     let displayPrice: String?
     let isSelected: Bool
     let isCurrent: Bool
+    /// True while the App Store products are loading. A paid row with no price yet shows a
+    /// spinner then, and "Price unavailable" only once the load has ended without one.
+    var isLoadingPrice: Bool = false
     let action: () -> Void
 
-    private var price: String { displayPrice ?? plan.priceLabel }
+    private var isPaid: Bool { plan.priceCents > 0 }
+
+    /// The price as VoiceOver reads it — the same value the row draws, in words. Nil for a free
+    /// plan whose label just repeats its name ("Free, Free").
+    private var spokenPrice: String? {
+        guard isPaid else {
+            let label = plan.priceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+            let repeatsName = label.caseInsensitiveCompare(plan.displayName) == .orderedSame
+            return label.isEmpty || repeatsName ? nil : label
+        }
+        if let displayPrice { return "\(displayPrice) per month" }
+        return isLoadingPrice ? "price loading" : Self.priceUnavailable
+    }
+
+    /// Name, price, monthly credits, current — what a sighted user reads off the row. The credit
+    /// count is interpolated as a NUMBER so it is grouped ("4,000") exactly like the caption.
+    private var accessibilitySummary: Text {
+        var price = ""
+        if let spokenPrice { price = spokenPrice + ", " }
+        let current = isCurrent ? ", current plan" : ""
+        return Text("\(plan.displayName), \(price)\(plan.monthlyCredits) credits a month\(current)")
+    }
+
+    private static let priceUnavailable = "Price unavailable"
 
     var body: some View {
         Button(action: action) {
@@ -61,7 +89,7 @@ struct PlanSelectorRow: View {
         }
         .buttonStyle(PlainButtonStyle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(plan.displayName), \(price)\(isCurrent ? ", current plan" : "")")
+        .accessibilityLabel(accessibilitySummary)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 
@@ -87,13 +115,31 @@ struct PlanSelectorRow: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
+    /// Free → the catalog's "Free". Paid → Apple's price + " /mo", a spinner while products
+    /// load, else "Price unavailable" with no " /mo" (it is not a monthly anything).
+    @ViewBuilder
     private var priceLabel: some View {
-        Text(price)
-            .font(AppTypography.headingSmall)
-            .foregroundColor(AppColors.textPrimary)
-        + Text(plan.priceCents > 0 ? " /mo" : "")
-            .font(AppTypography.caption)
-            .foregroundColor(AppColors.textMuted)
+        if !isPaid {
+            Text(plan.priceLabel)
+                .font(AppTypography.headingSmall)
+                .foregroundColor(AppColors.textPrimary)
+        } else if let displayPrice {
+            Text(displayPrice)
+                .font(AppTypography.headingSmall)
+                .foregroundColor(AppColors.textPrimary)
+            + Text(" /mo")
+                .font(AppTypography.caption)
+                .foregroundColor(AppColors.textMuted)
+        } else if isLoadingPrice {
+            ProgressView()
+                .controlSize(.small)
+                .tint(AppColors.textMuted)
+        } else {
+            Text(Self.priceUnavailable)
+                .font(AppTypography.bodySmall)
+                .foregroundColor(AppColors.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 

@@ -670,7 +670,7 @@ class ChatService:
 
     async def _resolve_grounding(
         self, context_type, reference_id, client_context, user_id, context_is_replayed: bool,
-        meta_out: Optional[Dict[str, Any]] = None,
+        meta_out: Optional[Dict[str, Any]] = None, user_tier: Optional[str] = None,
     ):
         """Resolve the screen's grounding block and decide what it IS.
 
@@ -694,13 +694,16 @@ class ChatService:
         `report_persona_key` and `report_as_of` (the grounded report's as-of date, which the
         web-results caveat names). The 5-tuple return is unchanged, so existing callers and
         stubs keep working.
+
+        ``user_tier`` is the caller's plan: the report chat grounds on the report's Congress
+        block only for a plan that includes it (`report_congress_gate`); None stays LOCKED.
         """
         from app.services.chat_context_resolver import get_chat_context_resolver
         # The key's presence tells the resolver this caller handles app text it appends.
         meta: Dict[str, Any] = {"client_text_appended": False}
         context = await get_chat_context_resolver().resolve(
             context_type, reference_id, client_context=client_context, user_id=user_id,
-            meta=meta,
+            meta=meta, user_tier=user_tier,
         )
         # Both are for the cache decision below only, never part of `meta_out`.
         client_text_appended = bool(meta.pop("client_text_appended", False))
@@ -840,7 +843,7 @@ class ChatService:
         (context, _server_grounded, context_is_replayed, cache_safe,
          report_persona_key) = await self._resolve_grounding(
             context_type, reference_id, context, user_id, context_is_replayed,
-            meta_out=grounding_meta,
+            meta_out=grounding_meta, user_tier=user_tier,
         )
         # The report chat's mode voice (None outside a REPORT session) — logged once per turn.
         voice_key = self._log_report_voice(session_id, session_type, report_persona_key, reference_id)
@@ -1250,8 +1253,13 @@ class ChatService:
         reader_lens: Optional["ReaderLens | str"] = None,
         user_id: Optional[str] = None,
         include_today_line: bool = True,
+        user_tier: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Build everything a STREAMED response needs, WITHOUT calling Gemini.
+
+        ``user_tier`` is the caller's plan (``user["tier"]``), read only by the report chat's
+        grounding to gate the report's Congress block; None stays LOCKED (as in
+        ``generate_response``).
 
         Function-calling can't stream, so instead of letting Gemini pick a tool
         we (a) resolve the screen's grounding block, (b) build the same system
@@ -1269,7 +1277,7 @@ class ChatService:
         (context, server_grounded, context_is_replayed, cache_safe,
          report_persona_key) = await self._resolve_grounding(
             context_type, reference_id, context, user_id, context_is_replayed,
-            meta_out=grounding_meta,
+            meta_out=grounding_meta, user_tier=user_tier,
         )
         # The report chat's mode voice (None outside a REPORT session) — logged once per turn.
         voice_key = self._log_report_voice(session_id, session_type, report_persona_key, reference_id)

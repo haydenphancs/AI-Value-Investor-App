@@ -830,10 +830,15 @@ async def get_identity_only_user(
 # THREE THINGS DELIBERATELY KEPT, each of which would be a real defect to "clean up":
 #
 #   1. `is_guest: False` is still stamped, and must be. Call sites read it with a
-#      FAIL-SAFE default — `whales.py:130` does `bool(user.get("is_guest", True))`, i.e.
-#      absent means DENY. Returning a bare `get_current_user` row here would silently
-#      classify every signed-in user as a guest and disable whale force-refresh for
-#      everyone, with nothing failing loudly. The key must be present and explicitly False.
+#      FAIL-SAFE default — the whale profile route (`whales.get_whale_profile`) passes
+#      `is_guest=bool(user.get("is_guest", True))`, i.e. absent means DENY. Whale
+#      force-refresh is OPERATOR-ONLY: the route also passes `is_operator`
+#      (`whales._is_operator`: `users.is_admin` strictly True, or an `X-Admin-Token`
+#      matching `settings.ADMIN_TOKEN`), a plain account's flag is ignored, and
+#      `WhaleService._get_whale_profile_ungated` honours the flag only for a non-guest
+#      operator. Returning a bare `get_current_user` row here would silently classify every
+#      signed-in user as a guest and disable force-refresh for the operators too, with
+#      nothing failing loudly. The key must be present and explicitly False.
 #
 #   2. They delegate to `get_current_user`, not to a hand-rolled check. That is what
 #      preserves the whole credential grid: AUTH_REQUIRED (no credential — client must NOT

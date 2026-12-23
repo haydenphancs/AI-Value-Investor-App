@@ -22,10 +22,13 @@
 
 import Foundation
 import Combine
+import OSLog
 import StoreKit
 
 @MainActor
 final class BuyCreditsViewModel: ObservableObject {
+
+    private static let log = Logger(subsystem: "com.phan.caydex", category: "credits")
 
     @Published var catalog: CreditPackCatalog?
     @Published var isLoading = false
@@ -116,7 +119,14 @@ final class BuyCreditsViewModel: ObservableObject {
     ///
     /// Computed, never stored: a stored copy survives a successful retry and leaves a stale
     /// warning sitting over working cards.
+    ///
+    /// Nothing while Apple's answer is still out (`PaywallViewModel.storefrontNotice(for:)`
+    /// does the same): the catalog lands first, so during every first load each pack has no
+    /// product yet and the screen said "Credit packs aren't available on this device right
+    /// now." over cards that were about to get their prices. The pack cards show a spinner
+    /// instead. `BuyCreditsView` observes the store, so this is re-read when the load ends.
     var storefrontNotice: String? {
+        guard !store.isLoadingProducts else { return nil }
         guard hasUnpurchasablePacks else { return nil }
         return store.productLoadError
             ?? "Credit packs aren't available on this device right now."
@@ -169,7 +179,8 @@ final class BuyCreditsViewModel: ObservableObject {
     }
 
     /// Apple's localized price, e.g. "$4.99" or "€5,49". Nil until products load — the view
-    /// then falls back to the catalog's USD `priceLabel` rather than showing nothing.
+    /// then shows "Price unavailable", NEVER the catalog's USD `priceLabel` (a price we might
+    /// not charge; see `BuyCreditsView.priceLabel`).
     func displayPrice(for pack: CreditPackDTO) -> String? {
         store.creditPackProduct(id: pack.productId)?.displayPrice
     }
@@ -232,7 +243,14 @@ final class BuyCreditsViewModel: ObservableObject {
                     + "credits were added. If you were charged, contact support."
             }
         } catch {
-            purchaseError = AppError.from(error).message
+            let appError = AppError.from(error)
+            // A cancel is not a failure: `.cancelled` has no message, and the "Purchase Failed"
+            // alert would open with no text in it.
+            guard !appError.isCancellation else {
+                Self.log.info("credit pack purchase \(pack.productId, privacy: .public) cancelled")
+                return
+            }
+            purchaseError = appError.message
         }
     }
 

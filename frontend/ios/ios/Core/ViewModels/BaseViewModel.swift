@@ -65,8 +65,21 @@ class BaseViewModel: ObservableObject {
 
     // MARK: - Dependencies
 
-    /// Reference to global app state
-    weak var appState: AppState?
+    /// Reference to global app state.
+    ///
+    /// Publishes when it is injected. A screen builds its view model in `@StateObject` (no
+    /// environment yet) and hands it the AppState in `.onAppear`, AFTER the first body ran with
+    /// `appState == nil`. Every derived flag (`isAuthenticated`, `isRestoring`, the balance)
+    /// reads through this reference, and a plain stored property publishes nothing, so that
+    /// first body stayed on screen: Account opened during `.restoring` showed "Guest" and a
+    /// Sign In button, with Sign Out hidden, until the status happened to change (2026-12-21).
+    /// Only a real change publishes, so `.onAppear` re-assigning the same AppState after a
+    /// navigation pop does not.
+    weak var appState: AppState? {
+        didSet {
+            if oldValue !== appState { objectWillChange.send() }
+        }
+    }
 
     /// API client for network requests
     var apiClient: APIClient {

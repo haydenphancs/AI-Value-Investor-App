@@ -54,10 +54,10 @@ async def test_a_signed_in_account_passes_through_flagged_not_guest(monkeypatch)
 
     Was `test_a_signed_in_account_always_wins`, which proved a client-supplied X-Guest-Id
     could not re-bucket a signed-in user. There is no bucket to be re-assigned to now, but the
-    second half of that test is MORE load-bearing than before: `whales.py:130` reads
+    second half of that test is MORE load-bearing than before: `whales.get_whale_profile` reads
     `bool(user.get("is_guest", True))` — absent means DENY — so a wrapper that returned a bare
     account row would classify every signed-in user as a guest and silently disable whale
-    force-refresh for the whole user base.
+    force-refresh for the operators too (it is operator-only: `whales._is_operator`).
     """
     got = await get_watchlist_identity(
         user={"id": "real-user-1", "email": "u@example.com", "tier": "pro"}

@@ -319,6 +319,64 @@ def test_backend_strict_routes_are_discoverable():
     assert ("POST", "/{whale_id}/follow") in strict
 
 
+
+# The report's two routes, each paired with the backend route its APIEndpoint path names
+# (2026-12-21). The cached read is a path of its OWN — never a flag on the paid route, which a
+# server that does not know it would ignore and bill — so it must be a strict route itself.
+_REPORT_PAIRS = [
+    ("getTickerReport", "/api/v1/stocks/\\(ticker)/report", "/{ticker}/report"),
+    ("getCachedTickerReport", "/api/v1/stocks/\\(ticker)/report/cached", "/{ticker}/report/cached"),
+]
+
+
+def _swift_paths(src: str) -> dict[str, str]:
+    """case name → the literal its `path` arm returns, for `case .x(let ticker, _):` arms."""
+    block = src[src.index("nonisolated var path: String {"):src.index("nonisolated var method: HTTPMethod {")]
+    block = "\n".join(line for line in block.splitlines() if not line.strip().startswith("//"))
+    return dict(re.findall(r'case \.(\w+)\(let ticker, _\):\s*return "([^"]+)"', block))
+
+
+@pytest.mark.parametrize("case_name,swift_path,backend_path", _REPORT_PAIRS)
+def test_each_report_route_the_app_calls_is_a_strict_backend_route(case_name, swift_path, backend_path):
+    assert _swift_paths(_swift_source()).get(case_name) == swift_path, (
+        f"{case_name} calls another path — re-pair it with its backend route")
+    # The route is declared on the report router (mounted under /stocks) AND takes a strict
+    # dependency: a signed-out caller is refused before any read, matching `.signInRequired`.
+    ticker_report = (_ENDPOINTS_DIR / "ticker_report.py").read_text()
+    assert f'@router.get("{backend_path}")' in ticker_report, f"no GET {backend_path} on the report router"
+    api = (_ENDPOINTS_DIR.parent / "api.py").read_text()
+    assert re.search(r'include_router\(ticker_report\.router, prefix="/stocks"', api), "the report router moved"
+    assert ("GET", backend_path) in _backend_strict_routes(), (
+        f"GET {backend_path} takes no strict auth dependency, but {case_name} is `.signInRequired`")
+
+
+@pytest.mark.parametrize("label,swift,server", [
+    ("the app calls the paid route's path",
+     ('return "/api/v1/stocks/\\(ticker)/report/cached"', 'return "/api/v1/stocks/\\(ticker)/report"'), None),
+    ("the server's cached read is not strict", None,
+     ("    user: dict = Depends(get_current_user),  # account-only, exactly like the report door\n",
+      "    user: dict = Depends(get_current_user_or_guest),\n")),
+    ("the server mounts it elsewhere", None, ('@router.get("/{ticker}/report/cached")', '@router.get("/{ticker}/cached")')),
+])
+def test_the_report_pairing_kills_its_mutants(monkeypatch, label, swift, server):
+    """Anti-vacuity, in memory (no file on disk changes): each mutation fails the pairing."""
+    test_each_report_route_the_app_calls_is_a_strict_backend_route(*_REPORT_PAIRS[1])  # the real pair passes
+    real_read = Path.read_text
+    targets = {_ENDPOINT_SWIFT.resolve(): swift, (_ENDPOINTS_DIR / "ticker_report.py").resolve(): server}
+    for path, change in targets.items():
+        if change:
+            assert real_read(path).count(change[0]) == 1, f"mutation anchor drifted: {label}"
+
+    def _read(self, *a, **k):
+        text = real_read(self, *a, **k)
+        change = targets.get(self.resolve())
+        return text.replace(change[0], change[1]) if change else text
+
+    monkeypatch.setattr(Path, "read_text", _read)
+    with pytest.raises(AssertionError):
+        test_each_report_route_the_app_calls_is_a_strict_backend_route(*_REPORT_PAIRS[1])
+
+
 @pytest.mark.parametrize(
     "case_name",
     [
@@ -337,6 +395,10 @@ def test_backend_strict_routes_are_discoverable():
         "getResearchReportPDF", "regenerateResearchReportPDF", "getResearchTickerReport",
         "getMyReports", "rateReport", "deleteReport",
         "getTickerReport", "prewarmReportCollection",
+        # The report's free cached read (`GET /stocks/{ticker}/report/cached`, 2026-12-21): the
+        # plan-change re-read of a report with no saved row. A strict route of its own, paired
+        # below (`test_each_report_route_the_app_calls_is_a_strict_backend_route`).
+        "getCachedTickerReport",
         # The app's WidgetKit push-token upload (PUT /widget/push-token, migration 216): a strict
         # `get_current_user` route; the holdings-mover / revoke routes have NO APIEndpoint case
         # (the extension calls them with its grant key, outside APIClient).

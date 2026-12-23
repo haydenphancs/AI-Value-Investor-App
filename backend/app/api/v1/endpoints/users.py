@@ -74,6 +74,7 @@ from app.schemas.settings import (
 from app.services.credit_service import CreditService, CreditServiceUnavailable
 from app.services.subscription_service import (
     SubscriptionService,
+    SubscriptionUnreadable,
     display_name_for_tier,
 )
 from app.services.user_settings_service import (
@@ -123,6 +124,19 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _failure_type_name(e: BaseException) -> str:
+    """The TYPE name of what actually failed, for an error body's developer `message`.
+
+    A service wraps its database error in a typed exception (`raise Typed(...) from e`), so the
+    informative type is the CAUSE's (`APIError`, `ConnectError`, …); with no cause it is the
+    wrapper's own. Never `str(e)`: a wrapped PostgREST error's text is its raw error dict
+    (message, code, hint), which belongs in the server log the service already wrote, not on
+    the wire. The same rule `/me/credits` follows with `type(e).__name__`.
+    """
+    cause = e.__cause__
+    return type(cause if cause is not None else e).__name__
+
+
 def credits_response_from_rows(rows: list) -> UserCreditsResponse:
     """Build the credits response from a (possibly empty) query result.
 
@@ -169,6 +183,59 @@ def credits_response_from_rows(rows: list) -> UserCreditsResponse:
     )
 
 
+async def _user_response(
+    supabase: Client,
+    caller_id: str,
+    *,
+    profile_id: str,
+    email: str,
+    display_name: Optional[str],
+    avatar_url: Optional[str],
+    tier: str,
+    created_at: str,
+    updated_at: Optional[str],
+) -> UserResponse:
+    """THE one builder of `UserResponse`. GET and PATCH /users/me and POST/DELETE
+    /users/me/avatar all return through it, so the four cannot disagree about how the account
+    signs in (pinned by `tests/test_account_reads_hardening_2026_12_21.py`).
+
+    They did: only GET /me read the sign-in methods, so the three edit routes answered
+    `has_password: null, auth_providers: null`. iOS adopts each answer WHOLE
+    (`appState.user.profile = updated`), so an Apple/Google-only account that renamed itself or
+    changed its photo lost "Set a Password": the row fell back to "Change Password", which asks
+    for a current password the account has never had, until the next GET /me.
+
+    How the account signs in comes from the `account_auth_methods` RPC (migration 156), the only
+    way to reach `auth.users.encrypted_password` (PostgREST does not expose the `auth` schema).
+    `auth_methods_service.get` is memoised (60 s) and de-duplicated in flight, so an edit costs at
+    most one extra round trip. It FAILS OPEN: unknown is None for both fields, never False, and
+    iOS reads None as "keep the classic Change Password row" — which is also what lets this
+    deploy before the migration is applied by hand. The `except` below is a second net for a
+    probe that raises despite that contract: on the edit routes the write has already landed,
+    and it must never come back as a 500. The probe is keyed on the CALLER's verified id, never
+    on an id read from a row.
+    """
+    try:
+        methods = await auth_methods_service.get(supabase, caller_id)
+    except Exception as e:  # noqa: BLE001 — decoration on an answer that must still be served
+        logger.warning(
+            "[AuthMethods] probe raised for user=%s: %s — reporting unknown",
+            caller_id, f"{type(e).__name__}: {e}",
+        )
+        methods = None
+    return UserResponse(
+        id=profile_id,
+        email=email,
+        display_name=display_name,
+        avatar_url=avatar_url,
+        tier=tier,
+        created_at=created_at,
+        updated_at=updated_at,
+        has_password=methods.get("has_password") if methods else None,
+        auth_providers=methods.get("providers") if methods else None,
+    )
+
+
 @router.get("/me", response_model=UserResponse)
 async def get_current_user_info(
     user: dict = Depends(get_current_user),
@@ -211,23 +278,17 @@ async def get_current_user_info(
                     user_id, f"{type(exc).__name__}: {exc}",
                 )
 
-    # How this account signs in. Sourced from the `account_auth_methods` RPC (migration 156),
-    # which is the only way to reach `auth.users.encrypted_password` — PostgREST does not expose
-    # the `auth` schema. Fails OPEN: a None here leaves both fields None, and iOS reads that as
-    # "keep the classic Change Password row", i.e. exactly today's behaviour. That is what lets
-    # this deploy before the migration is applied by hand.
-    methods = await auth_methods_service.get(supabase, user_id)
-
-    return UserResponse(
-        id=user_id,
+    # How this account signs in (`has_password` / `auth_providers`) is added by
+    # `_user_response`, which every route returning this model goes through — fail-open.
+    return await _user_response(
+        supabase, user_id,
+        profile_id=user_id,
         email=user["email"],
         display_name=user.get("display_name"),
         avatar_url=await avatar_service.signed_avatar_url(user_id, avatar_url),
         tier=user.get("tier", "free"),
         created_at=user["created_at"],
         updated_at=user.get("updated_at"),
-        has_password=methods.get("has_password") if methods else None,
-        auth_providers=methods.get("providers") if methods else None,
     )
 
 
@@ -311,7 +372,8 @@ async def list_my_credit_history(
     except CreditHistoryUnavailable as e:
         return make_error_response(
             ErrorCode.SYSTEM_BUSY,
-            message=f"credit history read failed: {e}",
+            # The failure's TYPE only — never its text, which is a raw PostgREST error dict.
+            message=f"credit history read failed: {_failure_type_name(e)}",
             user_message="Couldn't load your credit history right now. Please try again.",
         )
 
@@ -322,8 +384,26 @@ async def get_my_subscription(
 ):
     """Current user's subscription entitlement. Falls back to the tier on the
     users row (mirrored by receipt-validation webhooks), else Free, when no
-    `subscriptions` row exists yet. Auth-only — guests have no subscription."""
-    sub = await asyncio.to_thread(SubscriptionService().get_user_subscription, user["id"])
+    `subscriptions` row exists yet. Auth-only — guests have no subscription.
+
+    A read FAILURE is SYSTEM_BUSY, never the no-row answer. The two used to be byte-identical
+    (`store: null`), and the paywall reads `store: null` as "not paid for": a store-backed Max
+    subscriber was shown every lower plan and "Choose Max" on their own plan. An error reaches
+    the paywall's fail-closed catch instead ("Current Plan", lower plans hidden).
+
+    With rows, the one shown is `SubscriptionService.get_user_subscription`'s pick. During a
+    downgrade hold (migration 225) it carries the held tier and the held period's end, so `tier`
+    agrees with users.tier, the tier the paywall compares it with."""
+    try:
+        sub = await asyncio.to_thread(SubscriptionService().get_user_subscription, user["id"])
+    except SubscriptionUnreadable as e:
+        # Already logged at ERROR, with the full text, by the service.
+        return make_error_response(
+            ErrorCode.SYSTEM_BUSY,
+            message=f"subscription read failed: {_failure_type_name(e)}",
+            user_message="Couldn't load your plan right now. Please try again.",
+            details={"user_id": user["id"], "step": "subscription_read"},
+        )
     if not sub:
         tier = user.get("tier", "free")
         return SubscriptionResponse(
@@ -1224,8 +1304,9 @@ async def update_profile(
             user["id"],
         )
     updated = result.data[0] if result.data else user
-    return UserResponse(
-        id=updated["id"],
+    return await _user_response(
+        supabase, user["id"],
+        profile_id=updated["id"],
         email=updated["email"],
         display_name=updated.get("display_name"),
         avatar_url=await avatar_service.signed_avatar_url(
@@ -1244,9 +1325,12 @@ async def update_profile(
 # and the read paths above hand back a short-lived signed URL.
 
 
-def _avatar_response(user: dict, row: dict, signed: Optional[str]) -> UserResponse:
-    return UserResponse(
-        id=row.get("id", user["id"]),
+async def _avatar_response(
+    supabase: Client, user: dict, row: dict, signed: Optional[str]
+) -> UserResponse:
+    return await _user_response(
+        supabase, user["id"],
+        profile_id=row.get("id", user["id"]),
         email=row.get("email", user["email"]),
         display_name=row.get("display_name"),
         avatar_url=signed,
@@ -1338,7 +1422,7 @@ async def upload_my_avatar(
 
     signed = await avatar_service.signed_avatar_url(user_id, stored_url)
     logger.info("[Avatar] updated for user=%s", user_id)
-    return _avatar_response(user, result.data[0], signed)
+    return await _avatar_response(supabase, user, result.data[0], signed)
 
 
 @router.delete("/me/avatar", response_model=UserResponse)
@@ -1375,7 +1459,7 @@ async def delete_my_avatar(
 
     await avatar_service.remove_object(user_id, previous_url)
     logger.info("[Avatar] removed for user=%s", user_id)
-    return _avatar_response(user, result.data[0], None)
+    return await _avatar_response(supabase, user, result.data[0], None)
 
 
 # User-keyed tables with NO foreign key to public.users, so the auth.users cascade does

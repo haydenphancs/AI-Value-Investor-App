@@ -690,6 +690,14 @@ class HiddenMarketSignalsResponse(BaseModel):
     # the trades are unknown, not zero; with `congress` present the list may be incomplete.
     # None = read fine, or a report stored before the field existed.
     congress_unavailable: Optional[bool] = None
+    # True when the CALLER's plan does not include congressional trades (2026-12-21, owner:
+    # "Gate it like Holders"): `congress` and `congress_unavailable` are then None — a lock
+    # is not a read failure — and the iOS card shows a "Pro" lock note. Never stored: set
+    # per request by `report_congress_gate.gate_report_congress` on the way out. None = not
+    # locked (a paid plan, or a payload from before the gate).
+    congress_locked: Optional[bool] = None
+    # The plan that unlocks the block ("pro") when `congress_locked`; None otherwise.
+    congress_tier_required: Optional[str] = None
 
 
 # ── Full Ticker Report ────────────────────────────────────────────────────────

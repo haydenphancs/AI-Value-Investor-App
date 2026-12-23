@@ -36,17 +36,25 @@ from __future__ import annotations
 import asyncio
 import json
 
+import uuid
+
 import pytest
+from appstoreserverlibrary.signed_data_verifier import VerificationException, VerificationStatus
+from fastapi.testclient import TestClient
 
 from app.api.error_response import ErrorCode
 from app.api.v1.endpoints import billing
+from app.dependencies import get_current_user, get_current_user_id
+from app.integrations import app_store
 from app.integrations.app_store import AppStoreNotConfigured, AppStoreVerificationFailed
 from app.schemas.subscription import VerifyPurchaseRequest, VerifyPurchaseResponse
 from app.services.iap_service import (
     IAPError,
     PurchaseAccountMismatch,
     PurchaseBoundToAnotherAccount,
+    PurchaseOwnerDeleted,
     PurchaseRevoked,
+    SandboxPurchaseLimit,
     UnknownProduct,
 )
 
@@ -299,18 +307,112 @@ def test_an_unrelated_verifier_fault_is_not_turned_into_a_grant(monkeypatch):
     assert service.calls == []
 
 
+# ── 2b. Apple's OCSP responder unreachable — "try again", never "forged" ──────
+#
+# 2026-12-21 (iap-verify finding 1). Apple's library raises RETRYABLE_VERIFICATION_FAILURE
+# when its certificate-revocation request fails (network error, timeout, non-200). The
+# integration wrapped it like every other refusal, so during an Apple outage every buyer got
+# 400 "we couldn't verify that purchase — contact support" at WARNING (no alert). These run
+# the REAL `app_store.verify_signed_transaction`; only the library object is stubbed, so the
+# classification under test is the integration's own, end to end through the handler.
+
+class _RaisingLibraryVerifier:
+    """Apple's `SignedDataVerifier`, reduced to the one call the integration makes."""
+
+    def __init__(self, status):
+        self._status = status
+        self.calls = 0
+
+    def verify_and_decode_signed_transaction(self, _blob):
+        self.calls += 1
+        raise VerificationException(self._status)
+
+
+def _real_integration_raising(monkeypatch, status):
+    """Point the REAL verifier at a library verifier raising `status`. Returns the library
+    stub and a list that records every attempt to build the sibling-environment verifiers."""
+    lib, siblings_built = _RaisingLibraryVerifier(status), []
+
+    def _siblings():
+        siblings_built.append(True)
+        return {}
+
+    monkeypatch.setattr(app_store, "get_verifier", lambda: lib)
+    monkeypatch.setattr(app_store, "_get_sibling_verifiers", _siblings)
+    return lib, siblings_built
+
+
+def test_an_apple_ocsp_outage_is_a_retryable_503_not_a_rejected_receipt(monkeypatch, caplog):
+    lib, siblings_built = _real_integration_raising(
+        monkeypatch, VerificationStatus.RETRYABLE_VERIFICATION_FAILURE)
+    service = _FakeIAPService(result=_SUBSCRIPTION_RESULT)
+    with caplog.at_level("WARNING"):
+        status, body = _error(_call(
+            monkeypatch, verifier=app_store.verify_signed_transaction, service=service))
+
+    assert status == 503
+    assert body["error_code"] == ErrorCode.SYSTEM_BUSY.value
+    assert body["action"] == "retry_later"
+    assert "contact support" not in body["user_message"].lower()
+    assert "purchase" in body["user_message"].lower()
+    assert service.calls == [], "an unverified transaction reached apply_verified_transaction"
+    assert lib.calls == 1
+    assert siblings_built == [], "an OCSP outage must never be retried in the sibling environment"
+    # ERROR (Sentry's event level), with the greppable marker — and never the JWS itself.
+    marked = [r for r in caplog.records if "Apple OCSP unreachable" in r.getMessage()]
+    assert marked and all(r.levelname == "ERROR" for r in marked), [
+        (r.levelname, r.getMessage()) for r in caplog.records]
+    assert _SIGNED not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [s for s in VerificationStatus if s.name not in {"OK", "RETRYABLE_VERIFICATION_FAILURE"}],
+    ids=lambda s: s.name,
+)
+def test_every_other_library_refusal_stays_a_terminal_400(monkeypatch, caplog, refusal):
+    """The twin. Collapse the new arm into the 400 one and the test above fails; widen it to
+    every `VerificationException` and these fail — a forged receipt must never be told to
+    "try again shortly"."""
+    _real_integration_raising(monkeypatch, refusal)
+    service = _FakeIAPService(result=_SUBSCRIPTION_RESULT)
+    with caplog.at_level("WARNING"):
+        status, body = _error(_call(
+            monkeypatch, verifier=app_store.verify_signed_transaction, service=service))
+
+    assert status == 400
+    assert body["error_code"] == ErrorCode.INVALID_INPUT.value
+    assert service.calls == []
+    assert "Apple OCSP unreachable" not in caplog.text
+
+
+def test_an_outage_is_still_an_app_store_not_configured_for_every_existing_caller():
+    """Why the class subclasses `AppStoreNotConfigured`: the verify route and BOTH webhook
+    sites already answer that one 503, so a caller that has never heard of the outage class
+    can still not turn it into a 400. And it must never be an `AppStoreVerificationFailed`."""
+    assert issubclass(app_store.AppStoreVerificationUnavailable, AppStoreNotConfigured)
+    assert not issubclass(app_store.AppStoreVerificationUnavailable, AppStoreVerificationFailed)
+
+
 # ── 3. Entitlement arms — each lands on its own code, status and action ──────
 
 @pytest.mark.parametrize(
     "exc, status, code, action",
     [
         (PurchaseRevoked("refunded 2026-09-01"), 409, ErrorCode.PURCHASE_REVOKED, "contact_support"),
+        # No action (None): iOS answers it with `.goBack` (never charged, nothing for support to
+        # put right) and the action vocabulary has no go-back value — like TICKER_DELISTED.
+        (SandboxPurchaseLimit("plus already granted in Sandbox this month", product_id="com.phan.caydex.credits.plus",
+                              resets_at="2027-01-01T05:00:00+00:00"),
+         409, ErrorCode.SANDBOX_PURCHASE_LIMIT, None),
         (UnknownProduct("no credit_packs row"), 400, ErrorCode.INVALID_INPUT, None),
         (PurchaseAccountMismatch("appAccountToken names bbbb"), 409, ErrorCode.PURCHASE_ACCOUNT_MISMATCH, "sign_in"),
+        (PurchaseOwnerDeleted("appAccountToken names a deleted account"), 409, ErrorCode.PURCHASE_OWNER_DELETED, "contact_support"),
         (PurchaseBoundToAnotherAccount("owned by bbbb"), 409, ErrorCode.PURCHASE_ALREADY_LINKED, "contact_support"),
         (IAPError("supabase insert failed"), 503, ErrorCode.SYSTEM_BUSY, "retry_later"),
     ],
-    ids=["revoked", "unknown_product", "account_mismatch", "bound_to_another", "generic"],
+    ids=["revoked", "sandbox_limit", "unknown_product", "account_mismatch", "owner_deleted",
+         "bound_to_another", "generic"],
 )
 def test_each_entitlement_failure_lands_on_its_own_arm(monkeypatch, exc, status, code, action):
     """The status is what StoreKit reads (5xx = retry, 4xx = stop) and the code + action is
@@ -368,6 +470,13 @@ def test_the_hierarchy_this_file_relies_on_still_holds():
     assert issubclass(PurchaseBoundToAnotherAccount, IAPError)
     assert issubclass(PurchaseRevoked, IAPError)
     assert issubclass(UnknownProduct, IAPError)
+    assert issubclass(PurchaseOwnerDeleted, PurchaseAccountMismatch)
+    # The Sandbox monthly cap (migration 224): an IAPError, so its arm must precede the generic
+    # one; a sibling of the account / product refusals, so their arms can never swallow it.
+    assert issubclass(SandboxPurchaseLimit, IAPError)
+    for other in (UnknownProduct, PurchaseRevoked, PurchaseBoundToAnotherAccount):
+        assert not issubclass(SandboxPurchaseLimit, other)
+        assert not issubclass(other, SandboxPurchaseLimit)
 
 
 def test_a_mismatch_lands_on_its_own_arm_not_the_parents(monkeypatch):
@@ -393,6 +502,75 @@ def test_the_parent_still_lands_on_already_linked(monkeypatch):
     assert body["error_code"] == ErrorCode.PURCHASE_ALREADY_LINKED.value
     assert body["error_code"] != ErrorCode.PURCHASE_ACCOUNT_MISMATCH.value
     assert status == 409 and status < 500, "a 5xx here re-opens the redelivery-forever loop"
+
+
+def test_a_deleted_owner_lands_on_its_own_arm_not_the_mismatch(monkeypatch):
+    """`PurchaseOwnerDeleted` subclasses `PurchaseAccountMismatch`, whose copy says "sign in with
+    that account" — impossible when that account was deleted, and repeated on every launch. Its
+    arm must sit FIRST; the parent's arm placed first swallows it and the user goes on looking
+    for an account that no longer exists."""
+    status, body = _error(_call(
+        monkeypatch, service=_FakeIAPService(raises=PurchaseOwnerDeleted("deleted account")),
+    ))
+    assert status == 409, "terminal: a deleted account can never sign in and claim it"
+    assert body["error_code"] == ErrorCode.PURCHASE_OWNER_DELETED.value
+    assert body["error_code"] not in {ErrorCode.PURCHASE_ACCOUNT_MISMATCH.value,
+                                      ErrorCode.PURCHASE_ALREADY_LINKED.value}
+    copy = body["user_message"]
+    assert "deleted" in copy and "Subscriptions" in copy, copy
+    assert "sign in" not in copy.lower(), "no sign-in can claim a deleted account's purchase"
+
+
+def test_a_deleted_owner_pack_gets_pack_copy(monkeypatch):
+    """A credit pack never renews, so the code's default — product-neutral, but its cancel advice
+    ("If it's a subscription, cancel it in Settings > ... Subscriptions") is a subscription's —
+    gives way to pack copy that names the credits and sends no one to the Subscriptions screen."""
+    pack = {**_VERIFIED, "productId": "com.phan.caydex.credits.plus"}
+    _, body = _error(_call(
+        monkeypatch, verifier=_FakeVerifier(payload=pack),
+        service=_FakeIAPService(raises=PurchaseOwnerDeleted("deleted account")),
+    ))
+    assert body["error_code"] == ErrorCode.PURCHASE_OWNER_DELETED.value
+    assert "deleted" in body["user_message"] and "credits" in body["user_message"]
+    assert "Subscriptions" not in body["user_message"]
+    assert "future charges" not in body["user_message"]
+
+
+def test_already_linked_says_credits_for_a_pack_and_subscription_for_a_subscription(monkeypatch):
+    """iOS shows PURCHASE_ALREADY_LINKED's `user_message` verbatim, and the code's default reads
+    "This subscription is already linked …" — wrong for a credit pack recorded against another
+    account (a pack with no token, first verified there)."""
+    pack = {**_VERIFIED, "productId": "com.phan.caydex.credits.mega"}
+    _, pack_body = _error(_call(
+        monkeypatch, verifier=_FakeVerifier(payload=pack),
+        service=_FakeIAPService(raises=PurchaseBoundToAnotherAccount("owned by bbbb")),
+    ))
+    _, sub_body = _error(_call(
+        monkeypatch, service=_FakeIAPService(raises=PurchaseBoundToAnotherAccount("owned by bbbb")),
+    ))
+    assert pack_body["error_code"] == sub_body["error_code"] == ErrorCode.PURCHASE_ALREADY_LINKED.value
+    assert "subscription" not in pack_body["user_message"].lower()
+    assert "credits" in pack_body["user_message"].lower()
+    assert "subscription" in sub_body["user_message"].lower(), "the subscription copy must not move"
+
+
+def test_a_sandbox_limit_is_terminal_finishable_and_says_what_happened(monkeypatch):
+    """Migration 224: a second Sandbox purchase of one pack in an ET month. If its arm is
+    removed or moved below the generic `IAPError` one, it becomes a 503 "reopen the app shortly"
+    and StoreKit redelivers it every launch until next month, when it is granted after all."""
+    status, body = _error(_call(monkeypatch, service=_FakeIAPService(raises=SandboxPurchaseLimit(
+        "already granted", product_id="com.phan.caydex.credits.mega",
+        resets_at="2027-01-01T05:00:00+00:00"))))
+    assert status == 409
+    assert body["error_code"] == "SANDBOX_PURCHASE_LIMIT"      # the literal iOS keys on
+    assert body["user_message"] == (
+        "Test purchases add credits once per credit pack each month. This test purchase "
+        "wasn't added, and TestFlight purchases are never charged."
+    )
+    assert body["details"] == {"transaction": "sandbox_limit",
+                               "product_id": "com.phan.caydex.credits.mega",
+                               "resets_at": "2027-01-01T05:00:00+00:00"}
+    assert _USER_ID not in json.dumps(body), "the body must not echo the account id"
 
 
 def test_revoked_does_not_fall_to_the_retryable_arm(monkeypatch):
@@ -444,8 +622,12 @@ _EVERY_ERROR_ARM = [
     pytest.param(AppStoreNotConfigured("x"), None, id="not_configured"),
     pytest.param(AppStoreVerificationFailed("x"), None, id="verification_failed"),
     pytest.param(None, PurchaseRevoked("x"), id="revoked"),
+    pytest.param(None, SandboxPurchaseLimit("x", product_id="p", resets_at="2027-01-01T05:00:00+00:00"),
+                 id="sandbox_limit"),
+    pytest.param(None, SandboxPurchaseLimit("x", product_id="p", resets_at=None), id="sandbox_limit_no_reset"),
     pytest.param(None, UnknownProduct("x"), id="unknown_product"),
     pytest.param(None, PurchaseAccountMismatch("x"), id="account_mismatch"),
+    pytest.param(None, PurchaseOwnerDeleted("x"), id="owner_deleted"),
     pytest.param(None, PurchaseBoundToAnotherAccount("x"), id="bound_to_another"),
     pytest.param(None, IAPError("x"), id="generic"),
 ]
@@ -455,7 +637,7 @@ _EVERY_ERROR_ARM = [
 def test_every_error_arm_matches_the_api_error_response_shape(monkeypatch, verify_exc, apply_exc):
     """Invariant #3: the iOS decoder needs every one of these keys or it cannot render an
     actionable error, and `details` values must be flat scalars (`AnyCodable` yields "" for
-    anything nested). Seven arms, one shape."""
+    anything nested). Every arm, one shape."""
     status, body = _error(_call(
         monkeypatch,
         verifier=_FakeVerifier(raises=verify_exc),
@@ -483,3 +665,93 @@ def test_a_failed_entitlement_names_the_transaction(monkeypatch, caplog):
     for part in ("txn=2000000123456789", "original=2000000123456789",
                  "product=com.phan.caydex.pro.monthly", "env=Sandbox"):
         assert part in lines[0], (part, lines[0])
+
+
+# ── 7. The per-account ceiling (2026-12-21, iap-verify finding 2) — on the wire ──────────
+#
+# Nothing limited `POST /verify`: one valid JWS replayed in a loop answered 200 `was_replay`
+# every time, while each call held a worker thread through Apple's chain check and several
+# Supabase round trips. The limiter is a DECORATOR dependency, which a direct handler call
+# (everything above) never runs, so these go through the real ASGI stack.
+
+_VERIFY_ROUTE = "/api/v1/billing/verify"
+
+
+@pytest.fixture
+def wire(monkeypatch):
+    """`TestClient(app)` WITHOUT the context manager (the lifespan's startup jobs reach
+    Supabase). The bearer IS the user id: both auth dependencies are overridden to read it, so
+    the token-keyed limiter sees a different caller per header. Returns the client, the
+    verifier stub and the service stub."""
+    from fastapi import Depends, Header
+
+    from app.main import app
+
+    def _user_id(authorization: str = Header(...)) -> str:
+        return authorization.removeprefix("Bearer ").strip()
+
+    def _user(user_id: str = Depends(get_current_user_id)) -> dict:
+        return {"id": user_id, "tier": "free"}
+
+    monkeypatch.setitem(app.dependency_overrides, get_current_user_id, _user_id)
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, _user)
+    verifier, service = _FakeVerifier(), _FakeIAPService(result=_SUBSCRIPTION_RESULT)
+    monkeypatch.setattr(billing, "verify_signed_transaction", verifier)
+    monkeypatch.setattr(billing, "get_iap_service", lambda: service)
+    return TestClient(app), verifier, service
+
+
+def _verify_as(client, user_id):
+    return client.post(
+        _VERIFY_ROUTE, json={"signed_transaction": _SIGNED},
+        headers={"Authorization": f"Bearer {user_id}"},
+    )
+
+
+def test_the_31st_verify_in_a_minute_is_refused_before_any_work(wire):
+    client, verifier, service = wire
+    buyer, other = f"u-{uuid.uuid4()}", f"u-{uuid.uuid4()}"   # fresh windows every run
+    assert (billing._VERIFY_MAX_PER_WINDOW, billing._VERIFY_WINDOW_SECONDS) == (30, 60)
+
+    for i in range(billing._VERIFY_MAX_PER_WINDOW):
+        r = _verify_as(client, buyer)
+        assert r.status_code == 200, (i, r.text)
+    assert len(service.calls) == len(verifier.calls) == 30
+
+    r = _verify_as(client, buyer)
+    assert r.status_code == 429, r.text
+    assert r.headers.get("retry-after") == "60"
+    body = r.json()
+    # The APIErrorResponse shape (invariant 3), not FastAPI's bare {"detail": ...}.
+    assert {"error_code", "message", "user_message", "action", "details"} <= body.keys(), body
+    assert body["error_code"] == ErrorCode.SYSTEM_BUSY.value
+    assert body["action"] == "retry_later"
+    assert "contact support" not in body["user_message"].lower()
+    assert len(verifier.calls) == 30, "the refused call still ran Apple's chain check"
+    assert len(service.calls) == 30, "the refused call still reached apply_verified_transaction"
+
+    # Another account keeps its own window.
+    r = _verify_as(client, other)
+    assert r.status_code == 200, r.text
+    assert service.calls[-1][0] == other
+
+
+def test_the_limiter_is_token_keyed_and_attached_ahead_of_the_handler():
+    """A decorator dependency resolves BEFORE `get_current_user`'s `users` read, and a
+    `UserIdRateLimitChecker` keys on the token's id (no read, never the forgeable IP). The
+    webhook must not get it: a per-user limiter there could refuse Apple."""
+    from fastapi.routing import APIRoute
+
+    from app.dependencies import UserIdRateLimitChecker
+    from app.main import app
+
+    def _limiters(path):
+        (route,) = [r for r in app.routes
+                    if isinstance(r, APIRoute) and r.path == path and "POST" in r.methods]
+        return [d.dependency for d in route.dependencies
+                if isinstance(d.dependency, UserIdRateLimitChecker)]
+
+    (limiter,) = _limiters(_VERIFY_ROUTE)
+    assert (limiter.bucket, limiter.max_requests, limiter.window_seconds) == (
+        "billing_verify", 30, 60)
+    assert _limiters("/api/v1/billing/app-store-notifications") == []

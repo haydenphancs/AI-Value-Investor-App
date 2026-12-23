@@ -203,14 +203,41 @@ final class PaywallViewModel: ObservableObject {
         }
     }
 
-    /// Apple's localized price for a tier, e.g. "$14.99". Nil when the product hasn't
-    /// loaded — the view then falls back to the catalog price rather than showing nothing.
+    /// Apple's localized price for a tier, e.g. "$14.99". Nil when Apple has not quoted one —
+    /// the row then shows a spinner while products load, else "Price unavailable", and NEVER
+    /// the catalog's USD `priceLabel`: that is our own config, not what this storefront charges.
     func displayPrice(forTier tier: String) -> String? {
         store.product(for: tier)?.displayPrice
     }
 
     func canPurchase(tier: String) -> Bool {
         store.product(for: tier) != nil
+    }
+
+    /// Why a paid plan on screen has no App Store product, or nil. Rendered ABOVE the plan rows
+    /// with a retry, never instead of them — the same contract as Buy Credits' notice.
+    ///
+    /// Computed, never stored: a stored copy outlives a successful retry. Nil while a load is
+    /// out (the rows show their own spinner, and "couldn't load" over a request still running
+    /// is a claim nobody has checked), and only for tiers this build can sell: a retry cannot
+    /// fix a plan with no App Store product id.
+    func storefrontNotice(for plans: [PlanDTO]) -> String? {
+        guard !store.isLoadingProducts else { return nil }
+        let missing = plans.contains { plan in
+            plan.priceCents > 0
+                && store.productID(for: plan.tier) != nil
+                && store.product(for: plan.tier) == nil
+        }
+        guard missing else { return nil }
+        return store.productLoadError
+            ?? "Plan prices aren't available on this device right now."
+    }
+
+    /// The notice's "Try Again": ask Apple for the products again. Never a second request while
+    /// one is already out — that one's answer is the one to wait for.
+    func reloadProducts() async {
+        guard !store.isLoadingProducts else { return }
+        await store.loadProducts()
     }
 
     /// Which lock opened the sheet. Carried onto the purchase events so conversion is a
@@ -237,6 +264,16 @@ final class PaywallViewModel: ObservableObject {
         purchaseError = nil
         restoreMessage = nil
         isPendingApproval = false
+
+        // No product for this plan: the screen's load failed, or Apple answered without it.
+        // Ask once more BEFORE reporting, so the "Please try again" the user was shown is true.
+        // Never beside a request already out, including one that overtook this reload: its
+        // answer is what the button is waiting on, and it reports itself.
+        if store.product(for: tier) == nil, store.productID(for: tier) != nil {
+            guard !store.isLoadingProducts else { return }
+            await store.loadProducts()
+            guard !store.isLoadingProducts else { return }
+        }
 
         guard let product = store.product(for: tier) else {
             // Products missing is a configuration problem, not the user's fault. Say so
@@ -265,7 +302,14 @@ final class PaywallViewModel: ObservableObject {
                     + "subscription was added. If you were charged, contact support."
             }
         } catch {
-            purchaseError = AppError.from(error).message
+            let appError = AppError.from(error)
+            // A cancel is not a failure: `.cancelled` has no message, and the "Purchase Failed"
+            // alert would open with no text in it.
+            guard !appError.isCancellation else {
+                Self.log.info("purchase for \(tier, privacy: .public) cancelled")
+                return
+            }
+            purchaseError = appError.message
         }
     }
 

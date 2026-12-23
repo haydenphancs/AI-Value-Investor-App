@@ -16,6 +16,9 @@ it is re-read). These pin what the screens tell the user about it:
    `refund_confirmed` drives "Refund pending".
 6. The ledger's new `expire` kind (unused monthly credits retired at a reset — migration 194) is
    drawn as routine, not as a warning.
+7. (2026-12-21) An UNKNOWN balance (`user.credits` nil: not read yet, or the read failed) is never
+   drawn as a number: no "0/0", no bar fill, no "Renews …" — a placeholder of the same height,
+   while the pinned used/total visual of item 2 stays exactly as it is for a known balance.
 
 Same house style as its companion: comments stripped, scans brace-bound with presence asserted
 first, and an in-memory mutation table that must fail with each guard's own message.
@@ -283,6 +286,73 @@ def test_an_expired_credits_row_is_neutral():
             f"the backend sends kind {backend.group(1)!r} but iOS draws 'expire'")
 
 
+# ── 7. an UNKNOWN balance is never drawn as a number (2026-12-21) ────────────
+#
+# `user.credits` is nil until the first read lands and stays nil after a FAILED read (the single
+# source never invents a balance). The view model's figures fall back to 0 for nil, so the card
+# drew "Monthly Credits 0/0", an empty bar and "Renews monthly" for a balance nobody had read —
+# while Buy Credits and the Research card already showed nothing for the same state. The pinned
+# used/total visual (owner: "4/50 is correct way") is unchanged and still occurs exactly once; it
+# just moved inside the known-balance branch.
+
+_HAS_BALANCE = r"if\s+viewModel\.hasCreditBalance\s*\{"
+_FIGURES = ("creditsUsed", "creditsTotal", "creditsRemaining", "creditUsagePercent", "purchasedCredits")
+
+
+def _known_branches(src: str) -> list[tuple[str, str | None]]:
+    """Every `if viewModel.hasCreditBalance { … }` in `src`, with its `else { … }` (or None)."""
+    out = []
+    for m in re.finditer(_HAS_BALANCE, src):
+        then = _balanced(src, m.end() - 1)
+        after = m.end() - 1 + len(then)
+        other = re.compile(r"\s*else\s*\{").match(src, after)
+        out.append((then, _balanced(src, other.end() - 1) if other else None))
+    return out
+
+
+def test_an_unknown_balance_is_never_drawn_as_a_number():
+    vm = _code(_PROFILE_VM)
+    has = re.search(r"var\s+hasCreditBalance\s*:\s*Bool\s*\{\s*appState\?\.user\.credits\s*!=\s*nil\s*\}", vm)
+    assert has, "hasCreditBalance no longer means `user.credits != nil` — an unknown balance reads as known"
+
+    section = _block(_code(_PROFILE), "private var creditManagementSection: some View")
+    visual = 'Text("\\(viewModel.creditsUsed)/\\(viewModel.creditsTotal)")'
+    assert section.count(visual) == 1, "re-derive: the used/total visual is not in the section exactly once"
+    branches = _known_branches(section)
+    holding = [(t, e) for t, e in branches if visual in t]
+    assert len(holding) == 1, (
+        "an unknown balance is drawn as a number again: the used/total visual must sit inside "
+        "`if viewModel.hasCreditBalance { … }`, or a nil balance reads '0/0'")
+    _, placeholder = holding[0]
+    assert placeholder is not None and "Text(" in placeholder, (
+        "an unknown balance draws nothing where the figure goes — keep a placeholder so the row keeps its height")
+    shown = re.findall(r'Text\("([^"]*)"\)', placeholder)
+    assert shown and all(not re.search(r"\d|\\\(", s) for s in shown) and not any(f in placeholder for f in _FIGURES), (
+        f"an unknown balance is drawn as a number again: the placeholder shows {shown!r}")
+
+    bar_at = section.index("GeometryReader")
+    bar = _balanced(section, section.index("{", bar_at))
+    fill = re.search(r"RoundedRectangle\([^)]*\)\s*\.fill\(usageBarColor\)", bar)
+    assert fill, "re-derive: the usage bar's fill is not `RoundedRectangle(…).fill(usageBarColor)` any more"
+    fill_branches = [t for t, _ in _known_branches(bar) if ".fill(usageBarColor)" in t]
+    assert len(fill_branches) == 1 and "creditUsagePercent" in fill_branches[0], (
+        "the usage bar draws a fill for an unknown balance again: the `.fill(usageBarColor)` "
+        "RoundedRectangle must sit inside `if viewModel.hasCreditBalance { … }`")
+    outside = bar.replace(fill_branches[0], "")
+    assert "creditUsagePercent" not in outside, (
+        "the usage bar draws a fill for an unknown balance again (creditUsagePercent read outside the branch)")
+
+    label = _block(vm, "var creditResetLabel: String")
+    nil_guard = re.search(
+        r'guard\s+let\s+\w+\s*=\s*appState\?\.user\.credits\s+else\s*\{\s*return\s+"([^"]*)"\s*\}', label)
+    assert nil_guard and "Renew" not in nil_guard.group(1) and not re.search(r"\d", nil_guard.group(1)), (
+        "the renewal line states 'Renews …' for an unknown balance again: creditResetLabel must answer "
+        "a nil `user.credits` FIRST, with no renewal claim")
+    renews = [m.start() for m in re.finditer(r'"Renews', label)]
+    assert renews and all(at > nil_guard.end() for at in renews), (
+        "the renewal line states 'Renews …' for an unknown balance again: a 'Renews' answer sits before the nil guard")
+
+
 # ── mutation table ───────────────────────────────────────────────────────────
 
 _C1 = test_an_empty_monthly_pool_still_states_its_reset_date
@@ -291,6 +361,7 @@ _C3 = test_credit_counts_agree_in_number
 _C4 = test_the_credits_comments_tell_the_truth
 _C5 = test_a_refund_chip_never_claims_an_unconfirmed_refund
 _C6 = test_an_expired_credits_row_is_neutral
+_C7 = test_an_unknown_balance_is_never_drawn_as_a_number
 
 _EMPTY_ARM = (
     "        case (.none, .none):\n"
@@ -371,6 +442,44 @@ _MUTATIONS = [
     ("X2-expire-icon-gone", _HISTORY,
      (('        case "expire":   return "hourglass"\n', ""),),
      _C6, 'the `"expire"` kind has no arm'),
+    # The shipped defect: the figure drawn unconditionally, "0/0" for a nil balance.
+    ("K1-unknown-balance-drawn", _PROFILE,
+     (("                        if viewModel.hasCreditBalance {\n"
+       '                            Text("\\(viewModel.creditsUsed)/\\(viewModel.creditsTotal)")\n'
+       "                                .font(AppTypography.dataHeading)\n"
+       "                                .foregroundColor(AppColors.primaryBlue)\n"
+       "                        } else {\n"
+       '                            Text("—")\n'
+       "                                .font(AppTypography.dataHeading)\n"
+       "                                .foregroundColor(AppColors.textMuted)\n"
+       "                        }\n",
+       '                        Text("\\(viewModel.creditsUsed)/\\(viewModel.creditsTotal)")\n'
+       "                            .font(AppTypography.dataHeading)\n"
+       "                            .foregroundColor(AppColors.primaryBlue)\n"),),
+     _C7, "an unknown balance is drawn as a number again"),
+    ("K2-placeholder-says-zero", _PROFILE,
+     (('                            Text("—")\n', '                            Text("0/0")\n'),),
+     _C7, "an unknown balance is drawn as a number again: the placeholder shows"),
+    ("K3-bar-fill-unconditional", _PROFILE,
+     (("                            if viewModel.hasCreditBalance {\n"
+       "                                RoundedRectangle(cornerRadius: 4)\n"
+       "                                    .fill(usageBarColor)\n",
+       "                            if true {\n"
+       "                                RoundedRectangle(cornerRadius: 4)\n"
+       "                                    .fill(usageBarColor)\n"),),
+     _C7, "the usage bar draws a fill for an unknown balance again"),
+    ("K4-renews-for-unknown", _PROFILE_VM,
+     (('        guard let credits = appState?.user.credits else { return "Balance not loaded" }\n'
+       "        guard let resetsAt = credits.resetsAt,\n",
+       "        guard let resetsAt = appState?.user.credits?.resetsAt,\n"),),
+     _C7, "the renewal line states 'Renews …' for an unknown balance again"),
+    ("K5-nil-guard-claims-renewal", _PROFILE_VM,
+     (('else { return "Balance not loaded" }', 'else { return "Renews monthly" }'),),
+     _C7, "the renewal line states 'Renews …' for an unknown balance again"),
+    ("K6-has-balance-always-true", _PROFILE_VM,
+     (("    var hasCreditBalance: Bool {\n        appState?.user.credits != nil\n    }\n",
+       "    var hasCreditBalance: Bool {\n        appState != nil\n    }\n"),),
+     _C7, "hasCreditBalance no longer means `user.credits != nil`"),
 ]
 
 
@@ -404,7 +513,7 @@ def test_each_mutation_is_killed(monkeypatch, path, edits, test, message):
 
 def test_the_mutation_table_covers_every_guard():
     covered = {m[3] for m in _MUTATIONS}
-    for guard in (_C1, _C2, _C3, _C4, _C5, _C6):
+    for guard in (_C1, _C2, _C3, _C4, _C5, _C6, _C7):
         assert guard in covered, f"{guard.__name__} has no mutation in _MUTATIONS"
     names = [m[0] for m in _MUTATIONS]
     assert len(names) == len(set(names)), "duplicate mutation ids"

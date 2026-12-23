@@ -2757,3 +2757,94 @@ def test_the_current_line_survives_the_wire_in_every_shape(case):
         assert "current_period" in row and row["current_period"] is None
     else:
         assert all(getattr(back, k) is None for k in _CURRENT_LINE_WIRE)
+
+
+# ── The Congress lock pair (owner 2026-12-21, "Gate it like Holders") ─────────
+#
+# A plan without Congress gets the report's Hidden Market Signals card with `congress` and
+# `congress_unavailable` null, `congress_locked` true, `congress_tier_required` "pro" and, when
+# the stored block had rows, an empty `insight` (`report_congress_gate`). Paid plans and every
+# report from before the gate carry no lock, so both keys are OPTIONAL on both sides: a required
+# key on iOS would fail every report's decode.
+
+_LOCK_WIRE = {"congress_locked": ("congressLocked", True),
+              "congress_tier_required": ("congressTierRequired", True)}
+_HMS_DTO = r"struct\s+HiddenMarketSignalsDTO\s*:\s*(?:nonisolated\s+)?Codable\s*\{"
+_GATE_MEMBER = "Quill Featherstone"
+
+
+def _report_with_congress_rows() -> dict:
+    report = TickerReportDataCollector().assemble_report(_make_collected_data(), stage_a_fallback())
+    report["hidden_market_signals"] = {
+        "congress": {
+            "num_buyers": 1, "num_sellers": 0, "total_buys_in_millions": 0.375,
+            "total_sells_in_millions": 0.0, "net_direction": "buy", "period": "Last 12 Months",
+            "trades": [{"name": _GATE_MEMBER, "role": "Representative (ZZ-99)",
+                        "date": "2026-11-02", "change_in_millions": 0.375,
+                        "amount_range": "$250,001 - $500,000", "amount_range_max_millions": 0.5,
+                        "owner": "Spouse", "transaction_type": "Purchase",
+                        "price_at_transaction": 0.0, "disclosure_date": "2026-11-20"}],
+        },
+        "short_interest": {"percent_of_float": 2.1, "days_to_cover": 1.4, "history": []},
+        "insight": "Members of Congress were net buyers while short sellers sat still.",
+        "congress_unavailable": True,
+    }
+    return report
+
+
+@pytest.mark.parametrize("tier", ["free", None, "", "gold"])
+def test_a_report_gated_for_a_locked_plan_validates_and_crosses_the_wire(tier):
+    import app.api.v1.endpoints.ticker_report as tr
+
+    # The direct door's own two steps: `_validate_report` dumps the stored report, and
+    # `_for_caller` gates that dump on the way out.
+    full, err = tr._validate_report(_report_with_congress_rows(), "AAPL", "warren_buffett")
+    assert err is None
+    gated = tr._for_caller(full, {"id": "u-parity", "tier": tier})
+    wire = json.loads(json.dumps(
+        TickerReportResponse.model_validate(gated).model_dump(mode="json"), allow_nan=False))
+    hms = wire["hidden_market_signals"]
+    assert hms["congress"] is None and hms["congress_unavailable"] is None
+    assert hms["congress_locked"] is True and hms["congress_tier_required"] == "pro"
+    assert hms["insight"] == ""
+    assert hms["short_interest"]["percent_of_float"] == 2.1
+    assert _GATE_MEMBER not in json.dumps(wire)
+    # The dump the caches keep is whole.
+    assert full["hidden_market_signals"]["congress"]["trades"][0]["name"] == _GATE_MEMBER
+
+
+@pytest.mark.parametrize("tier", ["pro", "premium"])
+def test_a_paid_report_carries_the_lock_pair_as_null(tier):
+    from app.services.report_congress_gate import gate_report_congress
+
+    full = TickerReportResponse.model_validate(_report_with_congress_rows()).model_dump()
+    assert gate_report_congress(full, tier, user_id="u-parity") is full
+    hms = json.loads(json.dumps(full))["hidden_market_signals"]
+    assert hms["congress_locked"] is None and hms["congress_tier_required"] is None
+    assert hms["congress"]["trades"][0]["name"] == _GATE_MEMBER
+
+
+def _lock_pair_decoded_optionally(src: str) -> bool:
+    fields = _swift_dto_fields(_swift_decl_body(src, _HMS_DTO))
+    return all(fields.get(wire) == want for wire, want in _LOCK_WIRE.items())
+
+
+def test_the_lock_pair_is_optional_on_both_sides():
+    from app.schemas.ticker_report import HiddenMarketSignalsResponse
+
+    for wire in _LOCK_WIRE:
+        field = HiddenMarketSignalsResponse.model_fields[wire]
+        assert field.default is None and not field.is_required(), wire
+    src = _IOS_REPORT_DTOS.read_text()
+    assert _lock_pair_decoded_optionally(src)
+    # Non-vacuous: a REQUIRED key fails every paid and pre-gate report's decode…
+    assert not _lock_pair_decoded_optionally(
+        src.replace("let congressLocked: Bool?", "let congressLocked: Bool", 1))
+    # …a wrong wire key reads nil forever (the lock card never shows)…
+    assert not _lock_pair_decoded_optionally(
+        src.replace('case congressLocked = "congress_locked"',
+                    'case congressLocked = "congressLocked"', 1))
+    # …and a key living only in a comment is not decoded.
+    assert not _lock_pair_decoded_optionally(
+        src.replace('case congressTierRequired = "congress_tier_required"',
+                    '// case congressTierRequired = "congress_tier_required"', 1))

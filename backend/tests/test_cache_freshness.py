@@ -174,11 +174,15 @@ def test_legacy_cached_report_is_schema_validated_before_serving():
 
     from app.api.v1.endpoints import ticker_report as tr
 
-    src = inspect.getsource(tr.get_ticker_report)
+    # Both report routes (the paid door and its cached read) serve the free paths through ONE
+    # implementation, `_free_report` (2026-12-21).
+    src = inspect.getsource(tr._free_report)
     head = src[: src.index("FREE PATH 2")]
     assert "_validate_report(" in head, (
         "the legacy cache hit must be validated like every other return on this endpoint"
     )
+    for route in (tr.get_ticker_report, tr.get_cached_ticker_report):
+        assert "await _free_report(ticker, persona)" in inspect.getsource(route), route.__name__
 
 
 def test_latest_completed_close_skips_the_in_progress_session():

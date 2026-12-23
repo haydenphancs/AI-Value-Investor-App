@@ -230,6 +230,23 @@ def test_the_holdings_widget_routes_are_scanned_and_refuse_an_anonymous_caller(c
     assert r.json().get("error_code") == "AUTH_REQUIRED"
 
 
+@pytest.mark.parametrize("path", [
+    "/api/v1/stocks/{ticker}/report",
+    # The report's cached read (2026-12-21): a route of its own, account-only like the door.
+    "/api/v1/stocks/{ticker}/report/cached",
+])
+def test_both_report_routes_are_scanned_and_refuse_an_anonymous_caller(client, path):
+    """Anti-vacuity for the AI report's two routes: both serve paid AI output built on FMP data
+    (auth.md §1a: AI generation and report reads are account-only), so both must be discovered
+    by the sweeps above (a renamed path would silently drop out of both) and answer a caller
+    presenting nothing with the 401 AUTH_REQUIRED contract."""
+    assert ("GET", path) in _api_routes()
+    assert ("GET", path) not in _OPEN
+    r = _call(client, "GET", path)
+    assert r.status_code == 401
+    assert r.json().get("error_code") == "AUTH_REQUIRED"
+
+
 def test_the_allow_list_has_no_stale_entries():
     """An entry naming a route that no longer exists is silent permission for a future route
     that happens to reuse the path."""

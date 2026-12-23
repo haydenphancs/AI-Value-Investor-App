@@ -136,12 +136,21 @@ struct HiddenMarketSignalsDTO: nonisolated Codable {
     /// true when the congressional feed could not be read, in full or in part
     /// (2026-12-20). Optional: older reports carry no key.
     let congressUnavailable: Bool?
+    /// true when the caller's plan does not include Congress (owner 2026-12-21, "Gate it like
+    /// Holders"): the server sent `congress` null and, when that block had rows, an empty
+    /// `insight`. OPTIONAL, both of the pair: an older server, a paid plan and every report
+    /// read before the gate carry no key, and a required key fails the whole report's decode.
+    let congressLocked: Bool?
+    /// The plan that unlocks it ("pro"); absent when not locked.
+    let congressTierRequired: String?
 
     enum CodingKeys: String, CodingKey {
         case congress
         case shortInterest = "short_interest"
         case insight
         case congressUnavailable = "congress_unavailable"
+        case congressLocked = "congress_locked"
+        case congressTierRequired = "congress_tier_required"
     }
 }
 
@@ -1295,7 +1304,10 @@ extension TickerReportAPIResponse {
                     )
                 },
                 insight: hms.insight ?? "",
-                congressUnavailable: hms.congressUnavailable == true
+                congressUnavailable: hms.congressUnavailable == true,
+                // Absent or null = not locked: only an explicit `true` shows the lock.
+                congressLocked: hms.congressLocked == true,
+                congressTierRequired: hms.congressTierRequired
             )
         }
 

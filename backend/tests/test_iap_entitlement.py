@@ -1546,19 +1546,44 @@ def test_the_action_is_not_a_retry():
 
 def test_the_ios_client_finishes_the_transaction_on_this_code_only():
     """The backend fix alone does NOT break the loop: `StoreKitService` left the transaction
-    unfinished on ANY thrown error. A failed verify must finish on PURCHASE_ALREADY_LINKED and
-    PURCHASE_REVOKED only — the two codes that can never become grantable — and leave every other
-    failure unfinished: finishing a transient or a recorded-nothing failure (503 SYSTEM_BUSY,
-    409 PURCHASE_ACCOUNT_MISMATCH, a 400) loses a purchase the user paid for.
+    unfinished on ANY thrown error. A failed verify must finish on PURCHASE_ALREADY_LINKED,
+    PURCHASE_REVOKED, PURCHASE_OWNER_DELETED and SANDBOX_PURCHASE_LIMIT only — the four codes that
+    can never become grantable, the last only outside Production (Apple's signed payload must say
+    the transaction is not `.production`; a production one stays unfinished and is logged at error
+    level) — and leave every other failure unfinished: finishing a transient or a recorded-nothing
+    failure (503 SYSTEM_BUSY, 409 PURCHASE_ACCOUNT_MISMATCH, a 400) loses a purchase the user paid
+    for.
 
     This used to check only that `case .purchaseAlreadyLinked` came before the FIRST finish, on
     raw text, so a mutant finishing EVERY failed verify passed it (IAP audit F18). It now runs the
     one brace-bound, comment-stripped checker in test_ios_purchase_failure_visibility, whose
     in-memory mutant table proves it catches that and the other ways to finish too much."""
-    from test_ios_purchase_failure_visibility import _SERVICE, _finish_policy_violations, _read
+    from test_ios_purchase_failure_visibility import (
+        _ENV_MUTANTS,
+        _FINISHABLE,
+        _SERVICE,
+        _finish_policy_violations,
+        _read,
+    )
 
-    violations = _finish_policy_violations(_read(_SERVICE))
+    src = _read(_SERVICE)
+    violations = _finish_policy_violations(src)
     assert not violations, violations
+    # The environment condition is pinned HERE as well as in that file's table: one edit dropping
+    # it from both the Swift line and `_FINISHABLE` would pass every check over there, and finish
+    # a PAID purchase the server refused by mistake.
+    assert _FINISHABLE["sandboxPurchaseLimit"] == (
+        "SANDBOX_PURCHASE_LIMIT", "transaction.environment != .production"), _FINISHABLE
+    # In memory, never on disk: the condition dropped, inverted, reading the wrong environment,
+    # always true, a second line for `.production`, a finish in the production branch, and the
+    # production log demoted, DEBUG-only, public or gone — each must fail the check.
+    names = " | ".join(_ENV_MUTANTS)
+    for kind in ("condition dropped", "condition inverted", "finishes .production", "production branch finishes"):
+        assert kind in names, f"no {kind!r} mutant left in _ENV_MUTANTS: {names}"
+    for name, mutant in _ENV_MUTANTS.items():
+        mutated = mutant(src)
+        assert mutated != src, f"{name}: the mutant changed nothing"
+        assert _finish_policy_violations(mutated), f"{name} slipped past the finish-policy check"
 
 
 # ── Migration 196: Production-only paid periods, refunds of the right period, reversals ──

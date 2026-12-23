@@ -1392,7 +1392,9 @@ def _avgo_shaped_report(competitors=None, **moat_extra):
     })
 
 
-async def _resolve_report(resolver, monkeypatch, report, ref="AVGO|bill_ackman"):
+async def _resolve_report(resolver, monkeypatch, report, ref="AVGO|bill_ackman", user_tier="pro"):
+    # A Pro caller by default: these tests read the WHOLE report, Congress block included. A
+    # locked plan grounds on the gated copy (tests/test_report_congress_gate.py).
     from app.config import settings
     monkeypatch.setattr(settings, "DCF_ENABLED", True)
 
@@ -1401,7 +1403,7 @@ async def _resolve_report(resolver, monkeypatch, report, ref="AVGO|bill_ackman")
 
     import app.services.ticker_report_cache as trc
     monkeypatch.setattr(trc, "get_cached_report", fake_get)
-    return await resolver.resolve("TICKER_REPORT", ref, None)
+    return await resolver.resolve("TICKER_REPORT", ref, None, user_tier=user_tier)
 
 
 def _dump_of(block: str) -> str:
@@ -2432,7 +2434,7 @@ async def test_meta_is_untouched_when_the_resolve_times_out(resolver, monkeypatc
 
     finished = asyncio.Event()
 
-    async def slow_ticker_report(self, ref, ctx, user_id=None, meta=None):
+    async def slow_ticker_report(self, ref, ctx, user_id=None, meta=None, user_tier=None):
         await asyncio.sleep(0.05)
         if meta is not None:
             meta["report_persona_key"] = "peter_lynch"
@@ -2531,7 +2533,7 @@ async def test_a_late_handler_never_writes_the_report_date(resolver, monkeypatch
 
     finished = asyncio.Event()
 
-    async def slow_ticker_report(self, ref, ctx, user_id=None, meta=None):
+    async def slow_ticker_report(self, ref, ctx, user_id=None, meta=None, user_tier=None):
         await asyncio.sleep(0.05)
         if meta is not None:
             meta["report_as_of"] = "2026-09-22"

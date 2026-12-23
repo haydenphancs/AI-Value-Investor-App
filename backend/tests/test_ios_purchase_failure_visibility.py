@@ -121,10 +121,29 @@ def _brace_block(src: str, at: int) -> tuple[int, int]:
 
 # The verify failures `handle()` may FINISH: terminal, and never grantable to anyone. A new one
 # changes this set, `StoreKitService.handle`, the AppError half below and the SDG §9b.3 table in
-# ONE change; the mutant table pins that nothing else finishes.
-_FINISHABLE = {"purchaseAlreadyLinked": "PURCHASE_ALREADY_LINKED", "purchaseRevoked": "PURCHASE_REVOKED"}
+# ONE change; the mutant table pins that nothing else finishes. 2026-12-21: PURCHASE_OWNER_DELETED
+# joined by owner decision ("Finish it": the buying account is gone, so nobody can ever claim it)
+# and SANDBOX_PURCHASE_LIMIT (a never-charged Sandbox pack over its monthly cap) with it.
+#
+# case -> (backend code, the extra condition its finish line must carry, or None for the code
+# alone). SANDBOX_PURCHASE_LIMIT finishes only while Apple's signed payload says the transaction is
+# not `.production` (`.sandbox`, or `.xcode` under StoreKit testing). The server sends that code
+# only for a verified Sandbox transaction; the client checks again because a PAID purchase
+# finished on a server slip is lost for good. A production one is kept unfinished and logged as an
+# error (`_kept_production_violations`).
+_FINISHABLE = {
+    "purchaseAlreadyLinked": ("PURCHASE_ALREADY_LINKED", None),
+    "purchaseRevoked": ("PURCHASE_REVOKED", None),
+    "purchaseOwnerDeleted": ("PURCHASE_OWNER_DELETED", None),
+    "sandboxPurchaseLimit": ("SANDBOX_PURCHASE_LIMIT", "transaction.environment != .production"),
+}
 _FINISH = re.compile(r"\bfinish\s*\(")
 _FLAG = "isTerminalAndFinishable"
+# One finishable line: `if case .<case> = mapped[, <condition>] { isTerminalAndFinishable = true }`.
+_FINISH_LINE = re.compile(
+    rf"^[ \t]*if case \.(\w+) = mapped(?:,[ \t]*([^{{}}\n]+?))?[ \t]*\{{ {_FLAG} = true \}}$", re.M)
+# The branch that keeps a PRODUCTION SANDBOX_PURCHASE_LIMIT unfinished and logs it.
+_KEPT_BRANCH = re.compile(r"^[ \t]*if case \.sandboxPurchaseLimit = mapped \{[ \t]*$", re.M)
 
 
 def _finish_policy_violations(swift_src: str) -> list[str]:
@@ -133,15 +152,19 @@ def _finish_policy_violations(swift_src: str) -> list[str]:
 
       * an `.unverified` transaction is never finished;
       * nothing is finished before /billing/verify answers, and nothing beside the one catch;
-      * a FAILED verify finishes ONLY for a code in `_FINISHABLE`. Every other failure — 400
-        INVALID_INPUT (bad signature, unknown product), 409 PURCHASE_ACCOUNT_MISMATCH, 503
-        SYSTEM_BUSY, a network or decode error — is rethrown with the transaction UNFINISHED, so
-        Apple redelivers it. Finishing one of those loses the purchase for good: for a credit
-        pack the webhook handles only REFUND and REVOKE, so nothing would ever grant it;
+      * a FAILED verify finishes ONLY for a code in `_FINISHABLE`, under that code's condition.
+        Every other failure — 400 INVALID_INPUT (bad signature, unknown product), 409
+        PURCHASE_ACCOUNT_MISMATCH, 503 SYSTEM_BUSY, a network or decode error — is rethrown with
+        the transaction UNFINISHED, so Apple redelivers it. Finishing one of those loses the
+        purchase for good: for a credit pack the webhook handles only REFUND and REVOKE, so
+        nothing would ever grant it;
+      * SANDBOX_PURCHASE_LIMIT on a `.production` transaction is one of those: kept unfinished,
+        and reported at error level (`_kept_production_violations`);
       * a successful verify finishes exactly once.
 
     The shape is pinned on purpose: `var isTerminalAndFinishable = false`, one
-    `if case .<code> = mapped { isTerminalAndFinishable = true }` line per finishable code, one
+    `if case .<code> = mapped[, <condition>] { isTerminalAndFinishable = true }` line per
+    finishable code (the condition exactly as `_FINISHABLE` gives it, whitespace aside), one
     `if isTerminalAndFinishable { … }` gate. A legitimate refactor (a `switch`, a computed
     property) fails here loudly — update this checker and its mutant table with it.
     """
@@ -171,9 +194,10 @@ def _finish_policy_violations(swift_src: str) -> list[str]:
     decls = re.findall(rf"\b(?:var|let)\s+{_FLAG}\b[^\n]*", catch)
     if decls != [f"var {_FLAG} = false"]:
         out.append(f"flag-declaration={decls!r}")
-    allowed = re.findall(rf"^[ \t]*if case \.(\w+) = mapped \{{ {_FLAG} = true \}}$", catch, re.M)
-    if sorted(allowed) != sorted(_FINISHABLE):
-        out.append(f"finishable-codes={sorted(allowed)!r}")
+    allowed = [(case, re.sub(r"\s+", " ", cond).strip()) for case, cond in _FINISH_LINE.findall(catch)]
+    expected = [(case, cond or "") for case, (_, cond) in _FINISHABLE.items()]
+    if sorted(allowed) != sorted(expected):
+        out.append(f"finishable-lines={sorted(allowed)!r}")
     gates = list(re.finditer(rf"^[ \t]*if\s+{_FLAG}\s*\{{", catch, re.M))
     # Every mention of the flag is the declaration, an allowed line or the gate. Anything else —
     # a bare `= true`, `.toggle()`, `|| true`, `!flag`, a tuple or inout write — can make any
@@ -195,6 +219,63 @@ def _finish_policy_violations(swift_src: str) -> list[str]:
         out.append("the-unfinished-path-does-not-end-in-throw")
     if "purchaseAccountMismatch" in body:
         out.append("mismatch-named")
+    return out + _kept_production_violations(swift_src)
+
+
+def _kept_production_violations(swift_src: str) -> list[str]:
+    """The other side of SANDBOX_PURCHASE_LIMIT's condition: a `.production` transaction answered
+    with it stays UNFINISHED (the finish checks above pin that nothing there finishes), so the
+    next drain sends it again, and the branch says so in release at ERROR level with the
+    transaction id private. The server sends the code only for a verified Sandbox transaction, so
+    a production one is a disagreement about a purchase that may have been PAID; a notice or a
+    DEBUG print would hide it. The branch must follow the finish gate, which every non-production
+    transaction leaves by its `throw`. Structure is read on the string-blanked code (a brace in a
+    string cannot move a block); the log's own line is then read with strings KEPT, so its
+    privacy is visible — `_code` keeps lines, so the two texts agree line for line.
+    """
+    handle = _func_body(swift_src, "private func handle(")
+    code = _code(handle)
+    branches = list(_KEPT_BRANCH.finditer(code))
+    if len(branches) != 1:
+        return [f"production-limit-branch-count={len(branches)}"]
+    out = []
+    gate = re.search(rf"^[ \t]*if\s+{_FLAG}\s*\{{", code, re.M)
+    if gate is None or branches[0].start() < _brace_block(code, gate.start())[1]:
+        out.append("production-limit-branch-is-not-after-the-finish-gate")
+    b0, b1 = _brace_block(code, branches[0].start())
+    logs = [(b0 + m.start(), m.group(1)) for m in re.finditer(r"^[ \t]*Self\.log\.(\w+)\(", code[b0:b1], re.M)]
+    if [level for _, level in logs] != ["error"]:
+        return out + [f"production-limit-log-levels={[level for _, level in logs]!r}"]
+    at = logs[0][0]
+    if any(m.start() < at < m.end() for m in re.finditer(r"^[ \t]*#if\b.*?^[ \t]*#endif\b", code, re.S | re.M)):
+        out.append("production-limit-log-is-conditionally-compiled")
+    message = _code(handle, blank_strings=False).split("\n")[code.count("\n", 0, at)]
+    # Every interpolation that reads the transaction id (directly, or through the branch's
+    # `let x = String(transaction.id)`) is `privacy: .private`, and there is exactly one.
+    ids = re.findall(r"^[ \t]*let (\w+) = String\(transaction\.id\)$", code[b0:b1], re.M)
+    reads_id = re.compile(r"\b(?:" + "|".join([re.escape(n) for n in ids] + [r"transaction\.id"]) + r")\b")
+    privacy = []
+    for part in _interpolations(message):
+        if reads_id.search(part):
+            level = re.search(r",\s*privacy:\s*\.(\w+)\s*$", part)
+            privacy.append(level.group(1) if level else "auto")
+    if privacy != ["private"]:
+        out.append(f"production-limit-log-transaction-id-privacy={privacy!r}")
+    return out
+
+
+def _interpolations(literal: str) -> list[str]:
+    """What each `\\( … )` interpolation on one line of Swift holds, its parentheses balanced."""
+    out, i = [], literal.find("\\(")
+    while i >= 0:
+        depth, j = 0, len(literal)
+        for k in range(i + 1, len(literal)):
+            depth += (literal[k] == "(") - (literal[k] == ")")
+            if depth == 0:
+                j = k
+                break
+        out.append(literal[i + 2:j])
+        i = literal.find("\\(", j)
     return out
 
 
@@ -210,7 +291,7 @@ def _finishable_mapping_violations(err_src: str, others: dict[str, str] | None =
         return ["no-mapAPIError"]
     f0, f1 = _brace_block(src, sig)
     out = []
-    for case, code in _FINISHABLE.items():
+    for case, (code, _condition) in _FINISHABLE.items():
         build = re.compile(rf"\.{case}\(\s*message\s*:")
         elsewhere = sorted(p for p, s in (others or {}).items() if build.search(s) and build.search(_code(s)))
         builds = [m.start() for m in build.finditer(src)]
@@ -313,19 +394,25 @@ def test_the_purchase_call_logs_the_nserror_domain_and_code():
 
 def test_the_purchase_error_is_not_shown_to_the_user_raw():
     """`.claude/rules/ios-swiftui.md`: never surface a raw system/backend string. The domain
-    and code go to the log; the user gets the AppError message."""
-    vm = _func_body(_read(_VM), "func purchase(tier: String, accountID: String?) async {")
-    assert "AppError.from(error).message" in vm
+    and code go to the log; the user gets the AppError message. (A cancel shows nothing at all:
+    `test_ios_paywall_purchase_hardening.py::test_a_cancelled_purchase_never_opens_the_alert`.)"""
+    vm = _code(_func_body(_read(_VM), "func purchase(tier: String, accountID: String?) async {"))
+    assert "let appError = AppError.from(error)" in vm
+    assert re.search(r"^\s*purchaseError = appError\.message$", vm, re.M)
     assert "ns.domain" not in vm and "localizedDescription" not in vm
 
 
-# ── Defect 3: only the two never-grantable terminal codes may finish the transaction ──
+# ── Defect 3: only the never-grantable terminal codes may finish the transaction ───────
 #
-# The backend answers a failed verify with three 409s and several 400/503s. Two of the 409s can
-# never become grantable to anyone, so `handle()` finishes them and Apple stops redelivering:
-# PURCHASE_ALREADY_LINKED (recorded against ANOTHER account — somebody was credited) and
-# PURCHASE_REVOKED (Apple refunded it). Everything else must stay UNFINISHED, so Apple redelivers
-# it and it is granted once the cause clears; finishing one loses the purchase for good.
+# The backend answers a failed verify with several 409s and several 400/429/503s. Four of the
+# 409s can never become grantable to anyone, so `handle()` finishes them and Apple stops
+# redelivering: PURCHASE_ALREADY_LINKED (recorded against ANOTHER account — somebody was
+# credited), PURCHASE_REVOKED (Apple refunded it), PURCHASE_OWNER_DELETED (the buying account was
+# deleted) and SANDBOX_PURCHASE_LIMIT (a never-charged Sandbox pack over its monthly cap) — that
+# last one only when Apple's payload says the transaction is not `.production`: a production one
+# answered with it stays unfinished and is logged as an error (2026-12-21, defense in depth).
+# Everything else must stay UNFINISHED, so Apple redelivers it and it is granted once the cause
+# clears; finishing one loses the purchase for good.
 
 
 def test_only_purchase_already_linked_finishes_the_transaction():
@@ -335,7 +422,7 @@ def test_only_purchase_already_linked_finishes_the_transaction():
     transaction IS recorded against another account — somebody was credited, the condition can
     never clear, so finishing it is right and stops Apple redelivering forever (as is finishing
     `PURCHASE_REVOKED`, a refunded transaction that can never be granted; see
-    `test_handle_finishes_only_the_two_never_grantable_codes` for the whole policy).
+    `test_handle_finishes_only_the_never_grantable_codes` for the whole policy).
     `PURCHASE_ACCOUNT_MISMATCH` is refused BEFORE any grant: no `credit_purchases` row, nobody
     credited. Finishing THAT one deletes a purchase the user paid for, with no redelivery left
     to repair it — it must fall through to the "leave unfinished" branch so the same transaction
@@ -373,14 +460,16 @@ def test_the_two_purchase_409_codes_map_to_distinct_apperror_cases():
 
 
 _POLICY_HINT = (
-    "StoreKitService.handle finishes a failed verify only for PURCHASE_ALREADY_LINKED and "
-    "PURCHASE_REVOKED (SDG §9b.3); every other failure must stay unfinished so Apple redelivers it. "
-    "A NEW finishable code changes `_FINISHABLE`, this file's mutant table, the AppError half and "
-    "the SDG table in the same change."
+    "StoreKitService.handle finishes a failed verify only for PURCHASE_ALREADY_LINKED, "
+    "PURCHASE_REVOKED, PURCHASE_OWNER_DELETED and SANDBOX_PURCHASE_LIMIT (SDG §9b.3), the last "
+    "only while `transaction.environment != .production` (a production one stays unfinished and "
+    "is logged at error level, id private); every other failure must stay unfinished so Apple "
+    "redelivers it. A NEW finishable code or condition changes `_FINISHABLE`, this file's mutant "
+    "table, the AppError half and the SDG table in the same change."
 )
 
 
-def test_handle_finishes_only_the_two_never_grantable_codes():
+def test_handle_finishes_only_the_never_grantable_codes():
     """IAP audit F18: the two guards before this one passed `var isTerminalAndFinishable = true`
     (every failed verify finished) and an `await transaction.finish()` before the final `throw` —
     they checked only that the linked case existed and came before the FIRST finish."""
@@ -406,13 +495,40 @@ def test_each_finishable_apperror_case_is_built_only_under_its_own_code():
 _IND = " " * 16
 _LINKED = "if case .purchaseAlreadyLinked = mapped { isTerminalAndFinishable = true }"
 _REVOKED = "if case .purchaseRevoked = mapped { isTerminalAndFinishable = true }"
+_SANDBOX = ("if case .sandboxPurchaseLimit = mapped, transaction.environment != .production "
+            "{ isTerminalAndFinishable = true }")
 _SUCCESS = ("// Recorded server-side — now safe to tell Apple we've handled it.\n"
             "            await transaction.finish()\n")
+_KEPT_LOG = 'Self.log.error("kept transaction '
+# The whole production branch (`if case .sandboxPurchaseLimit = mapped { … }`), as the raw source
+# holds it, and the gate it must follow.
+_KEPT_BLOCK = re.compile(r"^ {16}if case \.sandboxPurchaseLimit = mapped \{\n.*?^ {16}\}\n", re.S | re.M)
+_GATE = _IND + "if isTerminalAndFinishable {\n"
 
 
 def _once(src: str, old: str, new: str) -> str:
     assert src.count(old) == 1, f"anchor drifted: {old!r} found {src.count(old)}x — re-derive this mutant"
     return src.replace(old, new)
+
+
+def _on_sandbox_line(src: str, old: str, new: str) -> str:
+    """`old` → `new` inside the one SANDBOX_PURCHASE_LIMIT finish line."""
+    assert _SANDBOX.count(old) == 1, f"anchor drifted: {old!r} is not once in the sandbox line"
+    return _once(src, _SANDBOX, _SANDBOX.replace(old, new))
+
+
+def _kept_block(src: str) -> str:
+    blocks = _KEPT_BLOCK.findall(src)
+    assert len(blocks) == 1, f"anchor drifted: the production branch found {len(blocks)}x — re-derive"
+    return blocks[0]
+
+
+def _around_kept_log(src: str, before: str, after: str) -> str:
+    """`before` / `after` as their own lines around the production branch's log line."""
+    assert src.count(_KEPT_LOG) == 1, f"anchor drifted: {_KEPT_LOG!r} found {src.count(_KEPT_LOG)}x"
+    at = src.index(_KEPT_LOG)
+    ls, le = src.rindex("\n", 0, at) + 1, src.index("\n", at)
+    return src[:ls] + before + src[ls:le] + after + src[le:]
 
 
 def _before_tail_throw(src: str, line: str) -> str:
@@ -471,7 +587,52 @@ _HANDLE_MUTANTS = {
     "M20 a /* inside a // line must not hide a finish": lambda s: _before_tail_throw(
         s, "// see /api/v1/admin/*\n" + _IND + "await transaction.finish() /* x */"),
     "M21 flag toggled": lambda s: _after_revoked(s, "isTerminalAndFinishable.toggle()"),
+    # 2026-12-21: /billing/verify now has a per-account limit, so a 429 (`.rateLimited`) is a
+    # real verify answer. It is TRANSIENT — the same transaction verifies once the window
+    # passes — so finishing it would lose a paid purchase for good.
+    "M22 .rateLimited finishable (429 from the verify limiter)": lambda s: _after_revoked(
+        s, "if case .rateLimited = mapped { isTerminalAndFinishable = true }"),
+    # (M23 — owner-deleted made finishable — left this table on 2026-12-21, when the owner chose
+    # "Finish it"; M24 now pins the opposite.) A purchase whose buying account was DELETED can
+    # never be claimed, so leaving it unfinished replays the refusal on every launch.
+    "M24 owner-deleted line deleted (redelivers forever)": lambda s: _once(
+        s, _IND + "if case .purchaseOwnerDeleted = mapped { isTerminalAndFinishable = true }\n", ""),
+    # A Sandbox credit pack over its monthly cap is refused the same way until the month turns.
+    "M25 sandbox-limit line deleted (redelivers forever)": lambda s: _once(s, _IND + _SANDBOX + "\n", ""),
+}  # + `_ENV_MUTANTS` below
+
+# 2026-12-21, defense in depth: SANDBOX_PURCHASE_LIMIT is finished only while Apple's signed payload
+# says the transaction is not `.production`. Each of these would finish (or silently keep) a
+# PRODUCTION transaction answered with that code — one the user may have PAID for. Imported by
+# `test_iap_entitlement.py`'s finish test, which must see each one caught too.
+_ENV_MUTANTS = {
+    "M26 the environment condition dropped (finishes .production)": lambda s: _on_sandbox_line(
+        s, ", transaction.environment != .production {", " {"),
+    "M27 the environment condition inverted (finishes ONLY .production)": lambda s: _on_sandbox_line(
+        s, "!= .production", "== .production"),
+    "M28 the condition reads the wrong environment (finishes .production)": lambda s: _on_sandbox_line(
+        s, "!= .production", "!= .sandbox"),
+    "M29 the condition made always true": lambda s: _on_sandbox_line(
+        s, "!= .production {", "!= .production || true {"),
+    "M30 a second line finishes it on .production": lambda s: _once(
+        s, _IND + _SANDBOX + "\n", _IND + _SANDBOX + "\n" + _IND + _SANDBOX.replace("!=", "==") + "\n"),
+    "M31 the production branch finishes": lambda s: _once(
+        s, "let keptID = String(transaction.id)\n",
+        "let keptID = String(transaction.id)\n" + _IND + "    await transaction.finish()\n"),
+    "M32 the production log demoted to a notice": lambda s: _once(
+        s, _KEPT_LOG, _KEPT_LOG.replace(".error(", ".notice(")),
+    "M33 the production log only in DEBUG": lambda s: _around_kept_log(
+        s, _IND + "    #if DEBUG\n", "\n" + _IND + "    #endif"),
+    "M34 the transaction id public in the production log": lambda s: _once(
+        s, "\\(keptID, privacy: .private)", "\\(keptID, privacy: .public)"),
+    "M35 the transaction id also logged publicly": lambda s: _once(
+        s, "\\(keptID, privacy: .private)",
+        "\\(keptID, privacy: .private) \\(transaction.id.description, privacy: .public)"),
+    "M36 the production branch deleted (a silent keep)": lambda s: _once(s, _kept_block(s), ""),
+    "M37 the production branch moved before the gate (logs every Sandbox finish)": lambda s: _once(
+        _once(s, _kept_block(s), ""), _GATE, _kept_block(s) + _GATE),
 }
+_HANDLE_MUTANTS.update(_ENV_MUTANTS)
 
 _HANDLE_BENIGN = {
     "B1 prose naming finish and = true": lambda s: _before_tail_throw(
@@ -481,6 +642,12 @@ _HANDLE_BENIGN = {
     "B3 a block comment naming finish": lambda s: _before_tail_throw(
         s, "/* never `await transaction.finish()` here:\n   Apple must redeliver it */"),
     "B4 a URL in a print string": lambda s: _before_tail_throw(s, "print(\"see https://x\")"),
+    "B5 the environment condition's spacing": lambda s: _on_sandbox_line(
+        s, "transaction.environment != .production {", "transaction.environment  !=  .production  {"),
+    "B6 the production log reworded": lambda s: _once(
+        s, _KEPT_LOG, 'Self.log.error("refused as a Sandbox pack, so NOT finished: transaction '),
+    "B7 a brace inside the production log's text": lambda s: _once(
+        s, _KEPT_LOG, 'Self.log.error("{kept} transaction '),
 }
 
 
@@ -511,6 +678,14 @@ _MAPPING_MUTANTS = {
         'if code == "PURCHASE_ALREADY_LINKED" || code == "SYSTEM_BUSY" {'),
     "PURCHASE_ACCOUNT_MISMATCH mapped to .purchaseAlreadyLinked": lambda e: _once(
         e, "return .purchaseAccountMismatch(message: message)", "return .purchaseAlreadyLinked(message: message)"),
+    # The two finishable cases added 2026-12-21: a mismatch (whose buyer can still sign in) or a
+    # 503 reaching either of them would finish a purchase that is still grantable.
+    "the owner-deleted gate widened to PURCHASE_ACCOUNT_MISMATCH": lambda e: _once(
+        e, 'if code == "PURCHASE_OWNER_DELETED" {',
+        'if code == "PURCHASE_OWNER_DELETED" || code == "PURCHASE_ACCOUNT_MISMATCH" {'),
+    "SYSTEM_BUSY mapped to .sandboxPurchaseLimit": lambda e: _once(
+        e, _BUSY, 'if code == "SYSTEM_BUSY" {\n                return .sandboxPurchaseLimit(message: message)\n'
+                  "            }\n            " + _BUSY),
 }
 
 
@@ -862,3 +1037,250 @@ def test_the_account_token_is_not_also_kept_in_a_stored_property():
             f"{vm} stores accountID again — pass it at tap time and read only the parameter"
         )
         assert "self.accountID = accountID" not in m
+
+
+# ── A 429 from /billing/verify leaves the transaction UNFINISHED (2026-12-21) ─────────
+
+
+def test_a_rate_limited_verify_is_never_finished():
+    """`/billing/verify` now answers a 31st call in 60 s with 429 (finding iap-verify:2), which
+    `AppError` maps to `.rateLimited`. That is TRANSIENT: the same transaction verifies once the
+    window passes, and Apple redelivers it only while it stays unfinished. So `handle()` must not
+    name it at all; `test_handle_finishes_only_the_never_grantable_codes` (mutant M22)
+    catches the gate form, this catches any other."""
+    body = _code(_func_body(_read(_SERVICE), "private func handle("))
+    assert "verifyPurchase(signedTransaction: signed)" in body, "handle() window drifted"
+    assert "rateLimited" not in body, (
+        "StoreKitService.handle names .rateLimited — a 429 is transient; finishing that "
+        f"transaction loses the purchase. {_POLICY_HINT}"
+    )
+    assert "rateLimited" not in _FINISHABLE
+    # Nor the one 409 that recorded nothing and whose buyer can still sign in.
+    assert "purchaseAccountMismatch" not in _FINISHABLE
+    # Anti-vacuity: the case really is called this, and a 429 really arrives as it.
+    err = _code(_read(_ROOT / "Core/Utilities/AppError.swift"))
+    assert "case rateLimited(retryAfter: Int)" in err
+    assert re.search(r"case \.rateLimited\(let retryAfter\):\s*return \.rateLimited\(retryAfter: retryAfter\)",
+                     err), "APIError.rateLimited no longer maps to AppError.rateLimited"
+
+
+# ── Defect 9: a later, narrower product load dropped what an earlier one loaded ────────
+#
+# `loadProducts` REPLACES `products` with Apple's answer, and each call asked only for
+# `ProductID.all` + ITS OWN extras. Buy Credits passes the catalog's pack ids; the paywall passes
+# none. Opening the paywall after Buy Credits therefore erased every server-added pack's
+# `Product`: its price went blank and its Buy button answered "That pack isn't available right
+# now" until Buy Credits reloaded (finding ios-storekit:3, 2026-12-21). The fix remembers every
+# extra id ever asked for and asks for all of them each time; a generation token keeps an older
+# answer that lands late from overwriting a newer one or ending the newer request's spinner.
+#
+# Round 2 (2026-12-21): "only the newest call publishes" threw an overtaken SUCCESS away whenever
+# the newest call then failed or was abandoned (the paywall's `.task` cancelled on dismiss), and
+# the shared list stayed empty under Buy Credits. Now an answer is published whenever it is
+# NEWER than the one `products` holds (`publishedProductGeneration`); the error and the spinner
+# stay the newest call's; a cancelled newest call reports nothing but still ends the spinner.
+
+_LOAD_SIG = "func loadProducts(extraProductIDs: [String] = []) async {"
+_LOAD_GUARD = "guard generation == productLoadGeneration else { return }"
+_PUBLISH_IF = "if generation > publishedProductGeneration {"
+_CANCEL_IF = "if Task.isCancelled || AppError.from(error).isCancellation {"
+
+
+def _product_load_violations(swift_src: str) -> list[str]:
+    """Why `StoreKitService.loadProducts` can drop or clobber products; empty when it holds. Read
+    on the comment-stripped, string-blanked, brace-bound function."""
+    code = _code(swift_src)
+    out = []
+    if not re.search(r"^\s*private var knownExtraProductIDs: Set<String> = \[\]$", code, re.M):
+        out.append("no-stored-extra-id-set")
+    if not re.search(r"^\s*private var productLoadGeneration = 0$", code, re.M):
+        out.append("no-generation-counter")
+    if not re.search(r"^\s*private var publishedProductGeneration = 0$", code, re.M):
+        out.append("no-published-generation")
+    # The published mark moves ONLY to the generation of the answer just published. Set to
+    # `productLoadGeneration` (the newest call's), it would refuse the newest call its own answer.
+    marks = re.findall(r"\bpublishedProductGeneration\s*(?:=(?!=)|[-+&*]+=)[^\n]*", code)
+    if marks != ["publishedProductGeneration = 0", "publishedProductGeneration = generation"]:
+        out.append(f"published-mark-writes={marks!r}")
+    sig = code.find(_LOAD_SIG)
+    if sig < 0:
+        return out + ["no-loadProducts"]
+    b0, b1 = _brace_block(code, sig + len(_LOAD_SIG) - 1)
+    body = code[b0:b1]
+    ask = body.find("try await Product.products(for: requested)")
+    if ask < 0:
+        return out + ["no-request-for-`requested`"]
+    before, after = body[:ask], body[ask:]
+
+    # 1. The caller's ids are REMEMBERED before asking, and the ask is everything ever remembered.
+    if not re.search(r"\bknownExtraProductIDs\.formUnion\(\s*extraProductIDs\b", before):
+        out.append("caller-ids-not-remembered-before-the-request")
+    req = re.search(r"^\s*let requested = ([^\n]+)$", before, re.M)
+    rhs = req.group(1) if req else ""
+    if "ProductID.all" not in rhs or "knownExtraProductIDs" not in rhs:
+        out.append(f"requested-is-not-ProductID.all+remembered-ids: {rhs.strip()!r}")
+    if re.search(r"\bextraProductIDs\b", rhs):
+        out.append("requested-is-built-from-this-call's-ids")
+
+    # 2. A generation is taken BEFORE the await.
+    if not re.search(r"\bproductLoadGeneration\s*(?:&\+=|\+=)\s*1\b", before):
+        out.append("generation-not-bumped-before-the-request")
+    if "let generation = productLoadGeneration" not in before:
+        out.append("generation-not-captured-before-the-request")
+    if "isLoadingProducts = true" not in before:
+        out.append("spinner-not-started-before-the-request")
+
+    # 3. `products` is REPLACED with Apple's answer, once, in the success path — never merged.
+    writes = re.findall(r"\bproducts\s*(?:=|\+=)[^\n]*", body)
+    if writes != ["products = loaded.sorted { $0.price < $1.price }"]:
+        out.append(f"products-writes={writes!r}")
+    if re.search(r"\bproducts\s*\+|\bproducts\s*\.\s*(?:append|insert|remove\w*|formUnion)\b|\(\s*products\b",
+                 body):
+        out.append("products-merged-instead-of-replaced")
+
+    # 4. An answer is published only over an OLDER one, and an overtaken success is not thrown
+    #    away: no fence before the publish, which sits inside the newer-than-published test
+    #    together with the mark's one move.
+    catch_at = after.find("} catch {")
+    if catch_at < 0:
+        return out + ["no-catch"]
+    c0, c1 = _brace_block(after, catch_at + 1)
+    success, failure, tail = after[:catch_at], after[c0:c1], after[c1 + 1:]
+    p_at = success.find(_PUBLISH_IF)
+    if p_at < 0:
+        return out + ["no-newer-than-published-test"]
+    p0, p1 = _brace_block(success, p_at)
+    publish, after_publish = success[p0:p1], success[p1 + 1:]
+    if "products = loaded.sorted" not in publish:
+        out.append("products-published-outside-the-newer-than-published-test")
+    if not re.search(r"^\s*publishedProductGeneration = generation$", publish, re.M):
+        out.append("the-published-mark-does-not-move-with-the-publish")
+    if _LOAD_GUARD in success[:p_at]:
+        out.append("an-overtaken-success-is-thrown-away")
+
+    # 5. Only the NEWEST call reports or ends the spinner: the fence comes before any report on
+    #    both paths, and the spinner ends once, after both.
+    fence, report = after_publish.find(_LOAD_GUARD), after_publish.find("productLoadError =")
+    if fence < 0 or report < 0 or fence > report:
+        out.append("an-overtaken-success-can-report")
+    if not failure.strip().startswith(_LOAD_GUARD):
+        out.append("an-overtaken-failure-can-report")
+    if body.count("isLoadingProducts = false") != 1 or tail.strip() != "isLoadingProducts = false":
+        out.append("the-spinner-is-not-ended-once-after-the-fences")
+    # The fences' two `return`s are the only ones: any other skips the spinner's end on the
+    # newest call (in the cancel arm below, it would never end at all).
+    returns = re.findall(r"[^\n]*\breturn\b[^\n]*", body)
+    if len(returns) != 2:
+        out.append(f"return-lines={[r.strip() for r in returns]!r}")
+
+    # 6. A CANCELLED newest call (the screen that asked has gone) reports no error; a real
+    #    failure does. `productLoadError` is written once on the failure path, in the else arm.
+    k_at = failure.find(_CANCEL_IF)
+    if k_at < 0:
+        return out + ["no-cancel-test"]
+    k0, k1 = _brace_block(failure, k_at)
+    else_m = re.match(r"\s*else\s*\{", failure[k1 + 1:])
+    if not else_m:
+        return out + ["no-else-arm-for-a-real-failure"]
+    e0, e1 = _brace_block(failure, k1 + 1 + else_m.start())
+    if "productLoadError" in failure[k0:k1]:
+        out.append("a-cancel-reports-an-error")
+    if failure.count("productLoadError =") != 1 or "productLoadError =" not in failure[e0:e1]:
+        out.append("a-real-failure-does-not-report")
+    return out
+
+
+_LOAD_MUTANTS = {
+    "L1 per-call union (the shipped bug)": lambda s: _once(
+        s, "let requested = Array(Set(ProductID.all).union(knownExtraProductIDs))",
+        "let requested = Array(Set(ProductID.all + extraProductIDs))"),
+    "L2 ids never remembered": lambda s: _once(s, "knownExtraProductIDs.formUnion(", "_ = ("),
+    "L3 merge instead of replace": lambda s: _once(
+        s, "products = loaded.sorted { $0.price < $1.price }",
+        "products = (products + loaded).sorted { $0.price < $1.price }"),
+    "L4 an older answer overwrites a newer one": lambda s: _once(s, _PUBLISH_IF, "if true {"),
+    "L5 an overtaken failure reports": lambda s: _once(
+        s, "            " + _LOAD_GUARD + "\n            if Task.isCancelled", "            if Task.isCancelled"),
+    "L6 a failed load blanks products": lambda s: _once(
+        s, "                productLoadError = \"Couldn't load purchase options. Please try again.\"\n",
+        "                products = []\n"
+        "                productLoadError = \"Couldn't load purchase options. Please try again.\"\n"),
+    "L7 generation never bumped": lambda s: _once(s, "        productLoadGeneration &+= 1\n", ""),
+    "L8 an overtaken call ends the spinner": lambda s: _once(
+        s, "            " + _LOAD_GUARD + "\n            if products.isEmpty {",
+        "            isLoadingProducts = false\n            " + _LOAD_GUARD + "\n            if products.isEmpty {"),
+    # Round 2: the rules that keep an overtaken success instead of throwing it away.
+    "L9 an overtaken success is thrown away (the round-1 rule)": lambda s: _once(
+        s, "            " + _PUBLISH_IF, "            " + _LOAD_GUARD + "\n            " + _PUBLISH_IF),
+    "L10 the published mark never moves": lambda s: _once(
+        s, "                publishedProductGeneration = generation\n", ""),
+    "L11 the mark takes the newest call's generation": lambda s: _once(
+        s, "publishedProductGeneration = generation\n", "publishedProductGeneration = productLoadGeneration\n"),
+    "L12 an overtaken success reports": lambda s: _once(
+        s, "            " + _LOAD_GUARD + "\n            if products.isEmpty {", "            if products.isEmpty {"),
+    "L13 no cancel test (a dismissed screen reports a failure)": lambda s: _once(s, _CANCEL_IF, "if false {"),
+    "L14 a cancel reports an error": lambda s: _once(
+        s, "                Self.log.info(\"product load cancelled\")\n",
+        "                Self.log.info(\"product load cancelled\")\n"
+        "                productLoadError = \"Couldn't load purchase options. Please try again.\"\n"),
+    "L15 the cancel arm leaves the spinner on": lambda s: _once(
+        s, "                Self.log.info(\"product load cancelled\")\n",
+        "                Self.log.info(\"product load cancelled\")\n                return\n"),
+    "L16 the publish moved out of the newer-than test": lambda s: _once(
+        s, "                products = loaded.sorted { $0.price < $1.price }\n            }\n",
+        "            }\n            products = loaded.sorted { $0.price < $1.price }\n"),
+    "L17 the newest call returns after publishing (spinner never ends)": lambda s: _once(
+        s, "                products = loaded.sorted { $0.price < $1.price }\n",
+        "                products = loaded.sorted { $0.price < $1.price }\n                return\n"),
+}
+
+_LOAD_BENIGN = {
+    "B1 a comment quoting the old union": lambda s: _once(
+        s, "            let requested = Array(Set(ProductID.all).union(knownExtraProductIDs))\n",
+        "            // was: let requested = Array(Set(ProductID.all + extraProductIDs)); products = []\n"
+        "            let requested = Array(Set(ProductID.all).union(knownExtraProductIDs))\n"),
+    "B2 a comment quoting the round-1 fence before the publish": lambda s: _once(
+        s, "            " + _PUBLISH_IF,
+        "            // was: " + _LOAD_GUARD + "\n            " + _PUBLISH_IF),
+    "B3 a log string naming the error": lambda s: _once(
+        s, "Self.log.info(\"product load cancelled\")",
+        "Self.log.info(\"product load cancelled; productLoadError = nil, return\")"),
+}
+
+
+def test_a_product_load_never_drops_an_id_an_earlier_caller_asked_for():
+    violations = _product_load_violations(_read(_SERVICE))
+    assert violations == [], (
+        f"{violations}. StoreKitService.loadProducts must ask for ProductID.all + EVERY extra id "
+        "ever requested (stored), replace `products` with Apple's answer whenever it is newer than "
+        "the published one (never an older one), and let only the newest call report or end the "
+        "spinner (a cancel reports nothing) — else the paywall's load erases Buy Credits' "
+        "server-added packs, or a failed or abandoned newer load throws a good answer away."
+    )
+
+
+@pytest.mark.parametrize("case", sorted(_LOAD_MUTANTS))
+def test_the_product_load_check_catches_each_mutant(case):
+    src = _read(_SERVICE)
+    assert _product_load_violations(src) == [], "the real source must pass before a mutant can mean anything"
+    mutated = _LOAD_MUTANTS[case](src)
+    assert mutated != src
+    assert _product_load_violations(mutated), f"{case} slipped past the product-load check — it is vacuous"
+
+
+@pytest.mark.parametrize("case", sorted(_LOAD_BENIGN))
+def test_the_product_load_check_ignores_comments(case):
+    src = _read(_SERVICE)
+    mutated = _LOAD_BENIGN[case](src)
+    assert mutated != src
+    assert _product_load_violations(mutated) == [], f"{case} is not code, but the check flagged it"
+
+
+def test_the_paywall_load_still_passes_no_extras_and_buy_credits_still_passes_its_packs():
+    """Anti-vacuity for the scenario itself: the two callers really do ask for different id sets,
+    which is the only reason a per-call request could drop anything."""
+    paywall = _code(_read(_VM), blank_strings=False)
+    credits = _code(_read(_ROOT / "ViewModels/BuyCreditsViewModel.swift"), blank_strings=False)
+    assert "store.loadProducts()" in paywall
+    assert re.search(r"store\.loadProducts\(\s*extraProductIDs:\s*\(catalog\?\.packs \?\? \[\]\)\.map\(\\\.productId\)",
+                     credits), "Buy Credits no longer asks for the catalog's pack ids"

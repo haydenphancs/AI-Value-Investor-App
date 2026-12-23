@@ -113,6 +113,23 @@ final class StoreKitService: ObservableObject {
     /// an empty list that looks like "no plans available".
     @Published private(set) var productLoadError: String?
 
+    /// Every id a caller has EVER asked for beyond `ProductID.all` — today, the packs the
+    /// backend's catalog lists. Each answer REPLACES `products`, and the paywall's load passes
+    /// no extras, so asking only for the current caller's ids dropped a server-added pack the
+    /// Buy Credits screen had loaded: its price went blank and its Buy button dead-ended until
+    /// that screen reloaded. Remembered here, every request asks for all of them.
+    private var knownExtraProductIDs: Set<String> = []
+    /// Bumped by every `loadProducts` call. Only the NEWEST call reports `productLoadError` and
+    /// ends `isLoadingProducts`: an older call landing late must neither report over a request
+    /// still out nor stop its spinner.
+    private var productLoadGeneration = 0
+    /// The generation whose answer `products` holds. An answer is published only when it is
+    /// NEWER than this one, so an older, smaller set never replaces a newer one — but an
+    /// overtaken SUCCESS still lands while no newer answer has. Publishing only the newest
+    /// call's answer threw that success away whenever the newer call failed or was abandoned,
+    /// and the shared list stayed empty under Buy Credits until the user tapped Try Again.
+    private var publishedProductGeneration = 0
+
     private var updatesTask: Task<Void, Never>?
 
     private init() {}
@@ -166,25 +183,55 @@ final class StoreKitService: ObservableObject {
     /// has no `Product`: its price falls back to the USD-only catalog string and its Buy button
     /// dead-ends on "That pack isn't available right now". Asking for the union keeps the two
     /// catalogs from drifting.
+    ///
+    /// The union is of every id EVER requested (`knownExtraProductIDs`), not just this call's:
+    /// the answer replaces `products` wholesale, so a narrower later call (the paywall passes
+    /// no extras) would otherwise drop what an earlier one loaded. Overlapping calls: an answer
+    /// is published only over an OLDER one (`publishedProductGeneration`), and only the newest
+    /// call (`productLoadGeneration`) reports an error or ends the spinner.
     func loadProducts(extraProductIDs: [String] = []) async {
+        knownExtraProductIDs.formUnion(
+            extraProductIDs.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        )
+        productLoadGeneration &+= 1
+        let generation = productLoadGeneration
         isLoadingProducts = true
         productLoadError = nil
         do {
-            let requested = Array(Set(ProductID.all + extraProductIDs))
+            let requested = Array(Set(ProductID.all).union(knownExtraProductIDs))
             let loaded = try await Product.products(for: requested)
-            // Cheapest first so the paywall order is stable regardless of what StoreKit
-            // returns; `Product.products(for:)` does not guarantee request order.
-            products = loaded.sorted { $0.price < $1.price }
+            // Published unless a NEWER answer already is. An overtaken success still lands when
+            // the newer call is out, failed or was abandoned; the newer call's answer, if it
+            // comes, replaces it (it asked for a superset of these ids).
+            if generation > publishedProductGeneration {
+                publishedProductGeneration = generation
+                // Cheapest first so the paywall order is stable regardless of what StoreKit
+                // returns; `Product.products(for:)` does not guarantee request order.
+                products = loaded.sorted { $0.price < $1.price }
+            }
+            // The error and the spinner belong to the newest call, which reports for itself.
+            guard generation == productLoadGeneration else { return }
             if products.isEmpty {
                 // Distinguish "Apple returned nothing" from "we haven't asked yet". Usually
                 // means the products aren't configured, or no StoreKit config in DEBUG.
                 productLoadError = "No purchase options are available right now."
             }
         } catch {
-            productLoadError = "Couldn't load purchase options. Please try again."
-            #if DEBUG
-            print("🔴 [StoreKit] product load failed: \(error)")
-            #endif
+            // A failure of an overtaken call says nothing about the newer one still out.
+            guard generation == productLoadGeneration else { return }
+            if Task.isCancelled || AppError.from(error).isCancellation {
+                // Abandoned, not failed: the screen that asked has gone, so there is nothing to
+                // report. The spinner still ends below: no other call would end it.
+                Self.log.info("product load cancelled")
+            } else {
+                // `products` is left as it was: a failed refresh must not blank prices that loaded.
+                productLoadError = "Couldn't load purchase options. Please try again."
+                let ns = error as NSError
+                Self.log.error("product load failed: \(ns.domain, privacy: .public) code=\(ns.code, privacy: .public)")
+                #if DEBUG
+                print("🔴 [StoreKit] product load failed: \(error)")
+                #endif
+            }
         }
         isLoadingProducts = false
     }
@@ -231,6 +278,16 @@ final class StoreKitService: ObservableObject {
     /// credited for what A paid. The caller supplies it because this service deliberately
     /// holds no `AppState` reference.
     func purchase(_ product: Product, accountID: String? = nil) async throws -> PurchaseOutcome {
+        // ONE purchase at a time, decided before anything is set or awaited. Both screens
+        // disable their buttons while `isPurchasing`, but that is a promise the UI makes, and
+        // this is the money path: a second call that slipped through (a tap queued before the
+        // first one's `Task` ran, a future caller) would present a second App Store sheet, and
+        // its `defer` would clear the flags of the purchase still on screen. `.cancelled`
+        // because nothing happened here; the purchase in flight reports its own outcome.
+        guard !isPurchasing else {
+            Self.log.info("purchase of \(product.id, privacy: .public) ignored: another purchase is in flight")
+            return .cancelled
+        }
         isPurchasing = true
         purchasingProductID = product.id
         defer {
@@ -258,12 +315,30 @@ final class StoreKitService: ObservableObject {
         do {
             result = try await product.purchase(options: options)
         } catch {
-            #if DEBUG
+            // Apple can also report a dismissed sheet by THROWING it rather than returning
+            // `.userCancelled` (module-qualified: this app declares its own `StoreKitError`).
+            // A cancel is never an error, so it must not reach the "Purchase Failed" alert.
+            if case .userCancelled? = error as? StoreKit.StoreKitError {
+                Self.log.info("purchase sheet for \(product.id, privacy: .public) cancelled by the user")
+                return .cancelled
+            }
             let ns = error as NSError
+            // Release-visible: the domain + code are the whole diagnostic (see above).
+            Self.log.error("purchase sheet failed for \(product.id, privacy: .public): \(ns.domain, privacy: .public) code=\(ns.code, privacy: .public)")
+            #if DEBUG
             print("🔴 [StoreKit] purchase sheet failed for \(product.id): "
                   + "\(ns.domain) code=\(ns.code) — \(ns.localizedDescription)")
             if !ns.userInfo.isEmpty { print("🔴 [StoreKit] userInfo: \(ns.userInfo)") }
             #endif
+            // A network failure arrives WRAPPED. Rethrow the `URLError` itself so
+            // `AppError.from` says "no connection" instead of StoreKit's generic sentence —
+            // the same unwrap `syncAndRestore` does. Never a CANCELLED one: `AppError.from`
+            // reads that as `.cancelled`, whose message is "", and the "Purchase Failed" alert
+            // would open with no text. It stays StoreKit's own error.
+            if case .networkError(let urlError)? = error as? StoreKit.StoreKitError,
+               urlError.code != .cancelled {
+                throw urlError
+            }
             throw error
         }
 
@@ -440,8 +515,11 @@ final class StoreKitService: ObservableObject {
                 "code": .string(AppError.from(error).analyticsCode),
             ])
             // A network failure arrives wrapped; unwrap it so `AppError.from` can say "no
-            // connection" instead of StoreKit's generic sentence.
-            if case .networkError(let urlError)? = error as? StoreKit.StoreKitError {
+            // connection" instead of StoreKit's generic sentence. Never a CANCELLED one: that
+            // reads as `.cancelled`, whose message is "", and the restore message ended in
+            // "…for your purchases: " with nothing after it.
+            if case .networkError(let urlError)? = error as? StoreKit.StoreKitError,
+               urlError.code != .cancelled {
                 syncError = urlError
             } else {
                 syncError = error
@@ -529,29 +607,62 @@ final class StoreKitService: ObservableObject {
                 // indistinguishable from a real outage. It now returns 409
                 // PURCHASE_ALREADY_LINKED, which is what makes this branch possible.)
                 //
-                // ⚠️ ONLY `.purchaseAlreadyLinked` finishes here, and the exclusion is
-                // load-bearing. `.purchaseAccountMismatch` (409 PURCHASE_ACCOUNT_MISMATCH) is
-                // ALSO terminal for this account, but the server refused BEFORE recording
-                // anything — no `credit_purchases` row, nobody credited. Finishing that one
-                // would delete a purchase the user paid for, with no redelivery left to repair
-                // it. It must fall through to the "leave unfinished" branch below, so the same
-                // transaction is redelivered and granted once the buying account signs in.
-                // Two terminal-and-finishable conditions, and ONLY these two.
-                //   .purchaseAlreadyLinked — we already credited another account.
-                //   .purchaseRevoked       — Apple refunded it; it can never be grantable.
-                // `.purchaseAccountMismatch` is deliberately excluded: nothing was recorded
-                // and nobody was credited, so finishing it would destroy a paid purchase with
-                // no redelivery left to repair it.
+                // The terminal-and-finishable conditions, and ONLY these four. Each is a 409
+                // that no later delivery can ever turn into a grant, so leaving it unfinished
+                // only replays the same refusal on every launch:
+                //   .purchaseAlreadyLinked — recorded against ANOTHER Caydex account, which was
+                //                            credited for it.
+                //   .purchaseRevoked       — Apple refunded or cancelled it.
+                //   .purchaseOwnerDeleted  — its appAccountToken names a DELETED account. No one
+                //                            can ever sign in as the buyer, and granting it to
+                //                            whoever is signed in now would hand one person's
+                //                            purchase to another. A refund is Apple's or
+                //                            support's (owner decision 2026-12-21: finish it).
+                //   .sandboxPurchaseLimit  — a TestFlight / App Review (Sandbox) credit pack
+                //                            refused because that pack was already granted to
+                //                            this account this month. Never charged, so nothing
+                //                            real is lost, and it must not return every launch.
+                //                            Finished ONLY while Apple's own signed payload says
+                //                            the transaction is not `.production` (`.sandbox`,
+                //                            or `.xcode` under StoreKit testing). The server
+                //                            sends this code only for a verified Sandbox
+                //                            transaction; the client checks again because a
+                //                            PAID purchase finished on a server slip is lost for
+                //                            good. A production one stays unfinished (below).
+                // ⚠️ `.purchaseAccountMismatch` (409 PURCHASE_ACCOUNT_MISMATCH) is deliberately
+                // NOT here, and the exclusion is load-bearing. The server refused BEFORE
+                // recording anything — no `credit_purchases` row, nobody credited — and the
+                // buying account still EXISTS, so the same transaction is redelivered and
+                // granted once it signs in. Finishing it would delete a purchase the user paid
+                // for, with no redelivery left to repair it. Nor is anything transient here
+                // (`.rateLimited`, a 5xx, a network or decode error): the same transaction
+                // verifies later, and Apple redelivers it only while it stays unfinished.
                 let mapped = AppError.from(error)
                 var isTerminalAndFinishable = false
                 if case .purchaseAlreadyLinked = mapped { isTerminalAndFinishable = true }
                 if case .purchaseRevoked = mapped { isTerminalAndFinishable = true }
+                if case .purchaseOwnerDeleted = mapped { isTerminalAndFinishable = true }
+                if case .sandboxPurchaseLimit = mapped, transaction.environment != .production { isTerminalAndFinishable = true }
                 if isTerminalAndFinishable {
                     await transaction.finish()
-                    #if DEBUG
-                    print("🔴 [StoreKit] transaction belongs to another account (\(origin)); finishing so Apple stops redelivering it")
-                    #endif
+                    // Release-visible: a finished transaction never comes back, so the log says
+                    // which product and why (the transaction id stays private: an App Store
+                    // identifier of the user's purchase).
+                    let finishedID = String(transaction.id)
+                    let reason = mapped.analyticsCode
+                    Self.log.notice("finished transaction \(finishedID, privacy: .private) for \(transaction.productID, privacy: .public) (\(origin, privacy: .public)): \(reason, privacy: .public) can never be granted")
                     throw error
+                }
+
+                // Only a PRODUCTION transaction gets here with this code: the gate above finished
+                // every other one. The server and Apple then disagree about a purchase that may
+                // have been PAID, so it stays UNFINISHED (the next drain sends it again, and a
+                // server fix grants it) and the disagreement is an error in release, never a notice.
+                if case .sandboxPurchaseLimit = mapped {
+                    let keptID = String(transaction.id)
+                    let reason = mapped.analyticsCode
+                    let environment = transaction.environment.rawValue
+                    Self.log.error("kept transaction \(keptID, privacy: .private) for \(transaction.productID, privacy: .public) (\(origin, privacy: .public)) UNFINISHED: the server answered \(reason, privacy: .public) for a \(environment, privacy: .public) transaction, and only a non-Production one is finished")
                 }
 
                 // Left UNFINISHED on purpose. Apple redelivers unfinished transactions on

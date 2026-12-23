@@ -397,6 +397,32 @@ class CreditServiceUnavailable(Exception):
     """
 
 
+# Migration 224 (finding SEC-5, owner 2026-12-21: "1 of each pack/month"). The capped grant for
+# a SANDBOX credit pack verified on a PRODUCTION server. PGRST202 is PostgREST's "function not
+# in the schema cache", 42883 Postgres' undefined_function: both mean 224 is not applied yet.
+# Classified by `.code` only, never by message text.
+_SANDBOX_PACK_CAP_RPC = "add_sandbox_pack_credits"
+_SANDBOX_PACK_CAP_MIGRATION = "224_sandbox_pack_monthly_cap.sql"
+_MISSING_FUNCTION_CODES = frozenset({"PGRST202", "42883"})
+
+
+class SandboxPackMonthlyLimit(Exception):
+    """A SANDBOX credit pack (TestFlight / App Review; Apple never charges it) of a product this
+    account was already granted in Sandbox this America/New_York calendar month. Raised only on
+    the capped path (`grant_purchased(sandbox_monthly_cap=True)`), from
+    `add_sandbox_pack_credits`' `sandbox_limit` answer. NOTHING was written.
+
+    Terminal for this transaction, never retryable: the IAP layer answers 409
+    SANDBOX_PURCHASE_LIMIT so the client finishes it. Left unfinished, StoreKit would redeliver
+    it every launch until the next ET month, and then grant it after all.
+    """
+
+    def __init__(self, message: str, *, product_id: str, resets_at: Optional[str] = None):
+        super().__init__(message)
+        self.product_id = product_id
+        self.resets_at = resets_at
+
+
 # Outcomes of `refund_credits` (migration 142) that mean the user is STILL OWED credits.
 # `refunded` with a zero amount is NOT here: that is a success whose caps resolved to zero,
 # the same way `revoke_purchased_credits` reports `reclaimed: 0`.
@@ -662,6 +688,7 @@ class CreditService:
         price_cents: Optional[int] = None,
         app_account_token: Optional[str] = None,
         purchased_at: Optional[str] = None,
+        sandbox_monthly_cap: bool = False,
     ) -> Dict[str, Any]:
         """Grant a verified consumable purchase, exactly once.
 
@@ -671,49 +698,80 @@ class CreditService:
         often as StoreKit redelivers, which is every app launch until the client calls
         `Transaction.finish()`.
 
+        `sandbox_monthly_cap=True` is for a SANDBOX pack verified on a PRODUCTION server only
+        (TestFlight / App Review, never charged by Apple; the caller,
+        `IAPService.apply_consumable_transaction`, decides). It calls
+        `add_sandbox_pack_credits` (migration 224) instead: the same parameters, each pack
+        product at most once per account per ET month, and every grant / replay / conflict /
+        invalid input still decided by `add_purchased_credits`. Until 224 is applied
+        (PGRST202 / 42883) it grants through `add_purchased_credits` uncapped, as before,
+        with a WARNING naming the migration.
+
         Returns the RPC's outcome dict: `{"outcome": "granted"|"replay", "credits": N,
         "spendable": N}`. Both are SUCCESS — `replay` is the common case and is what tells
         the client it may finish the transaction.
 
         Raises:
           * `PackGrantConflict` — the transaction belongs to another account (→ 409).
+          * `SandboxPackMonthlyLimit` — capped path only: this pack was already granted to
+            this account in Sandbox this ET month; nothing written (→ 409, finishable).
           * `CreditServiceUnavailable` — transient RPC failure, OR an `invalid` outcome.
             Both must surface as retryable: the user has ALREADY BEEN CHARGED by Apple, so
             the client must leave the transaction unfinished and let it redeliver. Never
             convert either into a success.
         """
-        try:
-            result = self.supabase.rpc(
-                "add_purchased_credits",
-                {
-                    "p_transaction_id": transaction_id,
-                    "p_user_id": user_id,
-                    "p_product_id": product_id,
-                    "p_credits": credits,
-                    "p_environment": environment,
-                    "p_original_transaction_id": original_transaction_id,
-                    "p_price_cents": price_cents,
-                    "p_app_account_token": app_account_token,
-                    "p_purchased_at": purchased_at,
-                },
-            ).execute()
-        except Exception as e:
-            # UNLIKE precharge, this is safe to retry blindly: the RPC is idempotent by
-            # transaction id, so a committed-but-lost response is repaired by the next
-            # delivery rather than double-granting.
-            logger.error(
-                "add_purchased_credits RPC failed for user=%s txn=%s product=%s "
-                "credits=%s (%s: %s) — user WAS charged by Apple; client must leave the "
-                "transaction unfinished so StoreKit redelivers. If this is "
-                "PGRST202/undefined function, migration 117 has not been applied.",
-                user_id, transaction_id, product_id, credits, type(e).__name__, e,
-            )
-            raise CreditServiceUnavailable(
-                f"add_purchased_credits RPC failed for user={user_id}"
-            ) from e
+        params = {
+            "p_transaction_id": transaction_id,
+            "p_user_id": user_id,
+            "p_product_id": product_id,
+            "p_credits": credits,
+            "p_environment": environment,
+            "p_original_transaction_id": original_transaction_id,
+            "p_price_cents": price_cents,
+            "p_app_account_token": app_account_token,
+            "p_purchased_at": purchased_at,
+        }
+        result = None
+        if sandbox_monthly_cap:
+            # None = migration 224 is missing: fall through to today's uncapped grant.
+            result = self._grant_sandbox_pack_capped(params)
+        if result is None:
+            try:
+                result = self.supabase.rpc("add_purchased_credits", params).execute()
+            except Exception as e:
+                # UNLIKE precharge, this is safe to retry blindly: the RPC is idempotent by
+                # transaction id, so a committed-but-lost response is repaired by the next
+                # delivery rather than double-granting.
+                logger.error(
+                    "add_purchased_credits RPC failed for user=%s txn=%s product=%s "
+                    "credits=%s (%s: %s) — user WAS charged by Apple; client must leave the "
+                    "transaction unfinished so StoreKit redelivers. If this is "
+                    "PGRST202/undefined function, migration 117 has not been applied.",
+                    user_id, transaction_id, product_id, credits, type(e).__name__, e,
+                )
+                raise CreditServiceUnavailable(
+                    f"add_purchased_credits RPC failed for user={user_id}"
+                ) from e
 
         payload = result.data if isinstance(result.data, dict) else {}
         outcome = payload.get("outcome")
+
+        if sandbox_monthly_cap and outcome == "sandbox_limit":
+            # Honoured ONLY from the capped function: it is a terminal answer (the client
+            # finishes the transaction), so no other RPC's reply may produce it.
+            resets_at = payload.get("resets_at")
+            logger.warning(
+                "Sandbox credit pack REFUSED (monthly cap, migration 224): user=%s txn=%s "
+                "product=%s credits=%s — this pack was already granted to this account in "
+                "Sandbox this ET month; nothing written (resets_at=%s)",
+                user_id, transaction_id, product_id, credits, resets_at,
+            )
+            raise SandboxPackMonthlyLimit(
+                f"Sandbox pack {product_id} already granted to user={user_id} this ET month "
+                f"(txn={transaction_id})",
+                product_id=product_id,
+                resets_at=resets_at if isinstance(resets_at, str) and resets_at else None,
+            )
 
         if outcome == "conflict":
             logger.warning(
@@ -742,6 +800,44 @@ class CreditService:
             payload.get("credits"), payload.get("spendable"),
         )
         return payload
+
+    def _grant_sandbox_pack_capped(self, params: Dict[str, Any]) -> Optional[Any]:
+        """Call `add_sandbox_pack_credits` (migration 224). Returns its result, or None when
+        the function does not exist yet (PGRST202 / 42883), so the caller grants through
+        `add_purchased_credits` exactly as before the cap existed.
+
+        Any OTHER failure raises `CreditServiceUnavailable` (→ 503, the transaction stays
+        unfinished and is redelivered), never the uncapped fallback: a transient error must
+        not be a way around the cap. The probe runs on every capped call (no remembered
+        "missing" flag), so the cap starts working the moment 224 is applied, with no restart.
+        """
+        user_id = params.get("p_user_id")
+        transaction_id = params.get("p_transaction_id")
+        product_id = params.get("p_product_id")
+        credits = params.get("p_credits")
+        try:
+            return self.supabase.rpc(_SANDBOX_PACK_CAP_RPC, params).execute()
+        except Exception as e:
+            code = str(getattr(e, "code", "") or "")
+            if code in _MISSING_FUNCTION_CODES:
+                logger.warning(
+                    "SANDBOX PACK CAP NOT ENFORCED: %s is missing (%s) — apply migration %s. "
+                    "Granting user=%s txn=%s product=%s (+%s credits) UNCAPPED through "
+                    "add_purchased_credits, as before the cap existed.",
+                    _SANDBOX_PACK_CAP_RPC, code, _SANDBOX_PACK_CAP_MIGRATION,
+                    user_id, transaction_id, product_id, credits,
+                )
+                return None
+            logger.error(
+                "%s RPC failed for user=%s txn=%s product=%s credits=%s (%s: %s) — Sandbox "
+                "pack NOT applied; the client keeps the transaction unfinished and StoreKit "
+                "redelivers it.",
+                _SANDBOX_PACK_CAP_RPC, user_id, transaction_id, product_id, credits,
+                type(e).__name__, e,
+            )
+            raise CreditServiceUnavailable(
+                f"{_SANDBOX_PACK_CAP_RPC} RPC failed for user={user_id}"
+            ) from e
 
     def revoke_purchased(
         self, *, transaction_id: str, environment: str = "Production"

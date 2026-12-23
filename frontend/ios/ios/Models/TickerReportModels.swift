@@ -2060,6 +2060,13 @@ struct ReportHiddenMarketSignals {
     /// means "unknown", never "none", and the rows shown may be incomplete. Defaulted:
     /// older reports carry no flag.
     var congressUnavailable: Bool = false
+    /// Congress is Pro/Max (owner 2026-12-21, "Gate it like Holders"): the server withheld
+    /// the block from this plan, so `congress` is nil by design. The section shows the
+    /// Holders tab's lock card, never "no trades" or "couldn't be loaded". Defaulted (like
+    /// `HoldersData.isCongressLocked`): a paid plan and an older report carry no flag.
+    var congressLocked: Bool = false
+    /// The plan that unlocks it ("pro"), carried as `HoldersData` carries it; nil = not locked.
+    var congressTierRequired: String? = nil
 }
 
 struct DeepDiveModule: Identifiable {

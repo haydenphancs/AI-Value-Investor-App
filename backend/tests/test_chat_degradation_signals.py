@@ -371,7 +371,7 @@ async def test_resolve_grounding_hands_the_resolver_meta_out_without_changing_it
 
     class _Res:
         async def resolve(self, context_type, reference_id, client_context=None, user_id=None,
-                          meta=None):
+                          meta=None, user_tier=None):
             meta["report_persona_key"] = "peter_lynch"
             meta["report_as_of"] = "2026-09-22"
             return "SERVER REPORT BLOCK"

@@ -626,12 +626,15 @@ class WhaleService:
         force_refresh: bool = False,
         tier: Optional[str] = None,
         is_guest: bool = True,
+        is_operator: bool = False,
     ) -> Optional[WhaleProfileResponse]:
         """Get a whale profile, gated for this caller's plan.
 
-        ``is_guest`` DEFAULTS TO TRUE on purpose: it disarms the destructive
-        ``force_refresh`` lever below, so a call site that forgets to pass it fails
-        closed rather than handing an anonymous caller a delete.
+        ``is_guest`` DEFAULTS TO TRUE and ``is_operator`` TO FALSE on purpose: either one
+        disarms the destructive ``force_refresh`` lever below, so a call site that forgets
+        to pass them fails closed rather than handing a caller a delete. Only an operator
+        (decided by the route: ``users.is_admin`` or the ``X-Admin-Token`` header) may
+        force a rebuild; anyone else's flag is ignored.
 
         A THIN wrapper over `_get_whale_profile_ungated`, and the split is deliberate: the
         builder underneath has FOUR separate success returns (Tier-1 hit, Tier-2 hit,
@@ -642,7 +645,7 @@ class WhaleService:
         """
         profile = await self._get_whale_profile_ungated(
             whale_id=whale_id, user_id=user_id,
-            force_refresh=force_refresh, is_guest=is_guest,
+            force_refresh=force_refresh, is_guest=is_guest, is_operator=is_operator,
         )
         if profile is None:
             return None
@@ -662,6 +665,7 @@ class WhaleService:
         user_id: Optional[str] = None,
         force_refresh: bool = False,
         is_guest: bool = True,
+        is_operator: bool = False,
     ) -> Optional[WhaleProfileResponse]:
         """Build/fetch the FULL profile — no tier gate. Callers must go through
         `get_whale_profile`; this is the cache machinery only.
@@ -673,7 +677,8 @@ class WhaleService:
         Tier 3: Live FMP processing → cache result in both tiers
 
         Follow state is ALWAYS read fresh (not cached) since it's per-user.
-        Pass force_refresh=True to bypass all caches and rebuild from FMP.
+        force_refresh=True bypasses all caches and rebuilds from FMP, but only with
+        is_operator=True and is_guest=False; otherwise it is ignored.
         """
         sb = get_supabase()
         mem_key = f"profile:{whale_id}"
@@ -682,29 +687,37 @@ class WhaleService:
 
         # force_refresh DESTRUCTIVELY deletes the durable Tier-2 snapshot store
         # (whale_filing_snapshots) and triggers an unbounded FMP rebuild. It is
-        # an authenticated operator/debug lever — iOS never sends it.
+        # an OPERATOR/debug lever — iOS never sends it.
         #
-        # ⚠️ The predicate is `is_guest`, NOT `user_id is None`. The old form was DEAD:
-        # this route resolves through `get_watchlist_identity`, which NEVER returns a
-        # None id — a signed-out caller gets the shared guest sentinel, and one sending
-        # any `X-Guest-Id` gets a per-install uuid5. Both are truthy, so the guard never
-        # fired and an unauthenticated GET could delete a whale's snapshot rows and then
-        # drive an unbounded, un-deduped FMP rebuild (force_refresh is excluded from the
-        # `_whale_profile_inflight` coalescing on purpose), looping over every whale id.
-        # Worse, once FMP was exhausted the degraded empty-holdings build was written
-        # back into the 24-hour cache — poisoning the profile for PAYING users too.
+        # ⚠️ OPERATOR ONLY. "Not a guest" stopped meaning anything at the account wall:
+        # every identity wrapper now stamps `is_guest: False` on EVERY signed-in account,
+        # Free included, so the old `force_refresh and is_guest` guard let any account
+        # loop `?force_refresh=true` over every whale id, deleting each whale's stored
+        # snapshots and driving an un-deduped FMP rebuild each time (force_refresh is
+        # excluded from the `_whale_profile_inflight` coalescing on purpose; a politician
+        # rebuild is ~30 FMP page calls). That drained the shared FMP quota, and with the
+        # stored rows gone the fallback had nothing to serve, so every user, paying ones
+        # included, got empty profiles. `is_operator` is decided by the route
+        # (`users.is_admin is True`, or the X-Admin-Token header) and defaults to False.
         #
-        # Do NOT test `user_id == GUEST_USER_ID` instead: a per-install uuid5 never
-        # equals the sentinel. That is the documented trap in .claude/rules/auth.md §1a.
-        if force_refresh and is_guest:
+        # A non-operator's flag is IGNORED, not refused: it falls through to the normal
+        # Tier-1 / Tier-2 / in-flight path below. `is_guest` is still checked, and still
+        # keyed on `is_guest`, NOT `user_id is None` (a dead predicate: this route never
+        # yields a None id) and NOT `user_id == GUEST_USER_ID` (a per-install uuid5 never
+        # equals the sentinel; the documented trap in .claude/rules/auth.md §1a).
+        if force_refresh and (is_guest or not is_operator):
             logger.warning(
-                "Ignoring force_refresh for whale %s — requires an authenticated account",
-                whale_id,
+                "Ignoring force_refresh for whale %s from user=%s (is_guest=%s, "
+                "is_operator=%s) — operators only; serving the cached path",
+                whale_id, user_id, is_guest, is_operator,
             )
             force_refresh = False
 
         if force_refresh:
-            logger.info("Force refresh requested for whale %s — busting all caches", whale_id)
+            logger.info(
+                "Force refresh requested for whale %s by operator user=%s — busting all caches",
+                whale_id, user_id,
+            )
             _whale_profile_cache.pop(mem_key, None)
             try:
                 (await sb_exec(sb.table("whale_profile_cache").delete().eq("whale_id", whale_id)))

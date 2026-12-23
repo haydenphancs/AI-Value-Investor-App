@@ -466,8 +466,12 @@ def test_report_door_checks_after_every_free_path_and_before_registering_a_leade
     the map re-read (after the check's await) → registering a new leader → the charge."""
     src = inspect.getsource(tr.get_ticker_report)
     check = src.index("await _refuse_if_delisted(")
-    assert src.index("await get_cached_report(") < check
-    assert src.index("await _check_legacy_report_cache(") < check
+    # Both free caches are read in `_free_report` (shared with the cached read, 2026-12-21),
+    # which the door awaits before the check.
+    assert src.index("await _free_report(") < check
+    free = inspect.getsource(tr._free_report)
+    assert "await get_cached_report(" in free and "await _check_legacy_report_cache(" in free
+    assert "_refuse_if_delisted" not in free, "a cached report is refused for a delisting"
     first_read = src.index("_USER_GENERATIONS.get(key)")
     second_read = src.index("_USER_GENERATIONS.get(key)", first_read + 1)
     assert first_read < check < second_read, "join first (free), then refuse, then re-read"

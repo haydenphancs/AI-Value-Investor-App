@@ -342,14 +342,15 @@ def test_unknown_yields_print_a_dash_in_the_pdf():
 
 # ── report chat ──────────────────────────────────────────────────────────────
 
-async def _chat_block(monkeypatch, report: dict) -> str:
+async def _chat_block(monkeypatch, report: dict, user_tier=None) -> str:
     import app.services.ticker_report_cache as trc
 
     async def fake_get(_ticker, _persona):
         return report
 
     monkeypatch.setattr(trc, "get_cached_report", fake_get)
-    return await ccr.ChatContextResolver().resolve("TICKER_REPORT", "X|warren_buffett", None)
+    return await ccr.ChatContextResolver().resolve(
+        "TICKER_REPORT", "X|warren_buffett", None, user_tier=user_tier)
 
 
 def _small_report(**sections) -> dict:
@@ -415,21 +416,23 @@ def test_a_malformed_holder_percent_is_never_printed(bad):
 
 @pytest.mark.asyncio
 async def test_chat_is_told_when_the_congress_feed_failed(monkeypatch):
+    # A plan that includes Congress (Pro): a locked plan never sees the block at all
+    # (tests/test_report_congress_gate.py).
     long_insight = "Short sellers are calm. " * 60
     block = await _chat_block(monkeypatch, _small_report(hidden_market_signals={
         "congress": _EMPTY_CONGRESS, "short_interest": _SHORT, "insight": long_insight,
-        "congress_unavailable": True}))
+        "congress_unavailable": True}), user_tier="pro")
     assert _NOT_LOADED in block
     assert "num_buyers" not in block and "congress_unavailable" not in block
     # It leads its section: a long insight must never push it out of the budget.
     assert block.index(_NOT_LOADED) < block.index("Short sellers are calm.")
     block = await _chat_block(monkeypatch, _small_report(hidden_market_signals={
-        "congress": _CONGRESS, "congress_unavailable": True}))
+        "congress": _CONGRESS, "congress_unavailable": True}), user_tier="pro")
     # The CHAT grounding's own sentence (chat_context_resolver), not the PDF's card wording.
     assert _PARTIAL_CHAT in block and "num_buyers: 3" in block and _NOT_LOADED not in block
     for flag in (None, False):
         block = await _chat_block(monkeypatch, _small_report(hidden_market_signals={
-            "congress": _CONGRESS, "congress_unavailable": flag}))
+            "congress": _CONGRESS, "congress_unavailable": flag}), user_tier="pro")
         assert "congress_unavailable" not in block and "incomplete" not in block
 
 
@@ -718,12 +721,21 @@ async def test_a_deleted_reports_pdf_is_gone():
 async def test_a_live_reports_pdf_still_downloads():
     from app.api.v1.endpoints.research import get_research_report_pdf
 
+    # The STORED file is served to a plan that includes Congress; a locked plan gets a copy
+    # rendered on request (tests/test_report_congress_gate.py).
+    pro = {"id": "u", "tier": "pro"}
     for over in ({}, {"status": None}):
-        res = await get_research_report_pdf("r1", user={"id": "u"}, supabase=_Supabase(_row(**over)))
+        res = await get_research_report_pdf("r1", user=pro, supabase=_Supabase(_row(**over)))
         assert res.status_code == 200 and res.body == b"%PDF-old"
     res = await get_research_report_pdf(
-        "r1", user={"id": "u"}, supabase=_Supabase(_row(pdf_status="pending", pdf_path=None)))
+        "r1", user=pro, supabase=_Supabase(_row(pdf_status="pending", pdf_path=None)))
     assert b"REPORT_NOT_READY" in res.body
+    # A locked plan needs no stored file (2026-12-21): its copy is rendered on request, so a
+    # pending one never answers "not ready". This fake holds no report body to render, so it is
+    # DATA_INCOMPLETE — and the stored file is never read.
+    sb = _Supabase(_row(pdf_status="pending", pdf_path=None))
+    res = await get_research_report_pdf("r1", user={"id": "u"}, supabase=sb)
+    assert b"DATA_INCOMPLETE" in res.body and sb.downloads == []
 
 
 @pytest.mark.asyncio

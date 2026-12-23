@@ -59,9 +59,10 @@ async def test_a_signed_in_account_passes_through_flagged_not_guest():
     """A real account's row survives the wrapper intact, with `is_guest` present-and-FALSE.
 
     The surviving half of the old `test_a_signed_in_account_always_wins`. It matters more now,
-    not less: `whales.py:130` reads `bool(user.get("is_guest", True))` — absent means DENY — so
-    a wrapper returning a bare account row would classify every signed-in user as a guest and
-    silently disable features for the entire user base, with nothing logging or failing.
+    not less: `whales.get_whale_profile` reads `bool(user.get("is_guest", True))` — absent means
+    DENY — so a wrapper returning a bare account row would classify every signed-in user as a
+    guest and silently disable whale force-refresh for the operators too (it is operator-only:
+    `whales._is_operator`), with nothing logging or failing.
     """
     got = await get_chat_identity(user={"id": "real-user-1", "email": "u@example.com", "tier": "pro"})
     assert got["id"] == "real-user-1"

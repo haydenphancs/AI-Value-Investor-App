@@ -148,6 +148,16 @@ struct PaywallView: View {
                         PaywallHeaderView(context: context)
 
                         if let catalog = viewModel.catalog {
+                            // ABOVE the rows, never instead of them: a plan Apple could not
+                            // price still says what it includes; only its price is withheld.
+                            // The retry asks Apple again (the tap on a plan does too).
+                            if isSignedIn,
+                               let notice = viewModel.storefrontNotice(for: visiblePlans(catalog)) {
+                                InlineRetryNotice(message: notice) {
+                                    Task { await viewModel.reloadProducts() }
+                                }
+                            }
+
                             planSelector(catalog)
 
                             if let plan = selectedPlan {
@@ -266,11 +276,13 @@ struct PaywallView: View {
             ForEach(visiblePlans(catalog)) { plan in
                 PlanSelectorRow(
                     plan: plan,
-                    // Apple's localized price wins when the product has loaded — the
-                    // catalog's `priceLabel` is USD from our own config.
+                    // Apple's localized price, or none: the catalog's `priceLabel` is USD from
+                    // our own config, so a paid row without a product shows a spinner while
+                    // products load and "Price unavailable" after, never that number.
                     displayPrice: viewModel.displayPrice(forTier: plan.tier),
                     isSelected: plan.tier == selectedPlan?.tier,
                     isCurrent: plan.userTier == currentTier,
+                    isLoadingPrice: store.isLoadingProducts,
                     action: { selectedTier = plan.tier }
                 )
             }
@@ -336,6 +348,11 @@ struct PaywallView: View {
             // was tapped. Compare the product id the store is actually working on.
             let isThisPlan = store.purchasingProductID != nil
                 && store.purchasingProductID == store.productID(for: plan.tier)
+            // Apple's answer is still out and THIS plan has no product yet, so a tap could not
+            // start a purchase. The button stays on screen (never hidden: Guideline 2.1) and says
+            // why it is waiting; once the load ends it is tappable again, and a tap on a plan
+            // that is still missing asks Apple once more before reporting.
+            let isWaitingForPrice = store.isLoadingProducts && store.product(for: plan.tier) == nil
 
             Button {
                 Task { await viewModel.purchase(tier: plan.tier,
@@ -344,13 +361,14 @@ struct PaywallView: View {
                 HStack(spacing: AppSpacing.xs) {
                     // A SPINNER, not just a word — a moving indicator settles "is this the
                     // one being bought?" at a glance where a dimmed label does not.
-                    if isThisPlan {
+                    if isThisPlan || isWaitingForPrice {
                         ProgressView()
                             .progressViewStyle(.circular)
                             .tint(AppColors.textOnAccent)
                             .scaleEffect(0.8)
                     }
-                    Text(isThisPlan ? "Processing\u{2026}" : "Choose \(plan.displayName)")
+                    Text(isThisPlan ? "Processing\u{2026}"
+                         : isWaitingForPrice ? "Loading price\u{2026}" : "Choose \(plan.displayName)")
                 }
                 .font(AppTypography.bodyEmphasis)
                 .foregroundColor(AppColors.textOnAccent)
@@ -366,6 +384,7 @@ struct PaywallView: View {
             }
             .buttonStyle(PlainButtonStyle())
             .disabled(store.isPurchasing)
+            .disabled(isWaitingForPrice)
             .opacity(store.isPurchasing && !isThisPlan ? 0.3 : 1)
         }
     }

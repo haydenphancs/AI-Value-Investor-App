@@ -275,7 +275,8 @@ def _strip_py_comments(src: str) -> str:
 #
 # The two bugs the originals were written to catch are NOT gone, and are re-pinned below:
 #   • a wrapper that drops `is_guest` entirely (callers default it to DENY, so absence
-#     silently disables features for real accounts — `whales.py:130`), and
+#     silently disables whale force-refresh even for the operators, the only accounts
+#     allowed it — `whales.get_whale_profile`), and
 #   • a wrapper that answers a bad credential with an identity instead of a rejection.
 
 
@@ -309,17 +310,18 @@ def test_identity_wrappers_delegate_to_the_strict_dependency(dep):
 async def test_identity_wrappers_flag_a_real_account_as_not_guest(dep):
     """Present-and-False, NEVER absent — and this is a live trap, not tidiness.
 
-    `whales.py:130` reads `bool(user.get("is_guest", True))`: the default is DENY. A wrapper
-    that returned a bare `get_current_user` row would therefore classify every signed-in user
-    as a guest and silently disable whale force-refresh for the entire user base, with nothing
-    logging or failing. `.get()` cannot tell "False" from "never set", so the key must be
-    present and explicitly False.
+    `whales.get_whale_profile` reads `bool(user.get("is_guest", True))`: the default is DENY. A
+    wrapper that returned a bare `get_current_user` row would therefore classify every signed-in
+    user as a guest and silently disable whale force-refresh for the operators too (it is
+    operator-only: `whales._is_operator`), with nothing logging or failing. `.get()` cannot tell
+    "False" from "never set", so the key must be present and explicitly False.
     """
     user = await dep(user=dict(_row()[0]))
     assert user["id"] == _USER_ID
     assert "is_guest" in user, (
         f"{dep.__name__} dropped the is_guest key — callers that default it to True "
-        "(whales.py:130) will treat every real account as a guest"
+        "(whales.get_whale_profile) will treat every real account as a guest, the operators "
+        "included"
     )
     assert user.get("is_guest") is False
 

@@ -5487,3 +5487,181 @@ def test_a_web_check_that_fails_refunds_and_says_so(harness, monkeypatch, caplog
     )
     assert quota.refunds == ["chat_stream_cancelled"], quota.every_call
     assert "web-unit check failed" in caplog.text and "RuntimeError" in caplog.text
+
+
+# ── replay keeps the not-advice note the answer was SHOWN with (owner 2026-12-23) ────────────
+#
+# History used to re-run TODAY's gate on the stored question, so a gate change (a year closing, a
+# look-back the gate learned to clear) took the note off answers that had carried it. Both doors
+# now store the decision as `rich_content.advice_note`; replay reads it, and only a legacy row with
+# no stored bool is judged again.
+
+_LOOK_BACK = "Was NVDA a better buy than AMD last year?"
+_NAMES_2026 = "Was NVDA a better buy than AMD in 2026?"
+
+
+def _with_note(text: str) -> str:
+    from app.config import settings
+    return text + "\n\n" + settings.LEGAL_DISCLAIMER
+
+
+def _replayed_answer(client, db, question: str, answer: str, rich: Any,
+                     context_type: Optional[str] = None) -> str:
+    class _History(_FakeDB):
+        def table(self, name):
+            q = super().table(name)
+            if name == "chat_messages":
+                q.order = lambda col, desc=False: q
+                q.limit = lambda n: q
+                q.execute = lambda: _Result([
+                    {"id": "m2", "session_id": _SESSION, "role": "assistant", "content": answer,
+                     "created_at": "2026-12-23T00:00:02+00:00", "citations": None,
+                     "tokens_used": None, "rich_content": rich},
+                    {"id": "m1", "session_id": _SESSION, "role": "user", "content": question,
+                     "created_at": "2026-12-23T00:00:01+00:00", "rich_content": None,
+                     "citations": None, "tokens_used": None},
+                ])
+            return q
+
+    hdb = _History({**db.session_row, "id": _SESSION, "session_type": "NORMAL",
+                    "context_type": context_type, "created_at": "2026-12-23T00:00:00+00:00",
+                    "updated_at": "2026-12-23T00:00:00+00:00", "title": None, "is_saved": False,
+                    "message_count": 2})
+    app.dependency_overrides[get_supabase] = lambda: hdb
+    r = client.get(f"/api/v1/chat/sessions/{_SESSION}")
+    assert r.status_code == 200, r.text
+    msgs = r.json()["messages"]
+    assert [m["role"] for m in msgs] == ["user", "assistant"]
+    return msgs[-1]["content"]
+
+
+def _gate_as_of(year: int):
+    """A private copy of `chat_intent` that reads its closed years as a process started in `year`
+    would (the module reads them once, at import). The live module is never touched."""
+    import importlib.util
+    import time as _time
+    import app.services.chat_intent as live
+
+    real = _time.gmtime
+
+    def _fake_gmtime(*args):
+        now = real(*args)
+        return _time.struct_time((year,) + tuple(now)[1:])
+
+    spec = importlib.util.spec_from_file_location(f"_chat_intent_as_of_{year}", live.__file__)
+    mod = importlib.util.module_from_spec(spec)
+    _time.gmtime = _fake_gmtime
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        _time.gmtime = real
+    return mod
+
+
+@pytest.mark.parametrize("message,expected", [
+    ("Should I buy AAPL?", True),
+    ("How is Apple doing?", False),
+])
+def test_the_stream_door_stores_the_note_decision_it_showed(harness, message, expected):
+    client, db, quota, _ = harness
+    _FakeChatService.events = [("answer", "Apple grew revenue last quarter.")]
+    r = _post(client, message=message)
+    assert r.status_code == 200, r.text
+    assistant = [m for m in db.inserted_messages if m.get("role") == "assistant"][0]
+    assert assistant["rich_content"]["advice_note"] is expected
+    from app.config import settings
+    assert (settings.LEGAL_DISCLAIMER in assistant["content"]) is expected
+    done = _parse_sse(r.text)[-1][1]["message"]
+    assert (settings.LEGAL_DISCLAIMER in done["content"]) is expected
+
+
+@pytest.mark.parametrize("message,expected", [
+    ("Should I buy AAPL?", True),
+    ("hi", False),
+])
+def test_the_non_stream_door_stores_the_note_decision_it_showed(harness, message, expected):
+    client, db, quota, _ = harness
+    _FakeChatService.fallback_result = {"content": "Apple grew revenue last quarter.",
+                                        "tokens_used": 30, "finish_reason": "STOP"}
+    r = client.post(f"/api/v1/chat/sessions/{_SESSION}/messages", json={"message": message})
+    assert r.status_code == 200, r.text
+    assistant = [m for m in db.inserted_messages if m.get("role") == "assistant"][0]
+    assert assistant["rich_content"]["advice_note"] is expected
+    from app.config import settings
+    assert (settings.LEGAL_DISCLAIMER in assistant["content"]) is expected
+
+
+def test_a_look_back_answer_shown_with_the_note_keeps_it_on_reload(harness):
+    """Today's gate clears the pure look-back; the answer that CARRIED the note keeps it."""
+    client, db, quota, _ = harness
+    from app.config import settings
+    assert chat_mod.is_trade_intent(_LOOK_BACK) is False, "precondition: today's gate clears it"
+    answer = _with_note("NVDA returned more than AMD last year.")
+    kept = _replayed_answer(client, db, _LOOK_BACK, answer, {"advice_note": True})
+    assert kept == answer
+    # Anti-vacuity: the same row with no stored decision is judged by today's gate and loses it.
+    legacy = _replayed_answer(client, db, _LOOK_BACK, answer, {"thinking": {"stages": []}})
+    assert settings.LEGAL_DISCLAIMER not in legacy
+    assert legacy.startswith("NVDA returned more than AMD last year.")
+
+
+def test_a_question_naming_2026_keeps_its_note_after_2026_closes(harness, monkeypatch):
+    """Asked during 2026 the gate keeps the note; a process started in 2027 reads 2026 as a
+    closed year and would clear it. The stored decision outlives the year."""
+    client, db, quota, _ = harness
+    from app.config import settings
+    gate_2027 = _gate_as_of(2027)
+    assert gate_2027.is_trade_intent(_NAMES_2026) is False, "precondition: 2026 closed in 2027"
+    assert gate_2027.is_trade_intent("Should I buy AAPL?") is True, "the copy is a working gate"
+    monkeypatch.setattr(chat_mod, "is_trade_intent", gate_2027.is_trade_intent)
+    answer = _with_note("NVDA returned more than AMD in 2026.")
+    assert _replayed_answer(client, db, _NAMES_2026, answer, {"advice_note": True}) == answer
+    legacy = _replayed_answer(client, db, _NAMES_2026, answer, None)
+    assert settings.LEGAL_DISCLAIMER not in legacy
+
+
+def test_an_answer_stored_without_the_note_stays_without_it(harness):
+    """False wins too: today's gate flags the question, but the answer was shown without a note."""
+    client, db, quota, _ = harness
+    from app.config import settings
+    assert chat_mod.is_trade_intent("Should I buy AAPL?") is True
+    answer = _with_note("Apple grew revenue last quarter.")
+    out = _replayed_answer(client, db, "Should I buy AAPL?", answer, {"advice_note": False})
+    assert settings.LEGAL_DISCLAIMER not in out
+    # …while a legacy row of the same question keeps today's verdict.
+    assert _replayed_answer(client, db, "Should I buy AAPL?", answer, {}) == answer
+
+
+@pytest.mark.parametrize("rich", [None, "x", [], {}, {"advice_note": None}, {"advice_note": 1},
+                                  {"advice_note": 0}, {"advice_note": "yes"},
+                                  {"advice_note": "false"}])
+def test_anything_but_a_stored_bool_falls_back_to_todays_gate(rich):
+    for question, answer, expected in [
+        ("Should I buy AAPL?", "Apple grew.", True),
+        (_LOOK_BACK, "NVDA returned more.", False),
+        (_LOOK_BACK, "You should buy NVDA now.", True),   # a volunteered directive
+    ]:
+        row = {"role": "assistant", "content": answer, "rich_content": rich}
+        assert chat_mod._replay_keeps_note(row, question, portfolio_history=False) is expected, (
+            rich, question)
+        assert chat_mod._replay_keeps_note(row, question, portfolio_history=True) is True
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_a_stored_bool_wins_over_every_live_signal(stored):
+    row = {"role": "assistant", "content": "You should buy NVDA now.",
+           "rich_content": {"advice_note": stored}}
+    for question in ("Should I buy AAPL?", _LOOK_BACK, "Hi"):
+        for portfolio in (False, True):
+            assert chat_mod._replay_keeps_note(
+                row, question, portfolio_history=portfolio) is stored
+
+
+def test_a_clean_turn_blob_without_a_decision_is_unchanged():
+    assert chat_mod._rich_content_for_turn({"stages": []}, None, None) == {"thinking": {"stages": []}}
+    for bad in (None, 1, "yes"):
+        assert "advice_note" not in chat_mod._rich_content_for_turn(
+            {"stages": []}, None, None, advice_note=bad)
+    for ok in (True, False):
+        assert chat_mod._rich_content_for_turn(
+            {"stages": []}, None, None, advice_note=ok)["advice_note"] is ok

@@ -1478,6 +1478,7 @@ def _rich_content_for_turn(
     thinking: dict, widgets: Optional[list], sources: Optional[list],
     *, truncated: bool = False, finish_reason: Optional[str] = None,
     context_grounded: Optional[bool] = None,
+    advice_note: Optional[bool] = None,
 ) -> dict:
     """The `rich_content` blob BOTH doors persist, built in one place.
 
@@ -1495,10 +1496,19 @@ def _rich_content_for_turn(
     (`chat_service.context_grounding_verdict`). Written only when it is a real bool —
     False is meaningful here ("the report did not reach this turn") — so a turn on a
     context type with no verdict keeps the blob it always had.
+
+    `advice_note` is the not-advice decision this answer was SHOWN with (the `trade_intent`
+    both doors hand `finalize_answer_notes`). History replay reads it back instead of re-running
+    today's gate on the stored question, so a later gate change — a year that closes, a
+    look-back the gate learns to clear — never takes the note off an answer that carried it
+    (owner 2026-12-23). Written only when it is a real bool; a legacy row has none and replay
+    falls back to recomputing.
     """
     rich: dict = {"thinking": thinking}
     if isinstance(context_grounded, bool):
         rich["context_grounded"] = context_grounded
+    if isinstance(advice_note, bool):
+        rich["advice_note"] = advice_note
     if widgets:
         rich["widgets"] = list(widgets)
         rich["widget"] = widgets[0]
@@ -1878,6 +1888,28 @@ def _drops_web_search_chips(session_row: Any) -> bool:
     return (
         (isinstance(st, str) and st.strip().upper() == "REPORT")
         or (isinstance(ct, str) and ct.strip().upper() == "TICKER_REPORT")
+    )
+
+
+def _replay_keeps_note(row: dict, question: str, *, portfolio_history: bool) -> bool:
+    """Whether a replayed assistant row keeps its not-advice note.
+
+    The decision the answer was SHOWN with wins (`rich_content.advice_note`, written by both
+    doors since 2026-12-23): True keeps the note, False strips a stale one. Today's gate is
+    re-run ONLY for a legacy row with no stored bool — re-running it on every row took the note
+    off answers that carried it whenever the gate later changed its mind (a year closing, a
+    look-back the gate learned to clear). Anything but a real bool (absent, a hand-edited
+    1 / "yes", a non-dict blob) is no decision and falls back.
+    """
+    rc = row.get("rich_content")
+    stored_note = rc.get("advice_note") if isinstance(rc, dict) else None
+    if isinstance(stored_note, bool):
+        return stored_note
+    # Legacy row: `scan_answer` is re-run because the tag was never persisted; a handful of
+    # compiled regexes is what keeps replay symmetric with the live decision.
+    return bool(
+        portfolio_history or is_trade_intent(question or "")
+        or ("advice_directive" in scan_answer(row.get("content") or ""))
     )
 
 
@@ -2378,8 +2410,10 @@ async def send_chat_message(
             scan_portfolio_answer(clean_answer, door="send", session_id=session_id)  # log-only
         # A PORTFOLIO answer carries the legal line EVERY time (owner 2026-12-10), whatever the
         # intent classifier says; the answer-shape log above keeps the classifier's verdict.
+        # The decision is kept apart so the row stores what this answer was SHOWN with.
+        advice_note = bool(trade_intent or forces_portfolio_disclaimer(ctx_type))
         ai_result["content"], _ = finalize_answer_notes(
-            clean_answer, trade_intent=trade_intent or forces_portfolio_disclaimer(ctx_type),
+            clean_answer, trade_intent=advice_note,
             web_used=web_used,
             report_as_of=ai_result.get("report_as_of"),
             # An automatic search (the user did not ask) is announced by code, in the caveat.
@@ -2449,6 +2483,7 @@ async def send_chat_message(
             thinking_payload, [widget_payload] if widget_payload else None, sources,
             truncated=truncated, finish_reason=ai_result.get("finish_reason"),
             context_grounded=ai_result.get("context_grounded"),
+            advice_note=advice_note,
         )
         if truncated and is_length_cut(ai_result.get("finish_reason")):
             # The way out of a LENGTH cut; a SAFETY / RECITATION stop gets no chip.
@@ -3853,8 +3888,10 @@ async def stream_chat_message(
         if portfolio_turn.is_portfolio:
             scan_portfolio_answer(content, door="stream", session_id=session_id)  # log-only
         # A PORTFOLIO answer carries the legal line EVERY time (see the send door).
+        # Kept apart so the row stores what this answer was SHOWN with (see the send door).
+        advice_note = bool(trade_intent or forces_portfolio_disclaimer(ctx_type))
         content, _suffix = finalize_answer_notes(
-            content, trade_intent=trade_intent or forces_portfolio_disclaimer(ctx_type),
+            content, trade_intent=advice_note,
             web_used=web_search_used,
             report_as_of=report_as_of,
             # An automatic search (the user did not ask) is announced by code, in the caveat.
@@ -3905,6 +3942,7 @@ async def stream_chat_message(
                 thinking_payload, widgets, stored_sources,
                 truncated=truncated, finish_reason=stream_signals.get("finish_reason"),
                 context_grounded=context_grounded,
+                advice_note=advice_note,
             )
             if continuable:
                 # Known before the write, so it rides the ATOMIC insert like the non-stream
@@ -4381,13 +4419,7 @@ async def get_chat_history(
             last_question = row.get("content") or ""
             replayed.append(_row_to_message(row))
             continue
-        stored = row.get("content") or ""
-        # `scan_answer` is re-run because the tag was never persisted; a handful of
-        # compiled regexes is what keeps replay symmetric with the live decision.
-        keep = (
-            portfolio_history or is_trade_intent(last_question)
-            or ("advice_directive" in scan_answer(stored))
-        )
+        keep = _replay_keeps_note(row, last_question, portfolio_history=portfolio_history)
         replayed.append(_row_to_message(row, strip_disclaimer=not keep,
                                         drop_web_search_chips=drop_web_chips))
 

@@ -206,8 +206,9 @@ def _years_through(last: int) -> str:
 # A CLOSED past period: one that has ended ("last year", "in 2020", "in 2020–2022", "over the last 5 years",
 # "two years ago", "back then", "in hindsight", "during COVID", "in the 2010s"). Never one still running or to
 # come: "this year", "so far", "YTD", "since 2020", "in <this year>", "in the 2020s", "next year" (2026-12-22).
-# The years are read at import: a process started in January reads the year just ended as closed, and a history
-# replay (`endpoints/chat.py`) re-reads a stored question with the years of the day it runs. Never "after" an
+# The years are read at import: a process started in January reads the year just ended as closed. History replay
+# (`endpoints/chat.py`) keeps the decision an answer was shown with (`rich_content.advice_note`); only a legacy row
+# with none is re-read with the years of the day it runs. Never "after" an
 # event, a span that runs to now, nor "over the year / month" or "0 weeks ago" (the review of 2026-12-23).
 _CLOSED_YEAR = _years_through(time.gmtime().tm_year - 1)
 _FACT_N = r"(?:[1-9]\d{0,2}|a|one|two|three|four|five|six|seven|eight|nine|ten|twenty|few|couple(?:\s+of)?|several)"

@@ -2260,6 +2260,26 @@ def _costco_money_map():
                       net_income_usd=8_100_000_000.0)
 
 
+def _still_postable_today(record):
+    """`record` moved on by whole fiscal years until the template would still post it on the REAL date.
+
+    A Money Map day built on the real date (TemplateWorld with no `run_date`) takes a fixture whose fiscal year ends on
+    a fixed day, and the template refuses a record older than MONEY_MAP_MAX_AGE_DAYS (stale_source). So the Costco
+    days (FY ended 2025-08-31) began failing on 2027-03-05 ET, and the Rivian day (2025-12-31) on 2027-07-05. A week
+    early, the year rolls (both dates exist in every year); until then the record is returned unchanged."""
+    import dataclasses
+
+    from app.services.marketing import news_templates
+
+    today = mrs.run_date_et(datetime.now(timezone.utc))
+    end = record.period_end
+    while (today - end).days > news_templates.MONEY_MAP_MAX_AGE_DAYS - 7:
+        end = end.replace(year=end.year + 1)
+    years = end.year - record.period_end.year
+    return dataclasses.replace(record, period_end=end, fiscal_year=str(int(record.fiscal_year) + years)) if years \
+        else record
+
+
 def test_spotlight_a_two_lane_day_runs_each_lane_at_its_hour_under_its_own_paths_and_keys(monkeypatch):
     """A Thursday spotlight day (the default Tue/Thu/Sat), the lane on with the insider spotlight listed, the worker on
     its real clock:
@@ -3391,7 +3411,7 @@ def test_production_video_switch_every_template_day_through_the_real_app(monkeyp
     if series == "ceo_buys":
         world = TemplateWorld(monkeypatch, news=_prod_five_ceo_week())
     elif series == "money_map":
-        world = TemplateWorld(monkeypatch, news=_StubNewsBySeries({"money_map": _costco_money_map()}))
+        world = TemplateWorld(monkeypatch, news=_StubNewsBySeries({"money_map": _still_postable_today(_costco_money_map())}))
     elif series == "thirteen_f":
         world = TemplateWorld(monkeypatch, news=_StubNews2b("thirteen_f", NT.pershing()), run_date=NT.TUE,
                               news_series="ceo_buys,insider_buys,thirteen_f,money_map")
@@ -3577,7 +3597,7 @@ def _mm_build_up_check(world, run, out, md, ffmpeg, *, loss: bool) -> None:
 @pytest.mark.parametrize("loss", [False, True], ids=["profit_costco", "loss_rivian"])
 def test_news_v27_a_money_map_day_builds_up_panel_by_panel_through_the_real_app(monkeypatch, loss):
     pytest.importorskip("PIL")
-    record = _rivian_money_map() if loss else _costco_money_map()
+    record = _still_postable_today(_rivian_money_map() if loss else _costco_money_map())
     world = TemplateWorld(monkeypatch, news=_StubNewsBySeries({"money_map": record}))
     _prod_switches(monkeypatch)
     _v26_voice(monkeypatch)
@@ -3604,7 +3624,7 @@ def test_mm_anim_a_worker_without_video_v6_keeps_the_build_up_money_map_through_
     `mm_animated`: the web composes the animated block (the switch asks for it) but never freezes the feature for this
     holder (WARNING naming video_v6) — the day is today's build-up video, never a refused day, nothing declared."""
     pytest.importorskip("PIL")
-    world = TemplateWorld(monkeypatch, news=_StubNewsBySeries({"money_map": _costco_money_map()}))
+    world = TemplateWorld(monkeypatch, news=_StubNewsBySeries({"money_map": _still_postable_today(_costco_money_map())}))
     _prod_switches(monkeypatch)
     monkeypatch.setattr(settings, "MARKETING_VIDEO_FEATURES", settings.MARKETING_VIDEO_FEATURES + ",mm_animated")
     _v26_voice(monkeypatch)
@@ -3632,7 +3652,7 @@ def test_news_v27_a_worker_without_build_up_bars_keeps_todays_money_map_video_th
     freezes no build-up for it (WARNING naming the missing capability) and the day is today's Money Map video — the
     data card, push_in and the short end card — never a refused day."""
     pytest.importorskip("PIL")
-    world = TemplateWorld(monkeypatch, news=_StubNewsBySeries({"money_map": _rivian_money_map()}))
+    world = TemplateWorld(monkeypatch, news=_StubNewsBySeries({"money_map": _still_postable_today(_rivian_money_map())}))
     _prod_switches(monkeypatch)
     _v26_voice(monkeypatch)
     older = tuple(c for c in world.worker.BackendClient.WORKER_CAPABILITIES if c != "build_up_bars")

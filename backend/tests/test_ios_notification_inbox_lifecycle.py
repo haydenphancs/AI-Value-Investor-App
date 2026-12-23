@@ -166,7 +166,7 @@ def _a_read_never_crosses_a_session(src: str) -> None:
     for header, call in (
         ("func markRead(_ item: NotificationEventDTO) async", "repository.markRead(ids:"),
         ("func markAllRead() async", "repository.markAllRead()"),
-        ("func markReadFromNotificationAction(dedupKey: String?) async",
+        ("func markReadFromNotificationAction(dedupKey: String?, sentTo: String?) async",
          "repository.markRead(dedupKeys:"),
     ):
         _ordered(
@@ -228,13 +228,20 @@ def _a_parked_push_has_an_age_and_an_owner(src: str) -> None:
     _ordered(
         parked, "guard pendingPushNotification != nil else { return }",
         "pushParkedAt = Date()", "pushParkedAtWall = auth.status == .unauthenticated",
+        "pushParkedFor = pendingPushNotification?.recipientTag",
     )
     gate = _block(src, "func canOpenParkedPush(now: Date = Date()) -> Bool")
+    # A tagged push is judged by the account it was SENT to (auth.md §7, 2026-12-22) before the
+    # best guess, which an untagged push (a server from before the tag) still takes.
     _ordered(
         gate, "now.timeIntervalSince(pushParkedAt) <= PendingDeepLink.maxAge", "return false",
+        "switch pushRecipient(pushParkedFor) {", "case .untagged:", "break",
         "guard pushParkedAtWall, let ended = endedSessionUserId else { return true }",
         "guard user.profile?.id == ended", "return false",
     )
+    tagged = re.findall(r"\bpushParkedFor\s*=(?!=)", src)
+    assert len(tagged) == 1 and "pushParkedFor = pendingPushNotification?.recipientTag" in parked, (
+        "the parked push's recipient has a second writer: it must come from the push itself")
     assert "deliveredAt" not in gate, "an hours-old alert tapped just now must still open"
     ended = re.sub(r"\s+", " ", _block(src, "private var lastAuthenticatedUserId: String?"))
     assert ("let ended = oldValue ?? deviceStoresOwner endingSessionOwner = ended "
@@ -262,9 +269,14 @@ def _the_shell_asks_before_opening(src: str) -> None:
 
 
 def _a_push_waits_for_an_unknown_identity(src: str) -> None:
-    """Tapped at the wall, signed in, but `/users/me` failed: nil is not "somebody else"."""
-    assert "pushParkedAtWall && endedSessionUserId != nil && user.profile == nil" in _block(
-        src, "var parkedPushAwaitsIdentity: Bool"
+    """Tapped at the wall, signed in, but `/users/me` failed: nil is not "somebody else".
+
+    A tagged push waits for a CONFIRMED account wherever it was tapped; only an untagged one keeps
+    the wall guess (auth.md §7)."""
+    _ordered(
+        _block(src, "var parkedPushAwaitsIdentity: Bool"),
+        "if pushParkedFor != nil { return pushRecipient(pushParkedFor) == .unconfirmed }",
+        "return pushParkedAtWall && endedSessionUserId != nil && user.profile == nil",
     )
 
 
@@ -281,12 +293,13 @@ def _a_read_that_did_not_land_is_retried(src: str) -> None:
     hold = _block(src, "private func holdRead(")
     _ordered(hold, "guard session == sessionEpoch", "isSignedIn", "isRestoringSession", "insert(")
     assert _block(
-        src, "func markReadFromNotificationAction(dedupKey: String?) async"
-    ).count("holdRead(dedupKey, session: session)") == 2
+        src, "func markReadFromNotificationAction(dedupKey: String?, sentTo: String?) async"
+    ).count("holdRead(dedupKey, sentTo: sentTo, session: session)") == 3
     _ordered(
         _block(src, "func retryHeldReads() async"),
         "!heldReadKeys.isEmpty", "heldReadKeys = []",
-        "guard session == sessionEpoch", "markReadFromNotificationAction(dedupKey: key)",
+        "guard session == sessionEpoch",
+        "markReadFromNotificationAction(dedupKey: read.dedupKey, sentTo: read.sentTo)",
     )
     _ordered(
         _block(src, "func refreshUnreadCount() async"),
@@ -391,6 +404,11 @@ _CASES = [
          "guard let subject = launchCredentialRead?.subject, !subject.isEmpty else { return adoptedSessionOwner }"),
         ("            adoptedSessionOwner = account\n",
          "            adoptedSessionOwner = account\n            endedSessionUserId = account\n"),
+        ("            pushParkedFor = pendingPushNotification?.recipientTag\n", ""),
+        ("switch pushRecipient(pushParkedFor) {", "switch pushRecipient(nil) {"),
+        ("        case .untagged:\n            break\n", "        case .untagged:\n            return true\n"),
+        ("        pendingPushNotification = nil\n        pendingResearchTicker = nil\n",
+         "        pendingPushNotification = nil\n        pushParkedFor = nil\n        pendingResearchTicker = nil\n"),
     ]),
     (_the_shell_asks_before_opening, _CONTENT, [
         ("guard appState.canOpenParkedPush() else { return }", ""),
@@ -402,6 +420,8 @@ _CASES = [
     (_a_push_waits_for_an_unknown_identity, _STATE, [
         (" && user.profile == nil", ""),
         ("pushParkedAtWall && endedSessionUserId", "endedSessionUserId"),
+        ("pushRecipient(pushParkedFor) == .unconfirmed }", "pushRecipient(pushParkedFor) == .anotherAccount }"),
+        ("        if pushParkedFor != nil { return pushRecipient(pushParkedFor) == .unconfirmed }\n", ""),
     ]),
     (_a_read_that_did_not_land_is_retried, _VM, [
         ("await retryHeldReads()", ""),

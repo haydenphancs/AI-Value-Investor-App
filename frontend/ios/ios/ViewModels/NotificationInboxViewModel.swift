@@ -74,8 +74,14 @@ final class NotificationInboxViewModel: ObservableObject {
     /// failure). The list then offers "Load more" instead of silently ending.
     @Published private var pagingPausedAtRows: Int?
     private static let maxFruitlessAutoPages = 3
-    /// Dedup keys of opened pushes whose mark-read did not reach the server. In memory only.
-    private var heldReadKeys: Set<String> = []
+    /// Opened pushes whose mark-read did not reach the server. In memory only.
+    private var heldReadKeys: Set<HeldRead> = []
+    /// A held read: its dedup key, and the account its push was sent to (`PushRecipientTag`; nil
+    /// from a server that tags none), judged again when it is sent.
+    private struct HeldRead: Hashable {
+        let dedupKey: String
+        let sentTo: String?
+    }
     /// True for the duration of `performLoad`. `loadTask != nil` cannot answer this — a completed
     /// Task is neither nil nor cancelled, so that test would be true forever after the first load.
     private var isFullLoadInFlight = false
@@ -393,15 +399,31 @@ final class NotificationInboxViewModel: ObservableObject {
     /// decrement is not available. The server's count is the only trustworthy number and
     /// it is the only thing that writes the badge here. When the call is skipped or
     /// fails, the badge is left ALONE — stale by one is a far smaller lie than zeroed.
-    func markReadFromNotificationAction(dedupKey: String?) async {
+    ///
+    /// `sentTo` is the account the push was sent to (`PushRecipientTag`). A dedup key is not
+    /// unique across accounts, so another account's push never marks anything here: it could
+    /// mark this account's own row read unseen. Before the signed-in account is known, the read
+    /// is held with it and judged again when it is sent.
+    func markReadFromNotificationAction(dedupKey: String?, sentTo: String?) async {
         guard let dedupKey, !dedupKey.isEmpty else {
             log.warning("mark-as-read tapped but the payload carried no dedup_key")
             return
         }
         let session = sessionEpoch
+        switch AppActions.shared.pushRecipient(sentTo) {
+        case .anotherAccount:
+            log.info("mark-as-read skipped: the push was sent to another account")
+            return
+        case .unconfirmed:
+            log.info("mark-as-read deferred: whose push it is is not known yet")
+            holdRead(dedupKey, sentTo: sentTo, session: session)
+            return
+        case .signedInAccount, .untagged:
+            break
+        }
         guard await APIClient.shared.currentAuthToken() != nil else {
             log.info("mark-as-read deferred: no auth token in memory (background launch)")
-            holdRead(dedupKey, session: session)
+            holdRead(dedupKey, sentTo: sentTo, session: session)
             return
         }
         do {
@@ -417,29 +439,30 @@ final class NotificationInboxViewModel: ObservableObject {
             // auth.md §6, and self-healing: Alerts marks everything read on sight.
             let appError = AppError.from(error)
             log.warning("mark-as-read from notification failed: \(appError.message, privacy: .public)")
-            holdRead(dedupKey, session: session)
+            holdRead(dedupKey, sentTo: sentTo, session: session)
         }
     }
 
     /// Only for a session that exists (signed in or healing) and has not ended since: a dedup
     /// key is not unique across accounts, so one held at the sign-in wall could mark the NEXT
-    /// user's own row read.
-    private func holdRead(_ dedupKey: String, session: Int) {
+    /// user's own row read. Within a session, `sentTo` stops one that heals as another account.
+    private func holdRead(_ dedupKey: String, sentTo: String?, session: Int) {
         guard session == sessionEpoch,
               AppActions.shared.isSignedIn || AppActions.shared.isRestoringSession else { return }
-        heldReadKeys.insert(dedupKey)
+        heldReadKeys.insert(HeldRead(dedupKey: dedupKey, sentTo: sentTo))
     }
 
     /// Send the reads that did not land: on every unread refresh (sign-in, foreground) and when a
-    /// session heals. No request when nothing is held. A failure holds the key again.
+    /// session heals. No request when nothing is held. A failure holds the key again, and each
+    /// is judged again against the account signed in now (`markReadFromNotificationAction`).
     func retryHeldReads() async {
         guard !heldReadKeys.isEmpty else { return }
-        let keys = heldReadKeys
+        let held = heldReadKeys
         heldReadKeys = []
         let session = sessionEpoch
-        for key in keys {
+        for read in held {
             guard session == sessionEpoch else { return }
-            await markReadFromNotificationAction(dedupKey: key)
+            await markReadFromNotificationAction(dedupKey: read.dedupKey, sentTo: read.sentTo)
         }
     }
 

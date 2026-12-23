@@ -7742,6 +7742,13 @@ real feed to pin the two together.
 * An alert goes to a user's 20 most recently updated devices. `POST /users/me/devices` takes only
   an even-length hex token of up to 400 characters; both device routes answer 503
   `NOTIFICATIONS_UNAVAILABLE` when the write fails.
+* **Every alert names its recipient** (2026-12-22). A phone's device row can outlive its
+  account's session there (a session that ends on a dead credential sends no detach), so
+  `PushDispatchService._deliver` adds `recipient_tag`, a digest of the user id
+  (`push_recipient_tag`), last in the payload. The app opens and marks read only for the
+  account it names, and never banners or badges another account's alert in the open app
+  (`PushRecipientVerdict`, `.claude/rules/auth.md` §7). An untagged push, from an older
+  backend, keeps the app's old rule.
 * Caps are **per category** (`watchlist` 3, `earnings` 4, `smart_money` 3,
   `price_alert` 10, `match` 1, `app` uncapped) and roll at the **user's** midnight, not ET.
 

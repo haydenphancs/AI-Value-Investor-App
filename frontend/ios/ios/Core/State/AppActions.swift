@@ -96,6 +96,17 @@ final class AppActions {
         return state.user.tier.rawValue
     }
 
+    /// Whose push it is (`AppState.pushRecipient`), for the push paths that have no AppState: the
+    /// notification's "Mark as Read" (`NotificationInboxViewModel`) and the foreground banner
+    /// (`AppDelegate`). Before `configure` (a background launch for that action), a tagged push is
+    /// `.unconfirmed`: nothing here can say whose it is yet.
+    func pushRecipient(_ sentTo: String?) -> PushRecipientVerdict {
+        guard let appState else {
+            return PushRecipientVerdict.of(sentTo: sentTo, signedInAccount: nil)
+        }
+        return appState.pushRecipient(sentTo)
+    }
+
     // MARK: - Actions
 
     /// Raise the shared "this needs an account" prompt.

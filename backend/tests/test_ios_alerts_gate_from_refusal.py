@@ -298,7 +298,7 @@ def test_no_other_inbox_member_gates_the_load_on_a_session_read():
     rest = rest[:start] + cut + rest[start + len(refresh):]
     rest = _without_block(rest, _ARM)
     # Not a load: whether an opened push's failed mark-read may be kept for this session's retry.
-    rest = _without_block(rest, "private func holdRead(_ dedupKey: String, session: Int)")
+    rest = _without_block(rest, "private func holdRead(_ dedupKey: String, sentTo: String?, session: Int)")
     m = re.search(_SESSION_READ, rest)
     assert not m, (
         f"a pre-flight session read gates the inbox from another member (`{_line_of(rest, m)}`) "

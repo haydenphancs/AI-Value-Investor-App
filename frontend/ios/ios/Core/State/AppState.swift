@@ -111,14 +111,20 @@ final class AppState {
             guard pendingPushNotification != nil else { return }
             pushParkedAt = Date()
             pushParkedAtWall = auth.status == .unauthenticated
+            pushParkedFor = pendingPushNotification?.recipientTag
         }
     }
 
     /// When, and whether at the sign-in wall, the push above was tapped.
     @ObservationIgnored private var pushParkedAt = Date.distantPast
     @ObservationIgnored private var pushParkedAtWall = false
-    /// Whose session ended last in this process. In memory only. Sticky on purpose: a push parked
-    /// at the sign-in wall stays that account's (`canOpenParkedPush`). Never a sign-in this process
+    /// The account the push above was SENT to (`PushRecipientTag`; nil from a server that predates
+    /// the tag). Read after the push is consumed (`canOpenParkedPush` runs after the clear), so it
+    /// is written only here, from the push itself.
+    @ObservationIgnored private var pushParkedFor: String?
+    /// Whose session ended last in this process. In memory only. Sticky on purpose: an UNTAGGED push
+    /// parked at the sign-in wall stays that account's (`canOpenParkedPush`; a tagged push names its
+    /// own account, `pushParkedFor`). Never a sign-in this process
     /// adopted without its profile: that one never registered this phone for pushes (a best guess
     /// across a relaunch: `stampOrLaunchOwner`).
     @ObservationIgnored private var endedSessionUserId: String?
@@ -138,21 +144,48 @@ final class AppState {
     /// Main actor and synchronous, so nothing else runs while it is set.
     @ObservationIgnored private var endingDeletedAccount = false
 
-    /// Tapped at the sign-in wall, and the new session's profile has not been read yet
-    /// (`.restoring`): whose push it is cannot be told, so it stays parked until that settles.
+    /// Whose push this is, judged against the account signed in NOW (`PushRecipientVerdict`,
+    /// auth.md §7). Only an `.authenticated` profile names that account: a sign-in never resets
+    /// the profile (only a session end does), so in `.restoring` it can still be an earlier
+    /// session's while another account's credential heals. A tagged push is `.unconfirmed` there.
+    func pushRecipient(_ sentTo: String?) -> PushRecipientVerdict {
+        let account = auth.status == .authenticated ? user.profile?.id : nil
+        return PushRecipientVerdict.of(sentTo: sentTo, signedInAccount: account)
+    }
+
+    /// Whose push it is cannot be told yet, so it stays parked until the session settles.
+    /// A TAGGED push waits for a confirmed account wherever it was tapped (a cold launch from the
+    /// tap included: it opens once `.authenticated`). An untagged one (a server from before the
+    /// tag) keeps the old guess: tapped at the sign-in wall, the new session's profile unread.
     var parkedPushAwaitsIdentity: Bool {
-        pushParkedAtWall && endedSessionUserId != nil && user.profile == nil
+        if pushParkedFor != nil { return pushRecipient(pushParkedFor) == .unconfirmed }
+        return pushParkedAtWall && endedSessionUserId != nil && user.profile == nil
     }
 
     /// Whether the parked push may still open.
     ///
-    /// One tapped at the sign-in wall waits for whoever signs in next: hours later it is a
+    /// A tagged push opens only inside the account it was sent to: this phone's device row can
+    /// outlive its account's session (a dead credential sends no detach), so an alert can arrive
+    /// for an account that no longer owns the phone. An untagged one keeps the best guess below:
+    /// one tapped at the sign-in wall waits for whoever signs in next, hours later it is a
     /// surprise, and for a DIFFERENT account it is the previous user's alert. Aged from the TAP,
     /// never the delivery: an hours-old alert tapped just now must open.
     func canOpenParkedPush(now: Date = Date()) -> Bool {
         guard now.timeIntervalSince(pushParkedAt) <= PendingDeepLink.maxAge else {
             print("ℹ️ [AppState] parked push dropped: tapped too long ago")
             return false
+        }
+        switch pushRecipient(pushParkedFor) {
+        case .signedInAccount:
+            return true
+        case .anotherAccount:
+            print("ℹ️ [AppState] parked push dropped: it was sent to another account")
+            return false
+        case .unconfirmed:
+            print("ℹ️ [AppState] parked push dropped: whose push it is was not known")
+            return false
+        case .untagged:
+            break
         }
         guard pushParkedAtWall, let ended = endedSessionUserId else { return true }
         guard user.profile?.id == ended else {
@@ -1321,8 +1354,8 @@ final class AppState {
     /// profile-less sign-in that signed out named itself the owner of the previous account's alerts,
     /// and its next sign-in opened one of them (review 2026-12-22). Still a best guess, and only
     /// within one process: after a relaunch that sign-in's stored credential IS the launch subject,
-    /// and with no owner known a push tapped at the wall opens for whoever signs in next (both as
-    /// before). Only the account this phone's device row was last registered for would be certain.
+    /// and with no owner known an UNTAGGED push tapped at the wall still opens for whoever signs in
+    /// next. A tagged push needs no guess: it names its account (`pushRecipient`, auth.md §7).
     private var stampOrLaunchOwner: String? {
         if let stamp = UserDefaults.standard.string(forKey: Self.deviceStoresOwnerKey), !stamp.isEmpty {
             return stamp

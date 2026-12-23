@@ -136,12 +136,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         let info = notification.request.content.userInfo
-        await MainActor.run {
+        let forThisSession = await MainActor.run { () -> Bool in
+            // Sent to ANOTHER account: this phone's device row outlived that account's session
+            // here (a dead credential sends no detach). It does nothing inside this one: its
+            // badge is that account's unread count, and its banner that account's alert.
+            let sentTo = PushRecipientTag.tag(in: info)
+            guard AppActions.shared.pushRecipient(sentTo) != .anotherAccount else { return false }
             syncBadge(from: info)
             Analytics.shared.track(.pushReceived, ["kind": .string(kindDimension(info))])
             // A report finished or was refunded while the app is open: re-read the wallet.
             PushNotificationManager.shared.noteCreditMovingPush(info)
+            return true
         }
+        guard forThisSession else { return [] }
         // `.list` is not optional chrome. Without it a notification that arrives while
         // the app is in the FOREGROUND shows its banner and is then gone — it is never
         // added to Notification Center, so pulling down five minutes later shows nothing
@@ -176,8 +183,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // `dedup_key` (the other half of `notification_events`' unique index), which is
         // what the view model marks read.
         if response.actionIdentifier == Action.markRead {
+            // With the account it was sent to: a dedup key is not unique across accounts.
             await NotificationInboxViewModel.shared.markReadFromNotificationAction(
-                dedupKey: info["dedup_key"] as? String
+                dedupKey: info["dedup_key"] as? String,
+                sentTo: PushRecipientTag.tag(in: info)
             )
             await MainActor.run {
                 Analytics.shared.track(.pushOpened, ["action": "mark_read"])

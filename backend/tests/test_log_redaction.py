@@ -1309,6 +1309,37 @@ def test_a_display_name_never_reaches_sentry_from_a_gotrue_or_fastapi_frame():
     assert _NAME in str(_through_sentry(*frames[0], ours=False))
 
 
+def test_a_push_recipient_tag_never_reaches_sentry_from_a_push_frame():
+    """`recipient_tag` names the account a push was sent to (auth.md §7) and is never logged.
+    `PushService.send_to_user` holds it in its `data` parameter and its `payload` local, and
+    httpx's `post` frame in its `json` local; an error event with frame locals would carry all
+    three. Each layer catches it ALONE (our scrubber against the bare SDK default, and the SDK
+    scrubber main.py builds), and the rest of the payload survives for triage."""
+    from sentry_sdk.scrubber import EventScrubber
+
+    from app.log_redaction import sentry_pii_denylist
+    from app.services.push_dispatch_service import RECIPIENT_TAG_KEY, push_recipient_tag
+
+    tag = push_recipient_tag(_UUID)
+    data = {"kind": "ticker_move", "dedup_key": "move:NVDA", RECIPIENT_TAG_KEY: tag}
+    payload = {"aps": {"alert": {"title": "NVDA moved", "body": "B"}}, **data}
+    frames = [
+        ("app.services.push_service", {"user_id": "u1", "data": dict(data), "payload": payload}),
+        ("httpx._client", {"method": "POST", "url": "https://api.push.apple.com", "json": payload}),
+    ]
+    assert RECIPIENT_TAG_KEY in sentry_pii_denylist()
+    for module, local_vars in frames:
+        sdk_only = _through_sentry(
+            module, local_vars,
+            sdk_scrubber=EventScrubber(recursive=True, pii_denylist=sentry_pii_denylist()), ours=False)
+        assert tag not in str(sdk_only), (module, "SDK layer")
+        ours_only = _through_sentry(module, local_vars)
+        assert tag not in str(ours_only), (module, "our layer")
+        assert "move:NVDA" in str(_frame_of(ours_only, module)["vars"]), "the rest is kept"
+    # Not vacuous: the bare SDK default list keeps the tag.
+    assert tag in str(_through_sentry(*frames[0], ours=False))
+
+
 def test_every_request_model_a_user_types_a_name_into_hides_it_from_repr():
     from app.schemas.auth import OAuthSignInRequest, SignUpRequest
     from app.schemas.user import UpdateProfileRequest

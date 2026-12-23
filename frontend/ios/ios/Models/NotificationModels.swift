@@ -14,6 +14,7 @@
 //  is the guard rail; keep it updated in the same change as any shape edit.
 //
 
+import CryptoKit
 import Foundation
 import SwiftUI
 
@@ -289,9 +290,13 @@ struct PushedNotification: Identifiable, Equatable, Sendable {
     /// The other half of the backend's `(user_id, dedup_key)` unique index; the only field
     /// in a payload that names the row.
     let dedupKey: String?
-    /// Every top-level SCALAR of the payload except `aps`, as strings — the same flat map an
-    /// inbox row's `route` is, so `AlertDestination.destinations(for:)` reads both alike.
+    /// Every top-level SCALAR of the payload except `aps` and the recipient tag, as strings —
+    /// the same flat map an inbox row's `route` is, so `AlertDestination.destinations(for:)`
+    /// reads both alike.
     let route: [String: String]
+    /// The account the push was SENT to (`PushRecipientTag`); nil from a server that tags none.
+    /// Kept OUT of `route`, which the detail screen, its destinations and analytics all read.
+    let recipientTag: String?
     /// When the phone received it. The fetched row's `created_at` replaces it once it lands.
     let deliveredAt: Date
 
@@ -301,7 +306,8 @@ struct PushedNotification: Identifiable, Equatable, Sendable {
     ) {
         var flat: [String: String] = [:]
         for (rawKey, value) in userInfo {
-            guard let key = rawKey as? String, key != "aps" else { continue }
+            guard let key = rawKey as? String, key != "aps", key != PushRecipientTag.payloadKey
+            else { continue }
             if let s = value as? String {
                 let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty { flat[key] = trimmed }
@@ -319,6 +325,7 @@ struct PushedNotification: Identifiable, Equatable, Sendable {
         self.category = (aps?["category"] as? String) ?? (aps?["thread-id"] as? String) ?? "unknown"
         self.dedupKey = flat["dedup_key"]
         self.route = flat
+        self.recipientTag = PushRecipientTag.tag(in: userInfo)
         self.deliveredAt = deliveredAt
     }
 
@@ -334,6 +341,70 @@ struct PushedNotification: Identifiable, Equatable, Sendable {
     /// No fractional seconds — the shape `NotificationDetailView`'s second parser reads.
     private static let iso = ISO8601DateFormatter()
 }
+
+// MARK: - Whose push it is
+
+// ── PUSH-RECIPIENT-PURE-BEGIN ─────────────────────────────────────────────────────────────────
+// Foundation and CryptoKit only, no app type, no logger: backend/tests/test_ios_push_recipient_tag.py
+// cuts out the lines between this marker and PUSH-RECIPIENT-PURE-END and runs them under
+// `xcrun swift -` against the server's `push_recipient_tag` (main session, build slot).
+
+/// The account a push was SENT to: the server tags every alert (`recipient_tag`,
+/// `push_dispatch_service.push_recipient_tag`), and the app opens it only inside that account.
+///
+/// A digest of the account id, never the id: the payload passes through Apple. The same
+/// derivation runs on both sides, so the app names its own account from the signed-in profile's
+/// id, with no new field and no round trip. ⚠️ Never log a tag. Never change `of(accountId:)` in
+/// place: servers and builds in the field must agree, so a new derivation needs a new payload key.
+nonisolated enum PushRecipientTag {
+    static let payloadKey = "recipient_tag"
+    private static let domain = "caydex.push-recipient.v1:"
+
+    /// The first 128 bits of SHA-256 over `domain` + the trimmed, lowercased id, in lowercase hex.
+    static func of(accountId: String) -> String {
+        let normalized = accountId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let digest = SHA256.hash(data: Data((domain + normalized).utf8))
+        return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The tag a payload carries. nil = it carries none (a server from before the tag), so the
+    /// caller's old rule decides. One that is there but unreadable comes back EMPTY: it names no
+    /// account, so that push opens nowhere.
+    static func tag(in userInfo: [AnyHashable: Any]) -> String? {
+        guard let raw = userInfo[payloadKey] else { return nil }
+        return ((raw as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// Whether `tag` names `accountId`. An empty id names nobody.
+    static func names(_ tag: String, accountId: String) -> Bool {
+        !accountId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && tag == of(accountId: accountId)
+    }
+}
+
+/// Whose push it is, against the session on screen (`AppState.pushRecipient`).
+nonisolated enum PushRecipientVerdict: Equatable, Sendable {
+    /// The payload names no account (a server from before the tag): the old rule decides.
+    case untagged
+    /// Sent to the account signed in on screen.
+    case signedInAccount
+    /// Sent to another account: it never opens or marks anything here, and never banners or
+    /// badges in the open app (iOS still shows it, with its badge, while the app is not in front).
+    case anotherAccount
+    /// Tagged, and no signed-in profile to compare it with yet (the sign-in wall, `.restoring`, a
+    /// launch still reading it, a background launch for a notification's action).
+    case unconfirmed
+
+    /// `sentTo`: the push's tag, nil when it has none. `signedInAccount`: the id of the profile
+    /// this session read with its own credential, nil when there is none.
+    static func of(sentTo: String?, signedInAccount: String?) -> PushRecipientVerdict {
+        guard let sentTo else { return .untagged }
+        guard let account = signedInAccount,
+              !account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .unconfirmed }
+        return PushRecipientTag.names(sentTo, accountId: account) ? .signedInAccount : .anotherAccount
+    }
+}
+// ── PUSH-RECIPIENT-PURE-END ───────────────────────────────────────────────────────────────────
 
 // MARK: - Price alerts
 

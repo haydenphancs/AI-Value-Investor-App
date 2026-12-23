@@ -307,7 +307,7 @@ struct ContentView: View {
         if direct != nil {
             Task {
                 await NotificationInboxViewModel.shared.markReadFromNotificationAction(
-                    dedupKey: pushed.dedupKey
+                    dedupKey: pushed.dedupKey, sentTo: pushed.recipientTag
                 )
             }
         }

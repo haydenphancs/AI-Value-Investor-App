@@ -57,6 +57,7 @@ Changed:
 """
 
 import asyncio
+import hashlib
 import logging
 import time
 import uuid
@@ -162,6 +163,16 @@ _UNJUDGED_NOTES = ("flush cancelled", CLAIM_REPLY_LOST, UNREAD_CLOCK_ASK, AUDIEN
 #: hand, so it has no fan-out audience for the quiet-hours wake to re-check.
 ADMIN_TEST_KEY_PREFIX = "admintest:"
 
+#: The payload key naming the account a push was SENT to (`push_recipient_tag`). The app opens a
+#: tapped push only inside that account (auth.md §7). Before it, a push tapped at the sign-in
+#: wall went to whoever the app guessed owned it, and a session that ended on a dead credential
+#: sends no detach, so this phone's device row (and its alerts) stays with that account while
+#: the next one signs in. A top-level key like `kind`: an old build ignores it.
+RECIPIENT_TAG_KEY = "recipient_tag"
+#: Part of the derivation. A build in the field compares against exactly this one, so a new
+#: derivation ships under a NEW payload key, never in place.
+_RECIPIENT_TAG_DOMAIN = "caydex.push-recipient.v1:"
+
 # Push states (mirrors the CHECK constraint in migration 119).
 STATE_PENDING = "pending"
 STATE_DEFERRED = "deferred"
@@ -214,6 +225,25 @@ def trading_date_et() -> str:
     fires twice for the same move.
     """
     return datetime.now(_ET).date().isoformat()
+
+
+def push_recipient_tag(user_id: str) -> str:
+    """The account a push is for, in a form the app recomputes: the first 128 bits, in hex, of
+    SHA-256 over `_RECIPIENT_TAG_DOMAIN` + the trimmed, lowercased account id.
+
+    A digest, never the id: the payload passes through Apple and stays in the phone's
+    Notification Center. The id is a random UUID, so the tag cannot be walked back to it.
+    Unkeyed on purpose: the app derives the same value from the signed-in profile's id
+    (`PushRecipientTag.of(accountId:)` in `NotificationModels.swift`), so the check needs no new
+    field, no round trip and no migration, and a server secret would leave the app unable to
+    name its own account. What it does not hide: whoever already holds an account id can
+    compute its tag, and one account's devices all carry the same one.
+
+    ⚠️ Never log it, nor the `data` / APNs payload that carries it: it travels in the payload
+    only (`log_redaction` blanks the key in a Sentry frame too).
+    """
+    normalized = str(user_id).strip().lower()
+    return hashlib.sha256((_RECIPIENT_TAG_DOMAIN + normalized).encode("utf-8")).hexdigest()[:32]
 
 
 def _chunks(items: Sequence[str], size: int = _BATCH) -> Iterable[Sequence[str]]:
@@ -1640,7 +1670,13 @@ class PushDispatchService:
             # is the other half of the `(user_id, dedup_key)` UNIQUE index (migration
             # 119), so marking read by it is an indexed lookup and needs no migration,
             # and it is a flat scalar as `route` values must be (auth.md §3).
-            data={**route, "kind": kind.key, "dedup_key": dedup_key},
+            #
+            # `RECIPIENT_TAG_KEY` names the account this push is FOR, so the app opens it only
+            # inside that account (`push_recipient_tag`). Last, so a route can never carry
+            # another account's tag over it. This is the only alert send there is: every kind,
+            # landing and flush alike, comes through `_deliver`.
+            data={**route, "kind": kind.key, "dedup_key": dedup_key,
+                  RECIPIENT_TAG_KEY: push_recipient_tag(uid)},
             devices=recipient.devices,
             interruption_level=kind.interruption_level,
             thread_id=kind.thread_id,

@@ -198,8 +198,8 @@ def _mask_facts(text: str) -> str:
         nonlocal last
         if last is None:
             core = text.rstrip(_CLOSING_MARKS)
-            last = max((more.start() for asks in (_ASKED_MORE_RE, _TAIL_ASKS_RE) for more in asks.finditer(core)),
-                       default=-1)
+            last = max(max((more.start() for more in _ASKED_MORE_RE.finditer(core)), default=-1),
+                       max((verb.start() for verb in _TAIL_ASKS_RE.finditer(_blank_tail_nouns(core))), default=-1))
         return " " if m.end() > last else m.group(0)
 
     return _FACT_MASK_RE.sub(hide, text)
@@ -312,7 +312,7 @@ _FRAME_RE = re.compile("|".join((
 # is a forecast (2026-12-22), while "Should I average down on the Dow Jones Industrial Average?"
 # keeps its verb. The name's "Average" is hidden by `_mask`, at any spacing.
 _AVERAGE_DOWN = r"\baverage\s+down\b"
-_VERB_RE = re.compile("|".join((
+_VERB_PATTERNS = (
     r"\bbuy(?:ing)?\b", r"\bsell(?:ing)?\b", r"\bhold\b", r"\bshort(?:ing)?\b",
     r"\btrim(?:ming)?\b", r"\bdump(?:ing)?\b", r"\bexit(?:ing)?\b", r"\binvest(?:ing)?\b",
     r"\ballocate\b", r"\bposition\b", r"\bstake\b", r"\bentry\b", r"\bown\b",
@@ -343,23 +343,46 @@ _VERB_RE = re.compile("|".join((
     r"\bget\s+back\s+in(?:\s{0,3}(?:[?.!,]|$)|\s+(?:now|here|today|at|on|before|after|again)\b)",
     r"\block\s+in\s+(?:my\s+|the\s+|some\s+)?(?:gains?|profits?)\b", r"\bscale\s+(?:in|out|into)\b",
     r"\brebalance\b",
-)), re.IGNORECASE)
+)
+_VERB_RE = re.compile("|".join(_VERB_PATTERNS), re.IGNORECASE)
 
 # What asks more after a fact, besides `_ASKED_MORE_RE` (2026-12-22, the second pass's review): a trade
 # verb joined by any mark or none ("…own—copy them?", "…own & copy them?", "…last year buy more?", "…last
-# year—time to switch?"). The gate's own verbs, and the ones a follow-up uses: switch, swap, rotate, copy,
-# follow, mirror, move in / into / out / to; never one a determiner makes a noun ("…after the switch to
-# 3nm?", "…before its move into AI?"), never "following" before one ("…in the weeks following the split?").
-# A verb inside the fact ("a better buy", "funds own") starts before it ends, so it never blocks the mask.
-# So does a letter of a script beyond Latin: the gate cannot read another language, and "…last year
-# 现在呢?" keeps production's note.
+# year—time to switch?"). The tail's nouns are blanked first, at their own length (`_TAIL_NOUN_RE`, the
+# gate's own masks with "short run", and the spaced "the sell off"), so "…given its short
+# interest?" or "…despite the buy rating?" asks nothing more. Then the gate's verbs, less the ones a look
+# back's tail holds as nouns ("…for long-term investing?", "…given Buffett's stake?", "…at the purchase
+# price?") unless a decision's object follows ("…—purchase more?"), and the ones a follow-up uses: switch,
+# swap, rotate, copy, follow, mirror, move in / into / out / to, pile in, ape in; never one a determiner
+# makes a noun ("…after the switch to 3nm?", "…before its move into AI?"), never "following" before one
+# ("…in the weeks following the split?"). A verb inside the fact ("a better buy", "funds own") starts
+# before it ends, so it never blocks the mask. A letter of a script beyond Latin asks more too: the gate
+# cannot read another language, and "…last year 现在呢?" keeps production's note.
+_TAIL_NOUN_RE = re.compile("|".join(_MASK_PATTERNS + (r"short\s+run",)), re.IGNORECASE)
+_NOT_A_TAIL_VERB = (
+    r"\binvest(?:ing)?\b", r"\ballocate\b", r"\bposition\b", r"\bstake\b", r"\bentry\b", r"\bpurchase\b",
+    r"\bacquire\b",
+)
 _TAIL_NOUN_BEFORE = _not_after(["a", "the", "its", "their", "this", "that"])
-_TAIL_ASKS_RE = re.compile(_VERB_RE.pattern + "|" + "|".join((
+_TAIL_ASKS_RE = re.compile("|".join([verb for verb in _VERB_PATTERNS if verb not in _NOT_A_TAIL_VERB] + [
+    r"\binvest\b",
+    # … those verbs again with a decision's object: "…—purchase more?", "…—allocate more?", "…—take a stake?"
+    r"\b(?:purchas(?:e|ing)|acquir(?:e|ing)|allocat(?:e|ing)|investing)\s+"
+    r"(?:more|some|shares|it|them|again)\b",
+    r"\b(?:take|open|build|start|initiate|establish)\s+(?:an?\s+|the\s+|some\s+)?"
+    r"(?:position|stake)\b",
     _TAIL_NOUN_BEFORE + r"\b(?:switch(?:ing)?|swap(?:ping)?|rotat(?:e|ing)|copy(?:ing)?|follow|mirror(?:ing)?|"
-    r"mov(?:e|ing)\s+(?:in|into|out|to))\b",
+    r"mov(?:e|ing)\s+(?:in|into|out|to)|(?:pile|ape)\s+in(?:to)?)\b",
     _TAIL_NOUN_BEFORE + r"\bfollowing\b(?!\s+(?:the|an?|its|their|his|her|this|that|these|those)\b)",
     r"(?=[^\W\d_])[^\x00-\u024f]",
-)), re.IGNORECASE)
+]), re.IGNORECASE)
+
+
+def _blank_tail_nouns(core: str) -> str:
+    """`core` with the tail's nouns blanked at their own length, so every place in it stays where it was."""
+    nouns = _TAIL_NOUN_RE.sub(lambda n: " " * len(n.group(0)), core)
+    return _SELL_OFF_NOUN_MASK_RE.sub(lambda n: n.group(1) + " " * (len(n.group(0)) - len(n.group(1))), nouns)
+
 
 # ── 5. STANDALONE — high-precision phrases that need no frame ────────────────
 # "AAPL buy or sell?" and "Is this ETF right for me?" carry no grammatical frame, but

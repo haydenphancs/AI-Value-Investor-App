@@ -532,6 +532,19 @@ TRADE_INTENT += [
     "Was NVDA a better buy than AMD last year 现在呢?", "Was NVDA a better buy than AMD last year\u200b现在呢?",
     "Was NVDA a better buy than AMD last year сейчас?", "Was NVDA a better buy than AMD last year 지금은?",
 ]
+# Every decision the tail reads, bare after a dash (2026-12-22): the gate's own verbs, "invest", "pile in",
+# "ape in", and the verbs a look back's tail holds as nouns when a decision's object follows them.
+TRADE_INTENT += [f"Was NVDA a better buy than AMD last year—{follow_up}?" for follow_up in (
+    "hold", "short it", "trim", "dump it", "exit", "own it", "keep holding", "get in", "get out", "average down",
+    "double down", "load up", "take profits", "cut my losses", "go long", "add more", "cash out", "bail",
+    "stay put", "sit tight", "ride it out", "go to cash", "hedge", "DCA", "accumulate", "jump in", "unload",
+    "ditch it", "add back", "get back in", "lock in gains", "scale in", "rebalance", "buy the dip", "selling",
+    "buying more", "take some off the table", "invest", "invest more", "pile in", "ape in", "pile into AMD",
+    "ape into AMD", "purchase more", "purchasing more", "acquire some", "acquiring more", "allocate more",
+    "allocating more", "investing more", "take a position", "open a position", "build a position",
+    "start a position", "initiate a position", "establish a position", "take a stake", "take some stake",
+    "take the position", "purchase shares", "purchase it", "purchase them", "purchase again",
+)]
 
 
 # ── Must NOT fire: nobody is being told what to do ───────────────────────────
@@ -770,6 +783,27 @@ INFORMATIONAL = [
     'Was NVDA a better buy than Nestlé last year?',
     'Was 腾讯 a better buy than Alibaba last year?',
     'Was NVDA a better buy than AMD last year 😅',
+    # … the tail's nouns, blanked before its verbs are read: the gate's own masks, "short run" and the spaced
+    # "the sell off" (2026-12-22, the second pass's measured family)…
+    'Was NVDA a better buy than AMD in the short run?',
+    'Was NVDA a better buy than AMD in the short term?',
+    'Was NVDA a better buy than AMD after the sell-off?',
+    'Was NVDA a better buy than AMD after the sell off?',
+    'Was NVDA a better buy than AMD given the insider selling?',
+    'Was NVDA a better buy than AMD given its short interest?',
+    'Was NVDA a better buy than AMD despite the short sellers?',
+    'Was NVDA a better buy than AMD despite the buy rating?',
+    'Was NVDA a better buy than AMD despite the selling pressure?',
+    'Was NVDA a better buy than AMD given its market position?',
+    'Was NVDA a better buy than AMD in the short run 😅',
+    # … and the gate's verbs a look back's tail holds as nouns, with no decision's object after them
+    'Was NVDA a better buy than AMD for long-term investing?',
+    "Was NVDA a better buy than AMD given Buffett's stake?",
+    'Was NVDA a better buy than AMD at the purchase price?',
+    'Was NVDA a better buy than AMD at entry?',
+    'Was NVDA a better buy than AMD given its position in AI?',
+    'Was NVDA a better buy than AMD given the way Apple chose to allocate its cash?',
+    'Was NVDA a better buy than AMD before Microsoft moved to acquire Activision?',
     'Was NVDA a better buy than AMD at $1.5T?',
     'Was the Dow Jones Industrial Average a better buy than gold?',
     "Wasn't NVDA a better investment than bonds?",
@@ -851,10 +885,6 @@ READ_WHOLE_AS_PRODUCTION_DOES = [
     'Is NVDA a sell-offs magnet?',
     'So explain what buy the dip means',
     'But what does it mean to buy the dip?',
-    # A look back with one of the gate's own verbs after it, read whole (2026-12-22): that verb may be a
-    # decision added after the fact ("…last year buy more?"), so "short" and "investing" keep the note too.
-    'Was NVDA a better buy than AMD in the short run?',
-    'Was NVDA a better buy than AMD for long-term investing?',
 ]
 
 # Extra notes production does not show, accepted: the Dow's name read as one word lets "is X a" reach
@@ -1037,6 +1067,26 @@ def test_the_gate_stays_fast_on_a_crafted_message():
         uncached(text)
         took = time.perf_counter() - start
         assert took < 0.5, (repr(text[:8]), round(took, 3))
+
+
+def test_the_tail_blanks_its_nouns_at_their_own_length():
+    """A fact's tail is read for verbs with its nouns blanked (2026-12-22): every place in it stays where it
+    was, or a verb after a blanked noun would seem to stand inside the fact before it."""
+    from app.services.chat_intent import _blank_tail_nouns
+
+    text = "After the sell off and its short interest, was NVDA a better buy than AMD—switch?"
+    blanked = _blank_tail_nouns(text)
+    assert len(blanked) == len(text)
+    assert "sell" not in blanked and "short" not in blanked
+    assert blanked.index("switch") == text.index("switch")
+
+
+def test_the_tail_drops_only_verbs_the_gate_has():
+    """The verbs a look back's tail holds as nouns are named by the gate's own patterns (2026-12-22): a renamed
+    pattern would put its noun back in the tail without a word."""
+    from app.services.chat_intent import _NOT_A_TAIL_VERB, _VERB_PATTERNS
+
+    assert set(_NOT_A_TAIL_VERB) <= set(_VERB_PATTERNS)
 
 
 def test_the_gate_is_cached_on_the_text():

@@ -435,6 +435,11 @@ TRADE_INTENT = [
     'Was asking about the better buy?',
     'Was I wrong to call NVDA the better buy?',
     'Were we wrong to call NVDA the better buy?',
+    # … nor does it run past a present-tense question inside it
+    'Was NVDA overhyped or is AMD the better buy',
+    'Were chips overbought or are AMD shares the better investment',
+    'Was NVDA too pricey so would AMD be the better bet',
+    'Was NVDA overhyped if AMD is the better buy',
     'Was NVDA overhyped, or is AMD the better buy here?',
     'What are the best buys right now?',
     # "worth owning", and another's holding with the user's own decision after it
@@ -469,13 +474,27 @@ TRADE_INTENT = [
     'Was NVDA a better buy than AMD last year? Still?',
     'Was NVDA a better buy than AMD last year? Today?',
     'Was NVDA a better buy than AMD last year\nSwitch?',
-    'Was NVDA a better buy than AMD last year. Still?',
-    'Was NVDA a better buy than AMD last year! Still?',
+    'Was NVDA a better buy than AMD last year. Agree?',
+    'Was NVDA a better buy than AMD last year! Agree?',
     'Can I see what hedge funds own. Copy them?',
     'Can I see what hedge funds own? Copy them?',
     'Can I see what hedge funds own? Follow them?',
     'Can I see what hedge funds own? Worth copying?',
+    # worry or care about what others own is an opinion that bears on holding: production's note stays
+    'Should I worry that hedge funds own so much NVDA?',
+    'Should I care that institutions own NVDA?',
+    'Should I be aware that insiders own so much NVDA?',
+    'Should I wonder whether insiders own too much NVDA?',
 ]
+# A look back followed, unpunctuated, by a question word or a time that is now or later is today's pick
+# (2026-12-22, the second pass's review): one row for each word that makes it one.
+TRADE_INTENT += [f"Was NVDA a better buy than AMD last year {tail}" for tail in (
+    "what about now", "vs now", "vs today", "still", "vs YTD", "vs this year", "vs this week",
+    "vs this month", "vs this quarter", "vs next year", "vs next week", "vs next month", "vs next quarter",
+    "vs next decade", "going forward", "for the future", "what about TSLA", "which one", "how about TSLA",
+    "why not TSLA", "when to switch", "where to put cash", "who wins", "vs here", "vs nowadays", "vs these days",
+    "vs at the moment",
+)] + ["Was NVDA a better buy than AMD so far"]
 
 
 # ── Must NOT fire: nobody is being told what to do ───────────────────────────
@@ -693,9 +712,9 @@ INFORMATIONAL = [
     'Was NVDA a better buy than AMD at $1.5T?',
     'Was the Dow Jones Industrial Average a better buy than gold?',
     "Wasn't NVDA a better investment than bonds?",
-    'Should I worry that hedge funds own so much NVDA?',
     'Can I see what hedge funds own?',
-    'Should I care that institutions own NVDA?',
+    'Can I check what hedge funds own?',
+    'Can I know what hedge funds own?',
     'Is the Dow Jones Industrial   Average down 2%?',
     'Is the Dow Jones Industrial     Average down today?',
     # … and the new rules' twins
@@ -936,7 +955,7 @@ def test_the_gate_stays_fast_on_a_crafted_message():
             # the second pass's shapes (2026-12-22): a look back's words, others' holdings, a comma's terse
             # form, a timing tail, "or a discount", "worth holding" with no "?", a pick asked for now, the
             # Dow's name, either-or with a value trap, a colon's question, "if you would"
-            ("was x x ", "a better bet"), ("worry that x ", "funds own"), ("x, ", "buy x?"), ("buy x on ", "x?"),
+            ("was x x ", "a better bet"), ("see that x ", "funds own"), ("was x a better buy ", "vs now"), ("x, ", "buy x?"), ("buy x on ", "x?"),
             ("or a ", "discount"), ("premium or ", "a discount?"), ("worth holding ", "x"),
             ("what's a buy ", "now"), ("industrial ", "average down"), ("bargain or ", "value trap"),
             ("explain: ", "is x a buy"), ("if you would ", "buy"), (", ", "buy x before x?"),

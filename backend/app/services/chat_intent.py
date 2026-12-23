@@ -150,21 +150,26 @@ _FACT_MASK_RE = re.compile("|".join((
     r"\b(?:was|were|wasn['’]t|weren['’]t)\s+(?!(?:i|we|wondering|thinking|curious|hoping|asking)\b)"
     r"(?:(?!(?:is|are|isn['’]t|aren['’]t|should|would|could|can|will|do|does|if|whether)\b)\S{1,30}\s+){1,5}?"
     r"(?:an?|the)\s+better\s+(?:buy|investment|bet)\b",
-    # What OTHERS own, asked about as a fact (2026-12-22): "Should I worry that hedge funds own so much NVDA?",
-    # "Can I see what hedge funds own?" — never "Should I copy what insiders own?" or "Hedge funds own NVDA.
-    # Should I?", where owning it is the user's decision.
-    r"\b(?:worr(?:y|ied|ying)|care|concerned|know|see|check|wonder(?:ing)?|aware|bothered|alarmed|nervous|"
-    r"scared|afraid|matter)\s+(?:(?:about|that|if|whether|what|which|how\s+much)\s+)?(?:\S{1,30}\s+){0,3}?"
+    # What OTHERS own, looked up as a fact (2026-12-22): "Can I see what hedge funds own?", "Do you know if
+    # insiders own NVDA?" — never "Should I copy what insiders own?" or "Hedge funds own NVDA. Should I?",
+    # where owning it is the user's decision, and never "Should I worry / care / be aware that hedge funds own
+    # so much NVDA?": an opinion that bears on holding keeps production's note (the second pass's review).
+    r"\b(?:know|see|check)\s+(?:(?:about|that|if|whether|what|which|how\s+much)\s+)?"
+    r"(?:\S{1,30}\s+){0,3}?"
     r"(?:funds?|institutions|insiders|investors|managers|whales|billionaires|politicians|they|others|people|banks|"
     r"analysts|members|executives|founders|shareholders|holders|etfs|pensions|endowments|firms|companies|families)"
     r"\s+(?:(?:still|already|actually|really|now|collectively|also|currently|all|even|together|jointly)\s+)?own\b",
 )), re.IGNORECASE)
 # What asks more: a clause mark, "and / or / but / then", a first-person word, a present-tense question word,
-# or another sentence ("…last year? What about now?", "…own? Copy them?", "…. Agree?"); a "." only before a
-# space, so "$1.5T" ends no sentence (2026-12-22).
+# another sentence ("…last year? What about now?", "…own? Copy them?", "…. Agree?"; a "." only before a
+# space, so "$1.5T" ends no sentence), and, unpunctuated, a question word or a time that is now or later,
+# which makes a look back today's pick ("…last year what about now", "…vs now", "…than today", "…still")
+# (2026-12-22).
 _ASKED_MORE_RE = re.compile(
     r"[,;:?!\n]|\.(?=\s)|\s[-–—]|\b(?:and|or|but|then|i|we|me|my|us|our|is|are|isn['’]t|aren['’]t|should|would|"
-    r"could|can|will|do|does)\b",
+    r"could|can|will|do|does|what|which|how|why|when|where|who|now|today|still|here|ytd|nowadays|forward|future|"
+    r"moment|these\s{1,3}days|this\s{1,3}(?:week|month|year|quarter)|next\s{1,3}(?:week|month|year|quarter|decade)|"
+    r"so\s{1,3}far)\b",
     re.IGNORECASE,
 )
 

@@ -814,7 +814,8 @@ async def test_a_commodity_named_by_its_word_or_root_reads_the_commodity_on_its_
     ("natural gas"). On the equity path "CL" is Colgate-Palmolive and "GOLD" Barrick Mining:
     their headlines were told as crude oil's and gold's; a spaced name was refused, and
     "GOLDUSD" went to the crypto feed. On a commodity screen they now read the commodity's own
-    feed and say what they were read as; off the commodity screens nothing changes."""
+    feed and say what they were read as; off the commodity screens a word keeps its own read, and
+    only a pair written with a separator reads as that pair on every screen."""
     from app.services.agents.chat_tools import build_chat_tool_handlers
 
     svc = _svc()
@@ -854,8 +855,13 @@ async def test_a_commodity_named_by_its_word_or_root_reads_the_commodity_on_its_
     for arg, pair in (("CL-USD", "CLUSD"), ("si usd", "SIUSD"), ("NG_USD", "NGUSD"), ("HG.USD", "HGUSD")):
         call, note = await ask(gold, arg)
         assert call == (pair, None) and note == "", (arg, call, note)
-    # Only a commodity's own pair: a coin's or a company's dashed code keeps its own read.
-    for arg in ("BTC-USD", "BRK-B", "KC-USD", "USD-USD"):
+    # A coin's USD pair so written is that coin's pair (2026-12-23): FMP's crypto news answered
+    # "BTC-USD" with no rows. A company's dashed code, a withdrawn commodity's pair, a pair of no
+    # coin and another quote keep their own read.
+    for arg, pair in (("BTC-USD", "BTCUSD"), ("eth usd", "ETHUSD")):
+        call, note = await ask(gold, arg)
+        assert call == (pair, None) and note == "", (arg, call, note)
+    for arg in ("BRK-B", "KC-USD", "USD-USD", "BTC-EUR"):
         call, _ = await ask(gold, arg)
         assert call[0] == arg, (arg, call)
     # Another commodity's plain word reads THAT commodity's own feed, named as such.
@@ -957,17 +963,31 @@ async def test_a_commodity_named_by_its_word_or_root_reads_the_commodity_on_its_
     # A commodity's pair written with a separator is that commodity's pair on EVERY screen
     # (2026-12-22, second pass): off the commodity screens "GC-USD" was fetched as written, and the
     # news reader, deriving the class from it, read the crypto feed. The pair it reads now is a
-    # commodity to that reader; a coin's and a company's dashed codes keep their own read.
+    # commodity to that reader. A coin's USD pair so written is that coin's pair on every screen too
+    # (2026-12-23): "BTC-USD" was fetched as written and FMP's crypto news answered it with no rows,
+    # so Bitcoin "had no news"; "BTC/USD" and "btc usd" were refused. A company's dashed code, a
+    # withdrawn commodity's pair and another quote keep their own read. The screens include the ETF
+    # and NORMAL ones production also passes, and the Bitcoin trust's own ETF screen ("BTC"), where
+    # only the bare ticker is the fund.
     for kw in (dict(screen_symbol="AAPL", screen_asset_type="STOCK"),
                dict(screen_symbol="^GSPC", screen_asset_type="INDEX"),
-               dict(screen_symbol="BTCUSD", screen_asset_type="CRYPTO"), {}):
+               dict(screen_symbol="BTCUSD", screen_asset_type="CRYPTO"),
+               dict(screen_symbol="ETHUSD", screen_asset_type="CRYPTO"),
+               dict(screen_symbol="GLD", screen_asset_type="ETF"),
+               dict(screen_symbol="BTC", screen_asset_type="ETF"),
+               dict(screen_symbol=None, screen_asset_type="NORMAL"), {}):
         handlers = build_chat_tool_handlers(svc, **kw)
         for arg, pair in (("GC-USD", "GCUSD"), ("gc.usd", "GCUSD"), ("GC/USD", "GCUSD"),
                           ("si usd", "SIUSD"), ("CL_USD", "CLUSD")):
             call, note = await ask(handlers, arg)
             assert call == (pair, None) and note == "", (kw, arg, call, note)
             assert detect_asset_class(call[0], include_bare_coins=True) == "commodity", (kw, arg)
-        for arg in ("BTC-USD", "BRK-B", "KC-USD"):
+        for arg, pair in (("BTC-USD", "BTCUSD"), ("btc usd", "BTCUSD"), ("BTC/USD", "BTCUSD"),
+                          ("eth_usd", "ETHUSD"), ("Sol.USD", "SOLUSD"), ("SUI-USD", "SUIUSD")):
+            call, note = await ask(handlers, arg)
+            assert call == (pair, None) and note == "", (kw, arg, call, note)
+            assert detect_asset_class(call[0], include_bare_coins=True) == "crypto", (kw, arg)
+        for arg in ("BRK-B", "KC-USD", "BTC-EUR"):
             call, _ = await ask(handlers, arg)
             assert call[0] == arg, (kw, arg, call)
     # A stock screen still refuses a spaced name (only a commodity screen reads one).
@@ -975,6 +995,77 @@ async def test_a_commodity_named_by_its_word_or_root_reads_the_commodity_on_its_
     out = await build_chat_tool_handlers(svc, screen_symbol="AAPL", screen_asset_type="STOCK")[
         "get_ticker_news"]({"ticker": "natural gas"})
     assert len(seen) == count and "error" in out
+
+
+@pytest.mark.asyncio
+async def test_a_coins_dashed_pair_reads_the_coin_in_every_ticker_tool():
+    """2026-12-23: the model may write Bitcoin as "BTC-USD", and every ticker tool fetched it as
+    written. FMP's crypto news answered that with no rows (measured: 0, while "BTCUSD" filled the
+    page), so the model said Bitcoin had no news. The five tools that share the resolver now fetch
+    the coin's joined pair, the form the app stores and FMP knows, on every kind of screen."""
+    from app.integrations.coingecko import SYMBOL_TO_COINGECKO_ID
+    from app.services.agents.chat_tools import build_chat_tool_handlers
+
+    # The resolver tries a commodity's pair before a coin's. No coin shares a commodity's root today,
+    # so the order decides nothing; a coin that did would be read as that commodity.
+    assert not [c for c in SYMBOL_TO_COINGECKO_ID if chat_tools._commodity_root(f"{c}USD")]
+    svc = _svc()
+    seen: dict = {}
+
+    def _recorder(name):
+        async def _fetch(ticker, *args, **kwargs):
+            seen[name] = ticker
+            return {"ticker": ticker}
+        return _fetch
+
+    for name in ("_fetch_stock_widget_data", "_fetch_analyst_data", "_fetch_sentiment_data",
+                 "_fetch_ticker_news_data", "_fetch_price_move_data"):
+        setattr(svc, name, _recorder(name))
+    for kw in (dict(screen_symbol="AAPL", screen_asset_type="STOCK"),
+               dict(screen_symbol="BTCUSD", screen_asset_type="CRYPTO"),
+               dict(screen_symbol="BTC", screen_asset_type="ETF"), {}):
+        handlers = build_chat_tool_handlers(svc, **kw)
+        for tool in ("get_stock_chart_data", "get_analyst_analysis", "get_sentiment_analysis",
+                     "get_ticker_news", "explain_price_move"):
+            seen.clear()
+            out = await handlers[tool]({"ticker": "BTC-USD"})
+            assert list(seen.values()) == ["BTCUSD"], (kw, tool, seen, out)
+
+
+@pytest.mark.asyncio
+async def test_the_profile_tool_reads_a_separated_pair_as_that_pair_and_a_bare_ticker_as_written():
+    """2026-12-23: check_asset_profile("BTC-USD") was classed a coin and asked CoinGecko for "BTC-",
+    a symbol no coin has, so Bitcoin had no facts; "GC-USD" was classed a coin too, never gold, and
+    "BTC/USD" was refused. A pair written with a separator is now its joined pair, as in the other
+    ticker tools. A bare ticker keeps its own read, classed by the profile tool against the screen:
+    "LTC" is the REIT on its screen, "BTC" the trust on its ETF screen."""
+    from app.services.agents.chat_tools import build_chat_tool_handlers
+    from app.services.chat_profile_tool import classify
+
+    svc = _svc()
+    seen: list = []
+
+    async def _profile(ticker, screen_symbol=None, screen_asset_type=None, kind=None):
+        seen.append(ticker)
+        return {"ticker": ticker}
+    svc._fetch_asset_profile_data = _profile
+    for kw in (dict(screen_symbol="AAPL", screen_asset_type="STOCK"),
+               dict(screen_symbol="BTCUSD", screen_asset_type="CRYPTO"),
+               dict(screen_symbol="BTC", screen_asset_type="ETF"),
+               dict(screen_symbol="LTC", screen_asset_type="STOCK"),
+               dict(screen_symbol="GCUSD", screen_asset_type="COMMODITY"), {}):
+        handlers = build_chat_tool_handlers(svc, **kw)
+        for arg, want in (("BTC-USD", "BTCUSD"), ("btc usd", "BTCUSD"), ("BTC/USD", "BTCUSD"),
+                          ("eth_usd", "ETHUSD"), ("GC-USD", "GCUSD"), ("si usd", "SIUSD"),
+                          ("BTC", "BTC"), ("LTC", "LTC"), ("BRK-B", "BRK-B"), ("KC-USD", "KC-USD")):
+            seen.clear()
+            out = await handlers["check_asset_profile"]({"ticker": arg})
+            assert seen == [want], (kw, arg, seen, out)
+        # ... and what the profile tool then classes them as, on that screen.
+        screen, stype = kw.get("screen_symbol"), kw.get("screen_asset_type")
+        for sym, kind in (("BTCUSD", "coin"), ("ETHUSD", "coin"), ("GCUSD", "commodity"),
+                          ("SIUSD", "commodity")):
+            assert classify(sym, screen, stype) == kind, (kw, sym)
 
 
 def test_every_commodity_alias_table_entry_names_the_apps_commodity():
@@ -1020,16 +1111,17 @@ def test_every_commodity_alias_table_entry_names_the_apps_commodity():
 
 
 def test_the_alias_key_reads_a_long_argument_once(monkeypatch):
-    """One tool call on a commodity screen asks for the alias key up to four times, and each read used
-    to normalize the whole argument again: about three times production's work on a long one, which
-    the model writes (2026-12-22). Read once per argument; the padded "GOLD" is still GOLD every time."""
+    """One tool call on a commodity screen asks for the alias key up to five times (four before the
+    coin pair's read, 2026-12-23), and each read used to normalize the whole argument again: about
+    three times production's work on a long one, which the model writes (2026-12-22). Read once per
+    argument; the padded "GOLD" is still GOLD every time."""
     seen = []
     real = chat_tools.sanitize_symbol
     monkeypatch.setattr(chat_tools, "sanitize_symbol", lambda raw: seen.append(raw) or real(raw))
     chat_tools._symbol_of.cache_clear()
     try:
         long_marks = "G" + "\u0345" * 2000 + "\u0316" * 1999
-        assert [chat_tools._commodity_alias_key({"ticker": long_marks}) for _ in range(4)] == [""] * 4
+        assert [chat_tools._commodity_alias_key({"ticker": long_marks}) for _ in range(5)] == [""] * 5
         assert len(seen) == 1
         padded = "GOLD" + " " * 61
         assert [chat_tools._commodity_alias_key({"ticker": padded}) for _ in range(3)] == ["GOLD"] * 3

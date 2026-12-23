@@ -1212,9 +1212,9 @@ def _commodity_root(symbol: str) -> str:
 @functools.lru_cache(maxsize=32)
 def _symbol_of(raw: str) -> Optional[str]:
     """`sanitize_symbol(raw)`, kept per argument: on a commodity screen one tool call asks for the alias
-    key up to four times, and each read normalized the whole argument again, about three times
-    production's work on a long one (2026-12-22). A pure function of the string, so a kept answer is
-    the same answer."""
+    key up to five times (four before the coin pair's read, 2026-12-23), and each read normalized the
+    whole argument again, about three times production's work on a long one (2026-12-22). A pure
+    function of the string, so a kept answer is the same answer."""
     return sanitize_symbol(raw)
 
 
@@ -1285,7 +1285,9 @@ def build_chat_tool_handlers(
     # On a COMMODITY screen the model naming a commodity ("GOLD", "natural gas", "SILVER") means
     # that commodity, read through its own feed (`_COMMODITY_SCREEN_ALIASES`). A word that is
     # also a listed ticker ("GOLD", "CL") means the commodity only on its OWN screen. Off the
-    # commodity screens nothing changes: a company the user names there stays that company.
+    # commodity screens a word keeps its own read: a company the user names there stays that
+    # company. Only a pair written with a separator ("GC-USD", "BTC-USD") is read as that pair on
+    # every screen (`_commodity_pair`, `_coin_pair`).
     on_commodity_screen = (screen_asset_type or "").strip().upper() == "COMMODITY"
     screen_root = _commodity_root(screen) if on_commodity_screen else ""
 
@@ -1352,11 +1354,24 @@ def build_chat_tool_handlers(
 
     screen_coin = crypto_base_symbol(screen) if screen and not screen_is_equity else ""
 
+    def _coin_pair(args: Any) -> str:
+        """"BTCUSD" when the argument is the USD pair of a coin the app prices, written with a
+        separator ("BTC-USD", "btc usd", "BTC/USD", "BTC_USD", "BTC.USD"); else "". The app stores
+        and reads a coin by its joined pair, and FMP's crypto news knows no other: news for
+        "BTC-USD" was an empty success (measured 2026-12-23: 0 rows, while "BTCUSD" filled the
+        page), so the model told the user Bitcoin had no news, and "BTC/USD" or "btc usd" were
+        refused. The joined pair is the coin on every screen, as a commodity's pair is. Another
+        quote ("BTC-EUR") keeps its own read."""
+        key = _commodity_alias_key(args)
+        base = key[:-3] if key.endswith("USD") else ""
+        return key if base in SYMBOL_TO_COINGECKO_ID else ""
+
     def _resolve(args: Dict[str, Any]) -> tuple:
         commodity = _commodity_read(args)
         if commodity is not None:
             return commodity[0], True
-        raw = _commodity_pair(args) or sanitize_symbol(args.get("ticker") or args.get("symbol"))
+        raw = (_commodity_pair(args) or _coin_pair(args)
+               or sanitize_symbol(args.get("ticker") or args.get("symbol")))
         if raw is None:
             return None, False
         if screen_is_equity and raw == screen:
@@ -1562,7 +1577,10 @@ def build_chat_tool_handlers(
         # Properties screen "LTC" is the REIT, on the Grayscale trust's ETF screen "BTC" is the
         # fund, in a general chat a bare "BTC" is Bitcoin — and says which (`resolved_as`).
         # Turning "LTC" into "LTCUSD" here would decide the class before the screen is read.
-        sym = _resolve_equity(a)
+        # A pair written with a separator is no bare ticker: it is read as the joined pair, as in
+        # `_resolve` (2026-12-23). "BTC-USD" was classed a coin and asked CoinGecko for "BTC-", a
+        # symbol no coin has, so Bitcoin had no facts; "GC-USD" was a coin too, never gold.
+        sym = _commodity_pair(a) or _coin_pair(a) or _resolve_equity(a)
         if sym is None:
             return _invalid(a)
         # Normalised BEFORE the service is called: the service only ever sees a member of

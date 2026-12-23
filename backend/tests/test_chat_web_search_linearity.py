@@ -62,7 +62,9 @@ _UNITS = ("a.", "9.", "9,", "1 ", "$1.", "shares ", "rose ", "a ", "-", "%", " "
           "ETH/USD 1 ", "1 ETH = ", "AAPL: $", "costs $", "AAPL close ", "usd jpy ", "settled at ",
           "ethereum ", "shiba inu ", "how did the ", "what did ", "usd5 ",
           # the review of 2026-12-23: a clause after a spaced dash
-          " - ", " -- ")
+          " - ", " -- ",
+          # the owner's call of 2026-12-23: a decision left to the turn before
+          "worth it ", "too late for ", "good time right ", "at $1,0", "switch to ")
 
 _NEW_PATTERNS = {
     ci: ("_WEB_EXPLICIT_RE", "_WEB_NEWS_RE", "_MARKET_DATA_RE",
@@ -173,7 +175,10 @@ _OPENERS = ("a couple", "a couple of", "what's the latest", "what's new with", "
             "in", "back in", "over the last", "from 2015 to", "can i see which funds own", "looking back,",
             # the review of 2026-12-23: production's "buy back in", a spaced dash, the pieces, the periods
             "buy back in", "buy back into", "quick one -", "quick one --", "pick up the", "over the", "back in the",
-            "nvda.copy")
+            "nvda.copy",
+            # the owner's call of 2026-12-23: switch, pick, and a decision left to the turn before
+            "switch", "switch to", "should i switch", "pick", "worth switching", "worth picking", "good time",
+            "too late", "worth it", "worth it at", "worth it at this", "too late for", "good time right")
 _RUNS = (" ", "\n", ". ", ", ", "? ", "\t", "\r\n", " \n")
 
 
@@ -214,7 +219,7 @@ def test_the_opener_check_is_not_vacuous():
                                   "a couple ", "is this a sell off or ", "what's the difference between x, and ",
                                   "x? ", "buy or ", "is buying x ", "than amd ", "was x a better buy than ",
                                   "in 2020 ", "so, ", "can i see which funds own ", "buy back in ",
-                                  "quick one - "])
+                                  "quick one - ", "worth it ", "too late for x ", "switch to "])
 def test_every_public_scan_is_fast_on_a_hostile_4000_char_message(fn, unit):
     payload = (unit * 4000)[:4000]
     started = time.perf_counter()
@@ -296,6 +301,9 @@ def test_the_gate_costs_about_what_a_plain_message_costs():
         (_pad("Funds buy back in", " later"), _pad("Funds bux back xn", " later")),
         (_pad("Explain buybacks. Funds buy back in", " later"), _pad("Explain buybacks. Funds bux back xn", " later")),
         ((" - " * _N)[:_N], (" + " * _N)[:_N]), ((" -- x" * _N)[:_N], (" ++ x" * _N)[:_N]),
+        # a decision left to the turn before, read to the end of the question (the owner's call of 2026-12-23)
+        (_pad("Is it worth it", " "), _pad("Is it worxh it", " ")), (("worth it " * _N)[:_N], ("worxh it " * _N)[:_N]),
+        (("too late for x " * _N)[:_N], ("tox late for x " * _N)[:_N]),
     )
     for attack, twin in pairs:
         assert len(attack) <= _N and len(twin) <= _N

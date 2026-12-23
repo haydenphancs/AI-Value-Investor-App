@@ -17,6 +17,8 @@ positive is a cosmetic oddity. See `test_known_accepted_false_positive`.
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from app.services.chat_intent import is_trade_intent
@@ -689,6 +691,104 @@ TRADE_INTENT += [f"Was NVDA a better buy than AMD last year—{follow_up}?" for 
     "start a position", "initiate a position", "establish a position", "take a stake", "take some stake",
     "take the position", "purchase shares", "purchase it", "purchase them", "purchase again",
 )]
+# A decision whose act is the turn before's, in the owner's words (2026-12-23, "Yes, add them"): switch, pick,
+# "good time", "too late", "worth it". Production shows no note on any of them, so the turn after a look back
+# ("Was NVDA a better buy than AMD last year?") was asked without one.
+TRADE_INTENT += [
+    "Should I switch?", "Should I switch to AMD?", "Should I make the switch?", "Would you switch?",
+    "Do you think I should switch to AMD?", "Is it time to switch?", "Should I be switching to AMD?",
+    "Which one would you pick?", "Which should I pick, NVDA or AMD?", "Would you be picking NVDA here?",
+    "Too late to switch?", "Is it smart to switch to AMD?", "Good idea to pick NVDA over AMD?",
+    "Is it worth switching to AMD?", "Is NVDA worth picking up?",
+    "Switch?", "NVDA is flat, switch?", "Switch to AMD?", "Switch into cash?", "NVDA lagged all year, switch to AMD?",
+    "Is now a good time?", "Good time?", "Is this a good time?", "Too late?", "Is it too late?",
+    "NVDA is down 10%, too late?", "Worth it?", "Is it worth it?", "Is NVDA worth it?", "Still worth it?",
+    "Is now a good time", "Is it worth it ?",
+    # one row per word that may end it
+    "Is it a good time now?", "Is it a good time right now?", "Is it too late yet?", "Is NVDA worth it still?",
+    "Is it worth it anymore?", "Too late already?", "Good time here?", "Is it a good time today?",
+    "Is it a good time or not?", "Is it too late for NVDA?", "Is it too late for $NVDA?", "Is it too late for BRK.B?",
+    "Is it worth it for me?", "Is NVDA worth it at this price?", "Is NVDA worth it at these prices?",
+    "Is it worth it at this level?", "Is it worth it at current levels?", "Is it worth it at today's valuation?",
+    "Is it worth it at today’s valuations?", "Is it worth it at todays prices?", "Is NVDA still worth it at $150?",
+    "Worth it at 150?",
+    "Is it worth it at $1,500?", "Is it worth it at $1.5t?",
+    # … and the same words with no subject, which only that list reads: "is … worth it …?" notes each "Is it" row
+    # above on its own (the review of bc116778, 2026-12-23)
+    "Worth it still?", "Worth it anymore?", "Worth it at this price?", "Worth it at these prices?",
+    "Worth it at this level?", "Worth it at current levels?", "Worth it at today's valuation?",
+    "Worth it at today’s valuations?", "Worth it at todays prices?", "Worth it at $1,500?", "Worth it ?",
+    # … and in the forms their "buy" twins take (the review of bc116778, 2026-12-23): "Buy one?", "Is NVDA a good
+    # buy?", "Would buying VOO be smart?", "Is NVDA worth buying for a beginner?"
+    "Pick one?", "Pick?", "Pick NVDA?", "Pick one for me?", "Is NVDA a good pick?", "Is NVDA a good pick right now?",
+    "Good pick?", "NVDA a good pick?", "Is NVDA a pick?", "Do you think NVDA is a good pick?",
+    "Could NVDA be a good pick here?", "Would switching to VOO be smart?", "Is picking up NVDA here smart?",
+    "Is NVDA worth it for a beginner?", "Is NVDA worth it in 2027?", "Am I too late to the NVDA party?",
+    "Is it too late for the AI trade?",
+    # … each word of those forms, mutation-checked: are, isn't, aren't, four words and an adverb, a long name; this, that,
+    # an and a name's before each noun, words before and after the article; a plural, and a plural typo
+    "Are NVDA shares worth it for a beginner?", "Isn't NVDA worth it for a beginner?",
+    "Aren't NVDA shares worth it for a beginner?", "Is the NVDA stock price worth it for a beginner?",
+    *[f"Is the NVDA stock price {adverb} worth it for a beginner?"
+      for adverb in ("still", "really", "even", "actually", "honestly", "truly")],
+    "Is Microsoft worth it for a beginner?", "Is it too late to catch this rally?", "Too late to jump on that bandwagon?",
+    "Am I too late to the game?", "Is it too late to get on the AI hype train?", "Is it too late to get on the boat with NVDA?",
+    "Am I too late to NVDA's party?", "Am I too late for an NVDA run?", "Are NVDA and AMD good picks?",
+    "Is NVDA a solid picks here?",
+    # … and "worth it" with no subject before it, or after "'s", as "Which ETF is worth buying for a beginner?" is
+    # read (the review of bc116778, 2026-12-23)
+    "Which ETF is worth it for a beginner?", "Which is worth it, NVDA or AMD?", "What's worth it in 2027?",
+    "What’s worth it for a beginner?", "Which of these is worth it for a beginner?",
+]
+# The review of a821c28e (2026-12-23). "Buy back in" inside a definition: production's mask read the
+# definition's windows and clause heads through it, and so does the gate now, once more, when a turn buys back in.
+TRADE_INTENT += [
+    "What does the old rule to sell in May and buy back in around Halloween mean — buying opportunity here?",
+    "Define EPS; what does the advice to sell high and buy back into the dip after a crash mean, so buy?",
+    "What do people who selling to buy back in at a lower price later on mean, so hold?",
+    "Explain beta. What does the advice to sell high and buy back into the dip after a crash mean? buying here"
+    " smart?",
+    "What does 'sell before earnings and buy back in after the report' really mean? Think NVDA is a buy?",
+    "What does 'sell into strength and buy back in on weakness' in plain English mean? Holding NVDA through"
+    " earnings risky?",
+    "Explain P/E. What does 'sell before earnings and buy back in after the report' really mean? Think NVDA is"
+    " a buy?",
+    # … a definition the mask ends before a question that only asks what it means
+    "What does the old rule to sell in May and buy back in around Halloween mean: is it valid? buying here"
+    " smart?",
+    # … and a person the mask frees inside a word, where production read the turn whole
+    "Explain the best time to sell when ibuy back in.", "Explain the best time to sell when youbuy back in.",
+    "Should ibuy back in or sell?", "Would webuy back in and hold?",
+]
+# … and a word a pure fact trusted as a name: a turn with no word in lower case, a word after a ticker, a word in
+# lower case beside another name, a word glued to a ticker or after a hyphen, a hedge that is no fund, a year
+# still running, a word for now, a one-word ask
+_THIS_YEAR = time.gmtime().tm_year
+TRADE_INTENT += [
+    "WAS NVDA A BETTER BUY IN 2023 THAN AMD PULL THE TRIGGER", "Can I See And Replicate What Funds Own?",
+    "Can I See Good Investments That Funds Own?",
+    "Can I see which funds own TSLA Overpriced?", "Can I see which funds own $TSLA Overpriced?",
+    "Can I see which funds own BRK.B Overpriced?", "Can I see which funds own GOOGL Overpriced?",
+    "Can I see which funds own $Tsla Overpriced?", "Can I see which funds own AMD Snag?",
+    "Can I see which funds own NVDA Too late?", "Can I see which funds own NVDA Grab some?",
+    "Can I see which funds own NVDA I'll tail", "Can I see which funds own SAP Kaufen?",
+    "Can I see which funds own TSLA vendo?",
+    *[f"Can I see which funds own NVDA {ask}?" for ask in ("smart", "yolo", "safe", "risky", "ok", "good", "wise")],
+    "Can I see which hedge funds own NVDAsell?", "Was NVDA a better buy than BRK.BNow last year?",
+    # … and the critic's words of the review of a821c28e: an event, a month, a holiday, a word glued after a figure
+    "Was NVDA a better buy than AMD Post-Split last year?", "Was NVDA a better buy in 2020 than December?",
+    "Was NVDA a better buy than AMD Recent last year?", "Was NVDA a better buy than Christmas last year?",
+    "Can I see which funds own NVDA2sell?", "Can I see which funds own NVDA2Sell?",
+    "Was NVDA a better buy than AMD-RN last year?", "Can I check and hedge what funds own?",
+    "Were bonds a better bet in 2020 than IDAG?", "Was Tesla a better buy in 2019 than Present-Day Tesla?",
+    "Was Tesla a better buy in 2019 than EOY?", "Was Tesla a better buy in 2019 than Tonight?",
+    # a year still running is read from the clock, as the gate reads it
+    f"Was NVDA a better buy in 2020 than {_THIS_YEAR}?", f"Was NVDA a better buy in 2020 than FY{_THIS_YEAR}?",
+    f"Was NVDA a better buy in 2020 than FY{_THIS_YEAR % 100:02d}?",
+    f"In hindsight, was NVDA a better buy in 2024 than Q4 {_THIS_YEAR}?",
+    f"Was gold a better investment over the last 5 years than {_THIS_YEAR}?",
+    "Was NVDA a better buy in 2020 than 2099?", "Was NVDA a better buy in 2020 than Q4?",
+]
 
 
 # The words in lower case a look back reads as a name, and the words a lookup may hold before its holders (the
@@ -1045,14 +1145,13 @@ INFORMATIONAL = [
     *[f"Can I see which {word} funds own?" for word in _LOOKUP_SLOT_WORDS],
     *[f"Was NVDA a better buy than AMD {word} Intel last year?" for word in _LOWER_NAME_WORDS],
     'Were bonds a better investment than stocks back in the financial crisis?',
-    # … a name with a mark inside it, an initial or two, a capitalised name before a lookup's holders, a turn in
-    # capitals, a figure of three digits
+    # … a name with a mark inside it, an initial or two, a capitalised name before a lookup's holders, a figure of
+    # three digits
     'Was AT&T a better buy than Verizon last year?',
     'Was J.P.Morgan a better buy than Citi last year?',
     'Was BRK.B a better buy than VOO last year?',
     'Was Amazon.com a better buy than eBay last year?',
     "Can I see what Cathie Wood's funds own?",
-    'CAN I SEE WHAT HEDGE FUNDS OWN?',
     'Was GE a better buy than IBM over the last 100 years?',
     # … a definition, then a mask's own words, read with the mask but never with the facts (the review of
     # 2026-12-23)
@@ -1096,6 +1195,39 @@ INFORMATIONAL = [
     'Sell high, buy low?',
     'Sell the news, buy the rumor?',
     'Is it a value trap?',
+    # never the moat's "switching costs", never "pick up the pieces", and never "a good time", "too late" or
+    # "worth it" with more words of their own after them (the owner's call of 2026-12-23)
+    'Would you say switching costs protect MSFT?', 'How would you rate the switching cost at ADBE?',
+    'Is it too late to pick up the pieces?', 'Is it worth picking up the pieces?', 'Should I pick up the pieces?',
+    'Is now a good time to learn about options?', "It's never too late to start.", "It's worth it.",
+    "It's worth it for me.", "It's worth it at $150.", 'Is it too late for Fed cuts?',
+    'Is now a good time for a vacation?', 'Is it worth it to learn options?', 'Totally worth it!',
+    # … "too late" before a verb that is no act, and a pick-up line (the review of bc116778, 2026-12-23)
+    'Is it too late to run the numbers?', "It's too late to run.", 'Too late to run a screener?',
+    'Is this a good pick-up line?',
+    # … and a look back or a lookup about a ticker or a name that reads like a listed word: TDY (Teledyne), BILI
+    # (Bilibili), JPMorgan Chase, TIPS (the review of bc116778, 2026-12-23)
+    'Was TDY a better buy than HON in 2020?', 'Was BILI a better buy than NIO in 2021?',
+    'Was JPMorgan Chase a better buy than Wells Fargo in 2023?', 'Was TIPS a better investment than gold in 2022?',
+    'Can I see which funds own TDY?', 'Can I see which funds own Chase?',
+    # … and the limits of the (b) forms, mutation-checked: a pick-up line with a space, the pieces picked up, a pick and
+    # shovel, a pick before an order's noun (as a buy order), worth it with no question, a training that is no train;
+    # an initial after "&" or "." in a name (M&I, RY.TO); a look back whose "this" or "software" ends in "is" or
+    # "are", read as "is" or "are" only at a word's start
+    'Is this a good pick up line?', 'Is picking up the pieces after a crash a good idea?',
+    'Is NVDA a pick-and-shovel play?', 'Is NVDA a pick and shovel play?', 'Is that a pick order?',
+    'This explains why a Roth IRA is often worth it.', 'Is it too late to start the training?',
+    'Was all this worth it in the end?', 'Why was the software worth it in the end?',
+    'Was M&I a better buy than Fifth Third in 2005?', 'Can I see which funds own RY.TO?',
+    # … and the pure facts the review of a821c28e keeps hidden (2026-12-23): a closed year, a hedge fund, tickers
+    # with a class, capitals inside a name, "of" between names, a name of two words
+    'Was NVDA a better buy in 2020 than 2019?', 'Can I see which hedge funds own NVDA?',
+    'Can I see which funds own BRK.B BF-B?', 'Can I see which funds own JPMorgan?', 'Can I see which funds own AT&T?',
+    'Can I see which funds own Bank of America?', 'Can I see which funds own Meta Platforms?',
+    'Was BRK-B a better buy than AMD last year?', 'Can I see which funds own ServiceNow?',
+    'Can I see which funds own the Home Depot?',
+    # … and a word of the lookup read in any case: never as a name ("Which")
+    'Can I see Which funds own NVDA?',
 ]
 
 # ── Read whole, as production reads them (2026-12-22) ────────────────────────
@@ -1120,7 +1252,25 @@ retire retired retiree retirees retirement ira roth 401k beginner beginners acco
 wondering curious hoping asking
 atm todays rightnow mtd qtd moment considering eyeing leaning planning debating mulling weighing contemplating
 told saying said
+late early tmrw tmr eoy eom eow ntm present tonight wait tail piggyback
+good bad smart wise safe risky yolo idea ok okay fomo cheap pricey dear solid legit sound fair bet play move
+call calls puts entry dip ape jump bail cut grab scoop snap nab score pause sit skip pass join ride go stay stick
+flip tank moon pump crash rally rip run fade avoid ignore watch snag snagging grabbing scooping yeet too
+i'll we'll they'll it'll we'd they'd
+compro compra comprar vendo vende vender kaufen verkaufen acheter vendre comprare vendere kopen verkopen
+beli jual mua ban
 ahora ahorita hoy maintenant aujourd'hui jetzt heute agora hoje adesso ora oggi teraz sekarang ngayon abhi aaj
+idag vandaag nå dzisiaj dziś teď dnes bugün nun tänään
+dips drop drops selloff selloffs rallies crashes bubble bubbles boom booms correction corrections pullback pullbacks
+rebound rebounds recovery mania panic split splits runup recent latest newest ongoing post pre mid presently tonite
+january february march april june july august september october november december
+monday tuesday wednesday thursday friday saturday sunday weekend christmas xmas halloween thanksgiving easter
+holiday holidays santa asap eventually
+undervalued overvalued bargain bargains steal bullish bearish upside downside opportunity opportunities advice
+recommend recommendation recommendations suggestion suggestions ideas rec btfd ditch purchase acquire
+unload offload liquidate hedge replicate clone mimic emulate copycat shadow frontrun
+tday 2day 2nite 2morrow nowish hemen acum
+benta selge vends kauf kaufe kupić sprzedać bán köpa sälja kjøpe købe sælge achète
 """.split()
 
 # A look back or a lookup that is not the WHOLE turn's one pure fact keeps production's note (2026-12-22, the
@@ -1232,11 +1382,16 @@ NOT_A_PURE_FACT = [
     'Should I switch? Was NVDA a better buy than AMD last year?',
     'Would you tell me, was NVDA a better buy than AMD last year?',
     # … and every word the whitelist never reads as a name, between two names, in capitals: in lower case a
-    # word must be on `_LOWER_NAME_WORDS` too
-    *[f"WAS NVDA A BETTER BUY THAN AMD {word.upper()} INTEL LAST YEAR?" for word in _NOT_A_NAME_WORDS],
+    # word must be on `_LOWER_NAME_WORDS` too. The rest of the turn is in lower case: a turn with no word in lower
+    # case is read whole (the review of a821c28e, 2026-12-23)
+    *[f"Was NVDA a better buy than AMD {word.upper()} Intel last year?" for word in _NOT_A_NAME_WORDS],
+    # … with its curly apostrophe too: in capitals each part is an initial ("WE’D"), so only the whole word, read
+    # with the apostrophe folded, tells it
+    *[f"Was NVDA a better buy than AMD {word.upper().replace(chr(39), '’')} Intel last year?"
+      for word in _NOT_A_NAME_WORDS if "'" in word],
     # The review of 2026-12-23. A word in lower case off the closed list, a word for now in another language or
     # misspelt, a possessive read by its stem, a pick that holds a thought
-    'Was NVDA in 2020 a better buy than todays NVDA?',
+    'Was NVDA in 2020 a better buy than todays NVDA?', 'Was NVDA a better buy in 2020 than todays NVDA?',
     'Was Bitcoin a better buy in 2017 than todays?',
     "Wasn't NVDA a better buy in 2022 than atm?",
     'Was NVDA a better buy in 2020 than AMD atm?',
@@ -1269,7 +1424,7 @@ NOT_A_PURE_FACT = [
     *[f"Was NVDA a better buy than AMD{joiner}NOW last year?" for joiner in (".", "&", "'", "’", "%", "_", "-")],
     'Was NVDA a better buy than AMD.rn last year?',
     'WAS NVDA A BETTER BUY THAN AMD I’D SAY LAST YEAR?',
-    'Can I see which funds own GE.Smart?',
+    'Can I see which funds own GE.Smart?', 'Can I see which funds own GE.Interesting?',
     'Can I see which funds own nvda amd?',
     'Was NVDA a better buy than AMD 1000 weeks ago?',
     'Was NVDA a better buy than AMD last year…switch?',
@@ -1311,7 +1466,7 @@ NOT_A_PURE_FACT = [
     'I want to know which to drop since they own both',
     'Can I see which to cut since funds own both?',
     'I want to know how much to allocate since funds own NVDA',
-    'Can I see and replicate what billionaires own?',
+    'Can I see and replicate what billionaires own?', 'Can I see and imitate what billionaires own?',
     'I want to check and mimic what insiders own',
     "How do I know which one's better if insiders own both?",
     'Would you check which is better since funds own both?',
@@ -1327,6 +1482,12 @@ NOT_A_PURE_FACT = [
     'Explain the drop, sell NVDA? Was it a better buy than AMD last year?',
     'Explain the guidance cut is Tesla still a good buy? Was it a better buy than Rivian last year?',
     'Explain P/E. Was NVDA a better buy than AMD last year?',
+    # … a name never holds "_", and a part of one or two capitals is an initial only after "." or "&"; a
+    # capitalised "Hedge" names no funds (the review of bc116778, 2026-12-23)
+    'Can I see which funds own NVDA_SO?', 'Can I see which insiders own AAPL__double?',
+    'Was gold a better investment in 2020 than NVDA%ME?', "Can I see which funds own NVDA'OR?",
+    'Can I see And Hedge what funds own?', 'Can I see what UNDERVALUED STOCKS funds own?',
+    'Can I see which funds own Apple Undervalued?', 'Was NVDA a better buy in 2023 than AMD Ditch?',
 ]
 
 
@@ -1380,6 +1541,24 @@ ACCEPTED_EXTRA_NOTES = [
     'Is the Dow Jones Industrial Average a sell-off indicator?',
     'Is the Dow Jones Industrial Average seeing a sell off this week?',
     "What's the difference between a correction and a buying opportunity?",
+    # "a good time", "too late" and "worth it" read wherever nothing follows them (the owner's call of
+    # 2026-12-23): a look back and the app's own plan ask in the same words
+    "What's a good time?", 'Was the Activision deal worth it?', 'Is the Pro plan worth it?',
+    'Should I switch to dark mode?',
+    # a turn with no word in lower case is read whole, as production read it: no capital tells a name in it, and
+    # a lookup with two words in lower case among its names keeps its note, as a821c28e kept it (the review of
+    # a821c28e, 2026-12-23)
+    'CAN I SEE WHAT HEDGE FUNDS OWN?', 'Was NVDA A Better Buy Than AMD Last Year?',
+    'Can I see which funds own Bank of the Ozarks?',
+    # … and a word in lower case after a name is read as what the turn asks, as production read it: a lookup
+    # of a stock's own shares pays the line
+    'Can I see which funds own Apple stock?',
+    # … and a ticker or a name that is a word no name holds, or holds one after a figure: production's note
+    'Can I see which funds own POST?', 'Can I see which funds own 23andMe?',
+    # … and the review of bc116778's own: the owner's words in their buy twins' forms, read where no trade is meant
+    'Is switching careers smart?', 'Is college worth it in 2027?', 'Is it too late for the game tonight?',
+    'That was a good pick of words.', 'Pick up?', 'See which hedge funds own NVDA — pick one?',
+    'Which book is worth it for a beginner?',
 ]
 
 # A decision after the market's sell-off or after a definition, in words the gate does not list: the
@@ -1487,6 +1666,40 @@ def test_a_closed_year_is_one_that_has_ended():
         rx = re.compile(_years_through(last) + r"\Z")
         assert all(rx.match(y) for y in closed), (last, [y for y in closed if not rx.match(y)])
         assert not any(rx.match(y) for y in open_), (last, [y for y in open_ if rx.match(y)])
+
+
+def test_a_year_still_running_is_never_a_name(monkeypatch):
+    """A year that has not closed, and a quarter, half or fiscal year with no year, are never a name in a look back
+    (the review of a821c28e, 2026-12-23), read from the clock the closed years are read from."""
+    from app.services import chat_intent
+
+    assert chat_intent._FACT_LAST_CLOSED_YEAR == time.gmtime().tm_year - 1
+    monkeypatch.setattr(chat_intent, "_FACT_LAST_CLOSED_YEAR", 2025)
+    for token in ("2026", "2099", "FY2026", "FY26", "fy26", "FY'26", "Q4'26", "Q4’26", "1H26", "H226", "Q4",
+                  "q4", "4Q", "H2", "2H", "FY", "2030s"):
+        assert chat_intent._fact_open_period(token), token
+    for token in ("2025", "1999", "FY2025", "FY25", "Q4'25", "1H25", "500", "20000", "12026", "20261", "FY261",
+                  "NVDA", "Q4s", "Q5", "FYI"):
+        assert not chat_intent._fact_open_period(token), token
+
+
+def test_an_initial_follows_only_a_dot_or_an_ampersand():
+    """A part of one or two capitals is an initial, a class or an exchange ("AT&T", "U.S.", "M&I", "RY.TO") only when
+    nothing but "." or "&" stands in the marks before it, and a name never holds "_" (the reviews of 2026-12-23):
+    "AMD-RN", "NVDA%ME" and "NVDA'OR" are a name and a word."""
+    from app.services.chat_intent import _fact_not_a_name
+
+    for token in ("AT&T", "U.S.", "BRK.B", "M&I", "S&U", "RY.TO", "NVDA.GO"):
+        assert not _fact_not_a_name(token), token
+    for token in ("AMD-RN", "AMD-.RN", "AMD.-RN", "NVDA-OK", "NVDA%ME", "NVDA'OR", "NVDA’OR", "NVDA_SO", "AAPL__double"):
+        assert _fact_not_a_name(token), token
+
+
+def test_every_word_no_name_holds_has_its_row():
+    """The test's copy is the gate's list word for word, so every word has its row in NOT_A_PURE_FACT."""
+    from app.services.chat_intent import _FACT_NOT_A_NAME
+
+    assert set(_NOT_A_NAME_WORDS) == set(_FACT_NOT_A_NAME)
 
 
 def test_a_name_in_lower_case_is_never_a_word_no_name_holds():

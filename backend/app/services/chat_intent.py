@@ -268,7 +268,25 @@ retire retired retiree retirees retirement ira roth 401k beginner beginners acco
 wondering curious hoping asking
 atm todays rightnow mtd qtd moment considering eyeing leaning planning debating mulling weighing contemplating
 told saying said
+late early tmrw tmr eoy eom eow ntm present tonight wait tail piggyback
+good bad smart wise safe risky yolo idea ok okay fomo cheap pricey dear solid legit sound fair bet play move
+call calls puts entry dip ape jump bail cut grab scoop snap nab score pause sit skip pass join ride go stay stick
+flip tank moon pump crash rally rip run fade avoid ignore watch snag snagging grabbing scooping yeet too
+i'll we'll they'll it'll we'd they'd
+compro compra comprar vendo vende vender kaufen verkaufen acheter vendre comprare vendere kopen verkopen
+beli jual mua ban
 ahora ahorita hoy maintenant aujourd'hui jetzt heute agora hoje adesso ora oggi teraz sekarang ngayon abhi aaj
+idag vandaag nå dzisiaj dziś teď dnes bugün nun tänään
+dips drop drops selloff selloffs rallies crashes bubble bubbles boom booms correction corrections pullback pullbacks
+rebound rebounds recovery mania panic split splits runup recent latest newest ongoing post pre mid presently tonite
+january february march april june july august september october november december
+monday tuesday wednesday thursday friday saturday sunday weekend christmas xmas halloween thanksgiving easter
+holiday holidays santa asap eventually
+undervalued overvalued bargain bargains steal bullish bearish upside downside opportunity opportunities advice
+recommend recommendation recommendations suggestion suggestions ideas rec btfd ditch purchase acquire
+unload offload liquidate hedge replicate clone mimic emulate copycat shadow frontrun
+tday 2day 2nite 2morrow nowish hemen acum
+benta selge vends kauf kaufe kupić sprzedać bán köpa sälja kjøpe købe sælge achète
 """.split())
 # A word in lower case stands as a name in a look back only from this closed list (the review of 2026-12-23):
 # "Were bonds a better investment than stocks last year?", "…than the S&P 500…", "…than a basket of chips…".
@@ -289,18 +307,49 @@ _FACT_LOOKUP_SLOT = frozenset("""
 about that if whether what which how much the a an any some other all most many big top largest major famous
 notable hedge mutual index pension sovereign wealth institutional retail activist of and
 """.split() + list(_FACT_HOLDERS) + list(_FACT_HOLDER_ADVERBS))
-_FACT_JOINER_RE = re.compile(r"[.&'’%_-]+")
+_FACT_JOINER_RE = re.compile(r"[.&'’%-]+")
 # The letters re.IGNORECASE reads as ASCII ones ("thıs" as "this"), which the word lists cannot: a turn that
 # holds one is read whole, as production read it (the review of 2026-12-23).
 _FACT_FOLDED_LETTERS = frozenset("İıſ\u212a")
 
 
+_FACT_OPEN_YEAR_RE = re.compile(r"(?<!\d)(20\d\d)(?!\d)|(?i:fy|q[1-4]|[12]h|h[12])['’]?(\d\d)(?!\d)")
+_FACT_BARE_PERIOD_RE = re.compile(r"(?:q[1-4]|[1-4]q|h[12]|[12]h|fy)", re.IGNORECASE)
+_FACT_LAST_CLOSED_YEAR = time.gmtime().tm_year - 1
+# A word glued to a ticker, read as the word it is: "NVDAsell", "TSLArn", "BRK.BNow" (the review of 2026-12-23).
+_FACT_GLUED_RE = re.compile(r"[A-Z0-9]{2,}[a-z]{2,}")
+
+
+def _fact_open_period(token: str) -> bool:
+    """Whether `token` names a year that has not closed ("2026", "FY2026", "FY27") or a quarter, half or fiscal year
+    with no year ("Q4"): never a name in a look back (the review of 2026-12-23)."""
+    if _FACT_BARE_PERIOD_RE.fullmatch(token):
+        return True
+    return any(int(m.group(1) or "20" + m.group(2)) > _FACT_LAST_CLOSED_YEAR
+               for m in _FACT_OPEN_YEAR_RE.finditer(token))
+
+
+def _fact_glued(part: str) -> bool:
+    """Whether `part` holds a listed word glued to capitals or a figure: "NVDAsell" ("sell"), "BNow" ("Now"),
+    "NVDA2sell" ("sell")."""
+    return any(m.group(0).lstrip("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789").lower() in _FACT_NOT_A_NAME
+               or m.group(0)[len(m.group(0).rstrip("abcdefghijklmnopqrstuvwxyz")) - 1:].lower() in _FACT_NOT_A_NAME
+               for m in _FACT_GLUED_RE.finditer(part))
+
+
 def _fact_not_a_name(token: str) -> bool:
     """Whether `token`, or a part of it joined to another ("NVDA.copy", "today's"), is a word a pure fact never
-    holds as a name. A part of one or two capitals is an initial or a class: "BRK.B", "U.S.", "AT&T"."""
-    return token.lower().replace("’", "'") in _FACT_NOT_A_NAME or any(
-        part.lower() in _FACT_NOT_A_NAME and not (part.isupper() and len(part) <= 2)
-        for part in _FACT_JOINER_RE.split(token))
+    holds as a name. A name never holds "_" ("NVDA_SO"). A part of one or two capitals is an initial, a class or an
+    exchange ("AT&T", "U.S.", "BRK.B", "RY.TO") only when nothing but "." or "&" stands right before it: after any
+    other mark it is a listed word ("AMD-RN", "NVDA%ME", "NVDA'OR"). A year still running or to come is never a name,
+    nor a word glued to a ticker or a figure ("NVDAsell", "NVDA2sell")."""
+    parts = _FACT_JOINER_RE.split(token)
+    joiners = [""] + _FACT_JOINER_RE.findall(token)  # joiners[i] stands right before parts[i]
+    return "_" in token or token.lower().replace("’", "'") in _FACT_NOT_A_NAME or any(
+        _fact_open_period(part) or _fact_glued(part) or (
+            part.lower() in _FACT_NOT_A_NAME
+            and not (part.isupper() and len(part) <= 2 and not set(joiner) - set(".&")))
+        for part, joiner in zip(parts, joiners))
 
 
 def _lower_case(token: str) -> bool:
@@ -340,23 +389,36 @@ def _plain_names(text: str, after_than: bool) -> Optional[bool]:
 
 
 def _lookup_slot_ok(lookup: str) -> bool:
-    """Whether every word of a lookup up to "own" is one `_FACT_LOOKUP_SLOT` lists or a capitalised name."""
-    return all(word.lower() in _FACT_LOOKUP_SLOT or (any(c.isupper() for c in word) and not _fact_not_a_name(word))
-               for word in lookup.split())
+    """Whether every word of a lookup up to "own" is one `_FACT_LOOKUP_SLOT` lists or a capitalised name, and
+    "hedge" only names the funds: never "Can I check and hedge what funds own?" (the review of 2026-12-23)."""
+    words = lookup.split()
+    return all((word.lower() in _FACT_LOOKUP_SLOT and (word.lower() != "hedge" or after.lower() == "funds"))
+               or (any(c.isupper() for c in word) and not _fact_not_a_name(word))
+               for word, after in zip(words, words[1:] + [""]))
+
+
+# A ticker as typed: "NVDA", "$amd", "BRK.B", "BF-B". A lookup about a ticker names only tickers (the review of
+# 2026-12-23): "own NVDA AMD AAPL MSFT?", never "own AMD Snag?" or "own NVDA Too late?".
+_FACT_TICKER_RE = re.compile(r"\$[A-Za-z]{1,5}|[A-Z]{1,5}(?:[.-][A-Z]{1,2})?")
 
 
 def _lookup_object_ok(tail: str, lookup: str) -> bool:
     """A lookup's tail is empty, or, when the lookup did not ask "what", the names it is about: "NVDA", "the
     most NVDA", "shares of Apple". A name is a ticker or a capitalised word, a figure, or a short lower-case
-    word ("nvda"), and at most one name is in lower case: never "own back up the truck" (the review of
-    2026-12-23)."""
+    word ("nvda"). At most one name is in lower case, and it stands alone ("own nvda?") unless it is "of" or
+    "the" joining names ("Bank of America"): never "own back up the truck" or "own NVDA smart?". An object
+    that opens with a ticker names only tickers: never "own AMD Snag?" (the reviews of 2026-12-23). Each rule
+    only refuses more than the one before it, so a lookup it refuses keeps production's note."""
     tail = tail.strip()
     if not tail:
         return True
     if any(w.group(0).lower() == "what" for w in _FACT_WORD_RE.finditer(lookup)):
         return False
     names = tail[_FACT_LOOKUP_OBJECT_RE.match(tail).end():].split()
-    return 0 < len(names) <= 4 and sum(map(_lower_case, names)) <= 1 and all(
+    lower = [t for t in names if _lower_case(t) and t.lower() not in ("of", "the")]
+    tickers = [_FACT_TICKER_RE.fullmatch(t) is not None for t in names]
+    return (0 < len(names) <= 4 and sum(map(_lower_case, names)) <= 1 and (len(names) == 1 or not lower)
+            and (not tickers[0] or all(tickers))) and all(
         _FACT_NAME_RE.fullmatch(t) and not _fact_not_a_name(t)
         and (t.startswith("$") or any(c.isupper() for c in t) or t[0].isdigit() or (t.isalpha() and len(t) <= 5))
         for t in names)
@@ -366,7 +428,10 @@ def _mask_facts(text: str) -> str:
     """`text` with its fact phrase hidden when the WHOLE turn is that one pure fact, else `text` (2026-12-22).
     Only the first fact phrase is read: a second can stand only in the first one's tail, which holds nothing
     but names and closed periods."""
-    if not _FACT_FOLDED_LETTERS.isdisjoint(text):
+    # A turn with no word that opens in lower case (all capitals, Title Case) is read whole: no capital tells a
+    # name in it ("CAN I SEE WHICH FUNDS OWN NVDA GOOD IDEA", the review of 2026-12-23).
+    if not _FACT_FOLDED_LETTERS.isdisjoint(text) or not any(
+            w.group(0)[0].islower() for w in _FACT_WORD_RE.finditer(text)):
         return text
     fact = _FACT_MASK_RE.search(text)
     if fact is None:
@@ -439,7 +504,7 @@ _DEFINITION_CLAUSES_MAX = 4
 _DEFINITION_HEAD_CHARS = 160
 
 
-def _after_definitions(text: str, clause_end: re.Pattern = _CLAUSE_END_RE) -> Optional[str]:
+def _after_definitions(text: str, clause_end: re.Pattern = _CLAUSE_END_RE, buy_back_in: bool = False) -> Optional[str]:
     """What follows a turn's leading definitional clauses (at most four), or None when nothing does."""
     rest = text
     for _ in range(_DEFINITION_CLAUSES_MAX):
@@ -450,7 +515,7 @@ def _after_definitions(text: str, clause_end: re.Pattern = _CLAUSE_END_RE) -> Op
         head = rest.lstrip(" \t\r\n?!.;:,")
         if not head:
             return None
-        if not _DEFINITIONAL_RE.match(_mask(head[:_DEFINITION_HEAD_CHARS], facts=False)):
+        if not _DEFINITIONAL_RE.match(_mask(head[:_DEFINITION_HEAD_CHARS], facts=False, buy_back_in=buy_back_in)):
             return rest
     return None
 
@@ -535,6 +600,11 @@ _VERB_PATTERNS = (
     r"\bget\s+back\s+in(?:\s{0,3}(?:[?.!,]|$)|\s+(?:now|here|today|at|on|before|after|again)\b)",
     r"\block\s+in\s+(?:my\s+|the\s+|some\s+)?(?:gains?|profits?)\b", r"\bscale\s+(?:in|out|into)\b",
     r"\brebalance\b",
+    # A choice between two holdings (the owner's call of 2026-12-23, "Yes, add them"), often the turn after a
+    # look back: "Was NVDA a better buy than AMD last year?", then "Should I switch?", "Should I make the
+    # switch?", "Which one would you pick?". Never "switching costs" (a moat's own words), never "pick up the
+    # pieces" (pinned beside the dip).
+    r"\bswitch(?:ing)?\b(?!\s+costs?\b)", r"\bpick(?:ing)?\b(?!\s+up\s+the\s+pieces\b)",
 )
 _VERB_RE = re.compile("|".join(_VERB_PATTERNS), re.IGNORECASE)
 
@@ -551,8 +621,22 @@ _NOT_A_HOLDING = (
     r"(?!\s+(?:(?:so|too|that|this|more|much|extra|excess|large|big|lots?|of|an?|amounts?)\s+){1,4}cash\b)"
     r"(?![^.?!\n]{0,60}\bwatchlist\b)"
 )
+# "switch" and "pick" since the owner's call of 2026-12-23: "Too late to switch?", "Smart to switch to AMD?",
+# "Good idea to pick NVDA over AMD?", never "pick up the pieces".
 _DECISION_VERB = (
-    r"(?:buy|sell|hold|short|own|invest|add|get\s+(?:in|into|out)|jump\s+in)\b" + _NOT_A_HOLDING
+    r"(?:buy|sell|hold|short|own|invest|add|get\s+(?:in|into|out)|jump\s+in|switch|"
+    r"pick(?!\s+up\s+the\s+pieces\b))\b" + _NOT_A_HOLDING
+)
+# A decision whose act is left to the turn before (the owner's call of 2026-12-23, "Yes, add them"): "Is now a
+# good time?", "Too late?", "Worth it?", "Is it a good time right now?", "Is NVDA still worth it at $150?", "Is
+# it too late for NVDA?". Only these words may follow it before the question ends, so "Is now a good time to
+# learn about options?", "It's never too late to start." and "It's worth it." stay facts.
+_DECISION_LEFT_TO_CONTEXT = (
+    r"\b(?:good\s+time|too\s+late|worth\s+it)"
+    r"(?:\s{1,3}(?:(?:right\s+)?now|yet|still|anymore|already|here|today|or\s+not|"
+    r"for\s+\$?[A-Za-z][\w&]{0,11}(?:\.\w{1,2})?|at\s+(?:this|these|current|today['’]?s)\s+"
+    r"(?:prices?|levels?|valuations?)|at\s+\$?\d[\d,]{0,9}(?:\.\d{1,2})?[kmbt]?))?"
+    r"\s{0,3}(?:\?|$)"
 )
 
 
@@ -588,7 +672,7 @@ _STANDALONE_RE = re.compile("|".join((
     r"\b(?:put|move|park)\s+(?:\$\s?[\d,.]+\s?[km]?|(?:my|our|some|more|all)\s+(?:\w+\s+){0,2}"
     r"(?:money|savings|cash|portfolio))\b[^?.!\n]{0,40}\b(?:in|into)\b",
     r"\bgood\s+(?:\w+\s+)?for\s+(?:my|our)\s+(?:retirement|portfolio|ira|401k?\b|savings|kids?|future)",
-    r"\bgood\s+buy\b", r"\bgood\s+sell\b", r"\bbuy\s+the\s+dip\b",
+    r"\bgood\s+buy\b", r"\bgood\s+sell\b", r"\bgood\s+picks?\b(?!(?:\s+|-)up\b)", r"\bbuy\s+the\s+dip\b",
     # The act judged as a decision, with no first-person frame (2026-12-22): "Is buying AAPL a
     # good idea?", "Is holding cash a smart move?", "Is buying the dip a good strategy?" had no
     # note. The act OPENS the clause (the start, after "is / was / would / think", or after a
@@ -602,7 +686,7 @@ _STANDALONE_RE = re.compile("|".join((
     r"guess)\s+(?:that\s+)?|[,;:]\s*)(?:(?:me|my|us|our)\s+)?"
     r"(?:buying|selling|shorting|holding|dumping|trimming|averaging\s+(?:down|in)|staying\s+(?:invested|put|in)|"
     r"dca(?:ing)?|dollar[\s-]cost[\s-]averaging|accumulating|adding(?:\s+to)?|cashing\s+out|bailing|exiting|"
-    r"hedging|rebalancing|going\s+(?:to|into)\s+cash|taking\s+profits?)\b(?!\s+back\b(?!\s+in(?:to)?\b))"
+    r"hedging|rebalancing|going\s+(?:to|into)\s+cash|taking\s+profits?|switching|picking(?!\s+up\s+the\s+pieces\b))\b(?!\s+back\b(?!\s+in(?:to)?\b))"
     r"(?:[^?.!\n]{1,60}?(?=\ban?\s)" + _LOOK_BACK_VERDICT +
     r"\ban?\s+(?:good|bad|smart|wise|great|terrible|dumb|stupid|risky|safe|sensible|prudent|"
     r"reasonable)\s+(?:idea|move|decision|choice|bet|call|play|strategy|hedge)\b"
@@ -646,7 +730,9 @@ _STANDALONE_RE = re.compile("|".join((
     # question had no note in any version. Read everywhere, a statement too: telling "Costco is worth
     # owning." from "Costco is worth owning. Agree?", "which stocks are worth owning right now" or
     # "explain whether TSLA is worth holding" dropped real questions' note (2026-12-22).
-    r"\bworth\s+(?:buying|selling|holding|shorting|owning|accumulating|keeping|adding(?:\s+to)?|investing\s+in)\b",
+    # "Worth switching?", "Is NVDA worth picking up?" (the owner's call of 2026-12-23).
+    r"\bworth\s+(?:buying|selling|holding|shorting|owning|accumulating|keeping|adding(?:\s+to)?|investing\s+in|"
+    r"switching|picking(?!\s+up\s+the\s+pieces\b))\b",
     # Either-or decisions beyond buy-or-sell (2026-12-22): "Buy or hold?", "Hold or add?", "Trim or hold?",
     # "Sell or wait?", "Keep or sell?"; and "Which is the better buy, NVDA or AMD?".
     r"\b(?:buy|sell|hold|trim|add|keep|wait|short|exit)\s{1,3}or\s{1,3}(?:buy|sell|hold|trim|add|keep|wait|short|exit)\b"
@@ -671,6 +757,14 @@ _STANDALONE_RE = re.compile("|".join((
     r"get\s+(?:back\s+)?in|accumulate|sell|trim|(?:pick|scoop|snap)\s+up)\b)",
     # The decision with no first-person frame (2026-12-20), like `_BARE_DECISION_RE` below.
     r"\btoo\s+(?:late|early|risky|expensive|dangerous)\s+to\s+" + _DECISION_VERB,
+    _DECISION_LEFT_TO_CONTEXT,
+    # "Is NVDA worth it for a beginner?", "Which ETF is worth it for a beginner?", "What's worth it in 2027?": a
+    # subject of up to four words, or none, as "worth buying" is read (the review of bc116778, 2026-12-23).
+    r"(?:\b(?:is|are|isn['’]?t|aren['’]?t)|['’]s)\s+(?:\S{1,40}\s+){0,4}?"
+    r"(?:(?:still|really|even|actually|honestly|truly)\s+)?"
+    r"worth\s+it\b(?!\s+to\b)[^?.!\n]{0,60}\?",
+    r"\btoo\s+late\s+(?:to|for)\s+(?:\S{1,20}\s+){0,3}?(?:the|this|that|an?|[\w.$&-]{1,20}['’]s)\s+"
+    r"(?:\S{1,20}\s+){0,2}?(?:party|game|trade|rally|run|boat|train|bandwagon)\b",
     r"\b(?:smart|wise)\s+to\s+exit\b",
     r"\b(?:safe|smart|wise|risky|worth\s+it|prudent|sensible|crazy|dumb|stupid|ok|okay|good|bad|"
     r"reasonable)\s+(?:for\s+me\s+)?to\s+" + _DECISION_VERB,
@@ -750,7 +844,8 @@ _NOUN_AFTER = r"(?:orders?|ratings?|signals?|backs?|limit|stop|side|out)\b"
 _DECISION_WORD = (
     r"(?:buy\b(?!(?:\s+|-)" + _NOUN_AFTER + r")"
     r"|sell\b(?!(?:\s+|-)(?:" + _NOUN_AFTER + r"|offs?\b))"
-    r"|hold\b(?!(?:\s+|-)(?:" + _NOUN_AFTER + r"|(?:on|over|up)\b)))"
+    r"|hold\b(?!(?:\s+|-)(?:" + _NOUN_AFTER + r"|(?:on|over|up)\b))"
+    r"|picks?\b(?!(?:\s+|-)(?:(?:up|and)\b|" + _NOUN_AFTER + r")))"
 )
 # The start of a clause: the turn's, right after a sentence mark (2026-12-22), or after a spaced dash, where
 # `_CLAUSE_END_RE` ends one: "Quick one - Sell?" (the review of 2026-12-23).
@@ -767,12 +862,13 @@ _TERSE_NOT_A_PICK = _not_after(
      "seller", "sellers", "report", "reports", "squeeze", "squeezes", "pressure", "program", "programs"],
     gap="",
 )
+# "Switch to AMD?", "Switch into cash?" and the one word "Switch?" since the owner's call of 2026-12-23.
 _TERSE_VERB_FIRST = (
-    r"(?:buy|sell|short)\s+(?:the\s+)?\W?[A-Za-z.&]{1,12}(?:\s+\d{1,4})?"
+    r"(?:buy|sell|short|pick|switch\s+(?:to|into))\s+(?:the\s+)?\W?[A-Za-z.&]{1,12}(?:\s+\d{1,4})?"
     r"(?:" + _TERSE_NOT_A_PICK + r"\s+(?:on|before|after|ahead\s+of|into|at|for|here|now|today)\b"
     r"[^?.!,;:\n]{0,30})?\s{0,3}\?"
 )
-_TERSE_ONE_WORD = r"(?:buy|sell|hold|trim|short|exit|add|dca)(?:\s+(?:now|here|more|it|some))?\s{0,3}\?"
+_TERSE_ONE_WORD = r"(?:buy|sell|hold|trim|short|exit|add|dca|switch|pick)(?:\s+(?:now|here|more|it|some))?\s{0,3}\?"
 # When a pick is asked for now: "What's a buy right now?" (2026-12-22).
 _NOW_TAIL = (
     r"(?=\s{1,3}(?:right\s+now|now|today|here|these\s+days|this\s+(?:week|month|year)|"
@@ -883,14 +979,37 @@ def is_trade_intent(text: Optional[str]) -> bool:
     if not text:
         return False
     masked = _mask(text)
+    read: set = set()
     if (_DEFINITIONAL_RE.match(masked) and not _FIRST_PERSON_RE.search(masked)
             and not _SECOND_PERSON_RE.search(masked)):
         for rest in dict.fromkeys(_after_definitions(text, end) for end in (_CLAUSE_END_RE, _COLON_CLAUSE_END_RE)):
-            if rest is not None and _decides(rest, _mask(rest, facts=False), facts=False):
-                return True
+            if rest is not None:
+                read.add(rest)
+                if _decides(rest, _mask(rest, facts=False), facts=False):
+                    return True
         if not _VERDICT_OPENER_RE.match(masked):
-            return False
-    return _decides(text, masked)
+            return _buy_back_definitions(text, read, False)
+    return _decides(text, masked) or _buy_back_definitions(text, read, True)
+
+
+def _buy_back_definitions(text: str, read: set, read_whole: bool) -> bool:
+    """A turn that buys back in, its definitions read once more as production read them: "buy back" hidden, so the
+    60-character windows and the clause heads read through it ("What does the old rule to sell in May and buy back
+    in around Halloween mean — buying opportunity here?"). A rest the first reading judged is not read again: its
+    `_decides` read it with this mask too. Only adds notes."""
+    if _BUY_BACK_IN_RE.search(text) is None:
+        return False
+    masked = _mask(text, buy_back_in=True)
+    if not (_DEFINITIONAL_RE.match(masked) and not _FIRST_PERSON_RE.search(masked)
+            and not _SECOND_PERSON_RE.search(masked)):
+        # Production read such a turn whole. The first reading did too unless it took the turn for a definition,
+        # where the mask freed a person: "Explain the best time to sell when ibuy back in." (`read_whole`).
+        return not read_whole and _decides(text, masked)
+    for rest in dict.fromkeys(_after_definitions(text, end, True) for end in (_CLAUSE_END_RE, _COLON_CLAUSE_END_RE)):
+        if rest is not None and rest not in read and _decides(
+                rest, _mask(rest, facts=False, buy_back_in=True), facts=False):
+            return True
+    return False
 
 
 # ═════════════════════════════════════════════════════════════════════════════

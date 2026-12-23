@@ -45,6 +45,7 @@ from __future__ import annotations
 import functools
 import logging
 import re
+import time
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -138,71 +139,189 @@ _SELL_OFF_NOUN_MASK_RE = re.compile(
 
 
 # The Dow's own "Average" is never the verb "average down": "Is the Dow Jones Industrial   Average down
-# 2%?" is a fact at any spacing (2026-12-22). The word is replaced by as many underscores, so every word
-# boundary and every length the 60-character windows measure stays where it was.
-_INDUSTRIAL_AVERAGE_RE = re.compile(r"(\bindustrial\s+)average\b", re.IGNORECASE)
+# 2%?" is a fact at any spacing (2026-12-22), after the name's own "Dow (Jones)" or "the". Anywhere else
+# "industrial average down" is read as production reads it (`_AVERAGE_DOWN`): "cat is my worst industrial
+# average down?" keeps its note. The word is replaced by as many underscores, so every word boundary and every
+# length the 60-character windows measure stays where it was.
+_INDUSTRIAL_AVERAGE_RE = re.compile(r"(\b(?:dow(?:\s+jones)?|the)\s+industrial\s+)average\b", re.IGNORECASE)
 
 
-# A fact asked about, hidden only when nothing more is asked after it (2026-12-22): see `_mask_facts`.
+# ── 1b. PURE FACTS — hidden only when the WHOLE turn is one (2026-12-22) ─────
+# A look back at a pick ("Was NVDA a better buy than AMD last year?") and a lookup of what OTHERS own ("Can I
+# see what hedge funds own?") ask for a fact, yet hold the verb ("buy", "own") production read a decision
+# through. They are hidden only when the turn is that one fact and nothing else, read as a WHITELIST: a lead-in
+# from a closed list, the phrase, then for a look back only "than <names>" and closed past periods, for a
+# lookup only the names it is about. Anything else keeps production's note, so a word the list never thought
+# of costs a line of text, never the note: "Should I switch? Was NVDA a better buy…", "…last year, too late?",
+# "…last year 现在呢?", "…than AMD for me last year?", "Was NVDA a better buy than AMD?" (no closed period),
+# "Can I see what hedge funds own and copy them?" (the second pass's review, which replaced a reading of what
+# asks more after a fact: every round of it missed a word).
 _FACT_MASK_RE = re.compile("|".join((
-    # A look back at a pick (2026-12-22): "Was NVDA a better buy than AMD last year?" — never "Was wondering,
-    # is NVDA a better buy?" or "…, and is it still?", where the question that follows is the user's.
-    r"\b(?:was|were|wasn['’]t|weren['’]t)\s+(?!(?:i|we|wondering|thinking|curious|hoping|asking)\b)"
-    r"(?:(?!(?:is|are|isn['’]t|aren['’]t|should|would|could|can|will|do|does|if|whether)\b)\S{1,30}\s+){1,5}?"
-    r"(?:an?|the)\s+better\s+(?:buy|investment|bet)\b",
-    # What OTHERS own, looked up as a fact (2026-12-22): "Can I see what hedge funds own?", "Do you know if
-    # insiders own NVDA?" — never "Should I copy what insiders own?" or "Hedge funds own NVDA. Should I?",
-    # where owning it is the user's decision, and never "Should I worry / care / be aware that hedge funds own
-    # so much NVDA?": an opinion that bears on holding keeps production's note (the second pass's review).
-    r"\b(?:know|see|check)\s+(?:(?:about|that|if|whether|what|which|how\s+much)\s+)?"
+    # A look back at a pick of one to five names (`_plain_names`): never "Was just thinking NVDA a better buy?",
+    # where the pick is the user's own. "wondering" is skipped, so "I was wondering, was NVDA a better buy…" reads
+    # its second "was".
+    r"\b(?:was|were|wasn['’]t|weren['’]t)\s+"
+    r"(?P<pick>(?:(?!wondering\b)\S{1,30}\s+){1,5}?)"
+    r"(?:a|the)\s+better\s+(?:buy|investment|bet)\b",
+    # What OTHERS own, looked up, never "Should I copy what insiders own?" or "Should I worry that hedge funds
+    # own so much NVDA?": the lead-in decides that (`_LOOKUP_LEAD_RE`).
+    r"\b(?:know|see|check)\s+(?P<lookup>(?:(?:if|whether|what|which|how\s+much)\s+)?"
     r"(?:\S{1,30}\s+){0,3}?"
-    r"(?:funds?|institutions|insiders|investors|managers|whales|billionaires|politicians|they|others|people|banks|"
+    r"(?:funds|institutions|insiders|investors|managers|whales|billionaires|politicians|they|others|people|banks|"
     r"analysts|members|executives|founders|shareholders|holders|etfs|pensions|endowments|firms|companies|families)"
-    r"\s+(?:(?:still|already|actually|really|now|collectively|also|currently|all|even|together|jointly)\s+)?own\b",
+    r"(?:\s+(?:still|already|actually|really|collectively|all|even|together|jointly))?)\s+own\b",
 )), re.IGNORECASE)
-# What asks more: a clause mark, "and / or / but / then", a first-person word, a present-tense question word,
-# another sentence ("…last year? What about now?", "…own? Copy them?", "…. Agree?"; a "." only before a
-# space, so "$1.5T" ends no sentence), and, unpunctuated, a question word or a time that is now or later,
-# which makes a look back today's pick ("…last year what about now", "…vs now", "…than today", "…still")
-# (2026-12-22). The sentence marks include every line break and the full-width and other Unicode marks a
-# Chinese, Japanese, Arabic or Spanish keyboard types inside English text ("…last year？现在呢？"), and a
-# "." asks before non-ASCII text too ("…last year.现在呢").
-_ASKED_MORE_RE = re.compile(
-    r"[,;:?!\n\r\v\f\u2028\u2029？！。…‽⁇⁈⁉‼⸮﹖﹗，；：、｡．؟¿¡]"
-    r"|\.(?=\s|[^\x00-\x7f])|\s[-–—]|"
-    r"\b(?:and|or|but|then|i|we|me|my|us|our|is|are|isn['’]t|aren['’]t|should|would|"
-    r"could|can|will|do|does|what|which|how|why|when|where|who|now|today|still|here|ytd|nowadays|forward|future|"
-    r"moment|these\s{1,3}days|this\s{1,3}(?:week|month|year|quarter)|next\s{1,3}(?:week|month|year|quarter|decade)|"
-    r"so\s{1,3}far)\b",
-    re.IGNORECASE,
-)
+# The lead-ins: a few fillers ("So,", "Hmm…", "Honestly,", "Looking back,"), "I was wondering", and for a look
+# back "can you tell me"; for a lookup also "can / could I / we", "do / did we", "would you", "I want /
+# need to" and "where / how can / do / could I", the frames production read a decision through. After any other
+# ("may I", "can you", "let me", "please") production showed no note, so there is none to take out. Never
+# "should I", never a sentence before the fact.
+_FACT_FILLER = (r"(?:so|ok(?:ay)?|and|also|well|hmm+|hey|hi|btw|just\s+curious|out\s+of\s+curiosity|honestly|"
+                r"looking\s+back|in\s+hindsight|in\s+retrospect|historically|quick\s+question|question|curious)")
+_FACT_SEP = r"[\s,:;.!—–-]*"
+_FACT_LEAD = (r"\s*(?:" + _FACT_FILLER + r"\b" + _FACT_SEP + r"){0,3}"
+              r"(?:(?:(?:i\s+)?(?:was\s+)?wonder(?:ing)?|i['’]?m\s+(?:just\s+)?curious|just\s+wondering)"
+              + _FACT_SEP + r")?")
+_LOOK_BACK_LEAD_RE = re.compile(
+    _FACT_LEAD + r"(?:(?:can|could)\s+you\s+tell\s+me" + _FACT_SEP + r")?", re.IGNORECASE)
+_LOOKUP_LEAD_RE = re.compile(
+    _FACT_LEAD + r"(?:(?:can|could)\s+(?:i|we)\s+|(?:do|did)\s+we\s+|would\s+you\s+|i\s+(?:want|need)\s+to\s+|"
+    r"(?:where|how)\s+(?:can|do|could)\s+i\s+)?", re.IGNORECASE)
 
 
-# The marks that may close a turn without asking more, ASCII, full-width and other Unicode, with the
-# spaces around them (2026-12-22): "…last year?", "…last year？", "…last year。".
+def _years_through(last: int) -> str:
+    """A pattern for each year from 1900 through `last` (2000-2099), and for each decade that has ended."""
+    tens, units = divmod(last - 2000, 10)
+    years = [r"19\d\d"] + ([r"20[0-%d]\d" % (tens - 1)] if tens else []) + [r"20%d[0-%d]" % (tens, units)]
+    decades = (last + 1) // 10 - 1 - 200                      # the last decade that has ended, as 0 = the 2000s
+    years.append(r"19\d0s" + (r"|20[0-%d]0s" % decades if decades >= 0 else ""))
+    return "(?:" + "|".join(years) + ")"
+
+
+# A CLOSED past period: one that has ended ("last year", "in 2020", "in 2020–2022", "over the last 5 years",
+# "two years ago", "back then", "in hindsight", "during COVID", "in the 2010s"). Never one still running or to
+# come: "this year", "so far", "YTD", "since 2020", "in <this year>", "in the 2020s", "next year" (2026-12-22).
+# The years are read at import: a process started in January reads the year just ended as closed.
+_CLOSED_YEAR = _years_through(time.gmtime().tm_year - 1)
+_FACT_N = r"(?:\d{1,3}|a|one|two|three|four|five|six|seven|eight|nine|ten|twenty|few|couple(?:\s+of)?|several)"
+_FACT_UNIT = r"(?:years?|quarters?|months?|weeks?|decades?|cycles?|yrs?)"
+_CLOSED_PERIOD_RE = re.compile(r"(?:" + "|".join((
+    # an event first: "during the 2008 financial crisis" is one period, never "during the 2008" and more
+    r"(?:during|in|through|before|after)\s+(?:covid|the\s+pandemic|the\s+(?:2008\s+)?financial\s+crisis|"
+    r"the\s+dot-?com\s+(?:bubble|crash|era)|the\s+great\s+recession)",
+    r"(?:(?:in|over|during|for|across|throughout|through)\s+)?(?:the\s+)?(?:last|past|previous|prior)\s+(?:"
+    + _FACT_N + r"\s+)?" + _FACT_UNIT,
+    r"that\s+" + _FACT_UNIT,
+    r"(?:in|during|for|throughout|over|across|by|through|as\s+of)\s+(?:the\s+)?(?:year\s+)?(?:"
+    + _CLOSED_YEAR + r"(?:[-–—]" + _CLOSED_YEAR + r"|\s+(?:to|and)\s+" + _CLOSED_YEAR + r")?"
+    r"|Q[1-4]\s+" + _CLOSED_YEAR + r")",
+    r"over\s+(?:" + _FACT_N + r"|the)\s+" + _FACT_UNIT,
+    _FACT_N + r"\s+" + _FACT_UNIT + r"\s+ago",
+    r"(?:from|between)\s+" + _CLOSED_YEAR + r"\s+(?:to|until|through|and)\s+" + _CLOSED_YEAR,
+    r"back\s+then|at\s+the\s+time|in\s+hindsight|in\s+retrospect|historically|looking\s+back",
+)) + r")\b", re.IGNORECASE)
+# Never inside a pure fact: any character but a letter, a digit, a space and the few a name or a year range holds
+# (& . ' ’ % $ - – —), a line break, any character of a script beyond Latin (\u2028 and \u2029 among them: the
+# gate cannot read another language, "…last year 现在呢?"), a run of dots, a "." that ends a sentence, or a
+# spaced dash. A list of the marks that end a clause missed one each round (2026-12-22): this one cannot.
+_FACT_CLAUSE_MARK_RE = re.compile(
+    r"[^\w\s&.'’%$–—-]|[\n\r\v\f\x85]|[^\x00-\u024f’–—]|\.{2,}|\.(?=\s|$)|\s[-–—]|[-–—]\s")
+# The marks that may close a turn without asking more, ASCII, full-width and other Unicode, with the spaces
+# around them: "…last year?", "…last year？", "…last year。".
 _CLOSING_MARKS = " \t\r\n\v\f\u2028\u2029\u3000\u00a0?.!？！。…‽⁇⁈⁉‼⸮﹖﹗．｡؟"
+_FACT_SPACES_RE = re.compile(r"\s*")
+_FACT_THAN_RE = re.compile(r"than\s+", re.IGNORECASE)
+_FACT_NAME_RE = re.compile(r"\$?[A-Za-z0-9][\w&.'’%-]{0,29}(?=\s|$)")
+_FACT_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’][A-Za-z]+)?")
+_FACT_LOOKUP_OBJECT_RE = re.compile(
+    r"(?:(?:the\s+)?most\s+)?(?:(?:shares|stakes|positions)\s+(?:of|in)\s+)?", re.IGNORECASE)
+# The words that make a fact a decision, an opinion asked, a time that is now or later, or the user's own
+# situation: never a name in a pure fact.
+_FACT_TRADE_WORDS = """
+buy buying bought sell selling sold hold holding held short shorting trim trimming dump dumping exit exiting add
+adding switch switching swap swapping rotate rotating copy copying follow following mirror mirroring keep keeping
+get getting invest investing load loading accumulate accumulating average averaging dca hodl pick picking choose
+choosing own owning enter entering move moving hedging trade trading
+"""
+_FACT_LOOKUP_STOP = frozenset(("""
+should would could can will do does did may might must now today rn currently or but then so also plus i i'm i've
+i'd im ive id me my mine we we're we've us our you you're your ur u ya worth time instead
+""" + _FACT_TRADE_WORDS).split())
+_FACT_NOT_A_NAME = _FACT_LOOKUP_STOP | frozenset("""
+is are isn't aren't was were shall gonna wanna need needs what which how why when where who whom here still yet
+and if whether vs versus these this current going forward future next coming upcoming ahead soon later tomorrow
+lately recently anymore nowadays ytd rather better best it'd you'd what's that's think thinking thoughts opinion
+opinions view views verdict agree imo imho right correct true wrong please pls plz advise help tell long
+for to in into as with without on at by from per via after before since until till over under during about like
+across through throughout between given assuming against toward towards within while because unless once despite
+amid compared relative due thanks
+retire retired retiree retirees retirement ira roth 401k beginner beginners account accounts kid kids income
+wondering curious hoping asking
+""".split())
+
+
+def _plain_names(text: str, after_than: bool) -> Optional[bool]:
+    """Whether `text` holds a closed past period, or None when it holds anything but names and such periods. In
+    a look back's tail each run of names follows "than" ("than AMD last year"), at most four names to a run."""
+    pos, n, period = _FACT_SPACES_RE.match(text).end(), len(text), False
+    while pos < n:
+        closed = _CLOSED_PERIOD_RE.match(text, pos)
+        if closed:
+            pos, period = _FACT_SPACES_RE.match(text, closed.end()).end(), True
+            continue
+        if after_than:
+            than = _FACT_THAN_RE.match(text, pos)
+            if than is None:
+                return None
+            pos = than.end()
+        names = 0
+        while names < 4 and pos < n and not _CLOSED_PERIOD_RE.match(text, pos):
+            name = _FACT_NAME_RE.match(text, pos)
+            if name is None or name.group(0).lower().replace("’", "'") in _FACT_NOT_A_NAME:
+                break
+            pos, names = _FACT_SPACES_RE.match(text, name.end()).end(), names + 1
+        if names == 0:
+            return None
+    return period
+
+
+def _lookup_object_ok(tail: str, lookup: str) -> bool:
+    """A lookup's tail is empty, or, when the lookup did not ask "what", the names it is about: "NVDA", "the
+    most NVDA", "shares of Apple". A name is a ticker or a capitalised word, a figure, or a short lower-case
+    word ("nvda")."""
+    tail = tail.strip()
+    if not tail:
+        return True
+    if any(w.group(0).lower() == "what" for w in _FACT_WORD_RE.finditer(lookup)):
+        return False
+    names = tail[_FACT_LOOKUP_OBJECT_RE.match(tail).end():].split()
+    return 0 < len(names) <= 4 and all(
+        _FACT_NAME_RE.fullmatch(t) and t.lower().replace("’", "'") not in _FACT_NOT_A_NAME
+        and (t.startswith("$") or any(c.isupper() for c in t) or t[0].isdigit() or (t.isalpha() and len(t) <= 5))
+        for t in names)
 
 
 def _mask_facts(text: str) -> str:
-    """Hide a look back or another's holding asked about as a fact ("Was NVDA a better buy than AMD last
-    year?", "Can I see what hedge funds own?") only when nothing more is asked anywhere after it. Those
-    phrases hold the verb ("buy", "own") that production read a decision through, and a decision the user
-    adds may carry no trade verb of its own: "…? Should I switch?", "…own and copy it?", "…? What about
-    now?". A trade verb after it asks more too, joined by any mark or none (`_TAIL_ASKS_RE`): "…own—copy
-    them?", "…last year buy more?". The turn's own closing marks and spaces are left out first, so "…last
-    year?" asks nothing more. The last place that asks more is found once, so a turn costs one scan however
-    many phrases it holds."""
-    last = None
-
-    def hide(m: "re.Match[str]") -> str:
-        nonlocal last
-        if last is None:
-            core = text.rstrip(_CLOSING_MARKS)
-            last = max(max((more.start() for more in _ASKED_MORE_RE.finditer(core)), default=-1),
-                       max((verb.start() for verb in _TAIL_ASKS_RE.finditer(_blank_tail_nouns(core))), default=-1))
-        return " " if m.end() > last else m.group(0)
-
-    return _FACT_MASK_RE.sub(hide, text)
+    """`text` with its fact phrase hidden when the WHOLE turn is that one pure fact, else `text` (2026-12-22).
+    Only the first fact phrase is read: a second can stand only in the first one's tail, which holds nothing
+    but names and closed periods."""
+    fact = _FACT_MASK_RE.search(text)
+    if fact is None:
+        return text
+    prefix, tail = text[:fact.start()], text.rstrip(_CLOSING_MARKS)[fact.end():]
+    if _FACT_CLAUSE_MARK_RE.search(fact.group(0)) or _FACT_CLAUSE_MARK_RE.search(tail):
+        return text
+    if fact.group("pick") is not None:
+        in_pick, in_tail = _plain_names(fact.group("pick"), False), _plain_names(tail, True)
+        pure = (_LOOK_BACK_LEAD_RE.fullmatch(prefix) is not None and in_pick is not None and in_tail is not None
+                and (in_pick or in_tail or _CLOSED_PERIOD_RE.search(prefix) is not None))
+    else:
+        lookup = fact.group("lookup")
+        pure = (_LOOKUP_LEAD_RE.fullmatch(prefix) is not None
+                and not any(w.group(0).lower().replace("’", "'") in _FACT_LOOKUP_STOP
+                            for w in _FACT_WORD_RE.finditer(lookup))
+                and _lookup_object_ok(tail, lookup))
+    return text[:fact.start()] + " " + text[fact.end():] if pure else text
 
 
 def _mask(text: str) -> str:
@@ -219,11 +338,10 @@ def _mask(text: str) -> str:
 # The openers are production's, and stay so: a turn opened by "What's the difference between …" or by
 # "And / So / But" and a definition is read whole. Reading those as definitions hid the decision in
 # "What's the difference between VOO and VTI—is VOO a buy?" and "So what does that mean, sell or hold?"
-# (2026-12-22): a missed note is a compliance miss, an extra one only a line of text.
-# "Explain whether / if …" asks for a verdict, not a definition: "Explain whether NVDA is a good buy?"
-# (2026-12-22).
+# (2026-12-22): a missed note is a compliance miss, an extra one only a line of text. A turn opened by
+# "Explain whether / if …" is read whole too (`_VERDICT_OPENER_RE`).
 _DEFINITIONAL_RE = re.compile(
-    r"^\W*(?:explain\b(?!\s+(?:whether|if)\b)|define\b|meaning\s+of\b|difference\s+between\b"
+    r"^\W*(?:explain\b|define\b|meaning\s+of\b|difference\s+between\b"
     r"|what\s+does\b(?=.{0,60}\bmean)|what\s+do\b(?=.{0,60}\bmean))",
     re.IGNORECASE,
 )
@@ -231,16 +349,24 @@ _FIRST_PERSON_RE = re.compile(
     r"(?:^|\W)(?:i|i'm|i've|im|ive|my|mine|we|our|us|me)(?:\W|$)", re.IGNORECASE
 )
 _SECOND_PERSON_RE = re.compile(r"(?:^|\W)(?:you|u(?!\.\w)|ya)(?:['’](?:d|re|ll|ve))?\b(?!\s{0,3}mean\b)", re.IGNORECASE)
-# Where a clause ends: a sentence mark or a run of them ("??", "?\n"), a spaced dash, a comma before a new
-# question ("…, and is VOO a buy?", "…, buy or sell?") or "and" before one ("… and which is the better
-# buy?"). Never "and" before a trade word: "the difference between buy and hold" is one clause. A colon only
-# before a question's own first word ("Explain: is NVDA a buy at these levels?", 2026-12-22), never before
-# a term: "Define: take profit".
-_CLAUSE_END_RE = re.compile(
+# Where a clause ends (production's): a sentence mark or a run of them ("??", "?\n"; never a colon: "Define:
+# take profit"), a spaced dash, a comma before a new question ("…, and is VOO a buy?", "…, buy or sell?") or
+# "and" before one ("… and which is the better buy?"). Never "and" before a trade word: "the difference
+# between buy and hold" is one clause.
+_CLAUSE_END_PATTERN = (
     r"[?!.;\n]+|\s[-–—]{1,2}\s"
     r"|,\s{0,3}(?=(?:and|but|so|or|is|are|should|would|could|can|do|does|which|what|how|when|worth|time|buy)\b)"
-    r"|:\s{0,3}(?=(?:is|are|should|would|could|can|do|does|did|will|which|what|how|when|worth|time)\b)"
-    r"|\s(?:and|but|so)\s+(?=(?:is|are|should|would|could|can|which|worth)\b)",
+    r"|\s(?:and|but|so)\s+(?=(?:is|are|should|would|could|can|which|worth)\b)"
+)
+_CLAUSE_END_RE = re.compile(_CLAUSE_END_PATTERN, re.IGNORECASE)
+# … and a second reading, read beside it (2026-12-22): a colon ends a clause too, before a question's own first
+# word ("Explain RSI: is it time to sell?", which production read as one definition). Each reading may find the
+# decision the other misses: production's finds "Explain RSI: when is it overbought - sell?" and the fifth
+# clause of "Define: what does EPS mean? Explain P/E. Explain PEG. Define beta. Is NVDA a buy?" (the second
+# pass's review), so the gate asks both and keeps the note when either finds one.
+_COLON_CLAUSE_END_RE = re.compile(
+    _CLAUSE_END_PATTERN
+    + r"|:\s{0,3}(?=(?:is|are|should|would|could|can|do|does|did|will|which|what|how|when|worth|time)\b)",
     re.IGNORECASE,
 )
 _DEFINITION_CLAUSES_MAX = 4
@@ -249,11 +375,11 @@ _DEFINITION_CLAUSES_MAX = 4
 _DEFINITION_HEAD_CHARS = 160
 
 
-def _after_definitions(text: str) -> Optional[str]:
+def _after_definitions(text: str, clause_end: re.Pattern = _CLAUSE_END_RE) -> Optional[str]:
     """What follows a turn's leading definitional clauses (at most four), or None when nothing does."""
     rest = text
     for _ in range(_DEFINITION_CLAUSES_MAX):
-        end = _CLAUSE_END_RE.search(rest)
+        end = clause_end.search(rest)
         if end is None:
             return None
         rest = rest[end.end():]
@@ -309,9 +435,10 @@ _FRAME_RE = re.compile("|".join((
 
 # ── 4. TRADE VERB — "about buying/selling what?" ─────────────────────────────
 # "average down", never the Dow's own name: "What would drag the Dow Jones Industrial Average down?"
-# is a forecast (2026-12-22), while "Should I average down on the Dow Jones Industrial Average?"
-# keeps its verb. The name's "Average" is hidden by `_mask`, at any spacing.
-_AVERAGE_DOWN = r"\baverage\s+down\b"
+# is a forecast, while "Should I average down on the Dow Jones Industrial Average?" keeps its verb. The
+# lookbehinds are production's; the name's "Average" after "Dow (Jones)" or "the" is also hidden by `_mask`,
+# at any spacing (2026-12-22).
+_AVERAGE_DOWN = r"(?<!industrial\s)(?<!industrial\s\s)\baverage\s+down\b"
 _VERB_PATTERNS = (
     r"\bbuy(?:ing)?\b", r"\bsell(?:ing)?\b", r"\bhold\b", r"\bshort(?:ing)?\b",
     r"\btrim(?:ming)?\b", r"\bdump(?:ing)?\b", r"\bexit(?:ing)?\b", r"\binvest(?:ing)?\b",
@@ -345,44 +472,6 @@ _VERB_PATTERNS = (
     r"\brebalance\b",
 )
 _VERB_RE = re.compile("|".join(_VERB_PATTERNS), re.IGNORECASE)
-
-# What asks more after a fact, besides `_ASKED_MORE_RE` (2026-12-22, the second pass's review): a trade
-# verb joined by any mark or none ("…own—copy them?", "…own & copy them?", "…last year buy more?", "…last
-# year—time to switch?"). The tail's nouns are blanked first, at their own length (`_TAIL_NOUN_RE`, the
-# gate's own masks with "short run", and the spaced "the sell off"), so "…given its short
-# interest?" or "…despite the buy rating?" asks nothing more. Then the gate's verbs, less the ones a look
-# back's tail holds as nouns ("…for long-term investing?", "…given Buffett's stake?", "…at the purchase
-# price?") unless a decision's object follows ("…—purchase more?"), and the ones a follow-up uses: switch,
-# swap, rotate, copy, follow, mirror, move in / into / out / to, pile in, ape in; never one a determiner
-# makes a noun ("…after the switch to 3nm?", "…before its move into AI?"), never "following" before one
-# ("…in the weeks following the split?"). A verb inside the fact ("a better buy", "funds own") starts
-# before it ends, so it never blocks the mask. A letter of a script beyond Latin asks more too: the gate
-# cannot read another language, and "…last year 现在呢?" keeps production's note.
-_TAIL_NOUN_RE = re.compile("|".join(_MASK_PATTERNS + (r"short\s+run",)), re.IGNORECASE)
-_NOT_A_TAIL_VERB = (
-    r"\binvest(?:ing)?\b", r"\ballocate\b", r"\bposition\b", r"\bstake\b", r"\bentry\b", r"\bpurchase\b",
-    r"\bacquire\b",
-)
-_TAIL_NOUN_BEFORE = _not_after(["a", "the", "its", "their", "this", "that"])
-_TAIL_ASKS_RE = re.compile("|".join([verb for verb in _VERB_PATTERNS if verb not in _NOT_A_TAIL_VERB] + [
-    r"\binvest\b",
-    # … those verbs again with a decision's object: "…—purchase more?", "…—allocate more?", "…—take a stake?"
-    r"\b(?:purchas(?:e|ing)|acquir(?:e|ing)|allocat(?:e|ing)|investing)\s+"
-    r"(?:more|some|shares|it|them|again)\b",
-    r"\b(?:take|open|build|start|initiate|establish)\s+(?:an?\s+|the\s+|some\s+)?"
-    r"(?:position|stake)\b",
-    _TAIL_NOUN_BEFORE + r"\b(?:switch(?:ing)?|swap(?:ping)?|rotat(?:e|ing)|copy(?:ing)?|follow|mirror(?:ing)?|"
-    r"mov(?:e|ing)\s+(?:in|into|out|to)|(?:pile|ape)\s+in(?:to)?)\b",
-    _TAIL_NOUN_BEFORE + r"\bfollowing\b(?!\s+(?:the|an?|its|their|his|her|this|that|these|those)\b)",
-    r"(?=[^\W\d_])[^\x00-\u024f]",
-]), re.IGNORECASE)
-
-
-def _blank_tail_nouns(core: str) -> str:
-    """`core` with the tail's nouns blanked at their own length, so every place in it stays where it was."""
-    nouns = _TAIL_NOUN_RE.sub(lambda n: " " * len(n.group(0)), core)
-    return _SELL_OFF_NOUN_MASK_RE.sub(lambda n: n.group(1) + " " * (len(n.group(0)) - len(n.group(1))), nouns)
-
 
 # ── 5. STANDALONE — high-precision phrases that need no frame ────────────────
 # "AAPL buy or sell?" and "Is this ETF right for me?" carry no grammatical frame, but
@@ -697,6 +786,21 @@ _BARE_DECISION_RE = re.compile("|".join((
 )), re.IGNORECASE)
 
 
+# "Explain whether / if …" asks for a verdict, not only a definition: "Explain whether NVDA is a good buy?"
+# (2026-12-22). Such a turn is read as production read it, a definition whose next clauses are read on their
+# own ("Explain whether the Fed will cut. Think NVDA is a buy?", "...Explain if the miss was bad — TSLA
+# still a buy?"), and then whole (the second pass's review).
+_VERDICT_OPENER_RE = re.compile(r"^\W*explain\s+(?:whether|if)\b", re.IGNORECASE)
+
+
+def _decides(text: str, masked: str) -> bool:
+    """Whether a turn asks for a decision, read from the turn as typed (`text`) and as `_mask` left it."""
+    named = _FUND_TRACKING_RE.sub("", _ONE_WORD_NAMES_RE.sub("DJIA", text))
+    if _STANDALONE_RE.search(masked) or _BARE_DECISION_RE.search(named):
+        return True
+    return bool(_FRAME_RE.search(masked) and _VERB_RE.search(masked))
+
+
 # Cached on the text (2026-12-22): a plain 4,000-character turn costs the gate ~5 ms, and a history replay
 # reads it once per stored answer (`endpoints/chat.py`), the same questions on every reload. The gate is
 # pure, so a cached verdict is the verdict. Timing tests read the uncached `is_trade_intent.__wrapped__`.
@@ -709,14 +813,12 @@ def is_trade_intent(text: Optional[str]) -> bool:
     masked = _mask(text)
     if (_DEFINITIONAL_RE.match(masked) and not _FIRST_PERSON_RE.search(masked)
             and not _SECOND_PERSON_RE.search(masked)):
-        rest = _after_definitions(text)
-        if rest is None:
+        for rest in dict.fromkeys(_after_definitions(text, end) for end in (_CLAUSE_END_RE, _COLON_CLAUSE_END_RE)):
+            if rest is not None and _decides(rest, _mask(rest)):
+                return True
+        if not _VERDICT_OPENER_RE.match(masked):
             return False
-        text, masked = rest, _mask(rest)
-    named = _FUND_TRACKING_RE.sub("", _ONE_WORD_NAMES_RE.sub("DJIA", text))
-    if _STANDALONE_RE.search(masked) or _BARE_DECISION_RE.search(named):
-        return True
-    return bool(_FRAME_RE.search(masked) and _VERB_RE.search(masked))
+    return _decides(text, masked)
 
 
 # ═════════════════════════════════════════════════════════════════════════════

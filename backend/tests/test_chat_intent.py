@@ -400,6 +400,7 @@ TRADE_INTENT = [
     "What's the difference between VOO and VTI, buy VOO?",
     # … and their siblings
     'Explain whether NVDA is a good buy?',
+    'Explain if NVDA is a good buy?',
     "Tell me if you'd sell TSLA now",
     'Should I get back in?',
     'Should I add back?',
@@ -492,6 +493,10 @@ TRADE_INTENT = [
     'Should I be scared that hedge funds own so much NVDA?',
     'Should I be afraid that hedge funds own so much NVDA?',
     'Should I worry, or does it not matter that hedge funds own so much NVDA?',
+    # … and right after an opener the mask allows (2026-12-22, round 6)
+    'Do we care that funds own so much NVDA?',
+    'Do we worry that funds own so much NVDA?',
+    'Do we wonder which funds own NVDA?',
 ]
 # A look back followed, unpunctuated, by a question word or a time that is now or later is today's pick
 # (2026-12-22, the second pass's review): one row for each word that makes it one.
@@ -499,14 +504,16 @@ TRADE_INTENT += [f"Was NVDA a better buy than AMD last year {tail}" for tail in 
     "what about now", "vs now", "vs today", "still", "vs YTD", "vs this year", "vs this week",
     "vs this month", "vs this quarter", "vs next year", "vs next week", "vs next month", "vs next quarter",
     "vs next decade", "going forward", "for the future", "what about TSLA", "which one", "how about TSLA",
-    "why not TSLA", "when to switch", "where to put cash", "who wins", "vs here", "vs nowadays", "vs these days",
+    "why not TSLA", "when to act", "where to look", "who wins", "vs here", "vs nowadays", "vs these days",
     "vs at the moment",
 )] + ["Was NVDA a better buy than AMD so far"]
 # … and so does every line break and a full-width or other Unicode sentence mark, as its ASCII twin does: a
 # Chinese, Japanese, Arabic or Spanish keyboard types it inside English text (2026-12-22, the second pass's
-# review): one row per mark, and an ASCII "." before non-ASCII text.
-TRADE_INTENT += [f"Was NVDA a better buy than AMD last year{mark}现在呢"
-                 for mark in "？！。…‽⁇⁈⁉‼⸮﹖﹗，；：、｡．؟¿¡\r\v\f\u2028\u2029"] + [
+# review): one row per mark, followed by words that ask nothing on their own, and an ASCII "." before
+# non-ASCII text.
+TRADE_INTENT += [f"Was NVDA a better buy than AMD last year{mark}In hindsight?"
+                 for mark in "?!\n？！。…‽⁇⁈⁉‼⸮﹖﹗，；：、｡．؟¿¡\r\v\f\u2028\u2029"] + [
+    "Was NVDA a better buy than AMD last year? In hindsight?", "Was NVDA a better buy than AMD last year.Ça vaut le coup?",
     "Was NVDA a better buy than AMD last year？现在呢？", "Was NVDA a better buy than AMD last year？現在は？",
     "Was NVDA a better buy than AMD last year.现在呢", "Can I see what hedge funds own？抄作业？",
 ]
@@ -529,9 +536,117 @@ TRADE_INTENT += [
     *[f"Was NVDA a better buy than AMD last year—{move}?" for move in (
         "move in", "move into AMD", "move out", "move to AMD", "moving in", "moving into AMD", "moving out",
         "moving to AMD")],
+    "Was NVDA a better buy than AMD last year—switching?", "Was NVDA a better buy than AMD last year—swapping?",
+    "Was NVDA a better buy than AMD last year—rotating?", "Was NVDA a better buy than AMD last year—copying?",
+    "Was NVDA a better buy than AMD last year—mirroring?", "Can I see what hedge funds own—following?",
     "Was NVDA a better buy than AMD last year 现在呢?", "Was NVDA a better buy than AMD last year\u200b现在呢?",
     "Was NVDA a better buy than AMD last year сейчас?", "Was NVDA a better buy than AMD last year 지금은?",
 ]
+# A look back or a lookup is hidden only when it opens the turn and nothing inside it asks more (2026-12-22,
+# the second pass's review, 58 of production's notes): a decision asked before it, a span that is no look back
+# ("…was 400, now 250, a better buy?"), a present tail ("…at these prices?"), a decision inside it ("worth
+# holding or"); and "Explain whether / if …" read as production read it, then whole.
+TRADE_INTENT += [
+    "Should I switch? Was NVDA a better buy than AMD last year?",
+    "NVDA or AMD? Was NVDA a better buy than AMD last year?",
+    "Should I keep NVDA? Was AMD a better buy than NVDA last year?",
+    "I hold NVDA. Was AMD a better buy than NVDA last year?",
+    "Should I get into PLTR? I see insiders own a lot",
+    "I want to get into AMD, I know insiders own a lot",
+    "Should I copy what I see hedge funds own?",
+    "Should I check which ETFs own the most NVDA to get exposure",
+    "TSLA was 400, now 250, a better buy?",
+    "tsla was 400 now 250 a better buy?",
+    "BTC was 100k, now 85k, a better buy?",
+    "AMD was 180 last month. A better buy at 140?",
+    "Was going to buy AMD, NVDA a better buy?",
+    "If you were me, NVDA or AMD the better buy?",
+    "Was NVDA worth holding or a better bet than AMD?",
+    "Was just thinking NVDA a better buy than AMD",
+    "Was NVDA really worth it a better bet than AMD last year?",
+    "Was Apple Inc. a better buy than MSFT last year?",
+    "Was 腾讯 a better buy than Alibaba last year?",
+    "Was NVDA a better buy than AMD at these prices?",
+    "Wasn't AMD a better buy at these levels?",
+    "Was NVDA a better buy than AMD at this price?",
+    "Was NVDA a better buy than AMD at current prices?",
+    "Was NVDA a better buy than AMD currently?",
+    "Was NVDA a better buy than AMD at present?",
+    "Was NVDA a better buy than AMD presently?",
+    "Was NVDA a better buy than AMD worth it?",
+    "Was NVDA a better buy than AMD last year time to get some?",
+    "i see insiders own like 40% of PLTR time to get some?",
+    "Was AAPL a better buy than MSFT after this switch to Apple Silicon?",
+    "Was NVDA a better buy than AMD in the weeks following these splits?",
+    "Was NVDA a better buy than AMD in the weeks following this split?",
+    "Explain whether the Fed will cut. Think NVDA is a buy?",
+    "Explain if the miss was bad — TSLA still a buy?",
+    "...Explain if the miss was bad — TSLA still a buy?",
+    "> Explain whether NVDA is a good buy?",
+]
+# The whitelist's own refusals (2026-12-22): a closed period that has not ended (this year's, a decade still
+# running, a year to come), a name that is no name (a pronoun, a preposition, a trade word, the user's account),
+# a lookup that asked "what" and names more, a lookup after the user's own "my", and a lead-in from no list.
+TRADE_INTENT += [
+    'Was NVDA a better buy than AMD in 2099?',
+    'Was NVDA a better buy than AMD in the 2090s?',
+    'Was NVDA a better buy than AMD in Q1 2099?',
+    'Was NVDA a better buy than AMD for me last year?',
+    'Was NVDA a better buy than AMD in my portfolio last year?',
+    'Was NVDA a better buy than AMD to hold last year?',
+    'Was NVDA a better buy than holding cash last year?',
+    'Was a Roth a better investment than a 401k last year?',
+    'Was NVDA a better buy than AMD for retirement last year?',
+    'Was NVDA a better buy than AMD long term last year?',
+    'Should I check what hedge funds own?',
+    'Can I see what my hedge funds own?',
+    'Should we know which funds own NVDA?',
+    # a decision before a definition's next clause, as production read it, beside the colon's own reading
+    'Explain RSI: when is it overbought - sell?',
+    'Explain the yield curve: what is it? Holding TLT smart?',
+    'Define: what does EPS mean? Explain P/E. Explain PEG. Define beta. Is NVDA a buy?',
+    'Explain: what does P/E mean? Explain: what does EPS mean? Explain: what does ROE mean? Buy NVDA?',
+    'Explain RSI: is it time to sell?',
+    *[f"Explain RSI: {q}" for q in (
+        "is NVDA a buy?", "are oversold stocks a buy?", "should it be time to sell?", "would oversold NVDA be a buy?",
+        "could oversold NVDA be a buy?", "can oversold NVDA be a buy?", "do oversold stocks make a good buy?",
+        "does oversold NVDA look like a buy?", "did oversold NVDA look like a buy?", "will oversold NVDA be a buy?",
+        "which is the better buy, NVDA or AMD?", "what is the better buy, NVDA or AMD?", "how is NVDA a buy at 70?",
+        "when is NVDA a buy?", "worth buying oversold NVDA?", "time to buy oversold NVDA?")],
+    # "industrial average down" with no Dow before it is the verb at any spacing, as in production
+    'cat is my worst industrial   average down?',
+]
+# … and a tail about the future, a condition, the assistant's view or the user's own situation keeps
+# production's note (2026-12-22, round 6): one row per word.
+TRADE_INTENT += [f"Was NVDA a better buy than AMD {tail}?" for tail in (
+    "like you said", "in your experience", "for the next 5 years", "in the coming years", "before the upcoming split",
+    "for the years ahead", "if rates fall", "once rates fall", "unless rates rise", "assuming a recession", "u think",
+    "last year thoughts", "last year opinion", "last year opinions", "last year verdict", "last year agree",
+    "last year imo", "last year imho", "last year right", "last year correct", "last year true", "last year y/n",
+    "for retirement", "in an IRA", "in a Roth", "in a 401k", "in a 401(k)", "for a beginner", "for beginners",
+    "for a small account", "for small accounts", "for a 30 year old", "for a 30-year-old", "for people 60 years old",
+    "for income", "for dividends", "for dividend income", "with $1000", "with 10k", "for 10k", "with 5 grand",
+    "with 1000 dollars", "with 200 bucks", "for $500", "last year views", "last year time to act", "long term", "long-term", "in the long run",
+    "for the long haul", "in a recession", "during a crash", "in a bear market", "in a bull market", "in a mild downturn",
+    "in a correction", "in a slowdown", "in a rally", "in an election year crash", "with rates falling",
+    "with the Fed cutting", "with the central bank cutting rates", "before earnings", "into earnings", "on the dip",
+    "on dips", "for long-term investing",
+)]
+# … and so does what the answer is for, after a look back or a lookup (2026-12-22, round 6): one row per word,
+# both forms of a word that takes either.
+TRADE_INTENT += [f"{head} {purpose}?" for head in ("Was NVDA a better buy than AMD", "Can I see what hedge funds own")
+                 for purpose in (
+    "to decide", "before deciding", "to pick one", "to choose", "to build a portfolio", "to make money", "to get exposure",
+    "to diversify", "to beat the market", "to profit", "to put money in", "to time the market", "to write calls",
+    "to go all in", "to flip", "to park cash", "to deploy cash", "to start investing", "to grow wealth", "to bet on AI",
+    "to gamble", "to trade", "to play earnings", "to ride the trend", "to chase momentum", "to catch the bottom",
+    "for exposure", "for an idea", "for ideas", "for inspiration", "for a gain", "for gains", "for upside",
+    "for downside protection", "for safety", "for stability", "for a trade", "for trades", "for day trading",
+    "for an option play", "for options", "for a call", "for calls", "for a put", "for puts", "for a quick flip",
+    "for quick flips", "for a 10 bagger", "for a moonshot", "for a profit", "for profits", "for hedging",
+    "for a portfolio", "for portfolios", "as a safe haven", "as a classic safe haven", "as a store of value",
+    "as a trade", "as a bet", "as a position", "as a core holding", "as an investment",
+)]
 # Every decision the tail reads, bare after a dash (2026-12-22): the gate's own verbs, "invest", "pile in",
 # "ape in", and the verbs a look back's tail holds as nouns when a decision's object follows them.
 TRADE_INTENT += [f"Was NVDA a better buy than AMD last year—{follow_up}?" for follow_up in (
@@ -752,66 +867,141 @@ INFORMATIONAL = [
     "What's a buy?",
     # each later clause's opener is read in its own head, so a second definition stays one
     "Explain P/E. What does 'take profit' mean?",
-    # Extra notes taken out (2026-12-22, second pass): a look back, others' holdings asked as a fact, the
-    # Dow's own name at any spacing; the turn's own closing marks ask nothing more, nor does a decimal point
+    # Extra notes taken out (2026-12-22, second pass): a look back or another's holding asked as a fact, when the
+    # WHOLE turn is that one pure fact (the gate's whitelist), and the Dow's own name at any spacing. The turn's
+    # own closing marks ask nothing more, ASCII, full-width or other Unicode, nor the spaces around them.
     'Was NVDA a better buy than AMD last year?',
     'Was NVDA a better buy than AMD last year?!  ',
     'Was NVDA a better buy than AMD last year? \t\r\n',
     'Was NVDA a better buy than AMD last year.',
     'Was NVDA a better buy than AMD last year?...',
-    # … full-width and other Unicode closing marks too, and the spaces around them (2026-12-22)
     *[f"Was NVDA a better buy than AMD last year{mark}" for mark in "？！。…‽⁇⁈⁉‼⸮﹖﹗．｡؟"],
     *[f"Was NVDA a better buy than AMD last year?{space}" for space in "\v\f\u2028\u2029"],
     'Was NVDA a better buy than AMD last year？\u3000',
     'Was NVDA a better buy than AMD last year?\u00a0',
     'Can I see what hedge funds own？',
-    # … nor these, which ask nothing more after the fact (2026-12-22): a name with "&", a range, a buyback,
-    # "investment", a dash before a remark, a verb a determiner makes a noun, "following" before one or after
-    # "the", an accented Latin name, a name in another script inside the look back, an emoji.
+    # … a name with "&", a dotted ticker, an accented Latin name, "a" and "the", and a closed past period of
+    # every form, in the tail, in the pick or in the lead-in
     'Was NVDA a better buy than the S&P 500 last year?',
-    'Was NVDA a better buy than AMD in 2020–2022?',
-    'Was NVDA a better buy than AMD before the buyback?',
-    'Was VOO a better investment than QQQ over 10 years?',
-    'Was NVDA a better buy than AMD last year—any regrets?',
-    *[f"Was AAPL a better buy than MSFT after {d} switch to Apple Silicon?"
-      for d in ("a", "the", "its", "their", "this", "that")],
-    'Was NVDA a better buy than AMD before its move into AI?',
-    *[f"Was NVDA a better buy than AMD in the weeks following {what}?" for what in (
-        "the split", "a split", "an upgrade", "its split", "their split", "his departure", "her departure",
-        "this split", "that split", "these splits", "those splits")],
-    'Was NVDA a better buy than AMD the following year?',
+    'Was BRK.B a better buy than AMD last year?',
     'Was NVDA a better buy than Nestlé last year?',
-    'Was 腾讯 a better buy than Alibaba last year?',
-    'Was NVDA a better buy than AMD last year 😅',
-    # … the tail's nouns, blanked before its verbs are read: the gate's own masks, "short run" and the spaced
-    # "the sell off" (2026-12-22, the second pass's measured family)…
-    'Was NVDA a better buy than AMD in the short run?',
-    'Was NVDA a better buy than AMD in the short term?',
-    'Was NVDA a better buy than AMD after the sell-off?',
-    'Was NVDA a better buy than AMD after the sell off?',
-    'Was NVDA a better buy than AMD given the insider selling?',
-    'Was NVDA a better buy than AMD given its short interest?',
-    'Was NVDA a better buy than AMD despite the short sellers?',
-    'Was NVDA a better buy than AMD despite the buy rating?',
-    'Was NVDA a better buy than AMD despite the selling pressure?',
-    'Was NVDA a better buy than AMD given its market position?',
-    'Was NVDA a better buy than AMD in the short run 😅',
-    # … and the gate's verbs a look back's tail holds as nouns, with no decision's object after them
-    'Was NVDA a better buy than AMD for long-term investing?',
-    "Was NVDA a better buy than AMD given Buffett's stake?",
-    'Was NVDA a better buy than AMD at the purchase price?',
-    'Was NVDA a better buy than AMD at entry?',
-    'Was NVDA a better buy than AMD given its position in AI?',
-    'Was NVDA a better buy than AMD given the way Apple chose to allocate its cash?',
-    'Was NVDA a better buy than AMD before Microsoft moved to acquire Activision?',
-    'Was NVDA a better buy than AMD at $1.5T?',
-    'Was the Dow Jones Industrial Average a better buy than gold?',
-    "Wasn't NVDA a better investment than bonds?",
+    'Was NVDA a better buy than a basket of chips last year?',
+    'Was NVDA a better buy than AMD in 2020–2022?',
+    'Was NVDA a better buy than AMD in 2020 to 2022?',
+    'Was NVDA a better buy than AMD from 2015 to 2020?',
+    'Was VOO a better investment than QQQ over 10 years?',
+    'Was NVDA a better buy than AMD over the last 5 years?',
+    'Were bonds a better investment than stocks in the past decade?',
+    'Was gold a better bet than Bitcoin two years ago?',
+    'Was NVDA a better buy than AMD a few years ago?',
+    'Was NVDA a better buy than AMD in the 2010s?',
+    'Was NVDA a better buy than AMD in Q3 2021?',
+    'Was NVDA a better buy than AMD back in 2019?',
+    'Was NVDA a better buy than AMD that year?',
+    'Was NVDA a better buy than AMD during COVID?',
+    'Was NVDA a better buy than AMD in hindsight?',
+    'Were bonds a better investment than stocks back then?',
+    'Was NVDA in 2020 a better buy than AMD?',
+    'Looking back, was NVDA a better buy than AMD?',
+    'In hindsight, was NVDA a better buy than AMD?',
+    # … after a lead-in from the closed list: spaces, fillers, "I was wondering", "can you tell me"
+    '  Was NVDA a better buy than AMD last year?',
+    'So, was NVDA a better buy than AMD last year?',
+    'So was NVDA a better buy than AMD last year?',
+    'Hi! Was NVDA a better buy than AMD last year?',
+    'Honestly was NVDA a better buy than AMD last year?',
+    'Hmm... was NVDA a better buy than AMD last year?',
+    'I was wondering, was NVDA a better buy than AMD last year?',
+    'Was wondering, was NVDA a better buy than AMD last year?',
+    'Can you tell me, was NVDA a better buy than AMD last year?',
+    *[f"{lead} was NVDA a better buy than AMD last year?" for lead in (
+        "Ok,", "Okay,", "And", "Also,", "Well,", "Hmmm,", "Hey,", "Btw,", "Just curious,", "Out of curiosity,",
+        "Quick question:", "Question:", "Curious,", "Ok;", "Btw—", "Btw –", "Btw -", "Hey, so, honestly,",
+        "I wonder,", "I'm curious,", "I’m just curious,", "Im curious,", "Just wondering,", "Could you tell me,")],
+    'In retrospect, was NVDA a better buy than AMD?',
+    'Historically, was VOO a better investment than QQQ?',
+    # … "wasn't", "weren't", "the better", a pick of four or five names
+    "Wasn't NVDA a better buy than AMD last year?",
+    'Wasn’t NVDA a better buy than AMD last year?',
+    "Weren't bonds a better investment than stocks in the past decade?",
+    'Was NVDA the better buy than AMD last year?',
+    'Was Berkshire Hathaway class B a better buy than VOO last year?',
+    'Was Berkshire Hathaway class B stock a better buy than VOO last year?',
+    # … every closed period
+    *[f"Was NVDA a better buy than AMD {period}?" for period in (
+        "during the last two years", "for the past 3 years", "across the last 2 cycles", "throughout the past decade",
+        "through the last decade", "in the previous decade", "in the prior year",
+        "over the last three years", "in the past four quarters", "over the past five years", "over the past six months",
+        "seven years ago", "eight years ago", "nine years ago", "over the last ten years", "twenty years ago",
+        "one year ago", "a year ago", "over a decade", "a couple of years ago", "a couple years ago", "several years ago",
+        "last quarter", "over the last 2 quarters", "last month", "over the last 6 months", "last week",
+        "over the last 3 weeks", "last decade", "over the past two decades", "last cycle", "last yr", "over the last 5 yrs",
+        "during 2020", "for 2021", "throughout 2022", "over 2018", "across 2019", "by 2020", "through 2021", "as of 2023",
+        "in the year 2020", "in 2020-2022", "in 2020—2022", "in 2020 through 2022", "in 2020 and 2021", "in Q4 2021",
+        "in Q1 2019", "over the decade", "between 2015 and 2020", "from 2015 until 2020", "from 2015 through 2020",
+        "at the time", "looking back", "before COVID", "after the pandemic", "in the financial crisis",
+        "during the 2008 financial crisis", "through the great recession")],
+    'Was MSFT a better buy than CSCO during the dot-com bubble?',
+    'Was MSFT a better buy than CSCO after the dotcom crash?',
+    'Was MSFT a better buy than CSCO in the dot-com era?',
+    # … names with "$", an apostrophe, a hyphen or "%", and up to four in a row
+    'Was $NVDA a better buy than $AMD last year?',
+    "Was McDonald's a better buy than Wendy's last year?",
+    'Was McDonald’s a better buy than Wendy’s last year?',
+    'Was Coca-Cola a better buy than PepsiCo last year?',
+    'Was a 60% stock portfolio a better investment than bonds last year?',
+    'Was NVDA a better buy than AMD Intel Qualcomm Broadcom last year?',
+    'Was NVDA a better buy than AMD Intel last year?',
+    # … and a lookup after its own lead-ins, about a few names or about nothing more
     'Can I see what hedge funds own?',
     'Can I check what hedge funds own?',
     'Can I know what hedge funds own?',
+    'Could I see what hedge funds own?',
+    'Can we see what hedge funds own?',
+    'Could we see what hedge funds own?',
+    'Do we know if insiders own NVDA?',
+    'I want to see what hedge funds own',
+    'I want to know which funds own NVDA',
+    'Can I see what hedge funds and insiders own?',
+    'Can I see which funds own the most NVDA?',
+    'Can I see which funds own shares of Apple?',
+    'Where can I see what whales own?',
+    'Did we check which funds own NVDA?',
+    'Would you know which funds own NVDA?',
+    'I need to check which funds own Apple',
+    'Where do I check which funds own NVDA?',
+    'Where could I see what hedge funds own?',
+    'How can I see what whales own?',
+    'How do I check which funds own NVDA?',
+    'How could I see what hedge funds own?',
+    'Do we know if the largest hedge funds own NVDA?',
+    'Do we know whether the largest hedge funds own NVDA?',
+    'Can I see what the largest hedge funds own?',
+    'Can I see which of the big funds own NVDA?',
+    'Can I see how much the largest hedge funds own?',
+    *[f"Can I see what {owners} own?" for owners in (
+        "institutions", "investors", "managers", "billionaires", "politicians", "they", "others", "people", "banks",
+        "analysts", "Congress members", "executives", "founders", "shareholders", "the top holders", "pensions",
+        "endowments", "firms", "families")],
+    'Can I see which ETFs own NVDA?',
+    'Can I see which companies own stakes in OpenAI?',
+    *[f"Can I see which funds {adverb} own NVDA?" for adverb in (
+        "still", "already", "actually", "really", "collectively", "all", "even", "together", "jointly")],
+    'Can I see which funds own the most shares of Apple?',
+    'Can I see which funds own most shares of Apple?',
+    'Can I see which funds own positions in Tesla?',
+    'Can I see which funds own $nvda?',
+    'Can I see which funds own Microsoft?',
+    'Can I see which funds own 23andme?',
+    'Can I see which funds own apple?',
+    'Can I see which funds own NVDA AMD AAPL MSFT?',
     'Is the Dow Jones Industrial   Average down 2%?',
     'Is the Dow Jones Industrial     Average down today?',
+    'Is the Dow Industrial   Average down today?',
+    'Is the industrial   average down today?',
+    # … and an industrial average with no Dow before it, as production read it (its own lookbehinds)
+    'Why was the NYSE industrial average down?',
+    'Why was the NYSE industrial  average down?',
     # … and the new rules' twins
     'Is NVDA trading at a premium or a discount?',
     'Is NVDA trading at a premium, or a discount?',
@@ -851,6 +1041,138 @@ INFORMATIONAL = [
 
 # ── Read whole, as production reads them (2026-12-22) ────────────────────────
 #
+# The words a pure fact never holds as a name (2026-12-22): a trade verb, a modal, a time that is now or later, a
+# pronoun, a question word, an opinion asked, a preposition, the user's own situation.
+_NOT_A_NAME_WORDS = """
+buy buying bought sell selling sold hold holding held short shorting trim trimming dump dumping exit exiting add
+adding switch switching swap swapping rotate rotating copy copying follow following mirror mirroring keep keeping
+get getting invest investing load loading accumulate accumulating average averaging dca hodl pick picking choose
+choosing own owning enter entering move moving hedging trade trading
+should would could can will do does did may might must now today rn currently or but then so also plus i i'm i've
+i'd im ive id me my mine we we're we've us our you you're your ur u ya worth time instead
+is are isn't aren't was were shall gonna wanna need needs what which how why when where who whom here still yet
+and if whether vs versus these this current going forward future next coming upcoming ahead soon later tomorrow
+lately recently anymore nowadays ytd rather better best it'd you'd what's that's think thinking thoughts opinion
+opinions view views verdict agree imo imho right correct true wrong please pls plz advise help tell long
+for to in into as with without on at by from per via after before since until till over under during about like
+across through throughout between given assuming against toward towards within while because unless once despite
+amid compared relative due thanks
+retire retired retiree retirees retirement ira roth 401k beginner beginners account accounts kid kids income
+wondering curious hoping asking
+""".split()
+
+# A look back or a lookup that is not the WHOLE turn's one pure fact keeps production's note (2026-12-22, the
+# second pass's review). The whitelist reads only names and closed past periods after a look back, and only names
+# after a lookup, so a look back that names no closed period ("…than bonds?", "…before the buyback?", "…the
+# following year?"), a remark, an event, a noun the gate reads as a verb, an emoji, more than four names in a row,
+# or a lookup with any more words, is read as production read it. An earlier draft hid each of these after
+# reading what asks more, and every round of that reading missed a word: a missed note is a compliance miss, an
+# extra one only a line of text. Production shows the note on every row.
+NOT_A_PURE_FACT = [
+    'Was NVDA a better buy than AMD?',
+    'was nvda a better buy',
+    "Wasn't NVDA a better investment than bonds?",
+    'Was the Dow Jones Industrial Average a better buy than gold?',
+    'Was NVDA a better buy than AMD before the buyback?',
+    'Was NVDA a better buy than AMD last year—any regrets?',
+    *[f"Was AAPL a better buy than MSFT after {d} switch to Apple Silicon?"
+      for d in ("a", "the", "its", "their", "that")],
+    'Was NVDA a better buy than AMD before its move into AI?',
+    *[f"Was NVDA a better buy than AMD in the weeks following {what}?" for what in (
+        "the split", "a split", "an upgrade", "its split", "their split", "his departure", "her departure",
+        "that split", "those splits")],
+    'Was NVDA a better buy than AMD the following year?',
+    'Was NVDA a better buy than AMD last year 😅',
+    'Was NVDA a better buy than AMD in the short run?',
+    'Was NVDA a better buy than AMD in the short term?',
+    'Was NVDA a better buy than AMD after the sell-off?',
+    'Was NVDA a better buy than AMD after the sell off?',
+    'Was NVDA a better buy than AMD given the insider selling?',
+    'Was NVDA a better buy than AMD given its short interest?',
+    'Was NVDA a better buy than AMD despite the short sellers?',
+    'Was NVDA a better buy than AMD despite the buy rating?',
+    'Was NVDA a better buy than AMD despite the selling pressure?',
+    'Was NVDA a better buy than AMD given its market position?',
+    'Was NVDA a better buy than AMD in the short run 😅',
+    'Was NVDA a better buy than AMD for value investing?',
+    "Was NVDA a better buy than AMD given Buffett's stake?",
+    'Was NVDA a better buy than AMD at the purchase price?',
+    'Was NVDA a better buy than AMD at entry?',
+    'Was NVDA a better buy than AMD given its position in AI?',
+    'Was NVDA a better buy than AMD given the way Apple chose to allocate its cash?',
+    'Was NVDA a better buy than AMD before Microsoft moved to acquire Activision?',
+    'Was NVDA a better buy than AMD at $1.5T?',
+    'Was NVDA a better buy than AMD given its net income?',
+    'Was NVDA a better buy than AMD after dividends?',
+    'Was VOO a better investment than QQQ for 10 years?',
+    'Was NVDA a better buy than AMD on an accounting basis?',
+    'Was NVDA a better buy than AMD in the U.S.?',
+    'Was NVDA a better buy than AMD during the 2020 recession?',
+    'Was NVDA a better buy than AMD in the 2008 crash?',
+    'Was NVDA a better buy than AMD with hindsight?',
+    'Was NVDA a better buy than AMD with dividends reinvested?',
+    'Was NVDA a better buy than AMD with a small margin?',
+    'Was NVDA a better buy than AMD after earnings?',
+    'Was NVDA a better buy than AMD after the drop?',
+    'Was NVDA a better buy than AMD in a nutshell?',
+    'Was NVDA a better buy than AMD in a sense?',
+    'Was NVDA a better buy than AMD in a three year election cycle crash?',
+    'Was NVDA a better buy than AMD relative to its peers?',
+    'Was NVDA a better buy than AMD compared to Intel?',
+    'Was NVDA a better buy than AMD up to 2023?',
+    'Was NVDA a better buy than AMD to date?',
+    'Was NVDA a better buy than AMD due to its moat?',
+    'Was NVDA a better buy than AMD thanks to AI?',
+    'Was NVDA a better buy than AMD to start with?',
+    'Was NVDA a better buy than AMD to put it simply?',
+    'Was NVDA a better buy than AMD for total returns?',
+    'Was NVDA a better buy than AMD for the decade?',
+    'Was NVDA a better buy than AMD for its margins?',
+    'Was NVDA a better buy than AMD as a company?',
+    'Was NVDA a better buy than AMD as a share of the index?',
+    'Was NVDA a better buy than AMD considering everything that happened last year?',
+    'Was NVDA a better buy in 2020 considering rates?',
+    'Can I see what hedge funds own to learn more?',
+    'Can I see what hedge funds own to understand the market?',
+    'Can I see what hedge funds own NVDA?',
+    'Can I see which funds currently own NVDA?',
+    'Can I see which funds own NVDA cheaply?',
+    # … a pick of six names, five names in a row, a pick or tail with a word that is no name
+    'Was the Berkshire Hathaway class B stock a better buy than VOO last year?',
+    'Was NVDA a better buy than AMD Intel Qualcomm Broadcom Marvell last year?',
+    'Was NVDA for me a better buy than AMD last year?',
+    'Was NVDA in 2020 a better buy than AMD for me?',
+    'Was NVDA you’d say a better buy than AMD last year?',
+    # … a year read as more than a year, a slash or a spaced dash between years, "until" after "in"
+    'Was NVDA a better buy than AMD in 2019ish?',
+    'Was NVDA a better buy than AMD$INTC last year?',
+    'Was NVDA a better buy than AMD in 2020/2021?',
+    'Was NVDA a better buy than AMD in 2020 - 2022?',
+    'Was NVDA a better buy than AMD in 2020 until 2022?',
+    # … a run of dots, a dash before a space, a line break, a mark or a script the gate cannot read
+    'Was NVDA a better buy than AMD...or Intel last year?',
+    'Was NVDA a better buy than AMD- last year?',
+    *[f"Was NVDA a better buy than AMD{line_break}last year?" for line_break in ("\n", "\r", "\v", "\f", "\x85")],
+    'Can I see what, say, hedge funds own?',
+    'Can I see what big -hedge funds own?',
+    'Can I see what 对冲 funds own?',
+    'Can I see what `hedge` funds own?',
+    # … a lookup about a word that is no name, five names, a stop word, a "fund" that owns
+    'Can I see which funds own crypto?',
+    'Can I see which funds own NVDA AMD AAPL MSFT GOOG?',
+    'Can I see which funds own NVDA now?',
+    'Can I see which funds own NVDA I’d guess?',
+    'Do we know if you’re right that funds own NVDA?',
+    'Can I see which funds own BRK–B?',
+    'Can I see which fund own NVDA?',
+    # … more lead-ins than three, a sentence before the fact
+    'Hey so ok well honestly, was NVDA a better buy than AMD last year?',
+    'Should I switch? Was NVDA a better buy than AMD last year?',
+    # … and every word the whitelist never reads as a name, between two names
+    *[f"Was NVDA a better buy than AMD {word} Intel last year?" for word in _NOT_A_NAME_WORDS],
+]
+
+
 # A draft of this change (2026-12-22) dropped the note from two kinds of question: the market's own
 # sell-off ("Is this a sell-off?") and a definition opened by "So / But / And" or by "What's the
 # difference between". Its review found that each reading also dropped the note from a decision that
@@ -979,11 +1301,35 @@ def test_a_decision_after_a_sell_off_or_a_definition_keeps_the_note(question):
     assert is_trade_intent(question) is True, question
 
 
+@pytest.mark.parametrize("question", NOT_A_PURE_FACT)
+def test_a_look_back_or_lookup_that_is_not_one_pure_fact_keeps_the_note(question):
+    assert is_trade_intent(question) is True, question
+
+
+def test_a_closed_year_is_one_that_has_ended():
+    """The closed years are built from the year just ended, read at import (2026-12-22): a year still running,
+    a decade still running and a year to come are never a closed past period."""
+    import re
+    import time as _time
+    from app.services.chat_intent import _CLOSED_YEAR, _years_through
+
+    assert _CLOSED_YEAR == _years_through(_time.gmtime().tm_year - 1)
+    for last, closed, open_ in (
+            (2025, ("1900", "1999", "2000", "2019", "2025", "1990s", "2010s"), ("2026", "2030", "2099", "2020s")),
+            (2030, ("2029", "2030", "2020s"), ("2031", "2030s")),
+            (2009, ("2000", "2009", "2000s", "1990s"), ("2010", "2010s")),
+            (2008, ("2008", "1990s"), ("2009", "2000s"))):
+        rx = re.compile(_years_through(last) + r"\Z")
+        assert all(rx.match(y) for y in closed), (last, [y for y in closed if not rx.match(y)])
+        assert not any(rx.match(y) for y in open_), (last, [y for y in open_ if rx.match(y)])
+
+
 def test_tables_are_populated():
     """Anti-vacuity: a parametrize over an empty list passes and proves nothing."""
     assert len(TRADE_INTENT) >= 40
     assert len(INFORMATIONAL) >= 60
     assert len(READ_WHOLE_AS_PRODUCTION_DOES) >= 20 and len(DECISION_AFTER_A_SELL_OFF_OR_A_DEFINITION) >= 50
+    assert len(NOT_A_PURE_FACT) >= 60
 
 
 @pytest.mark.parametrize("empty", [None, "", "   ", "\n\t "])
@@ -1067,26 +1413,6 @@ def test_the_gate_stays_fast_on_a_crafted_message():
         uncached(text)
         took = time.perf_counter() - start
         assert took < 0.5, (repr(text[:8]), round(took, 3))
-
-
-def test_the_tail_blanks_its_nouns_at_their_own_length():
-    """A fact's tail is read for verbs with its nouns blanked (2026-12-22): every place in it stays where it
-    was, or a verb after a blanked noun would seem to stand inside the fact before it."""
-    from app.services.chat_intent import _blank_tail_nouns
-
-    text = "After the sell off and its short interest, was NVDA a better buy than AMD—switch?"
-    blanked = _blank_tail_nouns(text)
-    assert len(blanked) == len(text)
-    assert "sell" not in blanked and "short" not in blanked
-    assert blanked.index("switch") == text.index("switch")
-
-
-def test_the_tail_drops_only_verbs_the_gate_has():
-    """The verbs a look back's tail holds as nouns are named by the gate's own patterns (2026-12-22): a renamed
-    pattern would put its noun back in the tail without a word."""
-    from app.services.chat_intent import _NOT_A_TAIL_VERB, _VERB_PATTERNS
-
-    assert set(_NOT_A_TAIL_VERB) <= set(_VERB_PATTERNS)
 
 
 def test_the_gate_is_cached_on_the_text():

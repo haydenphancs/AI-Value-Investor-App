@@ -66,7 +66,8 @@ _NEW_PATTERNS = {
     ci: ("_WEB_EXPLICIT_RE", "_WEB_NEWS_RE", "_MARKET_DATA_RE",
          # 2026-12-22
          "_SECOND_PERSON_RE", "_CLAUSE_END_RE", "_SELL_OFF_NOUN_MASK_RE", "_INDUSTRIAL_AVERAGE_RE",
-         "_FACT_MASK_RE", "_ASKED_MORE_RE"),
+         "_FACT_MASK_RE", "_LOOK_BACK_LEAD_RE", "_LOOKUP_LEAD_RE", "_CLOSED_PERIOD_RE", "_FACT_CLAUSE_MARK_RE",
+         "_FACT_NAME_RE", "_FACT_LOOKUP_OBJECT_RE", "_COLON_CLAUSE_END_RE"),
     cws: ("_CONSENT_DIGITS_RE", "_SENTENCE_SPLIT_RE", "_FIG_RE", "_MARKET_SUBJECT_RE",
           "_MOVE_VERB_RE", "_MOVE_CLAUSE_RE", "_FUNDAMENTAL_RE", "_MCAP_RE", "_PRICE_MARKER_RE",
           "_VOL_INDEX_RE", "_Q_MARKET_RE", "_Q_TICKER_PRICE_RE",
@@ -162,7 +163,10 @@ _OPENERS = ("a couple", "a couple of", "what's the latest", "what's new with", "
             "add back", "get back in", "explain:", "premium or", "bargain or", "value trap or", "worth holding",
             "is worth holding", "worry that hedge funds", "was nvda", ",", ", buy", "buy the rumor on",
             "whether you would", "industrial", "was nvda a better buy", "worry that funds own",
-            "can i see what hedge funds own")
+            "can i see what hedge funds own",
+            # the pure-fact whitelist (2026-12-22): its lead-ins, its tail and its closed periods
+            "so, was", "hmm... was", "i was wondering, was", "was nvda a better buy than", "than amd", "than",
+            "in", "back in", "over the last", "from 2015 to", "can i see which funds own", "looking back,")
 _RUNS = (" ", "\n", ". ", ", ", "? ", "\t", "\r\n", " \n")
 
 
@@ -201,7 +205,8 @@ def test_the_opener_check_is_not_vacuous():
                                 cws.sanitize_web_query])
 @pytest.mark.parametrize("unit", ["search the web ", "a.", "rose 1% ", "price ", ". " , "x" * 7 + " ",
                                   "a couple ", "is this a sell off or ", "what's the difference between x, and ",
-                                  "x? ", "buy or ", "is buying x "])
+                                  "x? ", "buy or ", "is buying x ", "than amd ", "was x a better buy than ",
+                                  "in 2020 ", "so, ", "can i see which funds own "])
 def test_every_public_scan_is_fast_on_a_hostile_4000_char_message(fn, unit):
     payload = (unit * 4000)[:4000]
     started = time.perf_counter()
@@ -273,6 +278,11 @@ def test_the_gate_costs_about_what_a_plain_message_costs():
         (",dca" * (_N // 4), ",dxa" * (_N // 4)), ((d4 + ",dca" * _N)[:_N], (x4 + ",dxa" * _N)[:_N]),
         ((("is is dip a sell off risk " + "or " * 20 + "buy ") * 60)[:_N],
          (("is is dip a xell off risk " + "or " * 20 + "xuy ") * 60)[:_N]),
+        # a pure fact's tail is read token by token (2026-12-22): every "than" and closed period of a long one,
+        # against a twin with nothing to find (a hidden fact leaves the gate a full scan, as a plain message does)
+        (_pad("Was NVDA a better buy", " than AMD in 2020"), _pad("Wax NVDA a bexter bux", " thax AMD xn 2020")),
+        (_pad("So, was NVDA a better buy than AMD", " last year"), _pad("So, wax NVDA a bexter bux thax AMD", " laxt yeax")),
+        (_pad("Can I see which funds own", " NVDA"), _pad("Can I sxe which funds xwn", " NVDA")),
     )
     for attack, twin in pairs:
         assert len(attack) <= _N and len(twin) <= _N

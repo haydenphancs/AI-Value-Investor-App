@@ -463,6 +463,9 @@
           {% for cell in insider.ca_cells %}<td><div class="k">{{ cell.label }}</div><div class="v" style="font-size:13px;color:{{ cell.color }}">{{ cell.value }}</div></td>{% endfor %}
         </tr>
       </table>
+      {# The app's muted note under the strip, over the chart (2026-12-22): the quarters mix two
+         reporting currencies, so the buyback cell and the chart print amounts with no symbol. #}
+      {% if insider.ca_currency_note %}<div class="caption-note">{{ insider.ca_currency_note }}</div>{% endif %}
       {% if charts.capital_returned %}<div class="chart-wrap" style="margin-top:4px">{{ charts.capital_returned | safe }}</div>
       <div class="chart-legend"><span class="sw" style="background:#93C5FD"></span>Dividends<span class="sw" style="background:#16A34A"></span>Buybacks</div>{% endif %}
       {% if charts.shares_trend %}<div class="chart-wrap" style="margin-top:6px">{{ charts.shares_trend | safe }}</div>

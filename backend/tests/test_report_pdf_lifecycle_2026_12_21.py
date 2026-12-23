@@ -1357,7 +1357,8 @@ async def test_the_rows_newer_file_that_fails_too_answers_data_incomplete(db, mo
             resp = await _get(db)
         body = _body(resp)
         assert resp.status_code == 502 and body["details"]["step"] == "pdf_download"
-        assert any("returned no PDF bytes" in m and "r-1.r2.pdf" in m for m in caplog.messages)
+        assert any("returned no PDF bytes" in m and f"r-1.r{pdf.PDF_RENDER_VERSION}.pdf" in m
+                   for m in caplog.messages)
     finally:
         gate.set()
     await _until(lambda: _KEY not in research._PDF_RENDERS)
@@ -1598,8 +1599,8 @@ def test_the_claim_docstring_names_the_plan_that_re_renders():
 #
 # When this fails: bump `PDF_RENDER_VERSION` and add the printed fingerprint for the NEW
 # version below — stored files re-render on their next open. Before any file at the current
-# version has been DEPLOYED (version 2 is not live as of 2026-12-21), re-pinning the CURRENT
-# version's entry is enough.
+# version has been DEPLOYED, re-pinning the CURRENT version's entry is enough (versions 2 and 3
+# both shipped on 2026-12-22, so a change now needs version 4).
 
 _PINNED_PYTHON = (3, 11)
 _PINNED_FINGERPRINTS = {
@@ -1607,6 +1608,10 @@ _PINNED_FINGERPRINTS = {
     # through `load_weasyprint` (tests/test_weasyprint_loader_2026_12_22.py); the printed output
     # is unchanged.
     2: "ff4ebc138fc22ae7137704773ebd584fa564f49517eb0b52a01e0555953f60c4",
+    # Bumped 2026-12-22, after version 2 shipped (91e9d7c2): amounts in two reporting currencies
+    # print with no symbol, with the app's note under the Capital Allocation strip and the growth
+    # chart's two-currency caption (tests/test_pdf_currency_mixed_2026_12_22.py).
+    3: "edc44d0d6a21498cba3e176c20213afe7fb10ea2c5c2cab6eabfb99321c2b97e",
 }
 
 _STORE_NAMES = frozenset({

@@ -266,6 +266,9 @@ def _fmt_engine_millions(value: Optional[float], prefix: str) -> str:
 # reaches phones, the app prints none of these notes (documents/OWNER_TASKS.md, the report PDF entry).
 _GROWTH_LOST_DATA_NOTE = "Some of this chart's data couldn't be loaded for this report."
 _GROWTH_PEER_LOST_NOTE = "Peer comparison couldn't be loaded for this report."
+# The app's `GrowthSectionData.mixedCurrencyCaption` (2026-12-22), word for word: the caption
+# when the chart's figures are in two reporting currencies (`currency_mixed` True).
+_GROWTH_MIXED_CURRENCY_NOTE = "Figures in two currencies, as reported, not converted"
 # iOS `FinancialsDegradedReasons.nonDataLegReasons` / `.peerLookupReason`: "profile" and
 # "benchmarks" leave the company's series intact, the other three describe what the company
 # filed; every other reason is a failed data leg.
@@ -282,11 +285,23 @@ def _degraded_reasons(raw: Any) -> list[str]:
     return [r for r in raw if isinstance(r, str)] if isinstance(raw, list) else []
 
 
+def _growth_currency_mixed(growth_chart: dict) -> bool:
+    """The app's `GrowthSectionData.currencyMixed` (2026-12-22): the frozen chart's figures are
+    in TWO reporting currencies (a filer under four quarters past a change of currency). Only
+    a stored JSON ``true`` counts, as the app's `currencyMixed ?? false`; absent (a report frozen
+    before the field), False or anything else keeps the one-code rule."""
+    return growth_chart.get("currency_mixed") is True
+
+
 def _growth_currency_code(growth_chart: dict, engine: dict) -> Optional[str]:
     """The code `GrowthSectionData.currencyCaption(fallbackCurrency:)` names: the growth
     payload's own `reporting_currency`, else the report's Revenue Engine code (TickerReportView
     passes `growthCurrencyFallback: report.revenueEngine.reportingCurrency`). Each through the
-    one `currency_code` rule (" twd " → "TWD"; "US$", "", a number → unknown). None = neither."""
+    one `currency_code` rule (" twd " → "TWD"; "US$", "", a number → unknown). None = neither.
+    Figures in two currencies name NO code, and never the engine's: it names one currency, the
+    older one for the newest bars (`currencyCaption` checks `currencyMixed` first)."""
+    if _growth_currency_mixed(growth_chart):
+        return None
     return (currency_code(growth_chart.get("reporting_currency"))
             or currency_code(engine.get("reporting_currency")))
 
@@ -295,13 +310,16 @@ def _growth_chart_notes(growth_chart: dict, currency: Optional[str],
                         shows_peer_line: bool) -> dict:
     """The app's muted notes around its report Growth chart, in its order: ``lost_data`` (over
     the chart, after the header: a failed data leg, `growthChartLostData`) and ``after`` (under
-    the legend, `chartNotes`): the currency caption for a non-USD code, then the peer note
+    the legend, `chartNotes`): the currency caption — figures in two currencies say so
+    (`_GROWTH_MIXED_CURRENCY_NOTE`), else a non-USD code is named — then the peer note
     when the peer lookup failed (`growthChartPeerLost`) and the chart draws no peer line. No
     six-month caption: the PDF draws the ANNUAL revenue series, and `_compute_growth_points`
     marks only a QUARTERLY point `covers_six_months`."""
     reasons = _degraded_reasons(growth_chart.get("degraded"))
     after: list[str] = []
-    if currency is not None and currency != "USD":
+    if _growth_currency_mixed(growth_chart):
+        after.append(_GROWTH_MIXED_CURRENCY_NOTE)
+    elif currency is not None and currency != "USD":
         after.append(f"Figures in {currency}, as reported, not converted")
     if _GROWTH_PEER_LOOKUP_REASON in reasons and not shows_peer_line:
         after.append(_GROWTH_PEER_LOST_NOTE)
@@ -2030,9 +2048,15 @@ def build_context(
     # usable code falls back to the revenue engine's (the statements' currency, the label this
     # chart always had): a report stored before the block carried its code, or built by a
     # collector that never writes it, still labels a TWD filer "TWD", never "$" (review
-    # 2026-12-22). Neither code → "$".
-    ca_prefix = money_prefix(currency_code(cap.get("reporting_currency"))
-                             or currency_code(engine.get("reporting_currency")))
+    # 2026-12-22). Neither code → "$". Amounts in TWO currencies (`currency_mixed` True: a filer
+    # under four quarters past a change of reporting currency) print NO symbol ("130B", "0"),
+    # beside the app's note, and never the engine's code: it is the OLDER currency for the
+    # newest bars (`SignalOfConfidenceFormat.inCurrency(mixed:)`). Only a stored JSON `true`
+    # counts, as the app's `currencyMixed ?? false`.
+    ca_mixed = cap.get("currency_mixed") is True
+    ca_prefix = "" if ca_mixed else money_prefix(
+        currency_code(cap.get("reporting_currency"))
+        or currency_code(engine.get("reporting_currency")))
     # Recent insider transactions in the app's columns (`ReportInsiderActivityTable`): the
     # signed share change ("-1.23M shares", "+0.20 shares"), the type, the per-share price
     # ("~" when a close stands in for a price the filing did not show) and MM/dd/yyyy dates.
@@ -2160,7 +2184,9 @@ def build_context(
     # ── Charts (pre-rendered SVG) ─────────────────────────────────────────────
     # Statement amounts are in the filer's reporting currency: "TWD 2.2T", never "$2.2T". The
     # growth chart's own code first, then the Revenue Engine's — the code its caption names.
-    amount_prefix = money_prefix(growth_currency)
+    # Figures in two currencies print no symbol ("2.2T"): any one code, "$" included, would
+    # mislabel some bars, and the caption says why.
+    amount_prefix = "" if _growth_currency_mixed(growth_chart) else money_prefix(growth_currency)
     # A moat with no measured pillar draws no peer layer at all — neither the outline nor a
     # peer point (commit 1943256e, "the PDF prints no peer figure"). A DELIBERATE divergence
     # from the app, which still draws its dashed "Peer Avg" outline and hollow points there:
@@ -2395,6 +2421,9 @@ def build_context(
             # measured-or-not rule for the share count: `_share_count_change_known`.
             "ca_cells": signals_fmt.capital_allocation_cells(
                 cap, share_known=_share_count_change_known(cap), prefix=ca_prefix),
+            # The app's note under the strip (`ReportInsiderSection`, 2026-12-22): why the
+            # buyback cell and the chart print amounts with no symbol. "" = no note.
+            "ca_currency_note": signals_fmt.MIXED_CURRENCY_NOTE if ca_mixed else "",
         },
         "management": {
             # Both lists as the app draws them (`_manager_row`): the chip, "0.43% / 1.0M" when
@@ -2605,7 +2634,7 @@ def render_pdf_bytes(html: str) -> bytes:
 #: every file stored before the 2026-12-22 deploy of these keys, and a guest's file relocated at
 #: a claim (`users._relocate_claimed_report_pdfs`, whose render version is unknown). No DCF state
 #: in the key: a `DCF_ENABLED` flip alone re-renders nothing.
-PDF_RENDER_VERSION = 2
+PDF_RENDER_VERSION = 3
 
 
 def stored_pdf_path(user_id: str, report_id: str) -> str:

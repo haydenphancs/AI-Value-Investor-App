@@ -239,11 +239,19 @@ def ownership_primary_label(manager: dict, chip_pct: Optional[float], pct_label:
 
 # ── Capital allocation ───────────────────────────────────────────────────────
 
+# The app's `SignalOfConfidenceFormat.mixedCurrencyNote` (2026-12-22), word for word: printed
+# under the Capital Allocation strip when the block's quarters mix two reporting currencies
+# (`capital_allocation.currency_mixed` True), so its amounts carry no symbol.
+MIXED_CURRENCY_NOTE = "Amounts reported in two currencies"
+
+
 def soc_money(millions: Any, prefix: str = "$") -> str:
     """`SignalOfConfidenceFormat.money(millions:)` (millions of the statements' currency), and
     with ``prefix`` its `money(millions:currency:)` / `inCurrency` (SOC-IOS-1): every "$" is the
     filer's money prefix ("TWD 130B", "-TWD 1.5B", "<TWD 0.1M", "TWD 0"). "$" for US dollars
-    and an unknown code (`app.utils.currency.money_prefix`)."""
+    and an unknown code (`app.utils.currency.money_prefix`). An empty ``prefix`` is the app's
+    `inCurrency(mixed: true)`: amounts in two currencies print no symbol ("130B", "-1.5B",
+    "<0.1M", "0")."""
     text = _soc_money_dollars(millions)
     return text.replace("$", prefix) if isinstance(prefix, str) and prefix != "$" else text
 

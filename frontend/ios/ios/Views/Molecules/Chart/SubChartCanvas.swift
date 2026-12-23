@@ -60,9 +60,15 @@ private struct SubChartReadout: View {
 
     var body: some View {
         if crosshairState.isDragging, let i = crosshairState.index(in: series) {
+            // One line that shrinks rather than truncates: a sub-cent coin's MACD readout
+            // (8-10 decimals, ~44 characters) would cut off H:, the value it exists to show
+            // (fix-pass review of MATH-2). Its priority keeps it whole beside the pane label.
             Text(text(at: i))
                 .font(.system(size: 10, weight: .medium, design: .monospaced))
                 .foregroundColor(AppColors.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .layoutPriority(1)
         }
     }
 
@@ -80,9 +86,13 @@ private struct SubChartReadout: View {
         case .rsi14:
             return series.rsi14[i].map { String(format: "%.1f", $0) } ?? ""
         case .macd:
-            let m = series.macdLine[i].map { String(format: "%.2f", $0) } ?? "-"
-            let s = series.macdSignal[i].map { String(format: "%.2f", $0) } ?? "-"
-            let h = series.macdHistogram[i].map { String(format: "%.2f", $0) } ?? "-"
+            // MACD is in PRICE units: a fixed two decimals printed "M:-0.00 S:-0.00 H:0.00"
+            // on nearly every bar of a sub-dollar coin and on ~15% of a $3 stock's bars
+            // (2026-12-21 deep check, MATH-2). The decimals follow the bar's own price.
+            let places = Self.macdDecimals(close: series.close[i])
+            let m = Self.macdText(series.macdLine[i], decimals: places)
+            let s = Self.macdText(series.macdSignal[i], decimals: places)
+            let h = Self.macdText(series.macdHistogram[i], decimals: places)
             return "M:\(m) S:\(s) H:\(h)"
         case .stochastic:
             let k = series.stochK[i].map { String(format: "%.1f", $0) } ?? "-"
@@ -91,6 +101,27 @@ private struct SubChartReadout: View {
         case .ma20, .ma50, .ma200, .bollingerBands:
             return ""
         }
+    }
+
+    /// Decimals that give a MACD value ~3 significant digits at the bar's price: 2 at
+    /// $100+, 3 at $1-$10, 4 at $0.10, 8 at SHIB's ~$0.00001. Never fewer than 2, never
+    /// more than 10; a missing or zero price keeps 2.
+    static func macdDecimals(close: Double) -> Int {
+        let magnitude = Swift.abs(close)
+        guard magnitude.isFinite, magnitude > 0 else { return 2 }
+        let places = 3 - Int(floor(log10(magnitude)))
+        return Swift.min(10, Swift.max(2, places))
+    }
+
+    /// One MACD value at `decimals`; "-" when missing. A value that rounds to zero prints
+    /// unsigned — IEEE -0 and tiny negatives used to read "-0.00".
+    static func macdText(_ value: Double?, decimals: Int) -> String {
+        guard let value, value.isFinite else { return "-" }
+        let text = String(format: "%.\(decimals)f", value)
+        if let shown = Double(text), shown == 0 {
+            return String(format: "%.\(decimals)f", 0.0)
+        }
+        return text
     }
 
     private func formatVolume(_ volume: Double) -> String {
@@ -155,8 +186,10 @@ private struct SubChartPane: View, Equatable {
             guard !range.isEmpty, range.upperBound <= series.count, size.width > 0 else { return }
             switch indicator {
             case .volume:     drawVolume(context: context, size: size, range: range)
-            case .rsi14:      drawOscillator(context: context, size: size, range: range, lines: [(series.rsi14, AppColors.cautionGraphic, 1.5)], bands: (30, 70), shadeBand: true)
-            case .stochastic: drawOscillator(context: context, size: size, range: range, lines: [(series.stochK, AppColors.primaryGraphic, 1.5), (series.stochD, AppColors.cautionGraphic, 1)], bands: (20, 80), shadeBand: false)
+            // The first line of each pane takes its legend swatch's colour
+            // (`TechnicalIndicatorType.defaultColor`), so the key cannot drift from the pane.
+            case .rsi14:      drawOscillator(context: context, size: size, range: range, lines: [(series.rsi14, TechnicalIndicatorType.rsi14.defaultColor, 1.5)], bands: (30, 70), shadeBand: true)
+            case .stochastic: drawOscillator(context: context, size: size, range: range, lines: [(series.stochK, TechnicalIndicatorType.stochastic.defaultColor, 1.5), (series.stochD, AppColors.cautionGraphic, 1)], bands: (20, 80), shadeBand: false)
             case .macd:       drawMACD(context: context, size: size, range: range)
             case .ma20, .ma50, .ma200, .bollingerBands: break
             }

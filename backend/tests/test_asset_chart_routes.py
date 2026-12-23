@@ -33,6 +33,7 @@ from app.api.v1.endpoints import commodities as commodities_ep
 from app.api.v1.endpoints import etfs as etfs_ep
 from app.api.v1.endpoints import indices as indices_ep
 from app.dependencies import get_current_user_id
+from app.integrations.fmp import FMPUnavailableException
 from app.main import app
 from app.schemas.index import ChartDataPointResponse
 from app.services import commodity_service, etf_service, index_service
@@ -54,8 +55,8 @@ class _Recorder:
         self.exc = exc
         self.calls = []
 
-    async def __call__(self, symbol, chart_range, interval, fast_only=False):
-        self.calls.append((symbol, chart_range, interval, fast_only))
+    async def __call__(self, symbol, chart_range, interval, fast_only=False, *, strict=False):
+        self.calls.append((symbol, chart_range, interval, fast_only, strict))
         if self.exc is not None:
             raise self.exc
         return list(self.rows)
@@ -103,9 +104,10 @@ def test_the_route_answers_the_detail_builders_rows_as_symbol_and_prices(asset, 
         "date": "2026-10-15", "open": 10.0, "high": 12.0, "low": 9.5, "close": 11.0, "volume": 100.0,
     }
     assert body["prices"][1]["volume"] is None, "a missing volume stays null, never 0"
-    # Never the first-paint shortcut: the detail's own (complete) build.
+    # Never the first-paint shortcut: the detail's own (complete) build — STRICT, so a
+    # failed read is a typed error, never an empty 200 (BE-3, 2026-12-21).
     (call,) = services[asset].calls
-    assert call[1:] == ("6M", "daily", False)
+    assert call[1:] == ("6M", "daily", False, True)
 
 
 def test_each_route_maps_the_symbol_exactly_as_its_detail_does(client, services):
@@ -191,8 +193,179 @@ def test_the_chart_route_and_the_detail_call_the_same_builder(svc, builder, meth
         src = inspect.getsource(fn)
         return "\n".join(re.sub(r"#.*$", "", line) for line in src.splitlines())
 
+    strict_call = call[:-1] + ", strict=True)"
     assert call in _code(getattr(svc, builder)), f"{builder} no longer builds its chart with {call}"
-    assert call in _code(getattr(svc, method)), f"{method} must build with {call}, like the detail"
+    assert strict_call not in _code(getattr(svc, builder)), (
+        f"{builder} must stay lenient: the detail degrades section by section"
+    )
+    assert strict_call in _code(getattr(svc, method)), (
+        f"{method} must build with {strict_call}: the same builder as the detail, but a "
+        "failed read must raise (typed error), never answer an empty chart"
+    )
     assert not re.search(r"fast_only\s*=", _code(getattr(svc, method))), (
         "the chart route serves the complete build, never the first-paint shortcut"
     )
+
+
+# ── BE-3 (2026-12-21): the chart-alone build is STRICT, the detail stays lenient ────
+
+class _Boom(Exception):
+    """Stands in for an FMP outage (`FMPUnavailableException` and friends)."""
+
+
+def _bare(cls):
+    svc = cls.__new__(cls)
+    svc.fmp = object()
+    svc._tier2_get = lambda *a, **k: None          # cold Tier-2
+    svc._tier2_put = lambda *a, **k: None
+
+    async def _no_history(*a, **k):
+        raise _Boom("history read failed")
+
+    svc._get_history_strict = _no_history
+    return svc
+
+
+_BUILDERS = {
+    "etf": (etf_service.ETFService, "BE3ETF"),
+    "index": (index_service.IndexService, "^BE3IDX"),
+    "commodity": (commodity_service.CommodityService, None),
+}
+
+
+def _symbol(asset):
+    cls, sym = _BUILDERS[asset]
+    if sym is None:   # GC → GCUSD, ETF-backed (GLD), so the intraday leg reaches FMP
+        sym = commodity_service._resolve_fmp_symbol("GC")
+        assert commodity_service._source_of(sym) != commodity_service._COMMODITY_SOURCE_FRED
+        # A real module-level cache: drop any intraday entry another test left behind.
+        for key in [k for k in commodity_service._cache if k.startswith(f"com:chart:{sym}:")]:
+            commodity_service._cache.pop(key, None)
+    return cls, sym
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asset", sorted(_BUILDERS))
+@pytest.mark.parametrize("chart_range", ["6M", "ALL"])
+async def test_a_failed_history_read_raises_on_the_chart_route_but_degrades_the_detail(
+    asset, chart_range,
+):
+    """The chart-alone route used to answer `[]` for a failed history read: a 200 that
+    iOS draws as "this range has no bars". Strict raises (the route types it);
+    the lenient detail build still degrades to an empty section."""
+    cls, sym = _symbol(asset)
+    svc = _bare(cls)
+    with pytest.raises(_Boom):
+        await svc._get_chart(sym, chart_range, None, strict=True)
+    assert list(await svc._get_chart(sym, chart_range, None) or []) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asset", sorted(_BUILDERS))
+async def test_a_failed_intraday_read_raises_on_the_chart_route_but_degrades_the_detail(
+    asset, monkeypatch,
+):
+    from app.services import chart_helper
+
+    calls = []
+
+    async def _down(*a, **k):
+        calls.append(a)
+        raise _Boom("intraday read failed")
+
+    monkeypatch.setattr(chart_helper, "fetch_chart_data", _down)
+    cls, sym = _symbol(asset)
+    svc = _bare(cls)
+    with pytest.raises(_Boom):
+        await svc._get_chart(sym, "1D", None, strict=True)
+    assert list(await svc._get_chart(sym, "1D", None) or []) == []
+    assert len(calls) == 2, "a failed intraday read must never be cached"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chart_range", ["6M", "5Y", "ALL"])
+@pytest.mark.parametrize("asset", sorted(_BUILDERS))
+async def test_an_answered_empty_history_is_still_an_empty_chart_not_an_error(
+    asset, chart_range, monkeypatch,
+):
+    """Daily, weekly and monthly alike. A weekly/monthly read whose settled history answered
+    empty fell through into the intraday leg, whose strict empty-read rule turned it into a
+    502 on 5Y/ALL while 6M answered [] (fix-pass review round 3, FP-BACKEND-1): it must never
+    reach the intraday read at all."""
+    from app.services import chart_helper
+
+    intraday = []
+
+    async def _intraday(*a, **k):
+        intraday.append(a)
+        return []
+
+    monkeypatch.setattr(chart_helper, "fetch_chart_data", _intraday)
+    cls, sym = _symbol(asset)
+    svc = _bare(cls)
+
+    async def _empty(*a, **k):
+        return []
+
+    svc._get_history_strict = _empty
+    assert list(await svc._get_chart(sym, chart_range, None, strict=True) or []) == []
+    assert intraday == [], "a non-intraday interval reached the intraday read"
+
+
+# ── fix-pass review of BE-3 (2026-12-21): an EMPTY read is a failure too ──────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asset", sorted(_BUILDERS))
+async def test_an_empty_intraday_read_raises_on_the_chart_route_but_degrades_the_detail(
+    asset, monkeypatch,
+):
+    """`fetch_chart_data` reads intraday leniently: an FMP error body on a 200 comes back
+    as `[]`. A 1D window with its warm-up always spans earlier sessions, so on the
+    chart-alone route an empty answer is a failed read (typed 503), never an empty 200.
+    The detail build stays lenient, and nothing is cached."""
+    from app.services import chart_helper
+
+    calls = []
+
+    async def _empty(*a, **k):
+        calls.append(a)
+        return []
+
+    monkeypatch.setattr(chart_helper, "fetch_chart_data", _empty)
+    cls, sym = _symbol(asset)
+    svc = _bare(cls)
+    with pytest.raises(FMPUnavailableException):
+        await svc._get_chart(sym, "1D", None, strict=True)
+    assert list(await svc._get_chart(sym, "1D", None) or []) == []
+    assert len(calls) == 2, "an empty intraday answer must never be cached"
+
+
+@pytest.mark.asyncio
+async def test_a_fred_commodity_with_no_observations_raises_strictly_and_degrades_leniently(
+    monkeypatch,
+):
+    """WTI / Henry Hub are FRED-sourced, and `_fred_observations` answers `[]` for an
+    unconfigured or failed FRED read. That used to reach the chart route as an empty 200
+    (the BE-3 symptom on the two FRED screens)."""
+    sym = commodity_service._resolve_fmp_symbol("CL")
+    assert commodity_service._source_of(sym) == commodity_service._COMMODITY_SOURCE_FRED
+    svc = commodity_service.CommodityService.__new__(commodity_service.CommodityService)
+    svc.fmp = object()
+    svc._tier2_get = lambda *a, **k: None
+    svc._tier2_put = lambda *a, **k: None
+    reads = []
+
+    async def _no_obs(series_id):
+        reads.append(series_id)
+        return []
+
+    svc._fred_observations = _no_obs
+    for key in [k for k in commodity_service._cache if k.startswith(f"com:hist:{sym}")]:
+        commodity_service._cache.pop(key, None)
+    with pytest.raises(FMPUnavailableException):
+        await svc._get_chart(sym, "6M", None, strict=True)
+    assert list(await svc._get_chart(sym, "6M", None) or []) == []
+    assert len(reads) == 2, "a FRED read with no observations must never be cached"
+    # 1D on a FRED screen is an honest empty: the series has no intraday at all.
+    assert list(await svc._get_chart(sym, "1D", None, strict=True) or []) == []

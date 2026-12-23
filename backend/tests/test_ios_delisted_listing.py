@@ -728,8 +728,10 @@ MUTATIONS: List[Tuple[str, str, str, str]] = [
      "            if delisting != nil {\n            } else if hadDelisting {"),
     ("entitlement_poll", "detail_vm", "            } else if hadDelisting {\n", "            } else {\n"),
     ("entitlement_poll", "detail_vm",
-     "            let hadDelisting = delisting != nil\n            await applyOverview(response, ticker: ticker, requested: requested, keepBarsOnScreen: true)\n",
-     "            await applyOverview(response, ticker: ticker, requested: requested, keepBarsOnScreen: true)\n            let hadDelisting = delisting != nil\n"),
+     "            let hadDelisting = delisting != nil\n            await applyOverview(response, ticker: ticker, requested: requested,\n"
+     "                                fetchedAt: fetch.capturedAt, keepBarsOnScreen: true)\n",
+     "            await applyOverview(response, ticker: ticker, requested: requested,\n"
+     "                                fetchedAt: fetch.capturedAt, keepBarsOnScreen: true)\n            let hadDelisting = delisting != nil\n"),
     ("entitlement_poll", "detail_vm",
      "            log.info(\"overview refreshed after an entitlement change for \\(ticker, privacy: .public)\")\n",
      "            log.info(\"overview refreshed after an entitlement change for \\(ticker, privacy: .public)\")\n            startLivePriceUpdates()\n"),

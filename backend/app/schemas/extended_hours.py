@@ -10,6 +10,11 @@ Decoded by iOS `ExtendedHoursResponseDTO` (`Models/ExtendedHoursModels.swift`); 
   there is no tail.
 * ``after_hours_bars`` — that session's own after-hours bars at the requested interval,
   oldest first; empty unless there is a print. Never a later day's pre-market.
+* ``bar_interval`` — the size of every bar in this answer (``"1min"`` … ``"1hour"``), the
+  requested interval (2026-12-22). A server before then answered ``interval=1min`` with
+  5-minute bars and sent no such field; a client stamps the bars with this, and without it
+  treats a 1-minute answer as 5-minute bars. Optional only for that older contract; every
+  answer this server builds carries it.
 
 The ``overnight_*`` fields are the night session's (21:00-04:00 ET; 2026-12-18). Every field
 above keeps its meaning at night, so an older client still shows its after-hours line:
@@ -35,6 +40,7 @@ from app.schemas.chart_history import ChartBar
 
 class ExtendedHoursResponse(BaseModel):
     symbol: str
+    bar_interval: Optional[Literal["1min", "5min", "15min", "30min", "1hour"]] = None
     session: Optional[Literal["pre_market", "after_hours"]] = None
     price: Optional[float] = None
     as_of: Optional[str] = None

@@ -3,6 +3,7 @@ Shared chart data fetching — handles intraday, daily, and aggregated intervals
 for all asset types (stocks, crypto, ETFs, indices, commodities).
 """
 
+import asyncio
 import logging
 import math
 from datetime import date as date_type, datetime, timedelta, timezone
@@ -23,6 +24,7 @@ from app.utils.market_hours import (
     is_trading_day,
     last_regular_session,
     latest_night_trade_date,
+    night_session_trade_date,
     night_trade_date,
     previous_trading_day,
 )
@@ -709,6 +711,19 @@ async def _fetch_equity_chart_rows(
     )
 
     if resolved_interval in INTRADAY_INTERVALS:
+        if range_code == "1D" and resolved_interval == ONE_MINUTE and from_date:
+            # The sessions `fetch_chart_data` named (`one_minute_chart_days`), each asked
+            # for by day: one request ending today holds no Friday on a Monday morning.
+            # strict: with today in a request of its own, an FMP error body on it read as
+            # "no bars" would draw yesterday's session as the 1D chart under a live price;
+            # it raises instead (a typed error; the app keeps the bars it has).
+            return await _fetch_intraday_days(
+                fmp, symbol, ONE_MINUTE,
+                _trading_days_between(
+                    date_type.fromisoformat(from_date), date_type.fromisoformat(to_date)
+                ),
+                extended_hours=extended_hours, strict=True,
+            )
         if range_code == "1D" or not from_date:
             # 1D draws only the latest session, and FMP's newest-first answer (the last
             # 7 days of 5-minute bars at worst) already holds several sessions of warm-up
@@ -794,10 +809,17 @@ async def fetch_chart_data(
     from_date, to_date = compute_date_range(range_code)
     intraday = resolved_interval in INTRADAY_INTERVALS
 
+    if range_code == "1D" and resolved_interval == ONE_MINUTE:
+        # FMP answers a 1-minute request with its newest three calendar days only, so the
+        # window names its sessions (drawn + warm-up, `one_minute_chart_days`) and is read
+        # day by day in `_fetch_equity_chart_rows`. ET dates: the 1D window's UTC "today"
+        # turned at 19:00 ET and moved the old window past Friday on Sunday evenings.
+        days = one_minute_chart_days(extended_hours=extended_hours)
+        from_date, to_date = days[0].isoformat(), days[-1].isoformat()
     # Extend from_date to include extra data for indicator warm-up
     # (MACD, RSI, etc. need preceding data points to produce values).
     # The frontend trims the warm-up portion from the displayed chart.
-    if from_date and from_date != "1970-01-01":
+    elif from_date and from_date != "1970-01-01":
         try:
             from_dt = date_type.fromisoformat(from_date)
             if intraday:
@@ -869,7 +891,8 @@ async def _fetch_intraday_bars(
         intraday_kwargs["strict"] = True
     raw = await fmp.get_intraday_prices(symbol, **intraday_kwargs)
     if isinstance(raw, list):
-        raw.sort(key=lambda p: p.get("date") or "")
+        raw = _dated_rows(raw)
+        raw.sort(key=lambda p: p["date"])
         prices = _normalize_prices(raw)
         if not extended_hours:
             # Belt and braces: FMP should already have omitted these, but a
@@ -883,9 +906,17 @@ async def _fetch_intraday_bars(
 #: many calendar days back from its `to` date — the NEWEST part, the older part silently
 #: dropped. Probed live 2026-10-21 (INTC, a 370-day request): 5min returned the last 7
 #: days, 15min 42, 30min 28, 1hour 89 — the same sessions with `extended=true` (2.5x the
-#: rows), so it is a calendar cap, not a row cap. 1min / 4hour were not probed.
+#: rows), so it is a calendar cap, not a row cap. 4hour was not probed; 1min is below.
 #: Re-probe with `scripts/probe_fmp_intraday_depth.py` if FMP's plan changes.
-FMP_INTRADAY_SPAN_DAYS = {"5min": 7, "15min": 42, "30min": 28, "1hour": 89}
+#: 1min, probed live 2026-12-22 (NVDA, SPY): a request answers only its newest THREE
+#: calendar days, ``[to − 2, to]``, weekends counted (to=12-18 from=12-11 → 12-16..12-18;
+#: to=12-22 from=12-18 → no 12-18), while one past day asked alone comes back whole (12-01,
+#: 960 extended bars), so the history is there. Read it day by day:
+#: `_fetch_intraday_days`.
+FMP_INTRADAY_SPAN_DAYS = {"1min": 2, "5min": 7, "15min": 42, "30min": 28, "1hour": 89}
+#: The interval FMP answers so shallowly that a window must name its days
+#: (`_fetch_intraday_days`): one request ending today on a Monday morning holds no Friday.
+ONE_MINUTE = "1min"
 #: The most requests one stitched intraday read may make (a 1W 5-minute chart with its
 #: warm-up is 3; a paged window that FMP answers whole is 1).
 _MAX_INTRADAY_CHUNKS = 6
@@ -910,6 +941,7 @@ async def _fetch_intraday_span(
     extended_hours: bool,
     *,
     strict: bool = False,
+    cache_closed: bool = True,
 ) -> List[Dict[str, Any]]:
     """`_fetch_intraday_bars` over ANY window: stitched from newest-first requests.
 
@@ -921,6 +953,13 @@ async def _fetch_intraday_span(
     first session is reached, a request answers nothing, or nothing older came back (a
     listing inside the window, or a closure the calendar does not know). A window FMP
     answers whole costs exactly one request, as before.
+
+    A request whose ``to`` is before today (ET) reads only finished sessions, so with
+    ``cache_closed`` it is shared through `price_history_service` until the close cycle
+    turns (a split re-adjusts history only at a close): a 1W 5-minute chart refreshed
+    every 30 s re-reads its newest request alone, not all three (2026-12-21 deep check,
+    PERF-3). The newest request is never cached, and neither is an empty or failed one.
+    ``cache_closed=False`` is for a caller that caches the whole window itself.
     """
     try:
         start = date_type.fromisoformat(from_date)
@@ -931,14 +970,28 @@ async def _fetch_intraday_span(
         )
     span = FMP_INTRADAY_SPAN_DAYS.get(interval)
     first_session = _first_trading_day_on_or_after(start)
+    today_et = datetime.now(timezone.utc).astimezone(ET).date()
     merged: Dict[str, Dict[str, Any]] = {}
     oldest: Optional[date_type] = None
     for _ in range(_MAX_INTRADAY_CHUNKS):
         chunk_from = start if span is None else max(start, to - timedelta(days=span))
-        rows = await _fetch_intraday_bars(
-            fmp, symbol, interval, chunk_from.isoformat(), to.isoformat(), extended_hours,
-            strict=strict,
-        )
+
+        async def _read(chunk_from=chunk_from, chunk_to=to) -> List[Dict[str, Any]]:
+            return await _fetch_intraday_bars(
+                fmp, symbol, interval, chunk_from.isoformat(), chunk_to.isoformat(),
+                extended_hours, strict=strict,
+            )
+
+        if cache_closed and to < today_et:
+            from app.services.price_history_service import get_price_history_service
+
+            rows = await get_price_history_service().closed_intraday_chunk(
+                fmp, (symbol.upper(), interval, bool(extended_hours),
+                      chunk_from.isoformat(), to.isoformat()),
+                _read,
+            )
+        else:
+            rows = await _read()
         dated = [r for r in rows if isinstance(r.get("date"), str) and len(r["date"]) >= 10]
         if not dated:
             break
@@ -958,6 +1011,193 @@ async def _fetch_intraday_span(
             symbol, interval, from_date, to_date, _MAX_INTRADAY_CHUNKS,
         )
     return [merged[k] for k in sorted(merged)]
+
+def _now_et() -> datetime:
+    """The wall clock in ET: the one clock the 1-minute day reads use when a caller passes
+    none (`_fetch_intraday_days`, `one_minute_chart_days`), so a test can pin it."""
+    return datetime.now(ET)
+
+
+#: The most requests one `_fetch_intraday_days` read makes. A real window needs at most
+#: three (a Tuesday chart: Tuesday; Monday; Friday + its warm-up Thursday); a longer list
+#: is a malformed calendar or caller, so its OLDEST days are dropped, loudly, instead of
+#: fanning out.
+_MAX_INTRADAY_DAY_REQUESTS = 4
+
+#: How long an EMPTY answer is kept for a request of past days that holds NO trading day
+#: (a Sunday or holiday evening, whose only bars are a night's), strict reads only
+#: (`closed_intraday_chunk`'s ``empty_ttl``). For a symbol with no night trade that answer
+#: is real, and it was asked for again on every refresh: one more FMP call a minute per
+#: watched symbol, every Monday after the bell. A request holding a trading day never keeps
+#: an empty answer: [] on a 200 is also what a degraded upstream sends, and keeping it
+#: would draw the session before as "today's" for minutes (review 2026-12-22).
+_EMPTY_DAYS_TTL_SECONDS = 300.0
+
+#: Minutes after midnight (ET) during which the evening a live night opened on is read
+#: fresh (`fetch_all_session_bars`): FMP may print its last minutes late.
+_NIGHT_EVENING_SETTLE_MINUTES = 30
+#: After that, until the night ends at 04:00, the evening's request is shared for this long
+#: at most, never until the boundary: FMP's delay while a night trades has never been
+#: measured, and a delay past the window would otherwise hide the evening's last minutes
+#: until 04:00. About 14 more calls a night per symbol watched at 1 minute.
+_NIGHT_EVENING_MAX_AGE_SECONDS = 900.0
+
+
+def _trading_days_between(first: date_type, last: date_type) -> List[date_type]:
+    """The trading days in ``[first, last]``, oldest first (bounded: a malformed pair never
+    walks more than 31 days)."""
+    days: List[date_type] = []
+    day = first
+    for _ in range(31):
+        if day > last:
+            break
+        if is_trading_day(day):
+            days.append(day)
+        day += timedelta(days=1)
+    return days
+
+
+def _intraday_day_groups(
+    days: Iterable[date_type], span: int
+) -> List[Tuple[date_type, date_type]]:
+    """``days`` as the fewest ``(from, to)`` requests that FMP answers whole, newest first.
+
+    Each ``to`` is the newest day not yet covered and its ``from`` the oldest listed day no
+    more than ``span`` calendar days before it (FMP answers ``[to − span, to]``). A gap with
+    no listed day — a weekend, a holiday — is never asked for, so it can neither cost a
+    request nor end the read early.
+    """
+    pending = sorted(set(days), reverse=True)
+    groups: List[Tuple[date_type, date_type]] = []
+    while pending:
+        to = pending[0]
+        floor = to - timedelta(days=span)
+        covered = [d for d in pending if d >= floor]
+        groups.append((covered[-1], to))
+        pending = [d for d in pending if d < floor]
+    return groups
+
+
+async def _fetch_intraday_days(
+    fmp: FMPClient,
+    symbol: str,
+    interval: str,
+    days: Iterable[date_type],
+    *,
+    extended_hours: bool = False,
+    all_sessions: bool = False,
+    strict: bool = False,
+    today: Optional[date_type] = None,
+    max_age: Optional[Dict[date_type, float]] = None,
+) -> List[Dict[str, Any]]:
+    """The ``interval`` bars of exactly ``days`` (ET dates): oldest first, one row a stamp.
+
+    For an interval FMP answers only a few days of per request (`FMP_INTRADAY_SPAN_DAYS`;
+    1min: three), one request ending today silently loses the older days: on a Monday
+    morning, the whole of Friday. `_fetch_intraday_span` cannot rescue it, because it steps
+    back from the oldest day an answer HELD and a weekend with no bars stops it. Here the
+    caller names the days (the sessions, plus the evening a night session started on) and
+    each request covers listed days only (`_intraday_day_groups`).
+
+    TODAY (ET; the wall clock unless given) is always a request of its own, read fresh:
+    the earlier days hold finished sessions only, so their requests are shared through
+    `price_history_service.closed_intraday_chunk` until the next session boundary, and a
+    refresh every minute re-reads one day, not three. A day after ``today`` is never asked
+    for. Requests run concurrently. Any failed request RAISES: never a partial answer,
+    because a missing Friday is a wrong chart, not a shorter one. ``strict`` is forwarded
+    (an FMP error body on a 200 raises); ``all_sessions`` asks for the night's bars too.
+
+    A day in ``max_age`` is past but not yet settled (the evening a night session opened
+    on, while that night trades): a request holding one is shared for at most that many
+    seconds, and read fresh at 0. A strict request of past days holding no trading day that
+    answers NO bars is shared too, for `_EMPTY_DAYS_TTL_SECONDS` only.
+    """
+    span = FMP_INTRADAY_SPAN_DAYS.get(interval)
+    if span is None:
+        raise ValueError(f"_fetch_intraday_days: no recorded per-request span for {interval!r}")
+    if today is None:
+        today = _now_et().date()
+    listed = set(days)
+    settling = dict(max_age or {})
+    groups = ([(today, today)] if today in listed else []) + _intraday_day_groups(
+        (d for d in listed if d < today), span   # a day after today: never asked for
+    )
+    if len(groups) > _MAX_INTRADAY_DAY_REQUESTS:
+        logger.warning(
+            "intraday %s %s: %d day groups requested; reading the newest %d, dropping %s..%s",
+            symbol, interval, len(groups), _MAX_INTRADAY_DAY_REQUESTS,
+            groups[-1][0], groups[_MAX_INTRADAY_DAY_REQUESTS][1],
+        )
+        groups = groups[:_MAX_INTRADAY_DAY_REQUESTS]
+    session_key: Any = "all" if all_sessions else bool(extended_hours)
+
+    async def _read(first: date_type, last: date_type) -> List[Dict[str, Any]]:
+        async def _build() -> List[Dict[str, Any]]:
+            return await _fetch_intraday_bars(
+                fmp, symbol, interval, first.isoformat(), last.isoformat(),
+                extended_hours, strict=strict, all_sessions=all_sessions,
+            )
+
+        caps = [settling[d] for d in listed if first <= d <= last and d in settling]
+        cap = min(caps) if caps else None
+        if last < today and (cap is None or cap > 0):
+            from app.services.price_history_service import get_price_history_service
+
+            return await get_price_history_service().closed_intraday_chunk(
+                fmp,
+                ("days", symbol.upper(), interval, session_key, first.isoformat(), last.isoformat()),
+                _build,
+                # A lenient read answers [] for an FMP error body: never kept. A trading
+                # day's [] may be a degraded answer: never kept either.
+                empty_ttl=_EMPTY_DAYS_TTL_SECONDS if strict and not any(
+                    is_trading_day(d) for d in listed if first <= d <= last
+                ) else 0.0,
+                max_ttl=cap,
+            )
+        return await _build()
+
+    answers = await asyncio.gather(*(_read(f, t) for f, t in groups), return_exceptions=True)
+    merged: Dict[str, Dict[str, Any]] = {}
+    for answer in answers:
+        if isinstance(answer, BaseException):
+            raise answer
+        for row in answer:
+            stamp = row.get("date") if isinstance(row, dict) else None
+            if isinstance(stamp, str):
+                merged.setdefault(stamp, row)
+    return [merged[k] for k in sorted(merged)]
+
+
+def one_minute_chart_days(
+    now: Optional[datetime] = None, extended_hours: bool = False
+) -> List[date_type]:
+    """The sessions a 1D 1-minute chart reads, oldest first.
+
+    The chart draws the newest session holding bars: today once its first bar printed,
+    else the session before. Both are read, plus the indicator warm-up before the OLDER of
+    them (≥ `_WARMUP_DATA_POINTS` bars with headroom: one whole session, two before a
+    half-day). The list moves only with the ET date, never the minute, so one window (and
+    one cache key) serves the whole day. Read through `_fetch_intraday_days`: one request
+    ending today on a Monday morning held no Friday at all (FMP's 1-minute span, measured
+    2026-12-22), so the chart was "No chart data" from Sunday evening to the open.
+    """
+    if now is None:
+        now = _now_et()
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    today = now.astimezone(ET).date()
+    newest = today if is_trading_day(today) else previous_trading_day(today)
+    days = [newest, previous_trading_day(newest)]
+    need = math.ceil(_WARMUP_DATA_POINTS * _INTRADAY_WARMUP_HEADROOM)
+    have = 0
+    day = days[-1]
+    for _ in range(10):
+        day = previous_trading_day(day)
+        days.append(day)
+        have += _session_bars(day, ONE_MINUTE, extended_hours)
+        if have >= need:
+            break
+    return sorted(days)
 
 
 # ── Holdings-card sparkline (Tracking) ─────────────────────────────────────────
@@ -1023,9 +1263,16 @@ async def fetch_extended_bars(
     symbol: str,
     *,
     now: Optional[datetime] = None,
+    interval: str = SPARKLINE_INTERVAL,
 ) -> List[Dict[str, Any]]:
     """The 5-minute bars, pre-market and after-hours INCLUDED, behind one row's
     extended-hours print: from the last regular session through today (ET).
+
+    ``interval="1min"`` (the detail screens' 1-minute chart, 2026-12-22) reads the same
+    sessions at 1 minute, day by day (`_fetch_intraday_days`): FMP answers one 1-minute
+    request with its newest three calendar days only, so one request ending on a Monday
+    morning held no Friday — no last regular bar, no print, no tail. Any other value is
+    the one 5-minute request below, unchanged.
 
     The licensed source of an after-hours price. FMP's `aftermarket-quote` is in the
     "Real-time Market Data" package we did not buy, and the quote sources
@@ -1046,10 +1293,21 @@ async def fetch_extended_bars(
         # `market_hours` reads a naive instant as UTC; so must the "today" below.
         now = now.replace(tzinfo=timezone.utc)
     today = now.astimezone(ET).date()
+    if interval == ONE_MINUTE:
+        return await _fetch_intraday_days(
+            fmp, symbol, ONE_MINUTE,
+            _trading_days_between(last_regular_session(now), today),
+            extended_hours=True, strict=True, today=today,
+        )
+    # strict: an FMP error body on a 200 must RAISE. Non-strict it read as [] and both
+    # callers cached it as "nothing traded after the bell" (a cached None is a hit), so the
+    # header's after-hours line and the 1D gray tail vanished for every viewer for up to
+    # 15 min (2026-12-21 deep check, BE-4). Both callers already catch, log and skip the
+    # cache write on a raise; `fetch_all_session_bars` has always been strict.
     return await _fetch_intraday_bars(
         fmp, symbol, SPARKLINE_INTERVAL,
         last_regular_session(now).isoformat(), today.isoformat(),
-        extended_hours=True,
+        extended_hours=True, strict=True,
     )
 
 
@@ -1058,6 +1316,7 @@ async def fetch_all_session_bars(
     symbol: str,
     *,
     now: Optional[datetime] = None,
+    interval: str = SPARKLINE_INTERVAL,
 ) -> List[Dict[str, Any]]:
     """`fetch_extended_bars` with the night session's bars beside the others, in the same
     ONE request: what both extended-hours readers ask for while
@@ -1067,14 +1326,36 @@ async def fetch_all_session_bars(
     The window also reaches the evening the newest night started on, so the 24-hour chart
     always gets a whole night: from Sunday for Monday's, however long ago the last regular
     session was.
+
+    ``interval="1min"`` reads the same bars at 1 minute, by day (`fetch_extended_bars`
+    says why): the sessions since the last regular one, plus the newest night's evening and
+    trade date — the days between hold no bar, so they are never asked for. After midnight,
+    while the night trades, its evening is not a finished day: read fresh for
+    `_NIGHT_EVENING_SETTLE_MINUTES` (its last minutes may land after the first read past
+    midnight), then shared for `_NIGHT_EVENING_MAX_AGE_SECONDS` at most until 04:00.
     """
     if now is None:
         now = datetime.now(ET)
     elif now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
-    start = min(
-        last_regular_session(now), latest_night_trade_date(now) - timedelta(days=1)
-    )
+    night = latest_night_trade_date(now)
+    start = min(last_regular_session(now), night - timedelta(days=1))
+    if interval == ONE_MINUTE:
+        today = now.astimezone(ET).date()
+        days = set(_trading_days_between(last_regular_session(now), today))
+        days.update(d for d in (night - timedelta(days=1), night) if d <= today)
+        max_age = None
+        if night_session_trade_date(now) == today:      # past midnight, the night trading
+            clock = now.astimezone(ET)
+            settling = clock.hour * 60 + clock.minute < _NIGHT_EVENING_SETTLE_MINUTES
+            max_age = {
+                today - timedelta(days=1): 0.0 if settling else _NIGHT_EVENING_MAX_AGE_SECONDS
+            }
+        return await _fetch_intraday_days(
+            fmp, symbol, ONE_MINUTE, days,
+            extended_hours=True, all_sessions=True, strict=True, today=today,
+            max_age=max_age,
+        )
     return await _fetch_intraday_bars(
         fmp, symbol, SPARKLINE_INTERVAL,
         start.isoformat(), now.astimezone(ET).date().isoformat(),
@@ -1205,7 +1486,8 @@ def latest_extended_bar(bars: Any) -> Optional[Dict[str, Any]]:
     ``{"price", "session", "date": "YYYY-MM-DD HH:MM:SS"}`` or None.
 
     The one scan behind the Holdings chip and the detail screens' after-hours line
-    (`extended_hours_service`), so both always name the same bar.
+    (`extended_hours_service`). Each runs it on its own cached read, so at one moment the
+    two can name different bars, each at most its cache's life old.
     """
     found = _last_regular_bar(bars)
     if found is None:
@@ -1378,11 +1660,12 @@ def after_hours_bars(bars: Any) -> Optional[Dict[str, Any]]:
     return {"session_date": day, "bars": [by_stamp[k] for k in sorted(by_stamp)]}
 
 
-#: The detail chart's 1D intervals → the bucket the 5-minute tail is folded into. The
-#: tail is read once at 5 minutes and never finer: a 1-minute chart gets 5-minute bars
-#: rather than a second, five-times-larger FMP read.
+#: The detail chart's 1D intervals → the bucket the tail and the night are folded into.
+#: They are read at 5 minutes, except for a 1-minute chart, which gets its own 1-minute
+#: read (2026-12-22; it used to be answered with 5-minute bars, which the app then hid
+#: because they would have mixed two bar sizes in the indicators).
 INTRADAY_INTERVAL_MINUTES: Dict[str, int] = {
-    "1min": 5,
+    "1min": 1,
     "5min": 5,
     "15min": 15,
     "30min": 30,
@@ -1390,8 +1673,11 @@ INTRADAY_INTERVAL_MINUTES: Dict[str, int] = {
 }
 
 
-def aggregate_intraday(bars: List[Dict[str, Any]], minutes: int) -> List[Dict[str, Any]]:
-    """Fold 5-minute rows into ``minutes``-wide OHLCV buckets, oldest first.
+def aggregate_intraday(
+    bars: List[Dict[str, Any]], minutes: int, *, source_minutes: int = 5
+) -> List[Dict[str, Any]]:
+    """Fold ``source_minutes``-wide rows (5, or 1 for the 1-minute read) into
+    ``minutes``-wide OHLCV buckets, oldest first.
 
     A bucket starts on the clock (``⌊minute / n⌋ · n``), which for 15, 30 and 60 minutes
     is also the 16:00 and 13:00 bells, and is stamped at its start as FMP stamps its own
@@ -1399,16 +1685,19 @@ def aggregate_intraday(bars: List[Dict[str, Any]], minutes: int) -> List[Dict[st
     row); close = the last row's close; volume = the sum of the known volumes (None when
     none is known); high / low = the extreme of the known highs / lows AND every close —
     a close can never lie outside its bar, so this is never wider than the truth, and it
-    is None only when no row knew one. ``minutes <= 5`` returns the rows unchanged (copied).
-    Rows without a parseable intraday stamp or a finite positive close are skipped.
+    is None only when no row knew one. ``minutes <= source_minutes`` returns the rows
+    unchanged (copied): they are already that size, and finer cannot be made up. Rows
+    without a parseable intraday stamp or a finite positive close are skipped.
     """
-    if minutes <= 0:
-        raise ValueError(f"aggregate_intraday: minutes must be positive, got {minutes}")
+    if minutes <= 0 or source_minutes <= 0:
+        raise ValueError(
+            f"aggregate_intraday: minutes must be positive, got {minutes} / {source_minutes}"
+        )
     rows = sorted(
         (b for b in bars if isinstance(b, dict) and isinstance(b.get("date"), str)),
         key=lambda b: b["date"],
     )
-    if minutes <= 5:
+    if minutes <= source_minutes:
         return [dict(b) for b in rows]
     buckets: Dict[str, Dict[str, Any]] = {}
     # Per bucket: the closes, the known highs / lows. Resolved after the pass.
@@ -1481,14 +1770,21 @@ def _filter_regular_hours(prices: List[Dict]) -> List[Dict]:
     return filtered
 
 
+def _dated_rows(rows: Any) -> List[Dict]:
+    """The rows that can be bars at all: dicts whose ``date`` is a string. One malformed
+    element (``None``, a bare string, an int date) used to raise inside the sort and fail
+    the WHOLE chart; the paged history (`_daily_page_rows`, `PriceColumns.from_rows`)
+    already dropped such rows, so the two routes disagreed about one upstream answer."""
+    if not isinstance(rows, list):
+        return []
+    return [r for r in rows if isinstance(r, dict) and isinstance(r.get("date"), str)]
+
+
 def _parse_historical(raw) -> List[Dict]:
     """Parse FMP historical response into sorted list (oldest-first)."""
-    historical = []
-    if isinstance(raw, dict):
-        historical = raw.get("historical", [])
-    elif isinstance(raw, list):
-        historical = raw
-    historical.sort(key=lambda p: p.get("date") or "")
+    historical = raw.get("historical") if isinstance(raw, dict) else raw
+    historical = _dated_rows(historical)
+    historical.sort(key=lambda p: p["date"])
     return historical
 
 
@@ -1544,6 +1840,16 @@ def _aggregate_prices(
     bucket reports one (FRED's close-only spot rows): a summed 0 would draw a confident
     zero-volume bar where no volume was ever observed. An open/high/low ≤ 0 is a missing
     print and takes no part in the bucket's range.
+
+    The same rules as `aggregate_intraday` (2026-12-21 deep check, BE-6):
+    - ``open`` is the bucket's FIRST day's open; unknown stays unknown (None), never
+      borrowed from a later day — a borrowed open drew the wrong body and colour;
+    - ``high`` / ``low`` take every CLOSE into account as well as the known highs / lows:
+      a day whose high/low is a missing print can still close above the other days' highs,
+      and a bucket whose high sat below its own close printed H < C on the readout and fed
+      a %K above 100 to the Stochastic. A close-only bucket (no known high/low at all,
+      FRED) keeps None — a range built from closes alone is not a range.
+    Rows are taken in date order within a bucket whatever order they arrive in.
     """
     if not daily_prices:
         return []
@@ -1552,7 +1858,10 @@ def _aggregate_prices(
     for p in daily_prices:
         if not isinstance(p, dict):
             continue
-        date_str = (p.get("date") or "")[:10]
+        raw_date = p.get("date")
+        if not isinstance(raw_date, str):
+            continue
+        date_str = raw_date[:10]
         try:
             # `fromisoformat`, not `strptime`: ~5x faster per row, and this runs over a
             # whole multi-decade history on the event loop.
@@ -1575,7 +1884,7 @@ def _aggregate_prices(
     result = []
     for key in sorted(groups.keys()):
         candles = groups[key]
-        opens = [f for f in (_positive_or_none(c.get("open")) for c in candles) if f is not None]
+        candles.sort(key=lambda c: c["date"][:10])
         highs = [f for f in (_positive_or_none(c.get("high")) for c in candles) if f is not None]
         lows = [f for f in (_positive_or_none(c.get("low")) for c in candles) if f is not None]
         closes = [
@@ -1588,10 +1897,10 @@ def _aggregate_prices(
 
         if closes:
             result.append({
-                "date": (candles[-1].get("date") or "")[:10],
-                "open": opens[0] if opens else None,
-                "high": max(highs) if highs else None,
-                "low": min(lows) if lows else None,
+                "date": candles[-1]["date"][:10],
+                "open": _positive_or_none(candles[0].get("open")),
+                "high": max(max(highs), max(closes)) if highs else None,
+                "low": min(min(lows), min(closes)) if lows else None,
                 "close": closes[-1],
                 "volume": sum(volumes) if volumes else None,
             })

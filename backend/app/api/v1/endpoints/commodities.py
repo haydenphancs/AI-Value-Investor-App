@@ -331,7 +331,7 @@ async def get_commodity_extended_hours(
         )
     fund = etf_ref_for(symbol)
     if fund is None:
-        return empty_extended_hours(symbol)
+        return empty_extended_hours(symbol, interval)
     try:
         return await get_extended_hours_service().get(fund, interval=interval, stored_type="etf")
     except HTTPException:

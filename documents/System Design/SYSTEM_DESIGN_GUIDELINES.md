@@ -1648,6 +1648,45 @@ the very next one and the bars were fetched after that session's bell; a screen 
 with an older chart fetches it once first. An open Assets tab rebuilds its feed every five minutes at
 night while the feed says the switch is on (`overnight_enabled`).
 
+**Tier 1 only: the 1-minute chart's own read (2026-12-22).** The detail route answers a 1-minute
+chart with 1-minute bars: its own read, in its own cache slot
+(`app/services/extended_hours_service.py::source_interval`; the cache is keyed by symbol and bar
+source, so a coarser chart is never folded from 1-minute bars), at the same TTLs. Every answer names
+its bar size (`bar_interval`). Until then a 1-minute request got the 5-minute bars, which the app
+refused on a 1-minute chart (two bar sizes would have mixed in its indicators): no tail, no night,
+and the "24-Hour Chart" toggle disabled at 1 minute. FMP answers a 1-minute request with its newest
+three calendar days only, so this read names its days, like the 1-minute chart in §7.2a
+(`app/services/chart_helper.py::fetch_extended_bars` / `fetch_all_session_bars` with
+`interval="1min"`): the sessions since the last regular one, plus the newest night's evening and
+trade date, today read fresh and the finished days shared until the next session boundary. For
+30 minutes after midnight (`chart_helper._NIGHT_EVENING_SETTLE_MINUTES`) the evening of the night
+trading is read fresh, never shared as finished: FMP may print its last minutes late. Until the night
+ends at 04:00 it is then shared for 15 minutes at most (`_NIGHT_EVENING_MAX_AGE_SECONDS`), never until
+the boundary, since FMP's delay while a night trades is unmeasured. A request of
+past days holding no trading day (a Sunday or holiday evening) that answers no bars is kept five
+minutes (`chart_helper._EMPTY_DAYS_TTL_SECONDS`), strict reads only; a trading day's empty answer is
+never kept (a degraded 200 would draw the session before as today's). The header's print (price,
+session, session date, overnight price) comes from whichever of the symbol's two reads holds the
+later trade (`extended_hours_service._newest_print`): a later 5-minute bucket wins (a bar's close is
+a trade made before its end, so this holds whatever FMP's habits); raw bar starts are never compared,
+since a 1-minute bar starting inside a 5-minute bar is no later than its close. Inside one bucket the
+1-minute print stands unless the 5-minute read STARTED a minute or more after it
+(`_SAME_BUCKET_LEAD_SECONDS`; a slot is timed from its read's start, never its finish). That never
+steps back with finished or forming 5-minute bars while the 5-minute close trails the 1-minute feed
+by at most a minute IN TOTAL (bar building plus feed delay). Not covered, FMP's habits here being
+unmeasured: a longer trail (the header steps back by the excess, pinned at one minute for a two-minute
+trail), a 1-minute feed behind the 5-minute one, and two reads overlapping in flight (about one
+read's latency). No single lead covers every habit; measuring the two feeds settles it. A read lends
+whatever its age within one stretch (`_tag_family`: the same last regular session and night switch,
+so across the 20:00 and 04:00 phase changes; never a regular-session read), and never without a
+print. So switching the chart
+between 1 minute and another interval never steps it back; the bars stay the chart's own. Cost: a
+second stream at the 5-minute read's pace, only while someone watches a 1-minute chart of that
+symbol; on a Monday morning or after a holiday, one more request for the last session's day, shared.
+The Assets chip and the Home pulse keep their 5-minute read. On iOS `ExtendedHoursFeed` stamps the
+bars with `bar_interval`, and an older server's silence with its 5-minute fold, so a shipped app gets
+the real 1-minute tail from the new server with no update.
+
 **Tier 1 with no Tier 2: page 0 of the shared Market news feed (2026-10-08).** Page 0 of
 `__MARKET__` is identical for every user and was re-read from `ticker_news_cache` on every
 Updates open. `news_cache_service.py` now remembers it per `limit` (1–50, so bounded) for 60 s,
@@ -2291,7 +2330,26 @@ pinches toward its left edge. First paint is unchanged.
   at least 210 bars before the first visible bar, including intraday and crypto 1W. FMP answers
   only the newest 7 / 42 / 28 / 89 days of one intraday request (5min / 15min / 30min / 1hour,
   probed 2026-10-21), so a longer intraday read is stitched from newest-first requests
-  (`chart_helper._fetch_intraday_span`); intraday paging reaches 15 years back.
+  (`chart_helper._fetch_intraday_span`); intraday paging reaches 15 years back. Each request of
+  that stitch whose `to` is before today (ET) holds finished sessions only, so it is shared
+  through the same byte-bounded tier until the close cycle turns
+  (`price_history_service.closed_intraday_chunk`, 2026-12-21). An empty answer and a failure are
+  never kept. Daily stock pages extend that one history (`ensure_covers`), and `has_more` stays
+  true while it is not yet complete.
+  A 1-minute request is answered with its newest THREE calendar days only (`[to − 2, to]`,
+  weekends counted; probed 2026-12-22), and a stitch that steps back from the oldest bar an
+  answer held stops at a weekend. So the 1D 1-minute chart names its sessions instead
+  (`chart_helper.one_minute_chart_days`: the newest session that has begun, the one before it,
+  and a warm-up of at least 231 bars, all by the ET date) and reads them day by day
+  (`chart_helper._fetch_intraday_days`): today in a request of its own, read fresh, and the
+  finished days in as few requests as the cap allows, shared through `closed_intraday_chunk`.
+  Any failed request fails the read, never a partial chart. Before 2026-12-22 it was one request
+  ending on the UTC date, which came back empty from Sunday 19:00 ET to Monday's open and after
+  every holiday.
+- **Earnings markers.** The chart's "E" dates (`GET /stocks/{t}/chart-events`) come from
+  `chart_events_service.py`: a process-local cache (6 h, 2,048 tickers) with `_inflight` dedup
+  and no Supabase tier. A failed FMP read is a typed error body, never an empty 200 (the app
+  caches a 200 for 24 h). The app fetches them only while the Earnings Dates setting is on.
 - **Client.** `ChartHistoryLoader` (one per detail ViewModel) keeps a contiguous, date-ordered
   store of the bars older than the current payload, with these rules:
   - a strict "older than the payload's first bar" merge;
@@ -11893,6 +11951,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-21 | Cay AI: question chips FILL the Ask bar and never send (owner: "if users hit on a question, it will fill out the Cay AI bar, then user can hit enter or send icon to ask"), on the five detail screens and the chat screen, follow-up questions included (a cut answer's "Continue your answer" still sends); the thinking card is one line at a fixed height that changes from step title to step title, and the server streams and stores the model's step TITLES only, never its reasoning (§9.3 data-leak row, `chat_thought_titles.py`) | The reasoning body narrated the instructions on screen ("I am bypassing all conversational pre-ambles") and was stored with the turn; a chip tap that sent at once was sometimes swallowed as a swipe, so users tapped twice | Showing the reasoning collapsed under the title (still stored, still a leak channel); a list of every title after the answer (owner: "no need to show all the title out after all") |
 | 2026-12-21 | Ask Cay AI security audit (§9.3, "Security audit (2026-12-21)"): injection fences on the merge, history and summarizer; chip shape filter; stored answer = what was shown; tool steps name only; no API response cached on the phone; Learn chats cleared on an identity change; bounded SSE parser; the disconnect refund honours a spent web search | Owner: "deep check all about cybersecurify also, no data leak, no hacking on prompt or anything." The phone's URL cache held sign-in requests, tokens and transcripts; "search the web" + an early disconnect drained the shared daily search cap for free | Cancelling the in-flight web search on a disconnect (its unit is already claimed and billed); a synthetic `error` frame on a parser overflow (the server's `error` frame lets the app re-send the turn); changing the billing policy (the owner kept it: "Keep as is") |
 | 2026-12-21 | Cay AI answer quality, measured live (79 graded answers, then 46 re-asked; $0.73 of a $3 cap): a company's reported figures come only from data or a tool, never memory; a missing number is said first; valuation gets the multiple beside its comparison and no verdict word; the technicals lens calls the chart tool for levels and volume; analyst questions lead with labelled estimates; split-adjusted EPS, latest-reported health ratios and elapsed runway months labelled as such; the snapshot note says "card computed <date>, not a statement date"; a rating action is credited to whoever made it | Answers recalled Apple's revenue from memory under a hedge, called a multiple "lofty" or "not a bargain", read support and resistance from one day's range, and dated balance-sheet ratios to the day the card was computed | A post-hoc redaction of verdict words (it would cut honest quotes; the rule lives in the prompt's recap, its last line); a second system-instruction line forbidding "system prompt" in refusals (no effect in 3 of 3 live tries, removed) |
+| 2026-12-22 | The 1-minute chart gets real 1-minute pre-market, after-hours and overnight bars (§7.1 "the 1-minute chart's own read"; §7.2a): a 1-minute read of its own, read day by day because FMP answers a 1-minute request with its newest three calendar days only; every extended-hours answer names its bar size (`bar_interval`); the regular 1D 1-minute chart reads its sessions by day too, which ends its empty Sunday evenings, Monday mornings and post-holiday mornings | The owner asked "why 1-minute chart don't show extended hours?" and then "Add the 1-min read". A live probe (8 calls, 2026-12-22) showed FMP serves 1-minute extended and overnight bars with full history, but caps each request at three calendar days | Drawing the 5-minute bars on a 1-minute chart outside the indicators (two bar sizes on one axis); one long 1-minute request (FMP drops the older days, so a Monday morning held no Friday); reusing `_fetch_intraday_span` (it stops at a weekend with no bars) |
 
 ---
 

@@ -324,8 +324,20 @@ def test_a_half_days_after_hours_bars_are_never_session_bars():
 
 
 def test_the_live_poll_never_writes_an_off_hours_quote_into_the_sessions_last_bar():
-    poll = _flat(_block(_code(_VMS / "TickerDetailViewModel.swift"), "private func pollQuotePrice() async"))
-    assert ("let newest = data.chartPricePoints.last, "
-            "MarketHoursUtil.isRegularSessionOpen() || newest.isExtendedHours {") in poll, (
-        "the poll patches the newest bar outside the session"
+    """The poll writes the live REGULAR price into the newest bar only while that bar is the one
+    still trading: the session open and before today's bell, the bar dated today in New York,
+    a regular-hours intraday bar or today's daily candle. The old gate also patched an
+    Extended Hours bar (the quote is never a pre/after-hours print) and, at 09:30, the previous
+    session's 15:55 bar (2026-12-21 deep check, FLOW-3)."""
+    vm = _code(_VMS / "TickerDetailViewModel.swift")
+    poll = _flat(_block(vm, "private func pollQuotePrice() async"))
+    assert "Self.livePatchedBars(data.chartPricePoints, interval: barsInterval, price: price)" in poll
+    assert "|| newest.isExtendedHours" not in poll, "the poll patches an extended-hours bar again"
+    helper = _flat(_block(vm, "static func livePatchedBars("))
+    assert "guard MarketHoursUtil.isRegularSessionOpen(at: now) else { return nil }" in helper
+    assert "guard !MarketHoursUtil.sessionHadClosed(today, at: now) else { return nil }" in helper
+    assert "guard newest.date.hasPrefix(today) else { return nil }" in helper, (
+        "the poll writes today's price into the previous session's last bar"
     )
+    assert "guard !newest.isExtendedHours else { return nil }" in helper
+    assert "guard interval == .daily else { return nil }" in helper, "a weekly/monthly bar is patched"

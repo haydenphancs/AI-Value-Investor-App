@@ -6,8 +6,9 @@
 //  "Second line", "Gray after-hours tail"):
 //  `GET /{stocks|etfs|indices|commodities}/{symbol}/extended-hours?interval=`.
 //
-//  The backend reads the licensed 5-minute `extended=true` bars (the Assets chip's source)
-//  and answers the newest print plus the last session's own after-hours bars. It computes no
+//  The backend reads the licensed `extended=true` bars (5-minute, the Assets chip's source;
+//  1-minute for a 1-minute chart since 2026-12-22, and says which in `bar_interval`) and
+//  answers the newest print plus the last session's own after-hours bars. It computes no
 //  move: the move is measured HERE from the price the header shows (`ExtendedHoursMove`), so
 //  the line and the big number above it always agree — the Assets rule ("measured from the
 //  row's own price").
@@ -42,12 +43,17 @@ nonisolated struct ExtendedHoursResponseDTO: Decodable, Sendable {
     let overnightAsOf: String?
     let overnightDate: String?
     let overnightBars: [StockPricePoint]
+    /// The size of every bar in the answer (`"1min"` … `"1hour"`), 2026-12-22. Nil from an
+    /// older server, which answered a 1-minute request with 5-minute bars
+    /// (`ExtendedHoursFeed.stampedInterval` falls back to that).
+    let barInterval: String?
     /// How many tail bars were dropped by the lenient decode (logged by the feed — a non-zero
     /// count is backend↔iOS contract drift).
     let droppedBarCount: Int
 
     enum CodingKeys: String, CodingKey {
         case symbol, session, price
+        case barInterval = "bar_interval"
         case asOf = "as_of"
         case sessionDate = "session_date"
         case afterHoursBars = "after_hours_bars"
@@ -87,6 +93,7 @@ nonisolated struct ExtendedHoursResponseDTO: Decodable, Sendable {
         let rawNight = lenient([LossyPoint].self, .overnightBars) ?? []
         let keptNight = rawNight.compactMap(\.point).filter { $0.close.isFinite && $0.close > 0 }
         overnightBars = keptNight
+        barInterval = lenient(String.self, .barInterval)
         droppedBarCount = raw.count - kept.count + rawNight.count - keptNight.count
     }
 
@@ -95,8 +102,9 @@ nonisolated struct ExtendedHoursResponseDTO: Decodable, Sendable {
         sessionDate: String?, afterHoursBars: [StockPricePoint],
         overnightEnabled: Bool = false, overnightPrice: Double? = nil,
         overnightAsOf: String? = nil, overnightDate: String? = nil,
-        overnightBars: [StockPricePoint] = []
+        overnightBars: [StockPricePoint] = [], barInterval: String? = nil
     ) {
+        self.barInterval = barInterval
         self.symbol = symbol
         self.session = session
         self.price = price

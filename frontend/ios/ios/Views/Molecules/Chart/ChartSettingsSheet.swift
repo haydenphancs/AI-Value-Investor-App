@@ -59,9 +59,12 @@ struct ChartSettingsSheet: View {
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, AppSpacing.sm)
                                         .background(
+                                            // OPAQUE under the selected label: primaryBlue on its
+                                            // own 15% tint measured 3.87:1 in light (2026-12-21 deep
+                                            // check, DRAW-1). The hue lives in the ink and the stroke.
                                             RoundedRectangle(cornerRadius: AppCornerRadius.small)
                                                 .fill(effectiveChartType == type
-                                                      ? AppColors.primaryBlue.opacity(0.15)
+                                                      ? AppColors.cardBackground
                                                       : AppColors.cardBackgroundLight.opacity(0.5))
                                         )
                                         .overlay(
@@ -209,7 +212,8 @@ struct ChartSettingsSheet: View {
     }
 
     /// The 24-hour chart needs the pre-market and after-hours bars around the night, so turning
-    /// it on turns Extended Hours on, and it reads off while Extended Hours is off.
+    /// it on turns Extended Hours on, and it reads off while Extended Hours is off. It works on
+    /// every 1D interval, 1 minute included (the backend's own 1-minute read, 2026-12-22).
     private var overnightBinding: Binding<Bool> {
         Binding(
             get: { chartSettings.drawsOvernight },

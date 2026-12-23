@@ -38,13 +38,15 @@ enum TechnicalIndicatorType: String, CaseIterable, Identifiable, Hashable {
     case bollingerBands = "Bollinger Bands"
     case volume = "Volume"
     case rsi14 = "RSI(14)"
-    case macd = "MACD(9-12-26)"
+    // The conventional fast, slow, signal order — what the calculator computes. The old
+    // label "MACD(9-12-26)" put the signal period first (2026-12-21 deep check, DRAW-3).
+    case macd = "MACD(12,26,9)"
     case stochastic = "Stoch(14,3,3)"
 
     var id: String { rawValue }
 
     /// What `ChartSettings` stores — NOT `rawValue`, which is the sheet LABEL
-    /// ("MACD(9-12-26)"). Storing the label meant relabelling or retuning a pane would
+    /// ("MACD(12,26,9)"). Storing the label meant relabelling or retuning a pane would
     /// silently switch it off for everyone who had it on. A storage contract: never change
     /// an id; a new case gets its own (the switch has no `default:`, so it cannot compile
     /// without one).
@@ -90,8 +92,11 @@ enum TechnicalIndicatorType: String, CaseIterable, Identifiable, Hashable {
         case .bollingerBands: return AppColors.accentGraphic   // matches OverlayRenderer
         case .volume:         return AppColors.growthSectorGray
         case .rsi14:          return AppColors.cautionGraphic  // matches SubChartCanvas
-        case .macd:           return AppColors.gainGraphic
-        case .stochastic:     return AppColors.accentCyan
+        case .macd:           return AppColors.gainGraphic     // the MACD line
+        // The %K line, which the pane strokes WITH this colour (%D is the amber second
+        // line). It was accentCyan, a colour the Stoch pane never drew (2026-12-21 deep
+        // check, MATH-3).
+        case .stochastic:     return AppColors.primaryGraphic
         }
     }
 }

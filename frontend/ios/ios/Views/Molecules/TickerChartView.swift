@@ -210,6 +210,14 @@ struct TickerChartView: View {
         assetContext.supportsExtendedHours && hasExtendedBars
     }
 
+    /// `MainChartCanvas`'s own predicate for drawing bars rather than "No chart data": two
+    /// or more bars, or any bar on a 1D session axis. The x-axis row and the scrub gesture
+    /// follow it, so neither appears over "No chart data" nor hides under a drawn bar
+    /// (2026-12-21 deep check, VIEW-5).
+    private func canvasDrawsBars(_ frame: ChartFrame) -> Bool {
+        frame.drawRange.count > 1 || (usesIntradayTimeMapping && !frame.isEmpty)
+    }
+
     /// Per-bar session fractions for the 1D chart (from the series' ET minute-of-day — no
     /// DateFormatter per bar), or nil for index mapping.
     private var intradayTimeFractions: [CGFloat]? {
@@ -455,7 +463,9 @@ struct TickerChartView: View {
                         yRange: yRange,
                         displayedRange: displayedRange,
                         canNavigate: canNavigate,
-                        canScrub: !awaiting,
+                        // Only over bars the canvas draws: a one-bar daily series reads "No
+                        // chart data", and a crosshair used to float over that text.
+                        canScrub: !awaiting && canvasDrawsBars(frame),
                         crosshairState: crosshairState,
                         viewport: viewportState,
                         onNavigationBegan: { requestOlderIfNeeded() }
@@ -485,8 +495,16 @@ struct TickerChartView: View {
                     series: series,
                     frame: frame,
                     displayedRange: displayedRange,
-                    showsExtendedBadge: { point in
-                        (drawsExtendedHours && point.isExtendedHours) || (seriesHasTail && point.isExtendedHours)
+                    // The interval the bars on screen were BUILT at (a pill tap shows the old
+                    // series until the new one lands), so a weekly bar is labelled as a week.
+                    barInterval: seriesBox.builtKey?.stamp.interval ?? displayedInterval,
+                    // From the series' own half-day-aware column — the one the renderers gray
+                    // and shade by. `StockPricePoint.isExtendedHours` keeps a fixed 16:00 bell,
+                    // so on a 13:00 close the 13:00-15:59 bars were drawn extended with no
+                    // badge (2026-12-21 deep check, DRAW-5 / VIEW-3).
+                    showsExtendedBadge: { i in
+                        (drawsExtendedHours || seriesHasTail)
+                            && series.isExtended.indices.contains(i) && series.isExtended[i]
                     }
                 )
             }
@@ -499,14 +517,17 @@ struct TickerChartView: View {
             }
             .padding(.horizontal, AppSpacing.lg)
 
-            // X-axis date labels
-            if frame.drawRange.count > 1 {
+            // X-axis date labels — whenever the canvas draws bars. A 1D session's axis comes
+            // from its session window, not its bar count: with one bar (9:30 on the 1-hour
+            // interval) the row was skipped, then pushed every pane down when bar 2 landed.
+            if canvasDrawsBars(frame) {
                 ChartXAxisLabels(
                     series: series,
                     frame: frame,
                     selectedRange: displayedRange,
                     useIntradayTimeMapping: usesIntradayTimeMapping,
-                    sessionWindow: sessionWindow
+                    sessionWindow: sessionWindow,
+                    barInterval: seriesBox.builtKey?.stamp.interval ?? displayedInterval
                 )
                     .padding(.horizontal, AppSpacing.lg)
             }
@@ -883,7 +904,8 @@ private struct ChartScrubHeader: View {
     let series: ChartSeries
     let frame: ChartFrame
     let displayedRange: ChartTimeRange
-    let showsExtendedBadge: (StockPricePoint) -> Bool
+    let barInterval: ChartInterval?
+    let showsExtendedBadge: (Int) -> Bool
 
     var body: some View {
         if crosshairState.isDragging, let i = crosshairState.index(in: series) {
@@ -900,7 +922,7 @@ private struct ChartScrubHeader: View {
             let fingerOnLeft = crosshairState.fingerOnLeft ?? (frame.x(i, width: 1) < 0.5)
             HStack(spacing: 0) {
                 if fingerOnLeft { Spacer(minLength: 0) }
-                chip(point)
+                chip(point, extended: showsExtendedBadge(i))
                 if !fingerOnLeft { Spacer(minLength: 0) }
             }
             .padding(.top, 2)
@@ -908,9 +930,9 @@ private struct ChartScrubHeader: View {
         }
     }
 
-    private func chip(_ point: StockPricePoint) -> some View {
+    private func chip(_ point: StockPricePoint, extended: Bool) -> some View {
         HStack(spacing: AppSpacing.xs) {
-            Text(displayedRange.formatDateForCrosshair(point.date))
+            Text(displayedRange.formatDateForCrosshair(point.date, interval: barInterval))
                 .font(AppTypography.caption)
                 .foregroundColor(AppColors.textMuted)
 
@@ -933,7 +955,7 @@ private struct ChartScrubHeader: View {
                     .foregroundColor(AppColors.textMuted)
             }
 
-            if showsExtendedBadge(point) {
+            if extended {
                 Text("EXT")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundColor(AppColors.textMuted)
@@ -1084,12 +1106,14 @@ final class ChartSeriesBox {
         }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = formatter.timeZone
-        // Crypto trades 24/7 — exact 1D/1W windows. Stocks need extra calendar days to
-        // cover weekends/holidays.
+        // Crypto trades 24/7 — an exact 1D window. A stock's 1D needs extra calendar days to
+        // reach back over a weekend or holiday. A WEEK is seven calendar days for every asset
+        // (it already holds its weekend): the stock's −10 drew 6-8 sessions under "1W"
+        // (2026-12-21 deep check, peer finding stock-chart-4).
         let shifted: Date?
         switch range {
         case .oneDay:      shifted = calendar.date(byAdding: .day, value: crypto ? -1 : -3, to: reference)
-        case .oneWeek:     shifted = calendar.date(byAdding: .day, value: crypto ? -7 : -10, to: reference)
+        case .oneWeek:     shifted = calendar.date(byAdding: .day, value: -7, to: reference)
         case .threeMonths: shifted = calendar.date(byAdding: .month, value: -3, to: reference)
         case .sixMonths:   shifted = calendar.date(byAdding: .month, value: -6, to: reference)
         case .oneYear:     shifted = calendar.date(byAdding: .year, value: -1, to: reference)

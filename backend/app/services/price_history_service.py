@@ -47,6 +47,7 @@ import logging
 import math
 import re
 import time
+import weakref
 from array import array
 from bisect import bisect_left
 from collections import OrderedDict
@@ -167,6 +168,32 @@ class ChartHistoryInputError(ValueError):
     """A malformed or out-of-range history request (the route answers 422)."""
 
 
+#: ET wall-clock times a closed intraday chunk never lives across: the pre-market start
+#: and the regular open. A split's ex-date adjustment lands before a session, so a chunk
+#: read before one would sit unadjusted beside the live (adjusted) newest request — a
+#: price cliff at the seam of the 1W chart (fix-pass review of PERF-3, 2026-12-21).
+_CHUNK_SESSION_BOUNDARIES_ET = ((4, 0), (9, 30))
+
+
+def _seconds_until_session_boundary(now: Optional[datetime] = None) -> float:
+    """Real seconds (DST-safe) until the next of `_CHUNK_SESSION_BOUNDARIES_ET`."""
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    now_utc = now.astimezone(timezone.utc)
+    local_day = now_utc.astimezone(ET).date()
+    for offset in (0, 1, 2):
+        day = local_day + timedelta(days=offset)
+        for hour, minute in _CHUNK_SESSION_BOUNDARIES_ET:
+            # Both sides in UTC: subtracting two datetimes sharing one tzinfo is naive
+            # wall-clock arithmetic and is an hour off across a DST change.
+            at = datetime(day.year, day.month, day.day, hour, minute, tzinfo=ET)
+            seconds = (at.astimezone(timezone.utc) - now_utc).total_seconds()
+            if seconds > 0:
+                return max(1.0, seconds)
+    return float(_CLOSED_WINDOW_TTL)
+
+
 def _settled_cutoff_date(now: Optional[datetime] = None) -> str:
     """ISO date of the most recent SETTLED session — the last row a daily history may hold.
 
@@ -197,6 +224,8 @@ class PriceColumns:
     __slots__ = (
         "dates", "opens", "highs", "lows", "closes", "volumes",
         "settled_through", "complete", "capped_start",
+        # The aggregate memo holds its SOURCE history weakly (`_aggregate`).
+        "__weakref__",
     )
 
     def __init__(
@@ -448,6 +477,11 @@ _INTRADAY_BEFORE_RE = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
 _DAILY_BEFORE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
+#: The earliest cursor a history page accepts. Below the oldest index history (the Dow's
+#: 1890s), far above the dates whose page arithmetic leaves `datetime.date`'s range.
+_EARLIEST_CURSOR = date(1800, 1, 1)
+
+
 def parse_before(interval: str, before: str, *, now: Optional[datetime] = None) -> date:
     """Validate an EXCLUSIVE cursor and return its calendar day.
 
@@ -481,6 +515,12 @@ def parse_before(interval: str, before: str, *, now: Optional[datetime] = None) 
         now = now.replace(tzinfo=timezone.utc)
     if day > now.astimezone(ET).date() + timedelta(days=1):
         raise ChartHistoryInputError(f"`before` {before[:32]!r} is in the future")
+    if day < _EARLIEST_CURSOR:
+        # No listed price history starts this early, and a cursor in the first years AD
+        # overflowed `date` in the intraday and crypto page arithmetic (an OverflowError
+        # answered as a 502). Refused for every interval at once (fix-pass review round 3,
+        # FP-BACKEND-4).
+        raise ChartHistoryInputError(f"`before` {before[:32]!r} is before any price history")
     return day
 
 
@@ -778,9 +818,14 @@ class PriceHistoryService:
         None → computed, not memoised, e.g. for an `ensure_covers` partial)."""
         from app.services.chart_helper import _aggregate_prices, drop_partial_leading_bucket
 
+        # The memo is keyed on the source history's IDENTITY (a rebuild in the same cycle
+        # after a split re-adjustment has the same dates and length but different prices, so
+        # no fingerprint may stand in for it), held WEAKLY: a strong reference kept every
+        # evicted or refreshed daily history alive outside `_histories`' byte budget
+        # (~312 KB per 26-year symbol, charged ~63 KB; 2026-12-21 deep check, BE-7).
         if memo_key is not None:
             hit = self._aggregates.get(memo_key)
-            if hit is not None and hit[0] is cols:
+            if hit is not None and hit[0]() is cols:
                 return hit[1]
         daily = cols.rows()
         bars = _aggregate_prices(daily, interval)
@@ -791,7 +836,7 @@ class PriceHistoryService:
             capped_start=False,
         )
         if memo_key is not None and cols.complete:
-            self._aggregates.put(memo_key, (cols, agg), agg.nbytes)
+            self._aggregates.put(memo_key, (weakref.ref(cols), agg), agg.nbytes)
         return agg
 
     async def aggregated(
@@ -912,7 +957,24 @@ class PriceHistoryService:
                 )
             return {**base, **page}
 
-        cols = await self.full_daily(asset, history_symbol, fmp=fmp)
+        if asset == ASSET_STOCK and served == DAILY:
+            # A daily page needs `limit` sessions before the cursor, not the whole
+            # history: `ensure_covers` returns as soon as the newest FMP page(s) reach that
+            # far (usually the first, ~19.8 years), while the older pages keep loading
+            # behind the same build. A page used to wait for all of them — 3+ sequential
+            # calls for an old listing (2026-12-21 deep check, PERF-4). 252 sessions a
+            # year plus a margin for closures. Weekly/monthly stay on the complete
+            # history: a bucket cut by a partial would draw a truncated first candle.
+            span_days = math.ceil(limit * 365 / 252) + 10
+            # A cursor in the first ~20 years AD would overflow `date` (OverflowError →
+            # a 503 with a stack trace); such a page simply needs the whole history.
+            reach = (
+                before_day - timedelta(days=span_days)
+                if before_day.toordinal() > span_days else date.min
+            )
+            cols = await self.ensure_covers(fmp, history_symbol, reach)
+        else:
+            cols = await self.full_daily(asset, history_symbol, fmp=fmp)
         if served == DAILY:
             series = cols
         else:
@@ -924,8 +986,9 @@ class PriceHistoryService:
             **base,
             "bars": series.rows(lo, hi, round_close=rounding),
             # False only here: the series is non-empty (an empty one raised above) and
-            # this page reached its first row.
-            "has_more": lo > 0,
+            # this page reached its first row OF A COMPLETE history (a partial's first
+            # row is only where the loaded pages end).
+            "has_more": lo > 0 or not cols.complete,
             "settled_through": cols.settled_through,
             # The first row is the symbol's first bar unless the source was cut at a plan
             # cap (CoinGecko's daily look-back): there the leftmost bars are warm-up.
@@ -961,7 +1024,7 @@ class PriceHistoryService:
             # an empty window, and empty windows END the series.
             rows = await _fetch_intraday_span(
                 fmp, upstream, interval, start.isoformat(), min(end, today).isoformat(),
-                extended_hours, strict=True,
+                extended_hours, strict=True, cache_closed=False,   # cached whole, below
             )
             rows = [r for r in rows if isinstance(r.get("date"), str) and len(r["date"]) > 10]
             self._windows.put(
@@ -1153,6 +1216,54 @@ class PriceHistoryService:
                     ttl = _DAILY_RESULT_TTL_OPEN if is_market_active() else _DAILY_RESULT_TTL_CLOSED
                 self._results.put(
                     full_key, _Entry(rows, cycle=cutoff, ttl=ttl, client=fmp),
+                    len(rows) * _ROW_DICT_BYTES + 256,
+                )
+            return rows
+
+        rows = await asyncio.shield(self._join_or_start(full_key, _build))
+        return _copy_rows(rows)
+
+
+    async def closed_intraday_chunk(
+        self,
+        fmp: Any,
+        key: Tuple,
+        build: Callable[[], Awaitable[List[Dict[str, Any]]]],
+        *,
+        empty_ttl: float = 0.0,
+        max_ttl: Optional[float] = None,
+    ) -> List[Dict[str, Any]]:
+        """One request of a stitched intraday read whose ``to`` is before today (ET):
+        finished sessions only, so it is shared until the close cycle turns (12 h at most)
+        and concurrent readers share one FMP call. A failure is never cached. An empty
+        answer is kept only for ``empty_ttl`` seconds (default never: a degraded upstream
+        answer usually is one); only a caller whose request can hold no regular session
+        passes one, since only there an empty answer is usually real. ``max_ttl`` caps the
+        life of any answer, for a request whose past day may still be filling (a night's
+        evening). Callers own the rows."""
+        full_key = ("span", _client_token(fmp)) + tuple(key)
+        cutoff = _settled_cutoff_date()
+        entry = self._windows.get(full_key)
+        if entry is not None and entry.fresh(cutoff):
+            return _copy_rows(entry.value)
+
+        async def _build() -> List[Dict[str, Any]]:
+            # The session-start deadline is taken BEFORE the read: a read that crosses
+            # 04:00 or 09:30 ET while in flight must not be stored with the NEXT
+            # boundary's life (fix-pass review round 3, FP-BACKEND-2). Elapsed time on the
+            # monotonic clock, so a wall-clock step cannot stretch it.
+            until_boundary = _seconds_until_session_boundary()
+            started = time.monotonic()
+            rows = await build()
+            ttl = min(float(_CLOSED_WINDOW_TTL), until_boundary - (time.monotonic() - started))
+            if max_ttl is not None:
+                ttl = min(ttl, float(max_ttl))
+            if not rows:
+                ttl = min(ttl, float(empty_ttl))
+            if ttl > 0:
+                self._windows.put(
+                    full_key,
+                    _Entry(rows, cycle=cutoff, ttl=ttl, client=fmp),
                     len(rows) * _ROW_DICT_BYTES + 256,
                 )
             return rows

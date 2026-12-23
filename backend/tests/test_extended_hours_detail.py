@@ -296,7 +296,8 @@ async def test_pre_market_prints_today_and_keeps_yesterdays_tail(clock):
 async def test_no_read_in_the_regular_session(clock):
     fmp = _RecordingFMP(_SESSION)
     out = await ExtendedHoursService(fmp).get("CRM", now=_REGULAR)
-    assert out == ehs.empty_extended_hours("CRM")
+    assert out == ehs.empty_extended_hours("CRM", "5min")
+    assert out["bar_interval"] == "5min"
     assert fmp.calls == []
 
 
@@ -380,17 +381,22 @@ async def test_a_failure_raises_and_is_never_cached(clock, caplog):
 
 
 @pytest.mark.asyncio
-async def test_concurrent_callers_share_one_read_and_every_interval_shares_it(clock):
+async def test_concurrent_callers_share_one_read_per_bar_size(clock, monkeypatch):
+    # 5 minutes and every coarser interval share ONE 5-minute read; a 1-minute chart has its
+    # own 1-minute read (2026-12-22: it used to get the 5-minute bars, which the app hid).
+    monkeypatch.setattr(ehs.settings, "OVERNIGHT_SESSION_ENABLED", False)
     gate = asyncio.Event()
     fmp = _RecordingFMP(_SESSION, gate=gate)
     svc = ExtendedHoursService(fmp)
     tasks = [asyncio.create_task(svc.get("CRM", interval=iv, now=_AFTER_HOURS))
-             for iv in ("1min", "5min", "15min", "30min", "1hour")]
+             for iv in ("1min", "5min", "15min", "30min", "1hour", "1min", "15min")]
     await asyncio.sleep(0)
     gate.set()
     results = await asyncio.gather(*tasks)
-    assert len(fmp.calls) == 1
-    assert [len(r["after_hours_bars"]) for r in results] == [3, 3, 2, 2, 2]  # 16:00+16:05 | 17:00 on every coarser grid
+    assert sorted(c[1]["interval"] for c in fmp.calls) == ["1min", "5min"]
+    assert [r["bar_interval"] for r in results] == [
+        "1min", "5min", "15min", "30min", "1hour", "1min", "15min"]
+    assert [len(r["after_hours_bars"]) for r in results[:5]] == [3, 3, 2, 2, 2]  # 16:00+16:05 | 17:00 on every coarser grid
     fifteen = results[2]["after_hours_bars"]
     assert fifteen[0] == _ohlc("2026-10-29 16:00:00", 101.0, 101.4, 100.5, 100.6, 30)
     assert {r["price"] for r in results} == {102.5}
@@ -495,9 +501,9 @@ async def test_an_index_reads_the_proxy_it_shows(monkeypatch, raw, proxy):
 async def test_an_unprofiled_index_answers_empty_without_a_read(monkeypatch):
     fake = _FakeService()
     _patch(monkeypatch, indices_ep, fake)
-    out = await indices_ep.get_index_extended_hours("^RUT", interval="5min")
+    out = await indices_ep.get_index_extended_hours("^RUT", interval="1min")
     assert fake.calls == []
-    assert out == ehs.empty_extended_hours("^RUT")
+    assert out == ehs.empty_extended_hours("^RUT", "1min")
 
 
 @pytest.mark.asyncio
@@ -515,9 +521,10 @@ async def test_a_metal_reads_the_fund_it_shows(monkeypatch, raw, fund):
 async def test_fred_withdrawn_and_unknown_commodities_answer_empty_without_a_read(monkeypatch, raw):
     fake = _FakeService()
     _patch(monkeypatch, commodities_ep, fake)
-    out = await commodities_ep.get_commodity_extended_hours(raw, interval="5min")
+    out = await commodities_ep.get_commodity_extended_hours(raw, interval="1min")
     assert fake.calls == []
     assert out["session"] is None and out["after_hours_bars"] == []
+    assert out["bar_interval"] == "1min"
 
 
 @pytest.mark.asyncio
@@ -600,9 +607,10 @@ def test_every_route_is_declared_on_its_guarded_router():
 ])
 def test_the_response_validates_and_keeps_every_key(payload):
     dumped = ExtendedHoursResponse.model_validate(payload).model_dump()
-    assert set(dumped) == {"symbol", "session", "price", "as_of", "session_date",
-                           "after_hours_bars", "overnight_enabled", "overnight_price",
-                           "overnight_as_of", "overnight_date", "overnight_bars"}
+    assert set(dumped) == {"symbol", "bar_interval", "session", "price", "as_of",
+                           "session_date", "after_hours_bars", "overnight_enabled",
+                           "overnight_price", "overnight_as_of", "overnight_date",
+                           "overnight_bars"}
     assert all(math.isfinite(b["close"]) for b in dumped["after_hours_bars"])
 
 

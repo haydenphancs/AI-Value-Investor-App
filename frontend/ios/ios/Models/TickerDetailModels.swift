@@ -180,6 +180,27 @@ enum ChartTimeRange: String, CaseIterable {
             return ChartDateFormatters.fullDate.string(from: date)           // "Mar 7, 2025"
         }
     }
+
+    /// The crosshair label for a bar of `interval`. A weekly or monthly bar is a BUCKET dated
+    /// by its last session (`backend chart_helper._aggregate_prices`), and the chip beside it
+    /// prints the bucket's open-to-close move and total volume — so it names the period
+    /// ("Wk of Dec 14, 2026", "Dec 2026"), never one trading day (2026-12-21 deep check,
+    /// VIEW-4). Every other interval reads as `formatDateForCrosshair(_:)`.
+    func formatDateForCrosshair(_ dateString: String, interval: ChartInterval?) -> String {
+        guard interval == .weekly || interval == .monthly,
+              !ChartDateFormatters.isIntraday(dateString),
+              let date = ChartDateFormatters.parseDate(dateString) else {
+            return formatDateForCrosshair(dateString)
+        }
+        if interval == .monthly {
+            return ChartDateFormatters.monthYearFull.string(from: date)      // "Dec 2026"
+        }
+        // The week's Monday: Calendar weekdays run Sunday = 1 ... Saturday = 7.
+        let calendar = ChartDateFormatters.marketCalendar
+        let weekday = calendar.component(.weekday, from: date)
+        let monday = calendar.date(byAdding: .day, value: -((weekday + 5) % 7), to: date) ?? date
+        return "Wk of " + ChartDateFormatters.fullDate.string(from: monday)  // "Wk of Dec 14, 2026"
+    }
 }
 
 // MARK: - Chart Date Formatters (cached, thread-safe)
@@ -234,6 +255,7 @@ enum ChartDateFormatters {
     static let monthYear: DateFormatter = marketFormatter("MMM ''yy")        // "Mar '25"
     static let year: DateFormatter = marketFormatter("yyyy")                 // "2025"
     static let fullDate: DateFormatter = marketFormatter("MMM d, yyyy")      // "Mar 7, 2025"
+    static let monthYearFull: DateFormatter = marketFormatter("MMM yyyy")    // "Mar 2025"
     static let timeOnly: DateFormatter = marketFormatter("h:mm a")           // "10:30 AM"
 
     /// "Mon 10 AM" on a 12-hour phone, "Mon 13:00" on a 24-hour one — never a fixed format.

@@ -129,6 +129,12 @@ class CryptoDetailViewModel: ObservableObject {
     private let apiClient = APIClient.shared
     private let stockRepository: StockRepository = .shared
     private var chartRefreshTask: Task<Void, Never>?
+    /// When an intraday tick last asked `/core` for the rolling 24 h anchor
+    /// (`refreshedRollingAnchor`), success or not.
+    private var rollingAnchorReadAt: Date?
+    /// How often an intraday tick re-reads the anchor: the backend refreshes a coin's 24 h
+    /// change about every five minutes, so a faster read buys nothing.
+    private static let rollingAnchorMaxAge: TimeInterval = 120
     private var cancellables = Set<AnyCancellable>()
     /// Monotonic token for full-detail fetches (initial load / refresh). Each fetch captures
     /// the current value before awaiting and only applies its result if still current — so
@@ -845,6 +851,27 @@ class CryptoDetailViewModel: ObservableObject {
         chartRefreshTask = nil
     }
 
+    /// The price 24 h before the backend's latest read (`/core`'s price − its 24 h change),
+    /// at most every `rollingAnchorMaxAge`; nil when not due, unknown or unreadable — the
+    /// caller then keeps the anchor in hand. Never puts `/core`'s price on screen: the
+    /// chart's last candle is newer.
+    private func refreshedRollingAnchor(range: ChartTimeRange, interval: ChartInterval) async -> Double? {
+        if let at = rollingAnchorReadAt, Date().timeIntervalSince(at) < Self.rollingAnchorMaxAge { return nil }
+        rollingAnchorReadAt = Date()
+        do {
+            let core = try await stockRepository.getCryptoCore(
+                symbol: cryptoSymbol, range: range.rawValue, interval: interval.rawValue
+            )
+            guard core.changeKnown != false, core.currentPrice.isFinite, core.currentPrice > 0 else { return nil }
+            let anchor = core.currentPrice - core.priceChange
+            return anchor.isFinite && anchor > 0 ? anchor : nil
+        } catch {
+            guard !Task.isCancelled else { return nil }
+            log.warning("24 h anchor read failed for \(self.cryptoSymbol, privacy: .public) — keeping the one in hand: \(String(describing: error), privacy: .public)")
+            return nil
+        }
+    }
+
     /// Lightweight chart-only refresh on an intraday interval — the same bars-only route
     /// (`/crypto/{symbol}/chart`, under the repository's 25 s chart TTL) the range tap uses,
     /// so every payload the history loader absorbs comes from ONE series builder. It used to
@@ -868,6 +895,11 @@ class CryptoDetailViewModel: ObservableObject {
             )
             guard gen == self.detailRequestGen else { return }
             let pricePoints = chartResponse.prices
+            // The 24 h change is ROLLING: its anchor (the price 24 h ago) moves with the
+            // clock. Re-read from `/core` every couple of minutes; nil keeps the one in hand.
+            let freshAnchor: Double? = pricePoints.isEmpty ? nil
+                : await refreshedRollingAnchor(range: range, interval: interval)
+            guard gen == self.detailRequestGen else { return }
             // An empty tick never wipes the bars on screen; a superseded one never paints.
             if !pricePoints.isEmpty, acceptsChartBars(seq: seq), var data = self.cryptoData {
                 data.chartPricePoints = pricePoints
@@ -876,13 +908,19 @@ class CryptoDetailViewModel: ObservableObject {
                 // and the chart's dashed baseline (previousClose = currentPrice -
                 // priceChange); updating currentPrice alone desynced the header and
                 // shifted the baseline off the true prior close.
-                if let lastClose = pricePoints.last?.close {
-                    let anchor = data.currentPrice - data.priceChange  // true prior close
+                if let lastClose = pricePoints.last?.close, lastClose.isFinite, lastClose > 0 {
+                    // The anchor fixed at LOAD time drifted the longer the screen stayed open:
+                    // six hours later the header measured against the price 30 h back
+                    // (2026-12-21 deep check, FLOW-4). Without a known change there is no
+                    // anchor at all: the price moves, the "—" stays.
+                    let anchor: Double? = freshAnchor
+                        ?? (data.changeKnown ? data.currentPrice - data.priceChange : nil)
                     data.currentPrice = lastClose
-                    data.priceChange = lastClose - anchor
-                    data.priceChangePercent = anchor != 0
-                        ? (data.priceChange / anchor) * 100
-                        : data.priceChangePercent
+                    if let anchor, anchor.isFinite, anchor > 0 {
+                        data.priceChange = lastClose - anchor
+                        data.priceChangePercent = (data.priceChange / anchor) * 100
+                        data.changeKnown = true
+                    }
                 }
                 self.cryptoData = data
                 // Same stamp as the bars on screen → a tail merge, no version bump: a chart

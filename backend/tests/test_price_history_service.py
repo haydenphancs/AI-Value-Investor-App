@@ -239,6 +239,112 @@ async def test_ensure_covers_waits_for_older_pages_when_page_one_is_not_enough()
     assert cols.complete and len(cols) == 7000
 
 
+# ── PERF-4 (2026-12-21): a daily history page needs only the pages it covers ─────
+
+@pytest.mark.asyncio
+async def test_a_daily_page_returns_while_older_fmp_pages_are_still_loading():
+    """A pan-back page used to wait for the WHOLE history (3+ sequential FMP calls for
+    an old listing); it needs only `limit` sessions before its cursor."""
+    fmp = _PagedFMP(7000, block_page=2)
+    svc = _svc()
+    before = _weekdays_back(1000)[0].isoformat()
+    page = await asyncio.wait_for(
+        svc.history_page(PH.ASSET_STOCK, "INTC", "daily", before=before, limit=500, fmp=fmp),
+        timeout=2.0,
+    )
+    dates = [b["date"] for b in page["bars"]]
+    assert len(dates) == 500 and dates == sorted(dates) and dates[-1] < before
+    want = [d.isoformat() for d in _weekdays_back(1500)[:500]]
+    assert dates == want, "the page is not the 500 sessions right before the cursor"
+    assert page["has_more"] is True and page["reached_start"] is False
+    fmp.release.set()
+    await svc.full_daily(PH.ASSET_STOCK, "INTC", fmp=fmp)
+    assert len(fmp.calls) == 2, "the page and the full history must share one walk"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asset,interval,before", [
+    (PH.ASSET_STOCK, "daily", "0001-01-02"),
+    (PH.ASSET_STOCK, "daily", "0019-12-31"),
+    (PH.ASSET_ETF, "5min", "0001-01-03 09:30:00"),
+    (PH.ASSET_INDEX, "1hour", "0005-06-01 10:00:00"),
+    (PH.ASSET_CRYPTO, "1hour", "0001-01-02 00:00:00"),
+    (PH.ASSET_STOCK, "daily", "1799-12-31"),
+])
+async def test_a_cursor_before_any_price_history_is_refused_for_every_interval(asset, interval, before):
+    """`before - (limit sessions in days)` overflowed `date` for a cursor in the first ~20
+    years AD (fix-pass review of PERF-4), and the intraday and crypto page arithmetic still
+    did after the daily branch was clamped (review round 3, FP-BACKEND-4): an OverflowError
+    became a 502 with a stack trace. Such a cursor is a malformed request (422), refused
+    before any read."""
+    fmp = _PagedFMP(300)
+    with pytest.raises(PH.ChartHistoryInputError, match="before any price history"):
+        await _svc().history_page(asset, "INTC", interval, before=before, limit=5000, fmp=fmp)
+    assert fmp.calls == []
+
+
+@pytest.mark.asyncio
+async def test_the_earliest_cursor_itself_pages_without_overflow():
+    """The floor is inclusive, and the daily page's reach arithmetic stays inside `date`
+    there (it clamps to `date.min` below), so the answer is the honest empty first page."""
+    assert PH.parse_before("daily", "1800-01-01") == date(1800, 1, 1)
+    page = await _svc().history_page(PH.ASSET_STOCK, "INTC", "daily", before="1800-01-01",
+                                     limit=5000, fmp=_PagedFMP(300))
+    assert page["bars"] == [] and page["has_more"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_daily_page_at_the_edge_of_the_loaded_pages_never_claims_the_start():
+    """A partial's first row is where the LOADED pages end, not the listing day. A long
+    halt inside FMP's newest page makes a page start there while page two (older bars)
+    is still loading: it must say "more", never "this is the first bar"."""
+    fmp = _PagedFMP(10, block_page=2)
+    older = _weekdays_back(2000, end=date(1994, 1, 3))      # page two
+    before_halt = _weekdays_back(30, end=date(1995, 1, 31))  # oldest rows of page one
+    recent = _weekdays_back(4970)                            # then a 20-year halt
+    fmp.history = _rows(older + before_halt + recent)
+    svc = _svc()
+    page = await asyncio.wait_for(svc.history_page(
+        PH.ASSET_STOCK, "HALT", "daily", before=recent[10].isoformat(), limit=100, fmp=fmp,
+    ), timeout=2.0)
+    assert len(fmp.calls) == 2, "the page must come from the partial (page two blocked)"
+    assert page["bars"][0]["date"] > older[-1].isoformat()
+    assert len(page["bars"]) < 100, "the fixture must run the page past the loaded rows"
+    assert page["has_more"] is True, "older FMP pages exist: never stop the pan-back here"
+    assert page["reached_start"] is False
+    fmp.release.set()
+    full = await svc.full_daily(PH.ASSET_STOCK, "HALT", fmp=fmp)
+    assert full.complete and full.dates[0] == older[0].toordinal()
+
+
+@pytest.mark.asyncio
+async def test_a_weekly_page_still_waits_for_the_complete_history():
+    """A bucket cut by a partial history would draw a truncated first candle."""
+    fmp = _PagedFMP(7000, block_page=2)
+    svc = _svc()
+    task = asyncio.ensure_future(svc.history_page(
+        PH.ASSET_STOCK, "INTC", "weekly", before=_weekdays_back(1000)[0].isoformat(), fmp=fmp,
+    ))
+    await asyncio.sleep(0.05)
+    assert not task.done(), "a weekly page was served from a partial history"
+    fmp.release.set()
+    page = await asyncio.wait_for(task, timeout=2.0)
+    # The default weekly limit (5,000) holds every older bucket of a complete history.
+    assert page["bars"] and page["has_more"] is False and page["reached_start"] is True
+    assert page["bars"][0]["date"] <= _weekdays_back(7000)[4].isoformat()
+
+
+@pytest.mark.asyncio
+async def test_the_last_daily_page_of_a_complete_history_reaches_the_start():
+    fmp = _PagedFMP(1200)
+    page = await _svc().history_page(
+        PH.ASSET_STOCK, "INTC", "daily", before=_weekdays_back(1100)[0].isoformat(),
+        limit=500, fmp=fmp,
+    )
+    assert len(page["bars"]) == 100
+    assert page["has_more"] is False and page["reached_start"] is True
+
+
 # ── a failed page is not the start of history ───────────────────────────────
 
 @pytest.mark.asyncio
@@ -393,6 +499,41 @@ async def test_the_bucket_memo_runs_the_aggregation_once_per_history(monkeypatch
     for before in ("2025-01-03", "2023-01-06", "2021-01-08"):
         await svc.history_page(PH.ASSET_STOCK, "INTC", "weekly", before=before, fmp=fmp)
     assert calls == ["weekly"], calls
+
+
+def test_the_bucket_memo_holds_its_source_history_weakly():
+    """BE-7 (2026-12-21): the memo used to hold the daily history STRONGLY, so every evicted
+    or refreshed history stayed alive outside `_histories`' byte budget. It must hold it
+    weakly — and a REBUILT history with the same dates (a same-cycle split re-adjustment)
+    must miss, so no fingerprint may replace the identity check."""
+    import gc
+    import weakref
+
+    svc = PH.PriceHistoryService()
+    days = _weekdays_back(400)
+    cols = PH.PriceColumns.from_rows(
+        _rows(days, in_progress=False), settled_through=_CUTOFF, complete=True,
+        capped_start=False,
+    )
+    key = ("stock", "INTC", "weekly")
+    first = svc._aggregate(key, cols, "weekly")
+    assert svc._aggregate(key, cols, "weekly") is first, "a live history must hit the memo"
+
+    # Same dates, re-adjusted prices: a different object → recomputed, never the old bars.
+    halved = [dict(r, open=r["open"] / 2, high=r["high"] / 2, low=r["low"] / 2,
+                   close=r["close"] / 2) for r in _rows(days, in_progress=False)]
+    rebuilt = PH.PriceColumns.from_rows(
+        halved, settled_through=_CUTOFF, complete=True, capped_start=False,
+    )
+    again = svc._aggregate(key, rebuilt, "weekly")
+    assert again is not first and again.closes[-1] == pytest.approx(first.closes[-1] / 2)
+
+    ref = weakref.ref(cols)
+    del cols, first
+    gc.collect()
+    assert ref() is None, "the aggregate memo kept a dropped daily history alive"
+    held = svc._aggregates.get(key)
+    assert held is not None and held[0]() is rebuilt
 
 
 # ── the fetch_chart_data result cache ───────────────────────────────────────

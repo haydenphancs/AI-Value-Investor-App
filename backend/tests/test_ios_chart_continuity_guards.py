@@ -755,9 +755,12 @@ def test_a_stock_screen_opening_on_3m_plus_fetches_its_bars_right_after_core():
     assert fetch.count("guard reportFailure else {") == 2, "both the empty and the failed answer must stay silent"
     # The overview must not replace the first-paint bars for the same stamp (they carry
     # today's unfinished daily bar; the overview's daily slice stops at the last close), and
-    # a first-paint answer landing AFTER the overview's bars is dropped.
+    # a first-paint answer landing AFTER the overview's bars is dropped — except the one
+    # read for the overview's own daily stamp while its bars miss today's session, which
+    # brings that candle (chart deep check 2026-12-21, review round 3: superseding it only
+    # sent the identical request again).
     assert "|| drewFirstPaint" in vm
-    assert "if !display.chartPricePoints.isEmpty { self.chartRequestGen += 1 }" in vm
+    assert "if !display.chartPricePoints.isEmpty && !inFlightCoversToday { self.chartRequestGen += 1 }" in vm
     # Inside the core task's `tickerData == nil` branch: a full model already on screen
     # owns the chart.
     owners = []

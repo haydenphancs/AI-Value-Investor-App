@@ -293,7 +293,7 @@ async def get_index_extended_hours(
         )
     proxy = profiled_proxy_symbol(symbol)
     if proxy is None:
-        return empty_extended_hours(symbol)
+        return empty_extended_hours(symbol, interval)
     try:
         return await get_extended_hours_service().get(proxy, interval=interval, stored_type="etf")
     except HTTPException:

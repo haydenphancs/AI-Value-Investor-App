@@ -1,7 +1,9 @@
 """Indicator warm-up and window completeness for the shared chart fetcher (plan B3).
 
   * intraday: ≥ 210 bars of warm-up before the range at every pageable bar size (a flat
-    7 days left MA(200) blank on 15m/30m/1h), while 1min/5min keep their 7-day window;
+    7 days left MA(200) blank on 15m/30m/1h), while 5min keeps its 7-day window; the 1D
+    1-minute chart names its sessions instead (`one_minute_chart_days`, 2026-12-22, tested in
+    test_one_minute_extended_read.py) and never reaches `_intraday_warmup_from`;
   * stock 5Y monthly is no longer cut at FMP's 5,000-row cap (MA(200) needs ~22 years);
   * a weekly/monthly chart's OLDEST bucket is complete (bucketed from the full daily
     history, then windowed — never from a mid-week window start);
@@ -15,6 +17,8 @@ Hermetic: fake FMP / CoinGecko / FRED clients only.
 
 from __future__ import annotations
 
+import asyncio
+import time
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -63,10 +67,25 @@ def test_intraday_warmup_holds_210_bars_before_the_range(interval, extended, ran
     assert bars >= 210, f"{interval} ext={extended}: only {bars} warm-up bars"
 
 
-@pytest.mark.parametrize("interval", ["1min", "5min"])
-def test_the_short_intervals_keep_their_seven_day_window(interval):
+def test_the_five_minute_interval_keeps_its_seven_day_window():
     for start in (date(2026, 10, 17), date(2026, 11, 30), date(2026, 12, 28)):
-        assert CH._intraday_warmup_from(start, interval, False) == start - timedelta(days=7)
+        assert CH._intraday_warmup_from(start, "5min", False) == start - timedelta(days=7)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extended", [False, True])
+async def test_the_one_minute_chart_never_takes_the_warmup_window(monkeypatch, extended):
+    """1min is offered on 1D only, and that window is `one_minute_chart_days`: no 7-day
+    floor (FMP answers a 1-minute request with three calendar days, 2026-12-22)."""
+    def _refuse(*a, **k):
+        raise AssertionError("the 1D 1-minute chart reached _intraday_warmup_from")
+
+    monkeypatch.setattr(CH, "_intraday_warmup_from", _refuse)
+    monkeypatch.setattr(CH, "_now_et", lambda: datetime(2026, 12, 23, 12, 0, tzinfo=CH.ET))
+    fmp = _RecordingIntraday()
+    await CH.fetch_chart_data(fmp, "NVDA", "1D", "1min", extended_hours=extended)
+    assert fmp.calls and all(c.get("interval") == "1min" for c in fmp.calls)
+    assert min(c["from_date"] for c in fmp.calls) >= "2026-12-21"
 
 
 class _RecordingIntraday:
@@ -170,10 +189,196 @@ async def test_a_stitched_read_stops_at_a_listing_inside_the_window():
     assert _missing_sessions(rows) == []
 
 
+# ── PERF-3 (2026-12-21): a stitched read's CLOSED requests are shared ─────────────
+
+def _today_et() -> date:
+    from app.utils.market_hours import ET
+    return datetime.now(timezone.utc).astimezone(ET).date()
+
+
+async def _span(fmp, *, interval="5min", days=17, extended=False):
+    today = _today_et()
+    return await CH._fetch_intraday_span(
+        fmp, "NVDA", interval, (today - timedelta(days=days)).isoformat(), today.isoformat(),
+        extended,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_re_reads_only_the_newest_request_of_a_stitched_window():
+    """A 1W 5-minute chart is three FMP requests; the open screen re-reads it every
+    30 s. Only the request reaching today can change: the older ones are shared until
+    the close cycle turns, so a refresh costs one call instead of three."""
+    fmp = _CappedIntraday()
+    first = await _span(fmp)
+    cold = len(fmp.calls)
+    assert cold >= 2, "the fixture must need a stitched read"
+    second = await _span(fmp)
+    assert len(fmp.calls) == cold + 1, f"{len(fmp.calls) - cold} requests on a refresh"
+    assert fmp.calls[-1]["to_date"] == _today_et().isoformat(), "the newest request is live"
+    assert second == first, "a cached request changed the stitched rows"
+    second[0]["close"] = -1.0
+    assert (await _span(fmp))[0]["close"] == 1.5, "a caller's edit leaked into the cache"
+
+
+@pytest.mark.asyncio
+async def test_a_closed_request_is_keyed_on_session_and_interval():
+    fmp = _CappedIntraday()
+    await _span(fmp)
+    base = len(fmp.calls)
+    await _span(fmp, extended=True)
+    assert len(fmp.calls) == base * 2, "an extended read must never reuse a regular one"
+
+
+@pytest.mark.asyncio
+async def test_the_close_cycle_turning_drops_the_closed_requests(monkeypatch):
+    fmp = _CappedIntraday()
+    await _span(fmp)
+    cold = len(fmp.calls)
+    later = PH.current_close_cycle_start() + timedelta(days=1)
+    monkeypatch.setattr(PH, "current_close_cycle_start", lambda now=None: later)
+    await _span(fmp)
+    assert len(fmp.calls) == cold * 2, "a split re-adjusts at a close: re-read after it"
+
+
+@pytest.mark.parametrize("et_wall,expect_minutes", [
+    ("2026-12-21 18:30", 9 * 60 + 30),     # after the close → the next 04:00
+    ("2026-12-21 03:59", 1),               # just before pre-market
+    ("2026-12-21 04:00", 5 * 60 + 30),     # at 04:00 → the 09:30 open
+    ("2026-12-21 09:29", 1),
+    ("2026-12-21 09:30", 18 * 60 + 30),    # at the open → tomorrow's 04:00
+    ("2026-03-08 01:00", 2 * 60),          # spring forward: 01:00 → 04:00 is two real hours
+    ("2026-11-01 01:30", 3 * 60 + 30),     # fall back: 01:30 EDT → 04:00 EST is 3.5 h
+])
+def test_a_closed_chunk_never_lives_across_a_session_start(et_wall, expect_minutes):
+    """A split's ex-date adjustment lands before a session: a closed chunk read before it
+    must not sit unadjusted beside the live newest request (a cliff at the 1W seam)."""
+    from app.utils.market_hours import ET
+    naive = datetime.strptime(et_wall, "%Y-%m-%d %H:%M")
+    now = naive.replace(tzinfo=ET)
+    if et_wall == "2026-11-01 01:30":
+        now = now.replace(fold=0)   # the first 01:30 (EDT)
+    got = PH._seconds_until_session_boundary(now.astimezone(timezone.utc))
+    assert got == pytest.approx(expect_minutes * 60, abs=1), (et_wall, got / 60)
+
+
+@pytest.mark.asyncio
+async def test_a_closed_chunk_is_re_read_once_a_session_starts(monkeypatch):
+    fmp = _CappedIntraday()
+    await _span(fmp)
+    cold = len(fmp.calls)
+    await _span(fmp)
+    assert len(fmp.calls) == cold + 1, "inside one session the closed requests are shared"
+    # A new client is a new key (`_client_token`), so nothing above is reused.
+    monkeypatch.setattr(PH, "_seconds_until_session_boundary", lambda now=None: -1.0)
+    fmp2 = _CappedIntraday()
+    await _span(fmp2)
+    cold2 = len(fmp2.calls)
+    await _span(fmp2)
+    assert len(fmp2.calls) == 2 * cold2, "a chunk outlived the session start"
+
+
+class _SlowIntraday(_CappedIntraday):
+    """Each read takes `delay` seconds."""
+
+    def __init__(self, delay):
+        super().__init__()
+        self.delay = delay
+
+    async def get_intraday_prices(self, symbol, **kw):
+        await asyncio.sleep(self.delay)
+        return await super().get_intraday_prices(symbol, **kw)
+
+
+class _CrossingIntraday(_CappedIntraday):
+    """The first read of a closed request is in flight while a session starts: the clock
+    passes the boundary before it answers (`crossed` names that request)."""
+
+    def __init__(self):
+        super().__init__()
+        self.crossed = None
+
+    async def get_intraday_prices(self, symbol, **kw):
+        if kw["to_date"] < _today_et().isoformat() and self.crossed is None:
+            await asyncio.sleep(0.02)
+            self.crossed = (kw["from_date"], kw["to_date"])
+        return await super().get_intraday_prices(symbol, **kw)
+
+
+@pytest.mark.asyncio
+async def test_a_read_in_flight_across_a_session_start_is_not_kept(monkeypatch):
+    """The deadline is the boundary as it stood when the read STARTED: a read begun at
+    03:59:59.99 ET that answers after 04:00 must not be stored with the next boundary's
+    5.5 h life (fix-pass review round 3, FP-BACKEND-2). Before the crossing the helper
+    says 10 ms; after it, the NEXT boundary, as the real one does."""
+    fmp = _CrossingIntraday()
+    monkeypatch.setattr(PH, "_seconds_until_session_boundary",
+                        lambda now=None: 5.5 * 3600 if fmp.crossed else 0.01)
+    await _span(fmp)
+    assert fmp.crossed is not None
+    await _span(fmp)
+    reads = [c for c in fmp.calls if (c["from_date"], c["to_date"]) == fmp.crossed]
+    assert len(reads) == 2, "a chunk read across 04:00 was kept for the next session"
+
+
+@pytest.mark.asyncio
+async def test_a_read_well_before_a_session_start_is_still_shared(monkeypatch):
+    """The twin: with the boundary hours away, the same slow read is kept and shared."""
+    monkeypatch.setattr(PH, "_seconds_until_session_boundary", lambda now=None: 3 * 3600.0)
+    fmp = _SlowIntraday(0.02)
+    await _span(fmp)
+    cold = len(fmp.calls)
+    await _span(fmp)
+    assert len(fmp.calls) == cold + 1, "the closed requests must still be shared"
+
+
+class _FlakyOlder(_CappedIntraday):
+    """The first read of any request that ends before today fails (FMP error body)."""
+
+    def __init__(self):
+        super().__init__()
+        self.failed = False
+
+    async def get_intraday_prices(self, symbol, **kw):
+        if kw["to_date"] < _today_et().isoformat() and not self.failed:
+            self.failed = True
+            self.calls.append(kw)
+            return {"Error Message": "upstream"}
+        return await super().get_intraday_prices(symbol, **kw)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_or_empty_closed_request_is_never_cached():
+    fmp = _FlakyOlder()
+    short = await _span(fmp)
+    calls = len(fmp.calls)
+    whole = await _span(fmp)
+    assert len(whole) > len(short), "the failed older request must be re-read"
+    assert len(fmp.calls) > calls + 1
+
+    empty = _CappedIntraday(first_day=_today_et() + timedelta(days=30))
+    await _span(empty)
+    n = len(empty.calls)
+    await _span(empty)
+    assert len(empty.calls) == 2 * n, "an empty answer was cached"
+
+
+@pytest.mark.asyncio
+async def test_the_paged_history_window_is_not_cached_twice():
+    """`_intraday_window` caches a whole window itself; its stitched read must not also
+    park every closed request in the same byte budget."""
+    import inspect
+    src = inspect.getsource(PH.PriceHistoryService._intraday_window)
+    code = "\n".join(line.split("#")[0] for line in src.splitlines())
+    assert "cache_closed=False" in code
+
+
 def test_the_recorded_caps_are_the_probed_ones():
-    """Measured live 2026-10-21 (`scripts/probe_fmp_intraday_depth.py`). Changing one
-    without a new probe is a guess about FMP."""
-    assert CH.FMP_INTRADAY_SPAN_DAYS == {"5min": 7, "15min": 42, "30min": 28, "1hour": 89}
+    """Measured live 2026-10-21 (`scripts/probe_fmp_intraday_depth.py`); 1min measured live
+    2026-12-22 (a request answers [to − 2, to]). Changing one without a new probe is a guess
+    about FMP."""
+    assert CH.FMP_INTRADAY_SPAN_DAYS == {
+        "1min": 2, "5min": 7, "15min": 42, "30min": 28, "1hour": 89}
 
 
 @pytest.mark.asyncio

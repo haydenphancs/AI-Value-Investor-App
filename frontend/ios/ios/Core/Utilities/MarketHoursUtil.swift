@@ -338,6 +338,12 @@ enum MarketHoursUtil {
         return previousTradingDay(before: day, calendar: etCalendar)
     }
 
+    /// New York's calendar date at `instant`, as "yyyy-MM-dd": the day a bar's ET stamp is
+    /// compared against ("is the newest bar today's?").
+    nonisolated static func etDayKey(at instant: Date = Date()) -> String {
+        dayKey(instant)
+    }
+
     nonisolated static func tradingDayKey(before ymd: String) -> String? {
         tradingDay(before: ymd).map { dayKey($0) }
     }

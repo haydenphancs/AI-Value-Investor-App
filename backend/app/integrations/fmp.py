@@ -11,7 +11,7 @@ import asyncio
 import json
 import re
 import httpx
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 import logging
 
@@ -1279,7 +1279,7 @@ class FMPClient:
         return ""
 
     async def get_historical_earnings_dates(
-        self, ticker: str
+        self, ticker: str, raise_errors: bool = False
     ) -> List[str]:
         """Return list of earnings report dates (yyyy-MM-dd) for a specific ticker.
 
@@ -1288,6 +1288,16 @@ class FMPClient:
         method made two FMP calls (`historical/earning_calendar/{X}`
         + `earning_calendar?symbol=X`) — both of those paths were
         renamed in FMP's 2026 migration to `/stable` and now 404.
+
+        ``raise_errors``: by default a failure (429, 5xx, a non-list body) degrades to
+        ``[]``, which is indistinguishable from "this ticker has no earnings". The chart's
+        ``/chart-events`` route passes True: its old default answered 200 with no dates, and
+        the app cached that for 24 h, so a single rate-limit blip erased the E markers for
+        the rest of the day (2026-12-21 chart deep check).
+
+        Every date is normalised to ``yyyy-MM-dd`` (a stamped ``"2026-08-28 00:00:00"`` would
+        sort after the day's own bar on the app, which compares strings) and must parse as a
+        calendar date; duplicates collapse after the normalisation.
         """
         symbol = ticker.upper()
         try:
@@ -1295,23 +1305,39 @@ class FMPClient:
                 "earnings", params={"symbol": symbol}
             )
         except Exception as e:
-            logger.warning(f"earnings (per-symbol) failed for {symbol}: {e}")
+            if raise_errors:
+                raise
+            logger.warning(f"earnings (per-symbol) failed for {symbol}: {type(e).__name__}: {e}")
+            return []
+
+        if not isinstance(data, list):
+            logger.warning(
+                "earnings dates for %s: expected a list, got %s", symbol, type(data).__name__,
+            )
+            if raise_errors:
+                raise FMPException(
+                    f"earnings dates for {symbol}: non-list body ({type(data).__name__})"
+                )
             return []
 
         all_dates: set = set()
-        if isinstance(data, list):
-            for item in data:
-                if not isinstance(item, dict):
-                    continue
-                d = item.get("date")
-                if not d:
-                    continue
-                # Endpoint already filters by symbol, but double-check
-                # in case FMP returns a noisy mixed set during plan
-                # downgrades.
-                if str(item.get("symbol", "")).upper() not in ("", symbol):
-                    continue
-                all_dates.add(d)
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            d = item.get("date")
+            if not isinstance(d, str) or len(d) < 10:
+                continue
+            # Endpoint already filters by symbol, but double-check
+            # in case FMP returns a noisy mixed set during plan
+            # downgrades.
+            if str(item.get("symbol", "") or "").upper() not in ("", symbol):
+                continue
+            day = d[:10]
+            try:
+                date.fromisoformat(day)
+            except ValueError:
+                continue
+            all_dates.add(day)
 
         dates = sorted(all_dates, reverse=True)
         logger.info(f"Total earnings dates for {symbol}: {len(dates)}")

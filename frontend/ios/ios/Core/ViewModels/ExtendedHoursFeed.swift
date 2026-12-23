@@ -6,7 +6,8 @@
 //  pre-market / after-hours print and the last session's after-hours bars
 //  (`GET /{asset}/{symbol}/extended-hours`) and keeps them current while the screen is up:
 //
-//    - pre-market / after-hours: every 60 s (the backend's own cache TTL; bars land every 5 min)
+//    - pre-market / after-hours: every 60 s (the backend's own cache TTL; bars land every
+//      5 min, every minute on a 1-minute chart's own read)
 //    - closed (overnight, weekends, holidays, after a half-day bell): every 5 min
 //    - the regular session: no request at all, and the value is CLEARED — the big number
 //      already is the latest trade. Checked locally once a minute, so the first after-hours
@@ -77,6 +78,22 @@ final class ExtendedHoursFeed {
         return interval.rawValue
     }
 
+    /// The bar size an OLDER server (before 2026-12-22, no `bar_interval`) answered a requested
+    /// interval with: never finer than its 5-minute read, so "1min" came back as 5-minute bars.
+    static func foldedInterval(_ requested: String) -> String {
+        requested == ChartInterval.oneMin.rawValue ? ChartInterval.fiveMin.rawValue : requested
+    }
+
+    /// What the answer's bars ARE, which is what they are stamped with (the chart merges a tail
+    /// or a night only into bars of the same size: `AfterHoursTail.accepted`,
+    /// `OvernightBars.placement`). The server says so (`bar_interval`: a 1-minute chart gets a
+    /// 1-minute read since 2026-12-22); an older server's silence means its 5-minute fold.
+    /// Stamped "1min" by guess, 5-minute bars passed on a 1-minute chart and every indicator
+    /// ran across two bar sizes (MA20 at the first tail bar spanned 68 minutes; MATH-1).
+    static func stampedInterval(requested: String, barInterval: String?) -> String {
+        barInterval ?? foldedInterval(requested)
+    }
+
     /// Starts (or restarts) the loop: one read now, then on the cadence above.
     func start(interval: String) {
         self.interval = interval
@@ -114,7 +131,9 @@ final class ExtendedHoursFeed {
         }
     }
 
-    /// The chart's interval changed: refetch at once only when the tail would differ.
+    /// The chart's interval changed: refetch at once (every interval is its own bar size; a
+    /// 1-minute chart even has its own read). An answer still in flight for the old interval
+    /// is dropped by the epoch `start` bumps.
     func setInterval(_ interval: String) {
         guard interval != self.interval else { return }
         if loop == nil {
@@ -171,9 +190,14 @@ final class ExtendedHoursFeed {
             if dto.session != nil, ExtendedSession(rawValue: dto.session ?? "") == nil {
                 log.warning("extended-hours \(self.symbol, privacy: .public): unknown session \(dto.session ?? "", privacy: .public) — line hidden")
             }
-            snapshot = ExtendedHoursSnapshot(dto: dto, interval: requested)
+            // Stamp what the bars ARE, not what was asked (`stampedInterval`).
+            let stamped = Self.stampedInterval(requested: requested, barInterval: dto.barInterval)
+            if let served = dto.barInterval, served != requested {
+                log.warning("extended-hours \(self.symbol, privacy: .public): asked \(requested, privacy: .public), served \(served, privacy: .public) bars — tail not drawn on this chart")
+            }
+            snapshot = ExtendedHoursSnapshot(dto: dto, interval: stamped)
             publishOvernight(isOffered: dto.overnightEnabled,
-                             bars: OvernightBars(dto: dto, interval: requested))
+                             bars: OvernightBars(dto: dto, interval: stamped))
             return true
         } catch {
             // APIClient wraps a cancel into `.networkError`; a cancelled read is not a failure.

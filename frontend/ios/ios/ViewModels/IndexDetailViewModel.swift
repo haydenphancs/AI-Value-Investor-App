@@ -948,7 +948,11 @@ class IndexDetailViewModel: ObservableObject {
             // even when it is empty. `merged` keeps the previous bars on an empty answer
             // (right for a tick), which drew the old range under the new pill.
             var data = light.merged(into: current, includeChart: true)
-            if light.chartData.isEmpty { data.chartPricePoints = [] }
+            // ...unless the bars on screen are ALREADY this range's (1Y → 3M → 1Y before the
+            // 3M bars landed): an empty answer is no reason to blank a good chart, as the
+            // other four detail screens rule (2026-12-21 deep check, FLOW-5).
+            let showsThisRange = showsBars(range: range, interval: interval)
+            if light.chartData.isEmpty && !showsThisRange { data.chartPricePoints = [] }
             let bars = data.chartPricePoints
             self.indexData = data
             didWriteChartBars(bars, range: range, interval: interval)
@@ -966,6 +970,12 @@ class IndexDetailViewModel: ObservableObject {
             let reason = AppError.from(error).message
             log.error("index chart reload failed for \(symbol, privacy: .public) range \(range.rawValue, privacy: .public) interval \(interval.rawValue, privacy: .public): \(String(describing: error), privacy: .public) (\(reason, privacy: .public))")
             guard token == self.chartRequestToken, var data = self.indexData else { return }
+            // The bars on screen are already this range's (tapped away and back before the
+            // other range landed): the failure leaves them, as on the other detail screens.
+            if showsBars(range: range, interval: interval) {
+                log.warning("index chart reload for \(symbol, privacy: .public) failed — keeping this range's bars on screen")
+                return
+            }
             // The failure IS this range's answer: show it under the new pill instead of the
             // previous range's bars (which also left the chart veiled as "awaiting" forever).
             data.chartPricePoints = []
@@ -1036,6 +1046,12 @@ class IndexDetailViewModel: ObservableObject {
     /// The bookkeeping after EVERY write of the chart bars — core, the bars-only route, full
     /// detail, range or interval change, 30 s tick. `range` / `interval` are what the bars
     /// were REQUESTED for (captured before the await), never the pill at landing time.
+    /// The bars on screen were written for (`range`, `interval`) and there are some.
+    private func showsBars(range: ChartTimeRange, interval: ChartInterval) -> Bool {
+        lastChartStamp == ChartBarsStamp(range: range, interval: interval, hasBars: true)
+            && !(indexData?.chartPricePoints.isEmpty ?? true)
+    }
+
     private func didWriteChartBars(_ bars: [StockPricePoint], range: ChartTimeRange, interval: ChartInterval) {
         if chartDataRange != range { chartDataRange = range }
         if chartDataInterval != interval { chartDataInterval = interval }

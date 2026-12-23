@@ -211,8 +211,11 @@ final class StockRepository: StockRepositoryProtocol {
     func fetchStockOverview(ticker: String, range: String = "3M", interval: String? = nil, extendedHours: Bool = false) async throws -> RepositoryFetch<StockOverviewResponseDTO> {
         let cacheKey = "overview_\(ticker)_\(range)_\(interval ?? "default")_\(extendedHours)"
 
-        if let cached: StockOverviewResponseDTO = getCached(cacheKey, maxAge: CacheTTL.volatile) {
-            return RepositoryFetch(value: cached, body: nil, capturedAt: Date())
+        // A hit carries the time its answer was STORED: the screen compares it with the bars
+        // it already drew, and a re-open within the TTL must not put a two-minute-old chart
+        // and price over newer ones (`TickerDetailViewModel.applyOverview`).
+        if let hit: (value: StockOverviewResponseDTO, storedAt: Date) = getCachedWithTime(cacheKey, maxAge: CacheTTL.volatile) {
+            return RepositoryFetch(value: hit.value, body: nil, capturedAt: hit.storedAt)
         }
 
         let epoch = cacheFence
@@ -1181,6 +1184,13 @@ final class StockRepository: StockRepositoryProtocol {
             return nil
         }
         return value
+    }
+
+    /// `getCached`, plus when the entry was stored: a cache hit is as old as its answer, not
+    /// as old as the call that read it.
+    private func getCachedWithTime<T>(_ key: String, maxAge: TimeInterval) -> (value: T, storedAt: Date)? {
+        guard let value: T = getCached(key, maxAge: maxAge), let entry = cache[key] else { return nil }
+        return (value, entry.timestamp)
     }
 
     private func isCacheStale(_ key: String, maxAge: TimeInterval) -> Bool {

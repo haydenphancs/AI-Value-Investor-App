@@ -112,7 +112,14 @@ def test_shading_and_badge_follow_the_data_like_the_window():
     assert "showExtendedHours" not in draws
     body = _block(src, "var body: some View")
     assert "showExtendedHours: drawsExtendedHours," in body, "MainChartCanvas shading must follow the data"
-    assert "drawsExtendedHours && point.isExtendedHours" in body, "the EXT badge must follow the data"
+    # The badge reads the series' half-day-aware column (the renderers' own), never
+    # `StockPricePoint.isExtendedHours`'s fixed 16:00 bell (2026-12-21, DRAW-5 / VIEW-3).
+    assert re.search(
+        r"showsExtendedBadge:\s*\{\s*i\s+in\s*\(drawsExtendedHours\s*\|\|\s*seriesHasTail\)"
+        r"\s*&&\s*series\.isExtended\.indices\.contains\(i\)\s*&&\s*series\.isExtended\[i\]",
+        body,
+    ), "the EXT badge must follow the data, through the series' half-day-aware column"
+    assert "point.isExtendedHours" not in body, "the fixed 16:00 bell is back in the badge"
     assert "chartSettings.showExtendedHours && assetContext.supportsExtendedHours" not in body
 
 

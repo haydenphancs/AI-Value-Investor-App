@@ -70,6 +70,17 @@ struct AreaChartRenderer: View {
                 context.fill(area, with: .linearGradient(fill, startPoint: top, endPoint: bottom))
                 context.stroke(line, with: .color(lineColor), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
             }
+
+            // ONE bar (a session's first print, a fresh listing) is a zero-length line over a
+            // zero-width area: the chart drew nothing at all. Mark it with the line chart's dot
+            // — gray when that bar is the after-hours tail (2026-12-21 deep check, DRAW-6).
+            if range.count == 1, range.upperBound == series.count, let last = series.close.last {
+                let x = coord.xPosition(for: series.count - 1)
+                let y = coord.yPosition(for: last)
+                let onTail = afterHoursTail.map { series.count - 1 >= $0.start } ?? false
+                context.fill(Path(ellipseIn: CGRect(x: x - 4, y: y - 4, width: 8, height: 8)),
+                             with: .color(onTail ? ChartAfterHoursTail.tone : lineColor))
+            }
         }
     }
 

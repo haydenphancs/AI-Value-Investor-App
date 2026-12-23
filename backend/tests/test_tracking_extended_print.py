@@ -119,7 +119,7 @@ async def test_the_fetch_asks_for_the_last_session_through_today_with_extended_b
     (ticker, kwargs), = fmp.calls
     assert ticker == "AAPL"
     assert kwargs == {"interval": "5min", "from_date": window[0], "to_date": window[1],
-                      "extended": True}
+                      "extended": True, "strict": True}
 
 
 @pytest.mark.asyncio

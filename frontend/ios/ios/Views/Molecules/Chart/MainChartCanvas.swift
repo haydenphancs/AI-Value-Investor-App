@@ -198,10 +198,15 @@ private struct ChartEventMarkers: View {
 
             // Each event lands on the first bar dated on or after it (daily: that day;
             // weekly/monthly: the bar containing it). Binary search, not a scan per event.
+            // One marker per BAR: two reports inside one monthly (or weekly) bar land on the
+            // same x, and a zero gap would pull the median below a marker's width and hide
+            // every marker on a chart that has room for them.
             var xs: [CGFloat] = []
+            var lastIdx = -1
             for event in earningsDates.sorted() where event >= firstDate && event <= lastDate {
                 let idx = series.lowerBound(event)
-                guard idx < range.upperBound, idx >= range.lowerBound else { continue }
+                guard idx < range.upperBound, idx >= range.lowerBound, idx != lastIdx else { continue }
+                lastIdx = idx
                 xs.append(coord.xPosition(for: idx))
             }
             // Zoomed out over decades, quarterly markers merge into one band. When the

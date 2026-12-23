@@ -1652,11 +1652,17 @@ async def get_chart_events(ticker: str):
 
     Returns list of dates (yyyy-MM-dd) so the frontend can render
     "E" (earnings) markers on the price chart.
+
+    A failed FMP read is a typed error body, never 200 with no dates: the app caches a 200
+    for 24 h, so an empty answer from a 429 erased the markers for the day. Served through
+    `chart_events_service` (process cache, `_inflight` dedup).
     """
-    ticker = ticker.upper()
+    from app.services.chart_events_service import get_earnings_dates
+
+    ticker = _validate_ticker(ticker)
     fmp = get_fmp_client()
     try:
-        earnings_dates = await fmp.get_historical_earnings_dates(ticker)
+        earnings_dates = await get_earnings_dates(fmp, ticker)
 
         logger.info(
             f"Chart events for {ticker}: {len(earnings_dates)} earnings"

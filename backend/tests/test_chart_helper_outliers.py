@@ -346,3 +346,108 @@ def test_the_chart_route_forwards_extended_hours_to_fmp(monkeypatch):
     finally:
         logging.disable(logging.NOTSET)
         app.dependency_overrides.pop(get_current_user_id, None)
+
+
+# ── 2026-12-21 chart deep check: bucket rules (BE-6) and malformed rows (BE-5) ──────────
+
+
+def test_a_weekly_bucket_never_borrows_a_later_days_open():
+    """Monday's open is a missing print (0): the week's open is UNKNOWN, not Tuesday's."""
+    daily = [
+        {"date": "2026-12-14", "open": 0, "high": 10.4, "low": 9.6, "close": 10.0},
+        {"date": "2026-12-15", "open": 11.0, "high": 11.2, "low": 10.8, "close": 11.0},
+    ]
+    (bar,) = chart_helper._aggregate_prices(daily, "weekly")
+    assert bar["open"] is None
+    assert bar["close"] == 11.0
+
+
+def test_a_close_above_every_known_high_widens_the_bucket():
+    """A day whose high/low is missing can still close outside the other days' range: the
+    bucket's high/low must hold it, or the readout prints H < C and %K exceeds 100."""
+    daily = [
+        {"date": "2026-12-14", "open": 10.0, "high": 10.2, "low": 9.8, "close": 10.0},
+        {"date": "2026-12-15", "open": 0, "high": 0, "low": 0, "close": 12.0},   # missing range
+        {"date": "2026-12-16", "open": 11.9, "high": 11.9, "low": 11.7, "close": 11.8},
+        {"date": "2026-12-17", "open": 9.5, "high": None, "low": None, "close": 9.1},
+    ]
+    (bar,) = chart_helper._aggregate_prices(daily, "weekly")
+    assert bar["high"] == 12.0
+    assert bar["low"] == 9.1
+    assert bar["low"] <= min(bar["open"], bar["close"]) <= max(bar["open"], bar["close"]) <= bar["high"]
+
+
+def test_a_close_only_bucket_keeps_no_range():
+    """FRED spot rows carry closes only: a range built from closes alone is not a range."""
+    daily = [{"date": "2026-12-14", "close": 70.0}, {"date": "2026-12-15", "close": 72.0}]
+    (bar,) = chart_helper._aggregate_prices(daily, "monthly")
+    assert bar["high"] is None and bar["low"] is None and bar["open"] is None
+    assert bar["close"] == 72.0
+
+
+def test_a_bucket_reads_its_days_in_date_order_whatever_the_input_order():
+    daily = [
+        {"date": "2026-12-16", "open": 12.0, "high": 12.5, "low": 11.5, "close": 12.2},
+        {"date": "2026-12-14", "open": 10.0, "high": 10.5, "low": 9.5, "close": 10.1},
+    ]
+    (bar,) = chart_helper._aggregate_prices(daily, "weekly")
+    assert bar["open"] == 10.0 and bar["close"] == 12.2 and bar["date"] == "2026-12-16"
+
+
+def test_aggregate_skips_a_non_string_date_instead_of_raising():
+    daily = [{"date": 20261214, "close": 5.0}, {"date": "2026-12-15", "close": 6.0, "high": 6, "low": 6}]
+    (bar,) = chart_helper._aggregate_prices(daily, "weekly")
+    assert bar["close"] == 6.0
+
+
+def test_one_malformed_eod_row_never_fails_the_whole_chart():
+    good = {"date": "2026-12-15", "open": 10, "high": 11, "low": 9, "close": 10.5, "volume": 100}
+    older = {"date": "2026-12-14", "open": 9, "high": 10, "low": 8, "close": 9.5, "volume": 90}
+    for raw in ([good, None, older], [good, "garbage", older], [good, {"date": 20261213, "close": 1}, older],
+                {"historical": [good, None, older]}):
+        rows = chart_helper._parse_historical(raw)
+        assert [r["date"] for r in rows] == ["2026-12-14", "2026-12-15"]
+    assert chart_helper._parse_historical({"historical": None}) == []
+    assert chart_helper._parse_historical(None) == []
+    assert chart_helper._parse_historical("Error Message") == []
+
+
+import pytest  # noqa: E402  (appended section)
+
+
+class _OneShotIntradayFMP:
+    def __init__(self, answer):
+        self.answer = answer
+
+    async def get_intraday_prices(self, symbol, **kwargs):
+        return self.answer
+
+
+@pytest.mark.asyncio
+async def test_one_malformed_intraday_row_never_fails_the_whole_chart():
+    rows = [
+        {"date": "2026-12-15 10:35:00", "open": 2, "high": 2, "low": 2, "close": 2, "volume": 1},
+        None,
+        "garbage",
+        {"date": None, "close": 3},
+        {"date": "2026-12-15 10:30:00", "open": 1, "high": 1, "low": 1, "close": 1, "volume": 1},
+    ]
+    out = await chart_helper._fetch_intraday_bars(
+        _OneShotIntradayFMP(rows), "KG", "5min", "2026-12-15", "2026-12-15", False,
+    )
+    assert [r["date"] for r in out] == ["2026-12-15 10:30:00", "2026-12-15 10:35:00"]
+
+
+@pytest.mark.asyncio
+async def test_the_extended_hours_read_is_strict():
+    """BE-4: a non-strict read turned an FMP error body into [] and both callers cached it
+    as 'nothing traded after the bell'. The kwargs must ask FMP to raise instead."""
+    seen = {}
+
+    class _Recorder:
+        async def get_intraday_prices(self, symbol, **kwargs):
+            seen.update(kwargs)
+            return []
+
+    await chart_helper.fetch_extended_bars(_Recorder(), "KG")
+    assert seen.get("strict") is True and seen.get("extended") is True

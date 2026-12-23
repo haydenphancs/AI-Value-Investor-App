@@ -887,7 +887,7 @@ class CommodityService:
         # contractual FMP_NOT_ENTITLED, never served an empty chart that invites a retry.
         _raise_if_withdrawn(display)
         fmp_symbol = _resolve_fmp_symbol(display)
-        bars = await self._get_chart(fmp_symbol, chart_range, interval)
+        bars = await self._get_chart(fmp_symbol, chart_range, interval, strict=True)
         return {"symbol": display, "prices": list(bars or [])}
 
     async def get_commodity_quote(
@@ -1164,6 +1164,15 @@ class CommodityService:
             source, ref = _source_of(fmp_symbol), _ref_of(fmp_symbol)
             if source == _COMMODITY_SOURCE_FRED:
                 historical = await self._fred_history(ref)
+                if not historical:
+                    # `_fred_observations` answers `[]` for an unconfigured or failed FRED
+                    # read; a FRED spot series is never genuinely empty. Raise, so the
+                    # chart-alone route answers a typed error instead of an empty 200
+                    # (fix-pass review of BE-3, 2026-12-21). `_get_history` still
+                    # degrades the detail to `[]` (with its warning); nothing is cached.
+                    raise FMPUnavailableException(
+                        f"FRED series {ref} returned no observations for {fmp_symbol}"
+                    )
             else:
                 from app.services.chart_helper import _fetch_all_daily
                 historical = await _fetch_all_daily(self.fmp, ref)
@@ -1521,6 +1530,8 @@ class CommodityService:
         chart_range: str,
         interval: Optional[str],
         fast_only: bool = False,
+        *,
+        strict: bool = False,
     ) -> List[Dict[str, Any]]:
         """Chart bars for one range, derived from `historical` wherever possible.
 
@@ -1537,6 +1548,12 @@ class CommodityService:
         returning `[]` is honest and cheap, because the full response is already in flight
         and fills the chart a moment later. Mirrors `_get_volatile(fast_only=...)` in
         `stock_overview_service`.
+
+        `strict` (keyword-only) is the chart-alone route's contract (`get_*_chart`): a failed
+        history or intraday read RAISES, so the route answers a typed upstream error and the
+        app keeps the bars it shows. Without it the failure came back as `[]` — a 200 the
+        app reads as "this range has no bars" and draws as an empty chart (2026-12-21 deep
+        check, BE-3). The detail build stays lenient: it degrades section by section.
         """
         from app.services.chart_helper import (
             AGGREGATED_INTERVALS,
@@ -1574,7 +1591,10 @@ class CommodityService:
         # in-progress bar used to be persisted as "today" for 12h (see `_settled_bars`).
         historical = (
             [] if resolved in INTRADAY_INTERVALS
-            else _settled_bars(await self._get_history(fmp_symbol))
+            else _settled_bars(await (
+                self._get_history_strict(fmp_symbol) if strict
+                else self._get_history(fmp_symbol)
+            ))
         )
 
         if resolved in AGGREGATED_INTERVALS and historical:
@@ -1598,6 +1618,14 @@ class CommodityService:
                     self._tier2_put, tier2_key, fmp_symbol, "chart", bars
                 )
             return bars
+
+        if resolved not in INTRADAY_INTERVALS:
+            # Weekly / monthly / quarterly whose settled history answered EMPTY: an empty
+            # chart, as the daily slice of the same history is. Falling through sent them
+            # into the intraday leg below, whose strict "empty is a failed read" rule then
+            # turned an answered-empty history into a 502 on 5Y / ALL only (fix-pass review
+            # round 3, FP-BACKEND-1).
+            return []
 
         # Genuinely intraday (1D/1W): its own short-lived key.
         key = f"com:chart:{fmp_symbol}:{chart_range}:{resolved}"
@@ -1625,11 +1653,23 @@ class CommodityService:
                 self.fmp, _ref_of(fmp_symbol), chart_range, interval, extended_hours=False
             )
         except Exception as e:
+            if strict:
+                raise
             logger.warning(
                 "Commodity intraday chart failed for %s (ref %s) %s: %s: %s",
                 fmp_symbol, _ref_of(fmp_symbol), chart_range, type(e).__name__, e,
             )
             return []
+        if strict and not bars:
+            # `fetch_chart_data` reads intraday leniently (an FMP error body on a 200 is
+            # `[]`), and a 1D/1W window with its indicator warm-up always spans earlier
+            # sessions, so an empty answer for an ETF-backed ref is a failed read, never
+            # "no bars". (FRED returned its honest `[]` above, before any read.) Not cached
+            # (fix-pass review of BE-3, 2026-12-21).
+            raise FMPUnavailableException(
+                f"Commodity intraday chart for {fmp_symbol} (ref {_ref_of(fmp_symbol)}) "
+                f"{chart_range} came back empty"
+            )
         if bars:
             _cache_set(key, bars, _INTRADAY_CHART_TTL)
         return bars

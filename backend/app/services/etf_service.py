@@ -1684,6 +1684,8 @@ class ETFService:
     async def _get_chart(
         self, symbol: str, chart_range: str, interval: Optional[str],
         fast_only: bool = False,
+        *,
+        strict: bool = False,
     ) -> List[Dict]:
         """Chart bars for one range, derived from the shared history wherever possible.
 
@@ -1701,6 +1703,12 @@ class ETFService:
         returning `[]` is honest and cheap, because the full response is already in flight
         and fills the chart a moment later. Mirrors `_get_volatile(fast_only=...)` in
         `stock_overview_service`.
+
+        `strict` (keyword-only) is the chart-alone route's contract (`get_*_chart`): a failed
+        history or intraday read RAISES, so the route answers a typed upstream error and the
+        app keeps the bars it shows. Without it the failure came back as `[]` — a 200 the
+        app reads as "this range has no bars" and draws as an empty chart (2026-12-21 deep
+        check, BE-3). The detail build stays lenient: it degrades section by section.
         """
         from app.services.chart_helper import (
             AGGREGATED_INTERVALS,
@@ -1751,7 +1759,9 @@ class ETFService:
         # in-progress bar used to be persisted as "today" for 12h (see `_settled_bars`).
         historical = (
             [] if resolved in INTRADAY_INTERVALS
-            else _settled_bars(await self._get_history(symbol))
+            else _settled_bars(await (
+                self._get_history_strict(symbol) if strict else self._get_history(symbol)
+            ))
         )
 
         if resolved in AGGREGATED_INTERVALS and historical:
@@ -1770,6 +1780,14 @@ class ETFService:
                 await asyncio.to_thread(self._tier2_put, symbol, category, bars)
             return bars
 
+        if resolved not in INTRADAY_INTERVALS:
+            # Weekly / monthly / quarterly whose settled history answered EMPTY: an empty
+            # chart, as the daily slice of the same history is. Falling through sent them
+            # into the intraday leg below, whose strict "empty is a failed read" rule then
+            # turned an answered-empty history into a 502 on 5Y / ALL only (fix-pass review
+            # round 3, FP-BACKEND-1).
+            return []
+
         # Genuinely intraday (1D/1W): its own short-lived key, never persisted.
         key = f"etf:chart:{symbol}:{chart_range}:{resolved}"
         cached = _cache_get(key)
@@ -1778,11 +1796,22 @@ class ETFService:
         try:
             bars = await fetch_chart_data(self.fmp, symbol, chart_range, interval)
         except Exception as e:
+            if strict:
+                raise
             logger.warning(
                 "ETF intraday chart failed for %s %s: %s: %s",
                 symbol, chart_range, type(e).__name__, e,
             )
             return []
+        if strict and not bars:
+            # `fetch_chart_data` reads intraday leniently (an FMP error body on a 200 is
+            # `[]`), and a 1D/1W window with its indicator warm-up always spans earlier
+            # sessions, so an empty answer here is a failed read, never "no bars". The
+            # chart-alone route must not answer it as an empty 200 (fix-pass review of
+            # BE-3, 2026-12-21). Not cached.
+            raise FMPUnavailableException(
+                f"ETF intraday chart for {symbol} {chart_range} came back empty"
+            )
         if bars:
             _cache_set(key, bars, _INTRADAY_CHART_TTL)
         return bars
@@ -1958,7 +1987,7 @@ class ETFService:
         (`_get_chart`), so the bars match whichever surface drew them first.
         """
         symbol = symbol.upper().strip()
-        bars = await self._get_chart(symbol, chart_range, interval)
+        bars = await self._get_chart(symbol, chart_range, interval, strict=True)
         return {"symbol": symbol, "prices": list(bars or [])}
 
     async def get_etf_quote(

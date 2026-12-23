@@ -114,6 +114,11 @@ print("E|bad|\\(MarketHoursUtil.afterHoursEnd(beforeNightFor: "soon") == nil)")
 print("P|off|" + place(led, day, on: false))
 print("P|week|" + place(led, day, oneDay: false))
 print("P|interval|" + place(led, day, interval: "1min"))
+// 2026-12-22: a 1-minute chart gets a 1-minute night of its own (the backend's 1-minute read).
+let led1 = OvernightBars(tradeDate: "2026-12-17", bars: [p("2026-12-16 21:00:00"), p("2026-12-16 21:01:00"), p("2026-12-17 03:59:00")], interval: "1min")
+let day1 = [p("2026-12-17 04:00:00"), p("2026-12-17 12:00:00"), p("2026-12-17 19:59:00")]
+print("P|one-minute|" + place(led1, day1, interval: "1min", now: noon))
+print("P|one-minute-on-five|" + place(led1, day1, now: noon))
 print("P|regular-only|" + place(led, day, ext: false))
 print("P|nil|" + place(nil, day))
 print("P|no-chart|" + place(led, []))
@@ -170,7 +175,8 @@ def test_the_night_goes_on_the_right_side_or_nowhere_executed(out):
     assert out[("P", "after")] == "after"
     # A night that led INTO the day needs no finished session; Sunday's follows Friday's.
     assert out[("P", "before-partial")] == "before" and out[("P", "sunday")] == "after"
-    for case in ("partial-day", "skipped-day", "session-open", "off", "week", "interval", "regular-only", "nil", "no-chart", "daily-bars",
+    assert out[("P", "one-minute")] == "before"          # a 1-minute night on a 1-minute chart
+    for case in ("one-minute-on-five", "partial-day", "skipped-day", "session-open", "off", "week", "interval", "regular-only", "nil", "no-chart", "daily-bars",
                  "stale", "day-bar", "unsorted", "duplicate", "empty", "zero", "overlap"):
         assert out[("P", case)] == "none", case
 
@@ -272,8 +278,13 @@ def test_only_the_stock_feed_asks_for_the_bars_and_only_on_one_day():
     assert "guard asset == .stocks, !sessionReadDone, !offersOvernight || wantsOvernightBars else { return }" in feed
     assert "overnight: wantsOvernightBars" in feed
     vm = _flat(_code("ViewModels/TickerDetailViewModel.swift"))
+    # Every switch goes through one rule: the 1D range and the 24-hour chart on, at every 1D
+    # interval (1 min included since the backend's own 1-minute read, 2026-12-22).
     assert vm.count("setWantsOvernightBars(") == 4
-    assert vm.count("selectedChartRange == .oneDay &&") >= 3 and "range == .oneDay && self.chartSettings.drawsOvernight" in vm
+    assert vm.count("setWantsOvernightBars(Self.feedWantsOvernightBars(") == 4
+    rule = _flat(_block(_code("ViewModels/TickerDetailViewModel.swift"),
+                        "static func feedWantsOvernightBars(range: ChartTimeRange, drawsOvernight: Bool) -> Bool"))
+    assert rule.endswith("{ range == .oneDay && drawsOvernight }"), rule
     for other in ("ETFDetailViewModel", "IndexDetailViewModel", "CommodityDetailViewModel"):
         assert "setWantsOvernightBars" not in _code(f"ViewModels/{other}.swift")
 

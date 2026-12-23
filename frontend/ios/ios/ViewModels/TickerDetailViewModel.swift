@@ -160,6 +160,8 @@ class TickerDetailViewModel: ObservableObject {
     /// every time a 30 s tick added a candle.
     @Published var chartDataVersion: Int = 0
     @Published var chartEventDates: ChartEventDates?
+    /// A `fetchChartEvents` read is in flight.
+    private var isFetchingChartEvents = false
     /// The range / interval the bars on screen were REQUESTED for (captured at request time,
     /// never the pill at landing time). The pill flips on the tap and the bars arrive later;
     /// the chart maps the bars by these, not by the pill.
@@ -283,7 +285,9 @@ class TickerDetailViewModel: ObservableObject {
     /// Fetches the 1D bars once; nothing else does until 04:00. Without a night to draw (the
     /// switch or the toggle off) this never asks.
     private func refreshChartBeforeNight() {
-        guard selectedChartRange == .oneDay, chartSettings.drawsOvernight, delisting == nil,
+        guard Self.feedWantsOvernightBars(range: selectedChartRange,
+                                          drawsOvernight: chartSettings.drawsOvernight),
+              delisting == nil,
               chartSettings.selectedInterval.isIntraday,
               let night = overnightBars?.tradeDate,
               let newest = (tickerData?.chartPricePoints ?? coreData?.chartPricePoints)?.last?.date,
@@ -306,6 +310,10 @@ class TickerDetailViewModel: ObservableObject {
     /// settled close: replacing them dropped the newest candle a few seconds after it drew.
     /// A range tap draws from the same route, so the first-paint bars are the consistent ones.
     private var firstPaintChartStamp: ChartBarsStamp?
+    /// The `/chart` read in flight (its stamp and generation), until it settles. The overview
+    /// lets one for its own stamp land instead of superseding it and asking again: that
+    /// answer already carries today's candle (fix-pass review round 3, FP-STOCK-FLOW-3).
+    private var inFlightChartFetch: (stamp: ChartBarsStamp, gen: Int)?
     private let log = Logger(subsystem: "com.caydex.ios", category: "TickerDetailViewModel")
 
     // MARK: - On-device snapshot (instant re-open)
@@ -380,8 +388,8 @@ class TickerDetailViewModel: ObservableObject {
                 self.suppressIntervalReload = true
                 self.chartSettings.selectedInterval = ChartSelectionMemory.rememberedInterval(for: range, in: self.chartAssetContext)
                 self.suppressIntervalReload = false
-                self.extendedHoursFeed.setWantsOvernightBars(
-                    range == .oneDay && self.chartSettings.drawsOvernight)
+                self.extendedHoursFeed.setWantsOvernightBars(Self.feedWantsOvernightBars(
+                    range: range, drawsOvernight: self.chartSettings.drawsOvernight))
                 self.extendedHoursFeed.setInterval(ExtendedHoursFeed.tailInterval(
                     range: range, interval: self.chartSettings.selectedInterval))
 
@@ -428,8 +436,9 @@ class TickerDetailViewModel: ObservableObject {
             .sink { [weak self] showExtended in
                 guard let self = self else { return }
                 // `showExtended` is the NEW value (the sink fires before the property is set).
-                self.extendedHoursFeed.setWantsOvernightBars(
-                    self.selectedChartRange == .oneDay && showExtended && self.chartSettings.showOvernight)
+                self.extendedHoursFeed.setWantsOvernightBars(Self.feedWantsOvernightBars(
+                    range: self.selectedChartRange,
+                    drawsOvernight: showExtended && self.chartSettings.showOvernight))
                 // The flag only reaches the request on an intraday interval
                 // (`showExtendedHours && selectedInterval.isIntraday`), so on a daily chart a
                 // refetch would be byte-identical. The visible screen cannot get here on daily
@@ -444,6 +453,20 @@ class TickerDetailViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        // "Earnings Dates" turned on: fetch the dates the load skipped while it was off (the
+        // sink fires before the property is set, so `show` is the NEW value).
+        chartSettings.$showEarningsDates
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] show in
+                guard let self, show, self.chartEventDates == nil, self.delisting == nil else { return }
+                Task { [weak self] in
+                    guard let self else { return }
+                    await self.fetchChartEvents(self.tickerSymbol)
+                }
+            }
+            .store(in: &cancellables)
+
         // The 24-hour chart needs no new chart request: the night's bars come from the feed and
         // are drawn around the bars in hand.
         chartSettings.$showOvernight
@@ -451,8 +474,9 @@ class TickerDetailViewModel: ObservableObject {
             .removeDuplicates()
             .sink { [weak self] showOvernight in
                 guard let self = self else { return }
-                self.extendedHoursFeed.setWantsOvernightBars(
-                    self.selectedChartRange == .oneDay && showOvernight && self.chartSettings.showExtendedHours)
+                self.extendedHoursFeed.setWantsOvernightBars(Self.feedWantsOvernightBars(
+                    range: self.selectedChartRange,
+                    drawsOvernight: showOvernight && self.chartSettings.showExtendedHours))
             }
             .store(in: &cancellables)
 
@@ -470,8 +494,15 @@ class TickerDetailViewModel: ObservableObject {
             self?.overnightBars = bars
             self?.refreshChartBeforeNight()
         }
-        extendedHoursFeed.setWantsOvernightBars(
-            selectedChartRange == .oneDay && chartSettings.drawsOvernight)
+        extendedHoursFeed.setWantsOvernightBars(Self.feedWantsOvernightBars(
+            range: selectedChartRange, drawsOvernight: chartSettings.drawsOvernight))
+    }
+
+    /// Whether the feed reads the night's bars: the 24-hour chart is on, on the 1D range. Every
+    /// 1D interval draws them, 1 min included: since 2026-12-22 the backend reads a 1-minute
+    /// chart's night at 1 minute and says so (`bar_interval`).
+    static func feedWantsOvernightBars(range: ChartTimeRange, drawsOvernight: Bool) -> Bool {
+        range == .oneDay && drawsOvernight
     }
 
     /// The tail's interval for the chart on screen (5 minutes off 1D).
@@ -589,7 +620,12 @@ class TickerDetailViewModel: ObservableObject {
                 }
                 group.addTask { await self.fetchStockNews(ticker) }
                 group.addTask { await self.fetchAnalystAnalysis(ticker) }
-                group.addTask { await self.fetchChartEvents(ticker) }
+                // The E markers are drawn only while "Earnings Dates" is on (off by default):
+                // with it off the read was a request per open for nothing. Turning it on
+                // fetches through the `showEarningsDates` sink.
+                if self.chartSettings.showEarningsDates {
+                    group.addTask { await self.fetchChartEvents(ticker) }
+                }
                 group.addTask { await self.checkWatchlistStatus() }
             }
 
@@ -707,7 +743,8 @@ class TickerDetailViewModel: ObservableObject {
                 throw error
             }
             let response = fetch.value
-            await self.applyOverview(response, ticker: ticker, requested: requestedStamp)
+            await self.applyOverview(response, ticker: ticker, requested: requestedStamp,
+                                     fetchedAt: fetch.capturedAt)
             self.noteLiveOverviewApplied(requestedAt: overviewRequestedAt, fetchedAt: fetch.capturedAt)
             self.keepSnapshot(.overview(response), fetch, plan: plan, epoch: snapshotEpoch, ticker: ticker)
             self.log.debug("overview loaded for \(ticker, privacy: .public)")
@@ -810,6 +847,7 @@ class TickerDetailViewModel: ObservableObject {
     ///     screen for it would drop today's candle the moment a purchase lands.
     private func applyOverview(_ response: StockOverviewResponseDTO, ticker: String,
                                requested requestedStamp: ChartBarsStamp,
+                               fetchedAt: Date = Date(),
                                keepBarsOnScreen: Bool = false) async {
         // If the user changed the range, the interval, OR the extended-hours
         // toggle while the (slow) overview was loading — now possible because
@@ -834,14 +872,54 @@ class TickerDetailViewModel: ObservableObject {
         //  - the bars-only first paint already drew THIS stamp (see `firstPaintChartStamp`):
         //    the same route a range tap uses, with today's unfinished bar the
         //    overview's daily slice leaves out.
+        //  - the bars on screen are a daily-or-coarser slice for THIS stamp that runs past the
+        //    overview's: they came from `/chart`, which keeps today's unfinished candle, and
+        //    the overview's 3M/6M/1Y slice stops at the last settled close. Pull-to-refresh,
+        //    a pop back to the screen and a re-open within the cache TTL all replaced them
+        //    and the candle vanished until another range tap (FLOW-2 / stock-chart-1).
+        //  - the overview's answer is OLDER than the bars on screen (a repository cache hit
+        //    is as old as its answer): a two-minute-old chart must not cover newer bars.
         let drewFirstPaint = self.firstPaintChartStamp == requestedStamp
             && self.lastChartStamp == requestedStamp && !shownBars.isEmpty
         self.firstPaintChartStamp = nil
+        let sameStampShown: Bool = self.lastChartStamp == requestedStamp && !shownBars.isEmpty
+        let shownNewestDay: String = String((shownBars.last?.date ?? "").prefix(10))
+        let overviewNewestDay: String = String((display.chartPricePoints.last?.date ?? "").prefix(10))
+        let shownRunsPastOverview: Bool = sameStampShown && !requestedStamp.interval.isIntraday
+            && shownNewestDay > overviewNewestDay
+        let overviewIsOlder: Bool = sameStampShown && fetchedAt < (self.chartFetchedAt ?? .distantPast)
         let keepShownBars = self.lastChartStamp != nil
             && ((keepBarsOnScreen && !shownBars.isEmpty)
                 || selectionChanged
                 || drewFirstPaint
-                || (display.chartPricePoints.isEmpty && self.lastChartStamp == requestedStamp && !shownBars.isEmpty))
+                || shownRunsPastOverview
+                || overviewIsOlder
+                || (display.chartPricePoints.isEmpty && sameStampShown))
+        // The overview's DAILY slice stops at the last settled close, so from the open until
+        // the close cycle turns it has no candle for today. When its bars are WRITTEN here
+        // (nothing kept) — a new screen opened on a cached overview, or a warm overview that
+        // beat the bars-only first paint — the chart ended yesterday under a live header until
+        // the next range tap (fix-pass review of FLOW-2, 2026-12-21). Daily on 3M/6M/1Y only:
+        // the weekly, monthly and ALL `/chart` answers come from the same settled history as
+        // the overview's, and a delisted listing has no today (review round 3).
+        let overviewMissesToday: Bool = !keepShownBars && requestedStamp.interval == .daily
+            && requestedStamp.range != .all && display.delisting == nil
+            && Self.barsMissTodaysSession(newestDay: overviewNewestDay)
+        // A `/chart` read for this very stamp is already in flight (the first paint, or an
+        // earlier re-read): it brings today's candle, so let it land rather than supersede it
+        // and send the same request again.
+        let inFlightCoversToday: Bool = overviewMissesToday
+            && self.inFlightChartFetch.map { $0.stamp == requestedStamp && $0.gen == self.chartRequestGen } == true
+        // The header the same way: the quote poll wrote a newer price than a cached answer
+        // carries, so a re-open within the TTL does not step the price back for up to 15 s.
+        if let shown = self.tickerData, let asOf = self.headerPriceAsOf, fetchedAt < asOf,
+           shown.delisting == nil, display.delisting == nil {
+            display.currentPrice = shown.currentPrice
+            display.priceChange = shown.priceChange
+            display.priceChangePercent = shown.priceChangePercent
+            display.changeKnown = shown.changeKnown
+            display.marketStatus = shown.marketStatus
+        }
         if keepShownBars {
             display.chartPricePoints = shownBars
             self.tickerData = display
@@ -864,16 +942,42 @@ class TickerDetailViewModel: ObservableObject {
         } else {
             self.tickerData = display
             self.recordChartWrite(display.chartPricePoints, stamp: requestedStamp)
-            self.noteChartFetched(at: Date())
+            // When the overview's ANSWER was read (a cache hit is older than this call): the
+            // "session complete" mark must not credit cached bars with a later close.
+            self.noteChartFetched(at: fetchedAt)
             // The overview's bars won the race for this stamp: a first-paint
-            // `/chart` answer still in flight must not land over them afterwards.
-            if !display.chartPricePoints.isEmpty { self.chartRequestGen += 1 }
+            // `/chart` answer still in flight must not land over them afterwards — unless
+            // it is the one that brings today's candle (above).
+            if !display.chartPricePoints.isEmpty && !inFlightCoversToday { self.chartRequestGen += 1 }
         }
         // The live overview owns the tab: the snapshot overview leaves.
         self.markLiveLanded(.overview)
+        let keptBarsAreOlder: Bool = shownRunsPastOverview
+            && fetchedAt >= (self.chartFetchedAt ?? .distantPast)
         if selectionChanged {
             await self.fetchChartData(ticker, range: self.selectedChartRange)
+        } else if !keepBarsOnScreen && !drewFirstPaint
+                    && (keptBarsAreOlder || (overviewMissesToday && !inFlightCoversToday)) {
+            // Re-read the bars from the route a range tap uses, which keeps today's candle:
+            // the kept daily bars are older than this overview (a pull-to-refresh), or the
+            // overview's own bars stop before today. Advisory (a failure keeps the bars on
+            // screen) and off the load's path: the screen must not wait for it to un-veil.
+            // `fetchChartData`'s generation drops it if the user picks another range first.
+            let range: ChartTimeRange = requestedStamp.range
+            Task { [weak self] in
+                await self?.fetchChartData(ticker, range: range, reportFailure: false)
+            }
         }
+    }
+
+    /// Whether today's (ET) regular session has opened and `newestDay` ("yyyy-MM-dd") is
+    /// before today: daily bars ending there have no candle for today yet. False on a
+    /// weekend, a holiday and before 09:30, where the last settled close IS the newest bar.
+    nonisolated static func barsMissTodaysSession(newestDay: String, now: Date = Date()) -> Bool {
+        let today: String = MarketHoursUtil.etDayKey(at: now)
+        let session: String = MarketHoursUtil.etDayKey(at: MarketHoursUtil.numbersSessionDay(at: now))
+        guard session == today, !newestDay.isEmpty else { return false }
+        return newestDay < today
     }
 
     // MARK: - Live Price
@@ -996,28 +1100,12 @@ class TickerDetailViewModel: ObservableObject {
                 data.marketStatus = live
             }
 
-            // Update the last candle when the bars ON SCREEN are intraday — the interval they
-            // were fetched for, not the pill: right after a 3M→1D tap the bars are still
-            // daily, and the live price must not be written into a daily candle.
-            //
-            // And only while the newest bar is still trading: during the session, or when it is
-            // itself a pre/after-hours bar (the Extended Hours view). Outside the session the
-            // newest regular bar is the 15:55 bar — writing an off-hours quote into it would
-            // paint an after-hours price in session colours, beside the gray after-hours tail.
-            if (self.chartDataInterval ?? self.chartSettings.selectedInterval).isIntraday,
-               let newest = data.chartPricePoints.last,
-               MarketHoursUtil.isRegularSessionOpen() || newest.isExtendedHours {
-                let lastIndex = data.chartPricePoints.count - 1
-                let last = data.chartPricePoints[lastIndex]
-                let updatedPoint = StockPricePoint(
-                    date: last.date,
-                    close: price,
-                    open: last.open,
-                    high: max(last.high ?? price, price),
-                    low: min(last.low ?? price, price),
-                    volume: last.volume
-                )
-                data.chartPricePoints[lastIndex] = updatedPoint
+            // Update the last candle — the interval the bars ON SCREEN were fetched for, not
+            // the pill (right after a 3M→1D tap the bars are still daily) — only when it is
+            // the candle still trading (`livePatchedBars`).
+            let barsInterval: ChartInterval = self.chartDataInterval ?? self.chartSettings.selectedInterval
+            if let patched = Self.livePatchedBars(data.chartPricePoints, interval: barsInterval, price: price) {
+                data.chartPricePoints = patched
             }
 
             // Day High / Day Low / Volume follow the tape while the session they were fetched
@@ -1111,6 +1199,39 @@ class TickerDetailViewModel: ObservableObject {
         guard MarketHoursUtil.isRegularSessionOpen(at: asOf) else { return session }
         guard MarketHoursUtil.lastRegularClose(before: asOf) == close else { return session }
         return nil
+    }
+
+    /// `bars` with the live regular-session `price` written into the newest bar, or nil when
+    /// that bar is not the one still trading. All of these must hold:
+    ///  - the regular session is open now and today's bell has not rung (a 13:00 half-day
+    ///    closes early; `isRegularSessionOpen` alone says "open" until 16:00);
+    ///  - the newest bar is dated TODAY in New York. At 09:30 the 1D bars in hand still end
+    ///    with the previous session's 15:55 bar until the first bar of the day is served, and
+    ///    the poll used to paint the gap into that old candle (2026-12-21 deep check, FLOW-3);
+    ///  - an intraday bar is a regular-hours bar: the quote is the regular price, never a
+    ///    pre/after-hours print, so an Extended Hours bar is left alone;
+    ///  - or a DAILY bar: today's candle (from `/chart`) follows the price while the session
+    ///    trades instead of freezing at the fetch. Never a weekly or monthly bar.
+    static func livePatchedBars(_ bars: [StockPricePoint], interval: ChartInterval, price: Double,
+                                now: Date = Date()) -> [StockPricePoint]? {
+        guard price.isFinite, price > 0, let newest = bars.last else { return nil }
+        guard MarketHoursUtil.isRegularSessionOpen(at: now) else { return nil }
+        let today: String = MarketHoursUtil.etDayKey(at: now)
+        guard !MarketHoursUtil.sessionHadClosed(today, at: now) else { return nil }
+        guard newest.date.hasPrefix(today) else { return nil }
+        if interval.isIntraday {
+            guard !newest.isExtendedHours else { return nil }
+        } else {
+            guard interval == .daily else { return nil }
+        }
+        let high: Double = max(newest.high ?? price, price)
+        let low: Double = min(newest.low ?? price, price)
+        var out: [StockPricePoint] = bars
+        out[out.count - 1] = StockPricePoint(
+            date: newest.date, close: price, open: newest.open,
+            high: high, low: low, volume: newest.volume
+        )
+        return out
     }
 
     /// What the 15 s poll can change on screen: the header (price, change, change %, the
@@ -1263,6 +1384,10 @@ class TickerDetailViewModel: ObservableObject {
     }
 
     private func fetchChartEvents(_ ticker: String) async {
+        // One read at a time: the toggle's sink and a load can both ask.
+        guard !isFetchingChartEvents else { return }
+        isFetchingChartEvents = true
+        defer { isFetchingChartEvents = false }
         do {
             let events = try await stockRepository.getChartEvents(ticker: ticker)
             self.chartEventDates = events
@@ -1849,7 +1974,8 @@ class TickerDetailViewModel: ObservableObject {
             // Read right before the apply, not before the fetch: a poll's quote can put the
             // label on screen (and stop the poll) while this request is in flight.
             let hadDelisting = delisting != nil
-            await applyOverview(response, ticker: ticker, requested: requested, keepBarsOnScreen: true)
+            await applyOverview(response, ticker: ticker, requested: requested,
+                                fetchedAt: fetch.capturedAt, keepBarsOnScreen: true)
             noteLiveOverviewApplied(requestedAt: requestedAt, fetchedAt: fetch.capturedAt)
             keepSnapshot(.overview(response), fetch, plan: plan, epoch: snapshotEpoch, ticker: ticker)
             log.info("overview refreshed after an entitlement change for \(ticker, privacy: .public)")
@@ -2821,6 +2947,8 @@ class TickerDetailViewModel: ObservableObject {
         let useExtendedHours = chartSettings.showExtendedHours && chartSettings.selectedInterval.isIntraday
         let requested = ChartBarsStamp(range: range, interval: requestedInterval, extendedHours: useExtendedHours)
         let requestedAt = Date()
+        inFlightChartFetch = (requested, gen)
+        defer { if inFlightChartFetch?.gen == gen { inFlightChartFetch = nil } }
         // A failed selection is on screen and the pills just moved on: re-render, so
         // `chartPlaceholder` turns from the error into the shimmer. The interval and the
         // session live in the nested `chartSettings`, whose changes do not re-render the
@@ -2836,7 +2964,7 @@ class TickerDetailViewModel: ObservableObject {
             log.debug("got \(pricePoints.count) chart bars for \(ticker, privacy: .public) range=\(rangeString, privacy: .public)")
             guard !pricePoints.isEmpty else {
                 guard reportFailure else {
-                    log.warning("first-paint chart for \(ticker, privacy: .public) range=\(rangeString, privacy: .public) came back empty — leaving the chart to the overview")
+                    log.warning("advisory chart read (first paint or today's-candle re-read) for \(ticker, privacy: .public) range=\(rangeString, privacy: .public) came back empty — keeping the overview's bars")
                     return
                 }
                 // An empty answer is not a failed load: the canvas says "No chart data".
@@ -2855,7 +2983,7 @@ class TickerDetailViewModel: ObservableObject {
             // not a failed load.
             guard !Task.isCancelled else { return }
             guard reportFailure else {
-                log.warning("first-paint chart for \(ticker, privacy: .public) range=\(rangeString, privacy: .public) failed — leaving the chart to the overview: \(String(describing: error), privacy: .public)")
+                log.warning("advisory chart read (first paint or today's-candle re-read) for \(ticker, privacy: .public) range=\(rangeString, privacy: .public) failed — keeping the overview's bars: \(String(describing: error), privacy: .public)")
                 return
             }
             chartFetchFailed(requested, ticker: ticker, reason: String(describing: error), failed: true)
@@ -2965,6 +3093,14 @@ class TickerDetailViewModel: ObservableObject {
             let close = price - change
             return close.isFinite && close > 0 ? close : nil
         }
+        // Pre-market on the Extended Hours view, the 1D window is the NEW day's pre-09:30 bars
+        // while the quote still describes the last session (price = its close, change = its
+        // move), so price − change is the close from two sessions back. That day's reference
+        // is the last close, which is the quote's price itself (stock-chart-3).
+        if chartShowsOnlyTodaysPreMarket {
+            let price = tickerData?.currentPrice ?? coreData?.currentPrice ?? 0
+            if price.isFinite && price > 0 { return price }
+        }
         if let data = tickerData {
             if data.changeKnown, let close = derived(price: data.currentPrice, change: data.priceChange) {
                 return close
@@ -2974,6 +3110,48 @@ class TickerDetailViewModel: ObservableObject {
             return close
         }
         return stockQuote?.previousClose
+    }
+
+    /// The header still holds a pre-open quote, and the intraday bars on screen end on TODAY
+    /// (New York) with every bar of today before 09:30: the 1D chart is drawing a session the
+    /// quote has not reached yet. Pre-market that is always so. From 09:30 it lasts until a
+    /// quote read AFTER the open lands (`headerPriceAsOf`, already lowered by the server's
+    /// quote-cache slack): the clock alone switched the baseline at 09:30:00 back to the close
+    /// from two sessions back for up to a poll and a cache (fix-pass review of stock-chart-3).
+    /// Never at night: the 1D chart then still draws the previous session.
+    private var chartShowsOnlyTodaysPreMarket: Bool {
+        switch MarketHoursUtil.liveSessionStatus() {
+        case .preMarket?:
+            break
+        case .open?:
+            guard let asOf = headerPriceAsOf else { return false }
+            // A trading day's own session day starts at its 09:30 open (`numbersSessionDay`).
+            let readSession: String = MarketHoursUtil.etDayKey(at: MarketHoursUtil.numbersSessionDay(at: asOf))
+            guard readSession != MarketHoursUtil.etDayKey() else { return false }
+        default:
+            return false
+        }
+        guard (chartDataInterval ?? chartSettings.selectedInterval).isIntraday else { return false }
+        let bars: [StockPricePoint] = tickerData?.chartPricePoints ?? coreData?.chartPricePoints ?? []
+        let today: String = MarketHoursUtil.etDayKey()
+        guard let newest = bars.last, newest.date.hasPrefix(today) else { return false }
+        for bar in bars.reversed() {
+            guard bar.date.hasPrefix(today) else { break }
+            guard let minute = Self.etMinuteOfDay(bar.date),
+                  minute < MarketHoursUtil.regularOpenMinuteOfDay else { return false }
+        }
+        return true
+    }
+
+    /// "yyyy-MM-dd HH:mm[:ss]" (an ET wall-clock stamp) → minutes since midnight; nil for a
+    /// date-only or malformed stamp.
+    nonisolated static func etMinuteOfDay(_ stamp: String) -> Int? {
+        let parts = stamp.split(separator: " ")
+        guard parts.count == 2 else { return nil }
+        let clock = parts[1].split(separator: ":")
+        guard clock.count >= 2, let hour = Int(clock[0]), let minute = Int(clock[1]),
+              (0..<24).contains(hour), (0..<60).contains(minute) else { return nil }
+        return hour * 60 + minute
     }
 
     /// The confirmed delisting the screen shows, or nil. The model the header shows decides —

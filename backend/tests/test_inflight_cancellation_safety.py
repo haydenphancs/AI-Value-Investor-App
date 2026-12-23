@@ -124,6 +124,10 @@ _INFLIGHT_MODULES = [
     # and a caller that gives up (or is cancelled) must leave the build running, so it is
     # stored for the next report; a task left by a closed event loop is dropped, never awaited.
     "competitor_map_service.py",
+    # Added 2026-12-21 with the chart's E-marker cache (`/stocks/{t}/chart-events`): every
+    # device opening one cold ticker joins one FMP `earnings` read; a joiner that gives up
+    # must not cancel it, and a cancelled leader hands its joiners a normal exception.
+    "chart_events_service.py",
     # The 2026-08-07 audit named only the six above. The anti-vacuity check at the bottom of
     # this file found sixteen more already using the same shared-future dedup, which is the
     # whole reason that check exists.

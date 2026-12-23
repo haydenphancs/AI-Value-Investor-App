@@ -344,7 +344,8 @@ enum APIEndpoint: Sendable {
     /// for the detail header's second line and the 1D chart's gray tail (2026-12-08):
     /// `GET /{stocks|etfs|indices|commodities}/{symbol}/extended-hours?interval=`. Never
     /// `.crypto` (a coin has no extended session; the backend would answer empty anyway).
-    /// `interval` is the 1D chart's; the tail is never finer than 5 minutes.
+    /// `interval` is the 1D chart's; every bar of the answer is that size (`bar_interval`;
+    /// a 1-minute chart gets the backend's own 1-minute read since 2026-12-22).
     /// `overnight` also asks for the night session's bars (the 24-hour chart, stocks only).
     case getExtendedHours(asset: ChartHistoryAsset, symbol: String, interval: String, overnight: Bool)
 

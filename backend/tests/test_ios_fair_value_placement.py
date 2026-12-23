@@ -496,7 +496,10 @@ def test_the_overview_refresh_invalidates_refetches_and_keeps_the_screen():
     # plan), not only this one's.
     drop = fn.index("stockRepository.invalidate(symbol: tickerSymbol, fenceEverySymbol: true)")
     fetch = fn.index("try await stockRepository.fetchStockOverview(")
-    apply = fn.index("await applyOverview(response, ticker: ticker, requested: requested, keepBarsOnScreen: true)")
+    apply = re.sub(r"\s+", " ", fn).index(
+        "await applyOverview(response, ticker: ticker, requested: requested, "
+        "fetchedAt: fetch.capturedAt, keepBarsOnScreen: true)")
+    apply = fn.index("await applyOverview(response, ticker: ticker, requested: requested,")
     assert wait < drop < fetch < apply
     assert re.search(r"guard tickerData != nil else \{ return \}", fn[drop:fetch])
     # The newest plan change wins; cancellation writes nothing.
@@ -518,6 +521,8 @@ def test_one_apply_path_writes_a_fetched_overview():
     assert vm.count("response.toDisplayModel()") == 1, "the overview is mapped in ONE place"
     assert re.search(r"\(keepBarsOnScreen && !shownBars\.isEmpty\)", apply)
     load = _decl(vm, "private func runOverviewPhase(_ ticker: String) async -> Bool")
-    assert load.count("await self.applyOverview(response, ticker: ticker, requested: requestedStamp)") == 1
+    assert re.sub(r"\s+", " ", load).count(
+        "await self.applyOverview(response, ticker: ticker, requested: requestedStamp, "
+        "fetchedAt: fetch.capturedAt)") == 1
     assert "toDisplayModel" not in load
     assert vm.count("applyOverview(") == 3, "the declaration and its two callers"

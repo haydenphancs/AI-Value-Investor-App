@@ -20,7 +20,7 @@ import math
 import threading
 import time
 from datetime import datetime, timezone, timedelta
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from app.services._stale_while_revalidate import (
     KIND_STATEMENT,
@@ -121,7 +121,11 @@ _CACHE_TTL = 300  # 5 minutes
 #     (`covers_six_months`) and draw no peer value; `reporting_currency`; a statement leg FMP
 #     answered with something other than a list is a failed (degraded) leg, never an empty
 #     series persisted for 24 h; a -0.0 YoY is 0.0. A v9 row carries the duplicate bars.
-_GROWTH_PAYLOAD_VERSION = 10
+# 11 (2026-12-22): `currency_mixed` — the charted rows are in two currencies (a company that
+#     changed its reporting currency). A v10 row left `reporting_currency` None for "mixed"
+#     and for "no code" alike, so the report's growth sheet captioned the Revenue Engine's
+#     code (one of the two) over every bar.
+_GROWTH_PAYLOAD_VERSION = 11
 _VERSION_KEY = "payload_version"
 
 
@@ -805,14 +809,11 @@ def latest_annual_growth(
 _CHARTED_INCOME_FIELDS = ("epsDiluted", "revenue", "netIncome", "operatingIncome")
 
 
-def _reporting_currency(
-    ticker: str, income_rows: List[Any], cashflow_rows: List[Any],
-) -> Optional[str]:
-    """The ONE reporting currency of the statement rows behind the charted points
-    (2026-12-21), or None: no row states a readable code, or the rows state more than one (a
-    company that changed currency — its YoY across the change is already null). Never
-    defaulted to USD: the app captions a non-USD code, and None keeps today's wording."""
-    codes = set()
+def _charted_currencies(income_rows: List[Any], cashflow_rows: List[Any]) -> Set[str]:
+    """The ISO codes stated by the statement rows behind the charted points; a row with no
+    charted figure, or no readable code, adds none. ONE reading for the label
+    (`_reporting_currency`) and the two-currency flag (`_currency_mixed`), 2026-12-22."""
+    codes: Set[str] = set()
     for rows, fields, reading in (
         (income_rows, _CHARTED_INCOME_FIELDS, None),
         (cashflow_rows, ("freeCashFlow",), free_cash_flow_reading),
@@ -825,6 +826,26 @@ def _reporting_currency(
             code = currency_code(rec.get("reportedCurrency"))
             if code:
                 codes.add(code)
+    return codes
+
+
+def _currency_mixed(income_rows: List[Any], cashflow_rows: List[Any]) -> bool:
+    """True when the charted rows state two or more currencies (2026-12-22): a company that
+    changed its reporting currency. `_reporting_currency` is then None, which alone also means
+    "no code": the app captions "Figures in two currencies" instead of naming one, and the
+    report's growth sheet never borrows the Revenue Engine's code (one of the two)."""
+    return len(_charted_currencies(income_rows, cashflow_rows)) > 1
+
+
+def _reporting_currency(
+    ticker: str, income_rows: List[Any], cashflow_rows: List[Any],
+) -> Optional[str]:
+    """The ONE reporting currency of the statement rows behind the charted points
+    (2026-12-21), or None: no row states a readable code, or the rows state more than one (a
+    company that changed currency — its YoY across the change is already null;
+    `_currency_mixed` tells the two apart). Never defaulted to USD: the app captions a non-USD
+    code, and None keeps today's wording."""
+    codes = _charted_currencies(income_rows, cashflow_rows)
     if len(codes) == 1:
         return next(iter(codes))
     if len(codes) > 1:
@@ -1495,14 +1516,14 @@ class GrowthService:
             if level is not None:
                 peer_group_levels[key] = level
 
+        charted_income = [*annual_income, *quarterly_income]
+        charted_cashflow = [*annual_cashflow, *quarterly_cashflow]
         response = GrowthResponse(
             symbol=ticker,
             industry=industry or None,
-            reporting_currency=_reporting_currency(
-                ticker,
-                [*annual_income, *quarterly_income],
-                [*annual_cashflow, *quarterly_cashflow],
-            ),
+            reporting_currency=_reporting_currency(ticker, charted_income, charted_cashflow),
+            # 2026-12-22: "two currencies" said apart from "no code" (both leave the code None).
+            currency_mixed=_currency_mixed(charted_income, charted_cashflow),
             eps_annual=_to_schemas(eps_annual_points, "eps_yoy", benchmarks_annual),
             eps_quarterly=_to_schemas(eps_quarterly_points, "eps_yoy", benchmarks_quarterly),
             revenue_annual=_to_schemas(rev_annual_points, "revenue_yoy", benchmarks_annual),

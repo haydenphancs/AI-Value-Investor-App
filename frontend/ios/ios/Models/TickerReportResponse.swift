@@ -404,6 +404,10 @@ struct CapitalAllocationDTO: nonisolated Codable {
     /// (2026-12-22). Named apart from `RevenueEngineDTO.reportingCurrency`, whose
     /// declaration the schema-parity guards find by its text.
     let amountsCurrency: String?
+    /// 2026-12-22: true when the amounts are in two currencies (wire `currency_mixed`): they
+    /// print with no symbol and the engine fallback is skipped (its code is the OLDER one).
+    /// Optional: nil (every report stored before the field) and false keep the rule above.
+    let currencyMixed: Bool?
     /// 2026-12-21: the first / last quarters that REPORT a share count — the window
     /// `shareCountChange` spans. Optional: nil when unknown and on older reports.
     let shareCountChangeFrom: String?
@@ -420,6 +424,7 @@ struct CapitalAllocationDTO: nonisolated Codable {
         case dataPoints = "data_points"
         case shareCountChangeKnown = "share_count_change_known"
         case amountsCurrency = "reporting_currency"
+        case currencyMixed = "currency_mixed"
         case shareCountChangeFrom = "share_count_change_from"
         case shareCountChangeTo = "share_count_change_to"
     }
@@ -1084,11 +1089,12 @@ extension TickerReportAPIResponse {
                 // What the amounts are in: the block's own code, else the revenue engine's (the
                 // statements' currency; 2026-12-22), so a report stored before the block carried
                 // its code still labels a TWD filer "TWD", never "$". Neither code → nil → "$".
-                // The block is also nil when its quarters mix two currencies (a filer under four
-                // quarters past a change): the engine's code is then the OLDER one, right for
-                // most bars but not the newest — accepted; the Financials tab keeps "$" there.
-                let amountsCode: String? = ReportRevenueEngineData.currencyCode(c.amountsCurrency)
-                    ?? ReportRevenueEngineData.currencyCode(revenueEngine.reportingCurrency)
+                // Quarters in two currencies (`currency_mixed`, 2026-12-22) take NO code: the
+                // engine's is the OLDER one, wrong for the newest bars, so they print no symbol.
+                let mixed: Bool = c.currencyMixed == true
+                let amountsCode: String? = mixed ? nil
+                    : ReportRevenueEngineData.currencyCode(c.amountsCurrency)
+                        ?? ReportRevenueEngineData.currencyCode(revenueEngine.reportingCurrency)
                 return ReportCapitalAllocation(
                     buybackStatus: c.buybackStatus,
                     dividendStatus: c.dividendStatus,
@@ -1102,6 +1108,7 @@ extension TickerReportAPIResponse {
                     // 2026-12-21 (SOC-IOS-1): the amounts' own currency and the window the
                     // share-count change spans; nil on a report stored before the fields.
                     reportingCurrency: amountsCode,
+                    currencyMixed: mixed,
                     shareCountChangeFrom: c.shareCountChangeFrom,
                     shareCountChangeTo: c.shareCountChangeTo
                 )

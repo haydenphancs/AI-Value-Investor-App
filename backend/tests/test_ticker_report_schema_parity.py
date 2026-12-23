@@ -2848,3 +2848,42 @@ def test_the_lock_pair_is_optional_on_both_sides():
     assert not _lock_pair_decoded_optionally(
         src.replace('case congressTierRequired = "congress_tier_required"',
                     '// case congressTierRequired = "congress_tier_required"', 1))
+
+
+# ── iOS: CapitalAllocationDTO decodes `currency_mixed` OPTIONALLY (2026-12-22) ───────────────
+# True when the capital block's amounts are in two currencies (a filer under four quarters past
+# a change of reporting currency): the app prints them with no symbol. Every report stored
+# before 2026-12-22 lacks the key, so the iOS field must be Optional. The service half and the
+# app's use of it: test_soc_currency_mixed_2026_12_22.py.
+
+
+def _capital_dto_fields(src: str) -> dict[str, tuple[str, bool]]:
+    return _swift_dto_fields(_swift_decl_body(
+        src, r"struct\s+CapitalAllocationDTO\s*:\s*(?:nonisolated\s+)?Codable\s*\{"))
+
+
+def test_the_ios_capital_allocation_dto_decodes_currency_mixed_as_optional():
+    src = _IOS_REPORT_DTOS.read_text()
+    assert _capital_dto_fields(src).get("currency_mixed") == ("currencyMixed", True)
+    # Non-vacuous: REQUIRED would fail every report stored before the field on decode…
+    assert _capital_dto_fields(
+        src.replace("let currencyMixed: Bool?", "let currencyMixed: Bool", 1)
+    ).get("currency_mixed") == ("currencyMixed", False)
+    # …and a wrong wire key would read nil forever.
+    assert "currency_mixed" not in _capital_dto_fields(
+        src.replace('case currencyMixed = "currency_mixed"', 'case currencyMixed = "currencyMixed"', 1))
+
+
+@pytest.mark.parametrize("mixed", [True, False, None])
+def test_every_required_ios_capital_field_is_on_the_wire(mixed):
+    """Decode parity against the dumped block: every non-Optional iOS field is present and
+    non-null; `currency_mixed` is a bool, or null for a payload built before the field."""
+    soc = _make_signal_of_confidence().model_copy(update={
+        "currency_mixed": mixed, "reporting_currency": None if mixed else "TWD"})
+    block = _build_capital_allocation_block(soc)
+    wire = json.loads(CapitalAllocationResponse.model_validate(block).model_dump_json())
+    for key, (name, optional) in _capital_dto_fields(_IOS_REPORT_DTOS.read_text()).items():
+        if not optional:
+            assert key in wire and wire[key] is not None, f"iOS requires {key} ({name})"
+    assert wire["currency_mixed"] is mixed
+    assert wire["reporting_currency"] == (None if mixed else "TWD")

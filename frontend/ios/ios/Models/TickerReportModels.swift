@@ -916,6 +916,11 @@ struct ReportCapitalAllocation {
     /// (2026-12-22); nil (neither code) keeps "$".
     /// Defaulted so memberwise inits keep compiling.
     var reportingCurrency: String? = nil
+    /// 2026-12-22: the amounts are in two currencies (wire `currency_mixed`; `reportingCurrency`
+    /// is then nil and the engine fallback skipped): the strip's buyback cell, the mini chart's
+    /// toggle, axis and popup print no symbol, under `SignalOfConfidenceFormat.mixedCurrencyNote`.
+    /// Defaulted so memberwise inits keep compiling.
+    var currencyMixed: Bool = false
     /// 2026-12-21: the first and last quarters that REPORT a share count — the window
     /// `shareCountChange` spans ("Q4 '24" → "Q1 '26"; an estimated newest count never ends it).
     /// nil when the change is unknown and on every report built before 2026-12-21.
@@ -975,10 +980,12 @@ struct ReportCapitalAllocation {
         if dataPoints.last?.cashFlowReported == false { return "—" }
         // 2026-12-21 (SOC-IOS-1): a non-USD filer's amount carries its own currency ("TWD 4.2B",
         // "TWD 0"), never "$". US dollars and an unknown code take the lines below, unchanged.
-        if ReportRevenueEngineData.moneyPrefix(reportingCurrency) != "$" {
+        // 2026-12-22: amounts in two currencies carry no symbol ("4.2B", "0").
+        if currencyMixed || ReportRevenueEngineData.moneyPrefix(reportingCurrency) != "$" {
             let raw: Double = dataPoints.last?.buybackAmount ?? 0
             let shown: Double = raw.isFinite && raw > 0 ? raw : 0
-            return SignalOfConfidenceFormat.money(millions: shown, currency: reportingCurrency)
+            return SignalOfConfidenceFormat.money(millions: shown, currency: reportingCurrency,
+                                                  mixed: currencyMixed)
         }
         guard let amt = dataPoints.last?.buybackAmount, amt.isFinite, amt > 0 else { return "$0" }
         // amt is $ millions. One rule with both SoC charts (SignalOfConfidenceFormat), so

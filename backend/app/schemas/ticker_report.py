@@ -261,8 +261,13 @@ class CapitalAllocationResponse(BaseModel):
     yields_known: Optional[bool] = None
     # 2026-12-21: the ISO code the per-quarter amounts are in (the Signal of Confidence
     # response's `reporting_currency`); None when unknown or mixed — the app then labels the
-    # amounts with the revenue engine's code, else "$" (the Financials tab keeps "$").
+    # amounts with the revenue engine's code, else "$", unless `currency_mixed` is True.
     reporting_currency: Optional[str] = None
+    # 2026-12-22: the Signal of Confidence response's `currency_mixed` — True when the amounts
+    # are in two currencies: the app and the PDF print them with NO currency symbol (never the
+    # revenue engine's code, which is the older one) and the note "Amounts reported in two
+    # currencies". None (every report built before the field) or False keeps the rule above.
+    currency_mixed: Optional[bool] = None
     # 2026-12-21: the window `share_count_change` is measured over — the first and last
     # points that REPORT a share count (an estimated newest count never ends it). None when
     # the change is unknown, and on every report built before 2026-12-21.

@@ -187,7 +187,9 @@ def test_ios_decodes_every_annual_dividend_key():
 
     repo = _swift("frontend/ios/ios/Core/Repositories/StockRepository.swift")
     assert "struct AnnualDividendDTO" in repo, "the iOS DTO is gone"
-    assert set(A.model_fields) == {"year", "per_share"}, (
+    # 2026-12-22: `currency` — each year's own code (a company that changed its reporting
+    # currency); Optional on both sides.
+    assert set(A.model_fields) == {"year", "per_share", "currency"}, (
         "the annual row shape moved — update AnnualDividendDTO in the same change"
     )
     for key in ("annual_dividends", "dividend_per_share", "dividend_per_share_year",
@@ -204,6 +206,9 @@ def test_ios_decodes_every_annual_dividend_key():
         "arrive as a decode failure"
     )
     assert "case year" in nested
+    import re
+    assert re.search(r"\bcase currency\b", nested), "AnnualDividendDTO never decodes `currency`"
+    assert re.search(r"\blet currency:\s*String\?", nested), "`currency` must be Optional"
 
     # Every new field must be Optional on the wire so an older backend still decodes.
     start = repo.index("struct DividendInfoDTO")

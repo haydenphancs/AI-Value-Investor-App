@@ -2737,6 +2737,10 @@ struct GrowthResponseDTO: nonisolated Codable, FinancialsCacheable {
     /// converted. Optional: nil when unknown or mixed, and from an older backend, a device-cached
     /// payload or a report frozen before the field.
     let reportingCurrency: String?
+    /// 2026-12-22: the charted rows are in two currencies (a company that changed its reporting
+    /// currency). Optional: an older backend, a device-cached payload and a report frozen
+    /// before the field lack the key, and read as before.
+    let currencyMixed: Bool?
 
     enum CodingKeys: String, CodingKey {
         case symbol
@@ -2754,6 +2758,7 @@ struct GrowthResponseDTO: nonisolated Codable, FinancialsCacheable {
         case asOf = "as_of"
         case peerGroupLevels = "peer_group_levels"
         case reportingCurrency = "reporting_currency"
+        case currencyMixed = "currency_mixed"
     }
 
     var isEmptyPayload: Bool {
@@ -2793,6 +2798,8 @@ struct GrowthResponseDTO: nonisolated Codable, FinancialsCacheable {
         section.peerGroupLevels = peerGroupLevels ?? [:]
         // 2026-12-21 (GROWTH-I-1): the figures' own currency, for the one muted caption.
         section.reportingCurrency = reportingCurrency
+        // 2026-12-22: two currencies, said so (the caption names neither).
+        section.currencyMixed = currencyMixed ?? false
         return section
     }
 }
@@ -3328,10 +3335,14 @@ struct DividendInfoDTO: nonisolated Codable {
 struct AnnualDividendDTO: nonisolated Codable {
     let year: String
     let perShare: Double
+    /// 2026-12-22: the ISO code this year's amount is in (wire `currency`), never converted.
+    /// Optional: an older backend and every device-cached snapshot lack the key.
+    let currency: String?
 
     enum CodingKeys: String, CodingKey {
         case year
         case perShare = "per_share"
+        case currency
     }
 }
 
@@ -3348,8 +3359,12 @@ struct SignalOfConfidenceResponseDTO: nonisolated Codable, FinancialsCacheable {
     /// device snapshot stamps it with min(capture, asOf). Optional: older backends omit it.
     let asOf: String?
     /// 2026-12-21 (SOC-IOS-1): the ISO code every dividend / buyback amount is in. Optional:
-    /// nil (unknown, mixed, older backend, device-cached DTO) keeps "$".
+    /// nil (unknown, mixed, older backend, device-cached DTO) keeps "$" unless `currencyMixed`.
     let reportingCurrency: String?
+    /// 2026-12-22: true when the amounts are in two currencies (a filer under four quarters past
+    /// a change of reporting currency): printed with no symbol, beside a note. Optional: nil (an
+    /// older backend or device-cached DTO) and false keep the rule above.
+    let currencyMixed: Bool?
 
     enum CodingKeys: String, CodingKey {
         case symbol
@@ -3359,6 +3374,7 @@ struct SignalOfConfidenceResponseDTO: nonisolated Codable, FinancialsCacheable {
         case degraded
         case asOf = "as_of"
         case reportingCurrency = "reporting_currency"
+        case currencyMixed = "currency_mixed"
     }
 
     /// No quarter at all: the server's summary is then all zeros — "0.0% yield, share count
@@ -3435,7 +3451,10 @@ struct SignalOfConfidenceResponseDTO: nonisolated Codable, FinancialsCacheable {
                 status: yieldStatus,
                 buybackStatus: bbStatus,
                 annualDividends: (dto.annualDividends ?? []).map {
-                    AnnualDividend(year: $0.year, perShare: $0.perShare, currency: dto.perShareCurrency)
+                    // 2026-12-22: each year in its own code (a company that changed its
+                    // reporting currency); an older payload names none, so the block's.
+                    AnnualDividend(year: $0.year, perShare: $0.perShare,
+                                   currency: $0.currency ?? dto.perShareCurrency)
                 },
                 perShare: dto.dividendPerShare,
                 perShareYear: dto.dividendPerShareYear,
@@ -3445,7 +3464,11 @@ struct SignalOfConfidenceResponseDTO: nonisolated Codable, FinancialsCacheable {
             // The window the average really spans; nil (older backend) keeps "5Y".
             info.avgYieldWindowLabel = dto.avgYieldWindow
             // 2026-12-21 (SOC-IOS-1): per-share amounts in their own currency, never "$".
-            info.perShareCurrency = dto.perShareCurrency
+            // 2026-12-22: the headline is the newest year's amount, so its OWN year's code: a
+            // company that changed its reporting currency has no one code for every year.
+            info.perShareCurrency = (dto.annualDividends ?? [])
+                .last(where: { $0.year == dto.dividendPerShareYear })?.currency
+                ?? dto.perShareCurrency
             divInfo = info
         }
 
@@ -3456,6 +3479,8 @@ struct SignalOfConfidenceResponseDTO: nonisolated Codable, FinancialsCacheable {
         )
         // 2026-12-21 (SOC-IOS-1): the amounts' currency, assigned so `init` stays unchanged.
         section.reportingCurrency = reportingCurrency
+        // 2026-12-22: amounts in two currencies print no symbol; nil (older payload) = false.
+        section.currencyMixed = currencyMixed ?? false
         return section
     }
 }

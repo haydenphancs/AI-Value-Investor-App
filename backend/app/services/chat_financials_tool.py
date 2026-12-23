@@ -252,6 +252,19 @@ _CASH_COVERAGE_BASIS = (
 )
 _CASH_COVERAGE_NOT_COMPUTED = ("not computed: {reason} - do not say whether free cash flow covers "
                                "the dividend")
+# 2026-12-22: a company that changed its reporting currency. Its figures are as reported, so
+# one block can hold two currencies: never one code for all of them, never a total across.
+_MIXED_CURRENCY_LABEL = (
+    "two currencies - the company changed the currency it reports in, so these figures are in "
+    "different currencies before and after the change: never name one currency for all of "
+    "them, and never compare or add figures across the change")
+_PER_SHARE_MIXED_NOTE = (
+    "the company changed the currency it reports in: each per-share figure names its own "
+    "currency - never compare or add them across the change")
+_COVERAGE_MIXED_REASON = ("the company changed the currency it reports in within these periods, "
+                          "so the dividends cannot be totalled in one currency")
+_COVERAGE_CURRENCIES_DIFFER_REASON = ("the dividends and the free cash flow are not in the same "
+                                      "reporting currency in Caydex's data")
 _CAYDEX_FV_LABEL = (
     "a model estimate of intrinsic value from projected cash flows - not a price target or a "
     "forecast"
@@ -1032,10 +1045,16 @@ def _growth_half_years(resp: Any) -> frozenset:
     return _half_year_keys(*(_get(resp, f"{attr}_quarterly") for _k, attr, *_r in _GROWTH_SERIES))
 
 
+def _growth_currency(resp: Any, kf: Optional[Dict[str, Any]]) -> str:
+    """The growth figures' currency: two, said so, when the charted rows are in two
+    (`currency_mixed`, 2026-12-22); else the statements' (`_currency_label`)."""
+    return _MIXED_CURRENCY_LABEL if _get(resp, "currency_mixed") is True else _currency_label(kf)
+
+
 def _growth_block(resp: Any, kf: Optional[Dict[str, Any]], annual: int, quarterly: int) -> Optional[Dict[str, Any]]:
     levels = _get(resp, "peer_group_levels")
     levels = levels if isinstance(levels, dict) else {}
-    block: Dict[str, Any] = {"basis": _GROWTH_BASIS, "currency": _currency_label(kf)}
+    block: Dict[str, Any] = {"basis": _GROWTH_BASIS, "currency": _growth_currency(resp, kf)}
     any_rows = False
     # A series named not meaningful is never shown, even if a payload still holds rows for it.
     withheld = _not_meaningful(resp)
@@ -1461,7 +1480,7 @@ def _growth_period_block(resp: Any, kf: Optional[Dict[str, Any]],
             raise _Incomplete(note)
         return None
     block: Dict[str, Any] = {"basis": _GROWTH_BASIS, "period": period.label,
-                             "currency": _currency_label(kf)}
+                             "currency": _growth_currency(resp, kf)}
     if withheld:
         block[_NOT_MEANINGFUL_KEY] = _not_meaningful_note(withheld)
     if found:
@@ -2057,6 +2076,18 @@ def _cash_coverage(soc: Any, growth: Any, kf: Optional[Dict[str, Any]]) -> Optio
         return not_computed("free cash flow did not load in this answer")
     if kf.get("fcf_not_meaningful") is not False and kf.get("financial_services") is not False:
         return not_computed("the company could not be told apart from a bank or insurer")
+    # 2026-12-22: never a total across a change of reporting currency. A quarter's dividends and
+    # its free cash flow come from one cash-flow row, one currency, but a four-quarter or
+    # fiscal-year total can straddle the change. Growth in two currencies is safe only when the
+    # dividends name one (their quarters then sit after the change).
+    soc_code, growth_code = _get(soc, "reporting_currency"), _get(growth, "reporting_currency")
+    soc_code = soc_code if isinstance(soc_code, str) and soc_code else None
+    growth_code = growth_code if isinstance(growth_code, str) and growth_code else None
+    if (_get(soc, "currency_mixed") is True
+            or (_get(growth, "currency_mixed") is True and soc_code is None)):
+        return not_computed(_COVERAGE_MIXED_REASON)
+    if soc_code and growth_code and soc_code != growth_code:
+        return not_computed(_COVERAGE_CURRENCIES_DIFFER_REASON)
 
     paid: Dict[Tuple[int, int], Optional[float]] = {}
     for label, point in _newest_first(_get(soc, "data_points")):
@@ -2144,6 +2175,27 @@ def _trailing_year_has_half_years(points: Any, half: frozenset) -> bool:
     return any(k in half for k in known[:4])
 
 
+def _dividend_code(row: Any) -> Optional[str]:
+    """An annual dividend's own ISO code (`currency`, 2026-12-22), or None."""
+    code = _get(row, "currency")
+    return code if isinstance(code, str) and re.fullmatch(r"[A-Z]{3}", code) else None
+
+
+def _annual_dividend_codes(info: Any) -> Dict[str, str]:
+    """``{fiscal year: ISO code}`` of the annual dividends that state one."""
+    rows = _get(info, "annual_dividends")
+    out: Dict[str, str] = {}
+    for row in rows if isinstance(rows, (list, tuple)) else []:
+        year, code = _text(_get(row, "year"), 8), _dividend_code(row)
+        if year and code:
+            out[year] = code
+    return out
+
+
+def _with_code(value: str, code: Optional[str]) -> str:
+    return f"{value} {code}" if code else f"{value} (currency not stated)"
+
+
 def _dividends_block(soc: Any, kf: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     block: Dict[str, Any] = {"basis": _DIVIDENDS_BASIS, "currency": _currency_label(kf)}
     rows = (kf or {}).get("rows") if isinstance((kf or {}).get("rows"), dict) else {}
@@ -2180,9 +2232,15 @@ def _dividends_block(soc: Any, kf: Optional[Dict[str, Any]]) -> Optional[Dict[st
         # 4 decimals, the precision the Signal of Confidence card prints ("$%.4f"), and "(none
         # paid)" from the NUMBER (final review 2026-10-09): a 2-decimal string turned a real
         # $0.004 dividend into "0.00 (none paid)" and NVDA's $0.0160 into "0.02".
+        # 2026-12-22: per-share years in two currencies (a company that changed its reporting
+        # currency) each name their own code; the block's one code would mislabel some.
+        codes = _annual_dividend_codes(info)
+        mixed = len(set(codes.values())) > 1
         dps = _dividend_per_share(_get(info, "dividend_per_share"))
         dps_year = _text(_get(info, "dividend_per_share_year"), 8)
         if dps:
+            if mixed:
+                dps = _with_code(dps, codes.get(dps_year or ""))
             block["latest_fiscal_year_dividend_per_share"] = (
                 f"FY{dps_year}: {dps}" if dps_year else dps)
         years = []
@@ -2190,11 +2248,15 @@ def _dividends_block(soc: Any, kf: Optional[Dict[str, Any]]) -> Optional[Dict[st
             raw = _get(point, "per_share")
             value = _dividend_per_share(raw)
             if value is not None:
+                if mixed:
+                    value = _with_code(value, _dividend_code(point))
                 years.append(f"{label}: {value}" + (" (none paid)" if _num(raw) == 0 else ""))
             if len(years) >= _DIVIDEND_YEARS:
                 break
         if years:
             block["per_share_by_year"] = years
+        if mixed:
+            block["per_share_currency"] = _PER_SHARE_MIXED_NOTE
         growth = _pct(_get(info, "dividend_growth_pct"))
         span = _num(_get(info, "dividend_growth_years"))
         if growth and span and span > 0:

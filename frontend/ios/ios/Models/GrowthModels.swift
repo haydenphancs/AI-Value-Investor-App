@@ -178,6 +178,10 @@ struct GrowthSectionData {
     /// older backend, a device-cached payload or a report frozen before the field — leaves the
     /// figures unlabelled, as before. Assigned by the repository mapper, like `peerGroupLevels`.
     var reportingCurrency: String? = nil
+    /// 2026-12-22: the charted rows are in two currencies (wire `currency_mixed`: a company that
+    /// changed its reporting currency). The caption then says so and never names one code, the
+    /// report sheet's fallback included. Assigned by the repository mapper.
+    var currencyMixed: Bool = false
 
     func dataPoints(for metric: GrowthMetricType, period: GrowthPeriodType) -> [GrowthDataPoint] {
         switch (metric, period) {
@@ -280,11 +284,16 @@ extension GrowthSectionData {
     /// report sheet only (`revenueEngine.reportingCurrency`), used when this payload carries no
     /// code — a report frozen before the field existed.
     func currencyCaption(fallbackCurrency: String? = nil) -> String? {
+        // 2026-12-22: two currencies, said so, never the report's fallback (it names one).
+        if currencyMixed { return Self.mixedCurrencyCaption }
         let code: String? = ReportRevenueEngineData.currencyCode(reportingCurrency)
             ?? ReportRevenueEngineData.currencyCode(fallbackCurrency)
         guard let code, code != "USD" else { return nil }
         return "Figures in \(code), as reported, not converted"
     }
+
+    /// 2026-12-22: the caption for figures in two currencies (`currencyMixed`).
+    static let mixedCurrencyCaption: String = "Figures in two currencies, as reported, not converted"
 
     /// 2026-12-21 (GROWTH-I-1 / GROWTH-I-4): true when a point of the series covers six months
     /// (a half-year filer on the Quarterly toggle, `GrowthDataPoint.coversSixMonths`): the view

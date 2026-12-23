@@ -267,7 +267,8 @@ _INSIDER = _IOS / "Views/Organisms/ReportInsiderSection.swift"
 def test_the_toggle_names_the_currency_it_is_given():
     toggle = _body(_code(_TOGGLE), r"struct\s+SignalOfConfidenceViewToggle\s*:\s*View\s*\{")
     assert "var currency: String? = nil" in toggle, "a defaulted parameter keeps every caller compiling"
-    assert "Text(viewType.title(currency: currency))" in toggle
+    # 2026-12-22: and whether the amounts are in two currencies ("Capital", no symbol).
+    assert "Text(viewType.title(currency: currency, mixed: currencyMixed))" in toggle
     assert "Text(viewType.rawValue)" not in toggle, "the raw value says \"Capital ($)\" over TWD amounts"
 
 
@@ -275,8 +276,11 @@ def test_the_mini_chart_formats_every_amount_in_the_reporting_currency():
     chart = _body(_code(_MINI), r"struct\s+CapitalAllocationMiniChart\s*:\s*View\s*\{")
     assert "var reportingCurrency: String? = nil" in chart
     money = _body(chart, r"private\s+func\s+formatMoney\s*\(\s*_\s+millions\s*:\s*Double\s*\)\s*->\s*String\s*\{")
-    assert "SignalOfConfidenceFormat.money(millions: millions, currency: reportingCurrency)" in money
-    assert re.search(r"SignalOfConfidenceViewToggle\([^)]*currency:\s*reportingCurrency\s*\)", chart, re.S), (
+    # 2026-12-22: `mixed:` — amounts in two currencies print no symbol.
+    assert re.search(r"SignalOfConfidenceFormat\.money\(millions: millions, currency: reportingCurrency,"
+                     r"\s*mixed: currencyMixed\)", money)
+    assert re.search(r"SignalOfConfidenceViewToggle\([^)]*currency:\s*reportingCurrency,"
+                     r"\s*currencyMixed:\s*currencyMixed\s*\)", chart, re.S), (
         "the toggle must be told the currency")
     # Every amount goes through formatMoney: no "$" format string and no bare money(millions:) call.
     assert 'String(format: "$' not in chart
@@ -347,7 +351,7 @@ def test_the_financials_card_names_the_reporting_currency_on_its_toggle_and_char
     the report's mini chart read "TWD 130B". Labelled, never converted."""
     sq = _squash(_soc_card_body())
     assert ("SignalOfConfidenceViewToggle(selectedView:Binding(get:{selectedView},set:{selectedView=$0}),"
-            "currency:signalData.reportingCurrency)") in sq
+            "currency:signalData.reportingCurrency,currencyMixed:signalData.currencyMixed)") in sq
     chart = sq[sq.index("SignalOfConfidenceChartView("):]
     chart = chart[: chart.index(".padding")]
     assert "reportingCurrency:signalData.reportingCurrency" in chart, "the chart's amounts print \"$\""

@@ -38,6 +38,11 @@ class GrowthResponse(BaseModel):
     # or mixed (2026-12-21). The figures are as reported, never converted; the app captions a
     # non-USD code. Additive: shipped iOS builds ignore the key.
     reporting_currency: Optional[str] = None
+    # 2026-12-22: True when the charted rows are in TWO currencies (a company that changed its
+    # reporting currency; `reporting_currency` is then None): the app captions "Figures in two
+    # currencies", never one code, and chat never names one currency for every year. False:
+    # one code, or none. None: a payload or a frozen report built before the field.
+    currency_mixed: Optional[bool] = None
     eps_annual: List[GrowthDataPointSchema]
     eps_quarterly: List[GrowthDataPointSchema]
     revenue_annual: List[GrowthDataPointSchema]

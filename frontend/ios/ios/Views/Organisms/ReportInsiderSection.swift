@@ -77,6 +77,15 @@ struct ReportInsiderSection: View {
                 ),
             ])
 
+            // 2026-12-22: why the buyback cell and the chart's amounts carry no symbol — the
+            // quarters mix two reporting currencies. Under the strip, so it covers both.
+            if ca.currencyMixed {
+                Text(SignalOfConfidenceFormat.mixedCurrencyNote)
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             // Dilution mini-chart — FLAT (no card), so the chart reads cleanly
             // against the section like the Hidden Market Signals charts. Shows
             // WHY the buyback status reads as it does (rising shares = diluting);
@@ -88,7 +97,8 @@ struct ReportInsiderSection: View {
                         dataPoints: ca.dataPoints,
                         selectedPeriod: $selectedChartPeriod,
                         yieldsKnown: ca.yieldsKnown,
-                        reportingCurrency: ca.reportingCurrency
+                        reportingCurrency: ca.reportingCurrency,
+                        currencyMixed: ca.currencyMixed
                     )
 
                     SignalOfConfidenceLegendView()

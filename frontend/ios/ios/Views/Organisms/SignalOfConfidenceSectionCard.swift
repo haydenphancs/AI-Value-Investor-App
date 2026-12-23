@@ -54,11 +54,12 @@ struct SignalOfConfidenceSectionCard: View {
 
             // View toggle (Yield % / Capital $). 2026-12-21 (SOC-IOS-1): amounts are in the
             // filer's reporting currency, labelled, never converted ("Capital (TWD)", "TWD 130B");
-            // nil or USD keeps "$" byte for byte, as the report's mini chart does.
+            // nil or USD keeps "$" byte for byte, as the report's mini chart does. 2026-12-22:
+            // amounts in two currencies carry no symbol at all ("Capital", "130B").
             SignalOfConfidenceViewToggle(selectedView: Binding(
                 get: { selectedView },
                 set: { selectedView = $0 }
-            ), currency: signalData.reportingCurrency)
+            ), currency: signalData.reportingCurrency, currencyMixed: signalData.currencyMixed)
                 .padding(.leading, AppSpacing.xs)
 
             // Main chart
@@ -67,9 +68,19 @@ struct SignalOfConfidenceSectionCard: View {
                 viewType: selectedView,
                 yieldsKnown: signalData.summary.yieldsKnown,
                 reportingCurrency: signalData.reportingCurrency,
+                currencyMixed: signalData.currencyMixed,
                 buybacksUnchecked: buybacksUnchecked
             )
             .padding(.top, AppSpacing.sm)
+
+            // 2026-12-22: why the Capital view's amounts carry no symbol — the window mixes two
+            // reporting currencies (a filer under four quarters past a change). Never "$".
+            if signalData.currencyMixed && selectedView == .capital {
+                Text(SignalOfConfidenceFormat.mixedCurrencyNote)
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             // Say what a yield bar IS, truthfully for EVERY bar. A bar is a trailing twelve
             // months (it was the quarter x4, which turned payment timing into fake swings)

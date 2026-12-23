@@ -21,9 +21,12 @@ enum SignalOfConfidenceViewType: String, CaseIterable, Identifiable {
     /// `currency` (`SignalOfConfidenceSectionData.reportingCurrency`): "Capital (TWD)" for
     /// TSM, never "Capital ($)" over TWD amounts. US dollars and an unknown code keep the
     /// raw value, which stays the stored preference token, so nothing persisted moves.
-    func title(currency: String?) -> String {
-        guard self == .capital,
-              let code = ReportRevenueEngineData.currencyCode(currency),
+    /// 2026-12-22: amounts in two currencies (`mixed`, wire `currency_mixed`) read "Capital",
+    /// with no symbol, like the amounts under it.
+    func title(currency: String?, mixed: Bool = false) -> String {
+        guard self == .capital else { return rawValue }
+        if mixed { return "Capital" }
+        guard let code = ReportRevenueEngineData.currencyCode(currency),
               code != "USD" else { return rawValue }
         return "Capital (\(code))"
     }
@@ -242,6 +245,8 @@ struct AnnualDividend: Identifiable {
     var id: String { year }
     /// 2026-12-21 (SOC-IOS-1): the ISO code `perShare` is in (`DividendInfo.perShareCurrency`),
     /// never converted. nil keeps "$". Defaulted so every memberwise init still compiles.
+    /// 2026-12-22: the year's OWN code when the payload names one (wire `currency`), so a
+    /// company that changed its reporting currency labels every year right.
     var currency: String? = nil
 
     /// Four decimals: real payouts run from NVDA's $0.0160 to XOM's $4.0026, and rounding
@@ -281,9 +286,10 @@ struct DividendInfo {
     /// The field is named five-year for DTO compatibility, and the card used to print
     /// "5Y Avg Yield" over at most two years of data. nil → a window-neutral label.
     var avgYieldWindowLabel: String? = nil
-    /// 2026-12-21 (SOC-IOS-1): the ISO code `perShare` and `annualDividends` are in (wire
-    /// `per_share_currency`: the annual ratios' `reportedCurrency`), never converted. nil —
-    /// unknown, mixed, or an older backend — keeps "$".
+    /// 2026-12-21 (SOC-IOS-1): the ISO code `perShare` is in (wire `per_share_currency`: the
+    /// annual ratios' `reportedCurrency`), never converted. nil (unknown, or an older backend)
+    /// keeps "$". 2026-12-22: the headline year's OWN code when its row names one (a company
+    /// that changed its reporting currency has no one code for every year).
     var perShareCurrency: String? = nil
 
     /// Row label for `fiveYearAvgYield`: "Avg Dividend Yield (2Y)" for "8Q", "(6Q)" for a
@@ -425,19 +431,28 @@ enum SignalOfConfidenceFormat {
     /// 2026-12-21 (SOC-IOS-1): `money(millions:)` labelled in the statements' own currency —
     /// TSM's TWD 130,000M reads "TWD 130B", never "$130B" (about 32x the US-dollar amount).
     /// nil, "USD" and an unreadable code return `money(millions:)` byte for byte. Never
-    /// converted: the owner's rule is label, don't convert.
-    static func money(millions: Double, currency: String?) -> String {
-        inCurrency(money(millions: millions), currency: currency)
+    /// converted: the owner's rule is label, don't convert. `mixed`: see `inCurrency`.
+    static func money(millions: Double, currency: String?, mixed: Bool = false) -> String {
+        inCurrency(money(millions: millions), currency: currency, mixed: mixed)
     }
 
     /// 2026-12-21 (SOC-IOS-1): a "$"-formatted amount relabelled for `currency`: every "$"
     /// becomes `ReportRevenueEngineData.moneyPrefix(currency)` ("-$1.5B" → "-TWD 1.5B",
     /// "<$0.1M" → "<TWD 0.1M", "$0" → "TWD 0"). Unchanged for nil, "USD" or an unreadable code.
-    static func inCurrency(_ dollars: String, currency: String?) -> String {
+    /// 2026-12-22: `mixed` — the amounts are in two currencies (wire `currency_mixed`: a filer
+    /// under four quarters past a change of reporting currency) — drops the symbol whatever
+    /// `currency` says ("130B", "-1.5B", "<0.1M", "0"): one label would be wrong for some bars.
+    /// Show `mixedCurrencyNote` beside such amounts.
+    static func inCurrency(_ dollars: String, currency: String?, mixed: Bool = false) -> String {
+        if mixed { return dollars.replacingOccurrences(of: "$", with: "") }
         let prefix: String = ReportRevenueEngineData.moneyPrefix(currency)
         guard prefix != "$" else { return dollars }
         return dollars.replacingOccurrences(of: "$", with: prefix)
     }
+
+    /// 2026-12-22: the one note beside amounts printed with no symbol (`mixed`). The report PDF
+    /// prints the same words (backend `pdf_signals_format.MIXED_CURRENCY_NOTE`).
+    static let mixedCurrencyNote: String = "Amounts reported in two currencies"
 
     /// `millions` is in the statements' reporting currency and is printed with "$": a
     /// surface that knows the code goes through `money(millions:currency:)`.
@@ -549,6 +564,11 @@ struct SignalOfConfidenceSectionData {
     /// `SignalOfConfidenceFormat.money(millions:currency:)` and
     /// `SignalOfConfidenceViewType.title(currency:)`. Assigned after `init`, which is unchanged.
     var reportingCurrency: String? = nil
+    /// 2026-12-22: the amounts are in two currencies (wire `currency_mixed`; `reportingCurrency`
+    /// is then nil): print them with no symbol (`mixed:` on the formatter and the toggle title)
+    /// beside `SignalOfConfidenceFormat.mixedCurrencyNote`. False — one code, none ("$"), or an
+    /// older backend — changes nothing. Assigned after `init`, like `reportingCurrency`.
+    var currencyMixed: Bool = false
 
     init(
         dataPoints: [SignalOfConfidenceDataPoint],

@@ -20,6 +20,9 @@ struct SignalOfConfidenceChartView: View {
     /// (`SignalOfConfidenceSectionData.reportingCurrency`), never converted: the Capital
     /// view's cells and axis read "TWD 130B" for TSM, never "$130B". nil keeps "$".
     var reportingCurrency: String? = nil
+    /// 2026-12-22: the amounts are in two currencies (`SignalOfConfidenceSectionData
+    /// .currencyMixed`): the Capital view's cells and axis carry no symbol ("130B").
+    var currencyMixed: Bool = false
     /// 2026-12-21 (FIN-STATE-2): the SEC check on FMP's buyback figure could not run for this
     /// build (it can be employee tax withholding — INTC's "$617M of buybacks"). The figure is
     /// then never drawn as a buyback: zero-height bars in place, "—" cells, and it never sizes
@@ -647,8 +650,10 @@ struct SignalOfConfidenceChartView: View {
     /// `CapitalAllocationMiniChart`: this used `$%.0fB`, so $1,499M / $1,500M read "$1B" /
     /// "$2B" here and "$1.5B" in the report for the same quarter. 2026-12-21 (SOC-IOS-1):
     /// labelled in `reportingCurrency` ("TWD 130B"), never converted; nil or USD keeps "$".
+    /// 2026-12-22: no symbol at all while `currencyMixed`.
     private func formatLargeNumber(_ number: Double) -> String {
-        SignalOfConfidenceFormat.money(millions: number, currency: reportingCurrency)
+        SignalOfConfidenceFormat.money(millions: number, currency: reportingCurrency,
+                                       mixed: currencyMixed)
     }
 }
 
@@ -746,6 +751,12 @@ struct SignalOfConfidenceChartView: View {
                 dataPoints: SignalOfConfidenceSectionData.sampleData.dataPoints,
                 viewType: .capital,
                 reportingCurrency: "TWD"
+            )
+            // Amounts in two currencies: cells and axis carry no symbol.
+            SignalOfConfidenceChartView(
+                dataPoints: SignalOfConfidenceSectionData.sampleData.dataPoints,
+                viewType: .capital,
+                currencyMixed: true
             )
         }
         .padding()

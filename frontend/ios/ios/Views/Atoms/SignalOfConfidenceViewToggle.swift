@@ -18,6 +18,8 @@ struct SignalOfConfidenceViewToggle: View {
     /// The filer's reporting currency (2026-12-21, SOC-IOS-1): "Capital (TWD)" over TSM's
     /// TWD amounts, never "Capital ($)". nil or USD keeps today's words byte for byte.
     var currency: String? = nil
+    /// 2026-12-22: the amounts are in two currencies (`currency_mixed`): "Capital", no symbol.
+    var currencyMixed: Bool = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -27,7 +29,7 @@ struct SignalOfConfidenceViewToggle: View {
                         selectedView = viewType
                     }
                 }) {
-                    Text(viewType.title(currency: currency))
+                    Text(viewType.title(currency: currency, mixed: currencyMixed))
                         .font(font)
                         .foregroundColor(selectedView == viewType ? AppColors.textPrimary : AppColors.textMuted)
                         .padding(.horizontal, horizontalPadding)
@@ -57,6 +59,8 @@ struct SignalOfConfidenceViewToggle: View {
             SignalOfConfidenceViewToggle(selectedView: .constant(.yield))
             SignalOfConfidenceViewToggle(selectedView: .constant(.capital))
             SignalOfConfidenceViewToggle(selectedView: .constant(.capital), currency: "TWD")
+            // Amounts in two currencies: no symbol.
+            SignalOfConfidenceViewToggle(selectedView: .constant(.capital), currencyMixed: true)
         }
         .padding()
     }

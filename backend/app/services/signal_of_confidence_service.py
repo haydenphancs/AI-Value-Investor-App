@@ -219,7 +219,14 @@ logger = logging.getLogger(__name__)
 #:     (Mild)" beside "0.0%"); each point says when its share count is an estimate
 #:     (`shares_estimated`) and the summary names the change's window
 #:     (`share_count_change_from` / `_to`).
-_PAYLOAD_VERSION = 20
+#: 21 → (2026-12-22) the response says when its amounts are in two currencies
+#:     (`currency_mixed`: a filer under four quarters past a change of reporting currency).
+#:     A v20 row left `reporting_currency` None for "mixed" and for "no code" alike, so the
+#:     Financials tab printed "$" and the report took the revenue engine's (older) code for
+#:     the newest bars; every surface now prints those amounts with no currency symbol.
+#:     Same release: each annual dividend names its own `currency`, and `dividend_growth_pct`
+#:     is measured within the newest currency's years (a v20 row compared TWD with USD).
+_PAYLOAD_VERSION = 21
 
 #: A verdict whose yield is unknown (`yields_known` False). Not "Low": that is a reading.
 _VERDICT_UNKNOWN = "N/A"
@@ -1437,8 +1444,10 @@ class SignalOfConfidenceService:
             ticker, profile, quarterly_cashflow,
             profile_failed=profile_failed, quote=quote_data,
         )
-        # What the amounts are in (2026-12-21, SOC-B-1): labelled, never converted.
+        # What the amounts are in (2026-12-21, SOC-B-1): labelled, never converted. Rows in two
+        # currencies (2026-12-22) name none AND say so: "mixed" is not "no code", which keeps "$".
         reporting_currency = self._reporting_currency(ticker, quarterly_cashflow)
+        currency_mixed = self._currency_mixed(quarterly_cashflow)
         yields_known = cap_rate is not None
         if cap_rate_failed:
             degraded.append("market_cap")
@@ -1681,6 +1690,7 @@ class SignalOfConfidenceService:
             summary=summary,
             dividend_info=dividend_info,
             reporting_currency=reporting_currency,
+            currency_mixed=currency_mixed,
             degraded=list(degraded),
         )
 
@@ -1744,11 +1754,25 @@ class SignalOfConfidenceService:
         return quarterly_cashflow
 
     @staticmethod
-    def _reporting_currency(ticker: str, quarterly_cashflow: List[Any]) -> Optional[str]:
-        """The one ISO code of the cash-flow rows the chart reads (`_rows_the_chart_reads`),
-        or None when none says or they disagree (logged)."""
+    def _charted_currencies(quarterly_cashflow: List[Any]) -> Set[str]:
+        """The ISO codes the cash-flow rows the chart reads (`_rows_the_chart_reads`) state; a
+        row that states none adds nothing. ONE reading for the label and the mixed flag."""
         rows = _rows_the_chart_reads([r for r in quarterly_cashflow if isinstance(r, dict)])
-        codes = statement_currencies(rows)
+        return statement_currencies(rows)
+
+    @classmethod
+    def _currency_mixed(cls, quarterly_cashflow: List[Any]) -> bool:
+        """True when the charted rows state two or more currencies (2026-12-22): a filer under
+        `_TRAILING_POINTS` quarters past a change keeps both runs (`_newest_currency_run`), so
+        no one label fits every bar. `_reporting_currency` is then None, and the readers print
+        the amounts with NO currency symbol — None alone also means "no code", which keeps "$"."""
+        return len(cls._charted_currencies(quarterly_cashflow)) > 1
+
+    @classmethod
+    def _reporting_currency(cls, ticker: str, quarterly_cashflow: List[Any]) -> Optional[str]:
+        """The one ISO code of the cash-flow rows the chart reads (`_rows_the_chart_reads`),
+        or None when none says or they disagree (logged; `_currency_mixed` tells the two apart)."""
+        codes = cls._charted_currencies(quarterly_cashflow)
         if len(codes) == 1:
             return next(iter(codes))
         if codes:
@@ -3451,10 +3475,21 @@ class SignalOfConfidenceService:
         first paying year was zeroed, and a suspender's zero year charted again. Two rows
         mapping to one year keep the later-dated row, not whichever came last.
         """
-        by_year: Dict[str, float] = {}
+        return {
+            year: _safe_float(row, "dividendPerShare")
+            for year, row in SignalOfConfidenceService._annual_dividend_rows(rows).items()
+        }
+
+    @staticmethod
+    def _annual_dividend_rows(rows: Any) -> Dict[str, Dict[str, Any]]:
+        """``{fiscal_year: the row whose dividendPerShare is that year's}``: the selection
+        `_annual_dividend_map` reads (a usable, non-negative amount; two rows for one year keep
+        the later-dated), so a year's amount and its ``reportedCurrency`` always come from ONE
+        row (2026-12-22)."""
+        chosen: Dict[str, Dict[str, Any]] = {}
         dated: Dict[str, str] = {}
         if not isinstance(rows, list):
-            return by_year
+            return chosen
         for row in rows:
             if not isinstance(row, dict):
                 continue
@@ -3465,11 +3500,11 @@ class SignalOfConfidenceService:
             value = _safe_float(row, "dividendPerShare")
             if value is None or value < 0:
                 continue
-            if year in by_year and date <= dated[year]:
+            if year in chosen and date <= dated[year]:
                 continue
-            by_year[year] = value
+            chosen[year] = row
             dated[year] = date
-        return by_year
+        return chosen
 
     @staticmethod
     def _common_dividend_shares(annual_cashflow: Any) -> Dict[str, float]:
@@ -3642,8 +3677,13 @@ class SignalOfConfidenceService:
         than a flat line at zero.
         """
         by_year = SignalOfConfidenceService._annual_dividend_map(rows)
+        # Each year names the currency of the row its amount came from (2026-12-22).
+        source = SignalOfConfidenceService._annual_dividend_rows(rows)
         series = [
-            AnnualDividendSchema(year=y, per_share=round(by_year[y], 4))
+            AnnualDividendSchema(
+                year=y, per_share=round(by_year[y], 4),
+                currency=currency_code(source[y].get("reportedCurrency")),
+            )
             for y in sorted(by_year)
         ]
         first_paid = next((i for i, p in enumerate(series) if p.per_share > 0), None)
@@ -3674,6 +3714,11 @@ class SignalOfConfidenceService:
         """
         if first_year_partial:
             series = series[1:]
+        # 2026-12-22: never across a change of reporting currency (TWD a share over USD a
+        # share is not growth): measured over the newest currency's years, and fewer than two
+        # there is undefined, like any short series. A cut to nothing is -100% in any currency.
+        if not (series and series[-1].per_share == 0):
+            series = SignalOfConfidenceService._newest_currency_years(series)
         if len(series) < 2:
             return None, None
         first, last = series[0].per_share, series[-1].per_share
@@ -3683,6 +3728,20 @@ class SignalOfConfidenceService:
         if years <= 0:
             return None, None
         return round((last / first - 1.0) * 100.0, 1), years
+
+    @staticmethod
+    def _newest_currency_years(series: List[AnnualDividendSchema]) -> List[AnnualDividendSchema]:
+        """The trailing years of ``series`` in its newest stated currency (2026-12-22). A
+        series in one currency, or naming none, comes back whole. In one naming two or more, a
+        year in another currency, or naming none (it could be either), ends the run."""
+        codes = [getattr(a, "currency", None) for a in series]
+        if len(set(codes) - {None}) < 2:
+            return series
+        newest = next(c for c in reversed(codes) if c)
+        start = len(series)
+        while start > 0 and codes[start - 1] == newest:
+            start -= 1
+        return series[start:]
 
     @staticmethod
     def _verdict_points(

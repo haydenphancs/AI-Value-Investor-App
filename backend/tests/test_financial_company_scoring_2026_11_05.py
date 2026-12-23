@@ -585,7 +585,8 @@ def test_the_cards_cannot_serve_old_rows():
     assert gss._SNAPSHOT_PAYLOAD_VERSION == 9
     # 9 (2026-11-14): operating cash flow + capex series, FCF zero-fill is a gap.
     # 10 (2026-12-21): one bar per label, no YoY across a currency or span change.
-    assert gs._GROWTH_PAYLOAD_VERSION == 10
+    # 11 (2026-12-22): `currency_mixed` — two currencies said apart from no code.
+    assert gs._GROWTH_PAYLOAD_VERSION == 11
     # 11 (2026-12-20): a just-reported quarter's gross-margin glitch is withheld.
     # 12 (2026-12-21): one row per period end (the newest filing), a full year over a stub.
     assert pp._PP_PAYLOAD_VERSION == 12

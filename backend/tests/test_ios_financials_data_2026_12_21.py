@@ -321,9 +321,13 @@ def test_growth_i_10_switching_metric_keeps_a_period_that_has_data():
 def test_soc_ios_1_amounts_are_labelled_in_their_currency_and_usd_is_byte_identical():
     soc = _code(_SOC)
     fmt = _block(soc, "enum SignalOfConfidenceFormat {")
-    labelled = _block(fmt, "static func money(millions: Double, currency: String?) -> String {")
-    assert "inCurrency(money(millions: millions), currency: currency)" in labelled
-    relabel = _block(fmt, "static func inCurrency(_ dollars: String, currency: String?) -> String {")
+    # 2026-12-22: `mixed` (amounts in two currencies) drops the symbol first; its own guards
+    # are in test_soc_currency_mixed_2026_12_22.py. Unset, both read as before.
+    labelled = _block(fmt, "static func money(millions: Double, currency: String?, mixed: Bool = false)"
+                           " -> String {")
+    assert "inCurrency(money(millions: millions), currency: currency, mixed: mixed)" in labelled
+    relabel = _block(fmt, "static func inCurrency(_ dollars: String, currency: String?,"
+                          " mixed: Bool = false) -> String {")
     assert "let prefix: String = ReportRevenueEngineData.moneyPrefix(currency)" in relabel
     assert 'guard prefix != "$" else { return dollars }' in relabel, "nil / USD must stay byte-identical"
     assert 'return dollars.replacingOccurrences(of: "$", with: prefix)' in relabel
@@ -333,8 +337,9 @@ def test_soc_ios_1_amounts_are_labelled_in_their_currency_and_usd_is_byte_identi
     assert 'guard let code = currencyCode(currency), code != "USD" else { return "$" }' in prefix
     view_type = _block(soc, "enum SignalOfConfidenceViewType: String, CaseIterable, Identifiable {")
     assert 'case capital = "Capital ($)"' in view_type, "the raw value is the stored preference token"
-    title = _block(view_type, "func title(currency: String?) -> String {")
-    assert "guard self == .capital," in title
+    title = _block(view_type, "func title(currency: String?, mixed: Bool = false) -> String {")
+    assert "guard self == .capital else { return rawValue }" in title
+    assert "guard let code = ReportRevenueEngineData.currencyCode(currency)," in title
     assert 'code != "USD" else { return rawValue }' in title
     assert 'return "Capital (\\(code))"' in title
 
@@ -374,8 +379,11 @@ def test_soc_ios_1_the_repository_decodes_every_new_wire_field_as_optional():
     for token in (
         "summaryModel.shareCountChangeFrom = summary.shareCountChangeFrom",
         "summaryModel.shareCountChangeTo = summary.shareCountChangeTo",
-        "AnnualDividend(year: $0.year, perShare: $0.perShare, currency: dto.perShareCurrency)",
-        "info.perShareCurrency = dto.perShareCurrency",
+        # 2026-12-22: each year's own code first, the block's for an older payload; the
+        # headline takes its own year's code (test_currency_change_growth_dividends_chat).
+        "currency: $0.currency ?? dto.perShareCurrency)",
+        "info.perShareCurrency = (dto.annualDividends ?? [])",
+        "?.currency\n                ?? dto.perShareCurrency",
         "section.reportingCurrency = reportingCurrency",
     ):
         assert token in mapper, token
@@ -388,8 +396,11 @@ def test_soc_ios_1_the_reports_buyback_header_is_labelled_in_its_currency():
     cap = _block(_code(_REPORT_MODELS), "struct ReportCapitalAllocation {")
     assert "var reportingCurrency: String? = nil" in cap
     newest = _block(cap, "var newestBuybackText: String {")
-    non_usd = newest.index('if ReportRevenueEngineData.moneyPrefix(reportingCurrency) != "$" {')
-    assert "return SignalOfConfidenceFormat.money(millions: shown, currency: reportingCurrency)" in newest
+    # 2026-12-22: amounts in two currencies (`currencyMixed`) take the same branch, symbol-free.
+    non_usd = newest.index(
+        'if currencyMixed || ReportRevenueEngineData.moneyPrefix(reportingCurrency) != "$" {')
+    assert re.search(r"return SignalOfConfidenceFormat\.money\(millions: shown, currency: reportingCurrency,"
+                     r"\s*mixed: currencyMixed\)", newest)
     assert newest.index('if dataPoints.last?.cashFlowReported == false { return "—" }') < non_usd, (
         "an unreported newest quarter stays a dash in any currency")
     assert non_usd < newest.index('return "$0"'), "a non-USD filer's zero must not read \"$0\""
@@ -404,9 +415,11 @@ def test_soc_ios_1_the_reports_buyback_header_is_labelled_in_its_currency():
     cap_map = _block(mapping, "capitalAllocation: insiderData.capitalAllocation.map {")
     # 2026-12-22: a block with no usable code takes the revenue
     # engine's, so a report stored before the block carried its code labels a TWD filer "TWD",
-    # never "$" — the block's own code first, both validated.
+    # never "$" — the block's own code first, both validated. A block in two currencies
+    # (`currency_mixed`, 2026-12-22) takes neither: the engine's is the older one.
     assert re.search(
-        r"let amountsCode:\s*String\?\s*=\s*ReportRevenueEngineData\.currencyCode\(c\.amountsCurrency\)\s*"
+        r"let amountsCode:\s*String\?\s*=\s*mixed\s*\?\s*nil\s*:\s*"
+        r"ReportRevenueEngineData\.currencyCode\(c\.amountsCurrency\)\s*"
         r"\?\?\s*ReportRevenueEngineData\.currencyCode\(revenueEngine\.reportingCurrency\)\s", cap_map), (
         "the capital card's currency must fall back to the revenue engine's")
     init_call = cap_map[cap_map.index("return ReportCapitalAllocation("):]

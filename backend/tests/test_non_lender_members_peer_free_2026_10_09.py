@@ -1045,18 +1045,19 @@ async def test_growth_payload_version_is_9_and_older_rows_rebuild(monkeypatch):
     income line under its +15.7%; v7 (2026-10-21): a v6 row of a small Financial Services
     industry drew the sector's line; v9 (2026-11-14): a v8 row charts FMP's zero-filled FCF
     year as 0.00 with -100% and has no capex / operating cash flow; v10 (2026-12-21): a v9 row
-    can draw two bars with one label. Mutation: the constant left at 5 serves that row."""
-    assert gmod._GROWTH_PAYLOAD_VERSION == 10
+    can draw two bars with one label; v11 (2026-12-22): a v10 row cannot tell two currencies
+    from no code. Mutation: the constant left at 5 serves that row."""
+    assert gmod._GROWTH_PAYLOAD_VERSION == 11
     lookup = gd._yoy_metrics_lookup()
     fmp = gd._FakeFMP(profile={"symbol": "MA", "sector": FS, "industry": CREDIT})
     resp, _degraded = await gd._service(monkeypatch, fmp, lookup)._build_growth("MA")
     body = resp.model_dump()
     svc = gmod.GrowthService.__new__(gmod.GrowthService)
-    for old in (None, 4, 5, 6, 7, 8, 9):
+    for old in (None, 4, 5, 6, 7, 8, 9, 10):
         stale = dict(body) if old is None else {**body, gmod._VERSION_KEY: old}
         svc.supabase = sph._Supabase([sph._row(stale)[0]])
         assert svc._check_supabase_cache("MA") is None, f"a v{old} Growth row was served"
-    svc.supabase = sph._Supabase([sph._row({**body, gmod._VERSION_KEY: 10})[0]])
+    svc.supabase = sph._Supabase([sph._row({**body, gmod._VERSION_KEY: 11})[0]])
     assert svc._check_supabase_cache("MA") is not None
 
 

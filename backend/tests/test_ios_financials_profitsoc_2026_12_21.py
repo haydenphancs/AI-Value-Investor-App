@@ -865,7 +865,9 @@ def test_capital_amounts_carry_the_reporting_currency():
     chart = _soc_view()
     assert re.search(r"\bvar reportingCurrency: String\? = nil\n", chart)
     fmt = _block(chart, "private func formatLargeNumber(_ number: Double) -> String")
-    assert _norm(fmt) == "SignalOfConfidenceFormat.money(millions: number, currency: reportingCurrency)"
+    # 2026-12-22: `mixed:` — amounts in two currencies print no symbol.
+    assert _norm(fmt) == ("SignalOfConfidenceFormat.money(millions: number, currency: reportingCurrency,"
+                          " mixed: currencyMixed)")
     assert '"$' not in chart, "a hard-coded dollar label is back in the chart"
     assert _norm(_block(chart, "private func formatLeftAxisValue(_ value: Double) -> String")) \
         .endswith("case .capital: return formatLargeNumber(value) }")

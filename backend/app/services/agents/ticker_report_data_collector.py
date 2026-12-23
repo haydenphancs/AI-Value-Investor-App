@@ -5353,8 +5353,11 @@ def _build_capital_allocation_block(
         # not be put in one currency (2026-12-20). Readers print a dash.
         "yields_known": getattr(s, "yields_known", None),
         # What the amounts are in (2026-12-21): labelled, never converted. None (unknown or
-        # mixed) → the app takes the revenue engine's code, else "$".
+        # mixed) → the app takes the revenue engine's code, else "$" ...
         "reporting_currency": getattr(soc, "reporting_currency", None),
+        # ... unless the amounts are in two currencies (2026-12-22): the engine's code is then
+        # the OLDER one, so the app and the PDF print no currency symbol at all, with a note.
+        "currency_mixed": getattr(soc, "currency_mixed", None),
         # The window the change is measured over (reported counts only, 2026-12-21).
         "share_count_change_from": change_from,
         "share_count_change_to": change_to,

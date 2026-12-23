@@ -151,6 +151,10 @@ class AnnualDividendSchema(BaseModel):
 
     year: str        # fiscal year, e.g. "2025"
     per_share: float
+    # 2026-12-22: the ISO code this year's amount is in, the `reportedCurrency` of the very row
+    # it came from, so a company that changed its reporting currency labels each year in its
+    # own code. None: the row states none, or a payload built before the field.
+    currency: Optional[str] = None
 
 
 class DividendInfoSchema(BaseModel):
@@ -185,6 +189,9 @@ class DividendInfoSchema(BaseModel):
     dividend_per_share_year: Optional[str] = Field(None, description="e.g. 2025")
     # 2026-12-21: the currency `annual_dividends` / `dividend_per_share` are in (the annual
     # ratios' `reportedCurrency`, one code for every year shown); None when unknown or mixed.
+    # Mixed (2026-12-22): each `annual_dividends` row names its own `currency` (the app labels
+    # `dividend_per_share` with its year's), and `dividend_growth_pct` spans only the newest
+    # currency's years.
     per_share_currency: Optional[str] = Field(
         None, description="ISO code of the per-share amounts; None when unknown or mixed")
     # None when undefined rather than 0.0: a company that started paying inside the window
@@ -214,8 +221,13 @@ class SignalOfConfidenceResponse(BaseModel):
     summary: SignalOfConfidenceSummarySchema
     dividend_info: Optional[DividendInfoSchema] = None
     # 2026-12-21: the ISO code every `dividend_amount` / `buyback_amount` is in — the cash-flow
-    # rows the chart reads, one code. None when unknown or mixed (the app then keeps "$").
+    # rows the chart reads, one code. None when unknown or mixed (`currency_mixed` says which).
     reporting_currency: Optional[str] = None
+    # 2026-12-22: True when those rows state two currencies (a filer under four quarters past a
+    # change of reporting currency): no one label fits every bar, so every reader prints the
+    # amounts with NO currency symbol and the note "Amounts reported in two currencies". False:
+    # one code, or none ("$" as before). None: a payload built before the field (as before).
+    currency_mixed: Optional[bool] = None
     # Why THIS build is partial (e.g. "income", "profile", "market_cap", "cash_flow_row").
     # Non-empty means it was never written to the 24h Supabase tier and lives in memory for
     # a minute only; it reflects the value actually served (a Supabase hit is always []).

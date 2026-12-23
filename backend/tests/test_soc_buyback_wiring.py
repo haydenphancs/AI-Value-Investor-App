@@ -377,7 +377,8 @@ def test_the_payload_version_was_bumped_for_the_check():
     # 16 (2026-12-20): yields in one currency. 17: a half-year filer's year is two halves.
     # 19: the first half after quarterly reports, before its annual statement.
     # 20 (2026-12-21): currency labels, unmeasured yields unknown, printed-figure verdicts.
-    assert sos._PAYLOAD_VERSION == 20
+    # 21 (2026-12-22): `currency_mixed` — amounts in two currencies, told apart from "no code".
+    assert sos._PAYLOAD_VERSION == 21
 
 
 def test_the_report_keeps_buyback_check_blocking():

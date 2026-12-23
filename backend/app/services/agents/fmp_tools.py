@@ -141,6 +141,17 @@ _RETURNS_YIELDS_UNKNOWN_NOTE = (
     "Dividend and buyback yields are unknown for this company: its amounts and its market cap "
     "could not be put in one currency. Unknown is not zero: state no yield."
 )
+# 2026-12-22: a company that changed its reporting currency inside the quarters handed over
+# (the build's `currency_mixed`). The fetched rows' one code can name only some of them.
+_RETURNS_TWO_CURRENCIES = (
+    "millions, in two reporting currencies: the company changed the currency it reports in "
+    "within these quarters - never add or compare amounts across the change, and never name "
+    "one currency for all of them"
+)
+_RETURNS_PER_SHARE_MIXED_NOTE = (
+    "The per-share dividends are in two currencies (the company changed the currency it "
+    "reports in): each year names its own. Never compare or add them across the change."
+)
 
 #: Signal of Confidence `degraded` reasons that leave its figures intact — the collector's
 #: `_FROZEN_FINANCIALS_IGNORABLE["signal_of_confidence"]`, which already refuses (None) a
@@ -212,6 +223,11 @@ def shareholder_returns_block(soc: Any, currency: Optional[str]) -> Dict[str, An
 
         s = soc.summary
         div = soc.dividend_info
+        # 2026-12-22: per-share years in two currencies each name their own code; a list in one
+        # (every list before the change) reads exactly as it did.
+        annual = list(div.annual_dividends if div else [])
+        year_codes = {getattr(a, "currency", None) for a in annual} - {None}
+        per_share_mixed = len(year_codes) > 1
         usd = currency == "USD"
         trailing: Dict[str, Any] = {
             "share_count_change_pct": (
@@ -233,16 +249,21 @@ def shareholder_returns_block(soc: Any, currency: Optional[str]) -> Dict[str, An
         block: Dict[str, Any] = {
             "available": True,
             "note": _RETURNS_SOURCE_NOTE,
-            "amounts_in": f"{currency} millions" if currency else (
+            "amounts_in": _RETURNS_TWO_CURRENCIES if getattr(soc, "currency_mixed", None) is True
+            else f"{currency} millions" if currency else (
                 "millions, in the statement's reporting currency"
             ),
             "quarters": quarters,
             "trailing_12_months": trailing,
             "annual_dividends_per_share": [
-                {"fiscal_year": a.year, "per_share": _rounded(a.per_share, 4)}
-                for a in (div.annual_dividends if div else [])
+                {"fiscal_year": a.year, "per_share": _rounded(a.per_share, 4),
+                 **({"currency": getattr(a, "currency", None) or "not stated"}
+                    if per_share_mixed else {})}
+                for a in annual
             ],
         }
+        if per_share_mixed:
+            block["per_share_note"] = _RETURNS_PER_SHARE_MIXED_NOTE
         if not yields_known:
             block["yields_note"] = _RETURNS_YIELDS_UNKNOWN_NOTE
         elif not usd:

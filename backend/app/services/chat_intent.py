@@ -164,14 +164,22 @@ _FACT_MASK_RE = re.compile("|".join((
 # another sentence ("…last year? What about now?", "…own? Copy them?", "…. Agree?"; a "." only before a
 # space, so "$1.5T" ends no sentence), and, unpunctuated, a question word or a time that is now or later,
 # which makes a look back today's pick ("…last year what about now", "…vs now", "…than today", "…still")
-# (2026-12-22).
+# (2026-12-22). The sentence marks include every line break and the full-width and other Unicode marks a
+# Chinese, Japanese, Arabic or Spanish keyboard types inside English text ("…last year？现在呢？"), and a
+# "." asks before non-ASCII text too ("…last year.现在呢").
 _ASKED_MORE_RE = re.compile(
-    r"[,;:?!\n]|\.(?=\s)|\s[-–—]|\b(?:and|or|but|then|i|we|me|my|us|our|is|are|isn['’]t|aren['’]t|should|would|"
+    r"[,;:?!\n\r\v\f\u2028\u2029？！。…‽⁇⁈⁉‼⸮﹖﹗，；：、｡．؟¿¡]|\.(?=\s|[^\x00-\x7f])|\s[-–—]|"
+    r"\b(?:and|or|but|then|i|we|me|my|us|our|is|are|isn['’]t|aren['’]t|should|would|"
     r"could|can|will|do|does|what|which|how|why|when|where|who|now|today|still|here|ytd|nowadays|forward|future|"
     r"moment|these\s{1,3}days|this\s{1,3}(?:week|month|year|quarter)|next\s{1,3}(?:week|month|year|quarter|decade)|"
     r"so\s{1,3}far)\b",
     re.IGNORECASE,
 )
+
+
+# The marks that may close a turn without asking more, ASCII, full-width and other Unicode, with the
+# spaces around them (2026-12-22): "…last year?", "…last year？", "…last year。".
+_CLOSING_MARKS = " \t\r\n\v\f\u2028\u2029\u3000\u00a0?.!？！。…‽⁇⁈⁉‼⸮﹖﹗．｡؟"
 
 
 def _mask_facts(text: str) -> str:
@@ -187,7 +195,7 @@ def _mask_facts(text: str) -> str:
     def hide(m: "re.Match[str]") -> str:
         nonlocal last
         if last is None:
-            core = text.rstrip(" \t\r\n?.!")
+            core = text.rstrip(_CLOSING_MARKS)
             last = max((more.start() for more in _ASKED_MORE_RE.finditer(core)), default=-1)
         return " " if m.end() > last else m.group(0)
 

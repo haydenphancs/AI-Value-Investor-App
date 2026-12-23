@@ -495,6 +495,14 @@ TRADE_INTENT += [f"Was NVDA a better buy than AMD last year {tail}" for tail in 
     "why not TSLA", "when to switch", "where to put cash", "who wins", "vs here", "vs nowadays", "vs these days",
     "vs at the moment",
 )] + ["Was NVDA a better buy than AMD so far"]
+# … and so does every line break and a full-width or other Unicode sentence mark, as its ASCII twin does: a
+# Chinese, Japanese, Arabic or Spanish keyboard types it inside English text (2026-12-22, the second pass's
+# review): one row per mark, and an ASCII "." before non-ASCII text.
+TRADE_INTENT += [f"Was NVDA a better buy than AMD last year{mark}现在呢"
+                 for mark in "？！。…‽⁇⁈⁉‼⸮﹖﹗，；：、｡．؟¿¡\r\v\f\u2028\u2029"] + [
+    "Was NVDA a better buy than AMD last year？现在呢？", "Was NVDA a better buy than AMD last year？現在は？",
+    "Was NVDA a better buy than AMD last year.现在呢", "Can I see what hedge funds own？抄作业？",
+]
 
 
 # ── Must NOT fire: nobody is being told what to do ───────────────────────────
@@ -709,6 +717,12 @@ INFORMATIONAL = [
     'Was NVDA a better buy than AMD last year? \t\r\n',
     'Was NVDA a better buy than AMD last year.',
     'Was NVDA a better buy than AMD last year?...',
+    # … full-width and other Unicode closing marks too, and the spaces around them (2026-12-22)
+    *[f"Was NVDA a better buy than AMD last year{mark}" for mark in "？！。…‽⁇⁈⁉‼⸮﹖﹗．｡؟"],
+    *[f"Was NVDA a better buy than AMD last year?{space}" for space in "\v\f\u2028\u2029"],
+    'Was NVDA a better buy than AMD last year？\u3000',
+    'Was NVDA a better buy than AMD last year?\u00a0',
+    'Can I see what hedge funds own？',
     'Was NVDA a better buy than AMD at $1.5T?',
     'Was the Dow Jones Industrial Average a better buy than gold?',
     "Wasn't NVDA a better investment than bonds?",

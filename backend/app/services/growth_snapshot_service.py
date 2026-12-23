@@ -202,11 +202,18 @@ def _validate_ticker(ticker: str) -> str:
 # ── Helpers ───────────────────────────────────────────────────────
 
 def _fmt_growth(val: Optional[float]) -> str:
-    """Format growth as +X.X% or -X.X% string."""
+    """Format growth as +X.X% or -X.X% string; None → "—".
+
+    The sign comes from the value AS SHOWN (one decimal): a -0.04% change prints "+0.0%",
+    never "-0.0%" — the app-wide rule since 2026-12-21 (report, PDF, Overview). The row's
+    `numeric_value` and score still carry the exact -0.04. Shared with the Overview's degraded
+    Growth card (`StockOverviewService._build_growth_snapshot`, OVFIN-2 2026-12-22), so the
+    two cards print one figure the same way."""
     if val is None:
         return "—"
-    sign = "+" if val >= 0 else ""
-    return f"{sign}{val:.1f}%"
+    shown = round(val, 1) + 0.0
+    sign = "+" if shown >= 0 else ""
+    return f"{sign}{shown:.1f}%"
 
 
 def _finite(val: Any) -> Optional[float]:

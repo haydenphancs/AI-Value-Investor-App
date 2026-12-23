@@ -662,9 +662,13 @@ def test_a_reported_float_wins_over_the_derivation():
 
 # ── 10. the Growth fallback carries no verdict ──────────────────────────────
 
-def _growth(inc0=None, inc1=None, cf0=None, cf1=None, km=None, key_metrics=None):
-    return _svc()._build_growth_snapshot(inc0 or {}, inc1 or {}, cf0 or {}, cf1 or {},
-                                         km or {}, key_metrics or [])
+def _growth(inc0=None, inc1=None, cf0=None, cf1=None):
+    """The fallback over two fiscal years, newest first as FMP lists them (OVFIN-2: the card
+    now reads the annual LISTS, through the Growth chart's own series)."""
+    def _rows(new, old):
+        return [{"date": "2025-12-31", "fiscalYear": "2025", **(new or {})},
+                {"date": "2024-12-31", "fiscalYear": "2024", **(old or {})}]
+    return _svc()._build_growth_snapshot(_rows(inc0, inc1), _rows(cf0, cf1))
 
 
 def test_an_empty_growth_fallback_is_unrated_not_soft():
@@ -681,11 +685,19 @@ def test_a_tiny_base_does_not_buy_five_stars():
     assert card.rating == 0 and card.weighted_score is None
 
 
-@pytest.mark.parametrize("curr, prev", [(0, 100.0), (None, 100.0), (100.0, None), (100.0, 0),
+@pytest.mark.parametrize("curr, prev", [(None, 100.0), (100.0, None), (100.0, 0),
                                         (float("nan"), 100.0), (True, 100.0), ("x", 5.0)])
-def test_a_missing_or_zero_side_is_no_growth_not_minus_100(curr, prev):
+def test_a_missing_side_or_zero_base_is_no_growth_not_minus_100(curr, prev):
     card = _growth(inc0={"revenue": curr}, inc1={"revenue": prev})
     assert card.metrics[0].value == "—"
+
+
+def test_a_revenue_of_exactly_zero_reads_as_the_growth_chart_reads_it():
+    """OVFIN-2 (2026-12-22): the fallback prints the Growth chart's own figure, and the chart
+    reads a revenue of 0 as a figure (-100%). Only free cash flow treats FMP's exact 0 as its
+    zero-fill (`free_cash_flow_reading`)."""
+    assert _growth(inc0={"revenue": 0}, inc1={"revenue": 100.0}).metrics[0].value == "-100.0%"
+    assert _growth(cf0={"freeCashFlow": 0}, cf1={"freeCashFlow": 100.0}).metrics[2].value == "—"
 
 
 def test_a_hair_below_flat_prints_plus_zero():

@@ -292,8 +292,12 @@ def _overview():
 
 
 def test_the_growth_fallback_leaves_fcf_out_of_its_rating():
-    base = dict(inc0={"revenue": 100.0, "operatingIncome": 10.0}, inc1={"revenue": 100.0, "operatingIncome": 10.0},
-                cf0={"freeCashFlow": 500.0}, cf1={"freeCashFlow": 100.0}, km={}, key_metrics=[])
+    base = dict(
+        income_annual=[{"date": "2025-12-31", "revenue": 100.0, "operatingIncome": 10.0},
+                       {"date": "2024-12-31", "revenue": 100.0, "operatingIncome": 10.0}],
+        cashflow_annual=[{"date": "2025-12-31", "freeCashFlow": 500.0},
+                         {"date": "2024-12-31", "freeCashFlow": 100.0}],
+    )
     card = _overview()._build_growth_snapshot(**base, excluded_rows=EXCLUDED)
     assert card.metrics[2].value == "N/M"
     # The fallback rates nothing since 2026-12-21 (a DEGRADED card, no verdict): rating 0

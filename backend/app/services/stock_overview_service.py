@@ -914,6 +914,15 @@ def quote_eps_pe(
 #: FY Mar-2027 gone, so P/E (FWD) priced off FY 2028). Still one call.
 ANALYST_ESTIMATE_ROWS = 10
 
+#: How many annual income and cash-flow rows the fundamentals bundle asks FMP for (OVFIN-2,
+#: 2026-12-22). The degraded Growth card's year-over-year needs the newest year, its year-ago
+#: base AND the row before that base (`growth_service._ends_a_short_period`: is the base a
+#: six-month transition stub?), plus room for one same-date amendment (a 10-K/A listed beside
+#: its 10-K). Three and two rows hid the stub's predecessor: a full year against six months
+#: printed +140%. Every other reader takes the newest row or matches a date, so more rows
+#: change nothing else. Still one call each.
+ANNUAL_GROWTH_ROWS = 5
+
 
 def _nearest_forward_eps(analyst_est: Any, today_iso: str) -> Optional[float]:
     """The analysts' EPS for the nearest fiscal year not yet ended — or None (0 is FMP's
@@ -1984,9 +1993,15 @@ class StockOverviewService:
             self.fmp.get_company_profile(ticker),                                # 0
             self.fmp.get_key_metrics(ticker, period="annual", limit=5),          # 1
             self.fmp.get_financial_ratios(ticker, period="annual", limit=5),     # 2
-            self.fmp.get_income_statement(ticker, period="annual", limit=3),     # 3
+            # Annual income + cash flow: ANNUAL_GROWTH_ROWS, not the 3 / 2 rows the cards' row
+            # [0] needs. The DEGRADED Growth card reads the Growth chart's rules over these
+            # rows, and a year-ago base is only known to be a short transition period when the
+            # row BEFORE it is here too (OVFIN-2 review, 2026-12-22). Still one call each.
+            self.fmp.get_income_statement(ticker, period="annual",               # 3
+                                          limit=ANNUAL_GROWTH_ROWS),
             self.fmp.get_balance_sheet(ticker, period="annual", limit=2),        # 4
-            self.fmp.get_cash_flow_statement(ticker, period="annual", limit=2),  # 5
+            self.fmp.get_cash_flow_statement(ticker, period="annual",            # 5
+                                             limit=ANNUAL_GROWTH_ROWS),
             self.fmp.get_analyst_estimates(                                      # 6
                 ticker, period="annual", limit=ANALYST_ESTIMATE_ROWS),
             self.fmp.get_shares_float(ticker),                                   # 7
@@ -3245,7 +3260,6 @@ class StockOverviewService:
         km = key_metrics[0] if key_metrics else {}
         fr = fin_ratios[0] if fin_ratios else {}
         inc0 = income_annual[0] if income_annual else {}
-        inc1 = income_annual[1] if len(income_annual) > 1 else {}
         bs = balance_annual[0] if balance_annual else {}
 
         def _excluded_rows() -> frozenset:
@@ -3258,7 +3272,6 @@ class StockOverviewService:
                 ticker, industry, None, source="overview_fallback",
             ), ticker=ticker)
         cf0 = cashflow_annual[0] if cashflow_annual else {}
-        cf1 = cashflow_annual[1] if len(cashflow_annual) > 1 else {}
 
         # 1. Profitability (use cached sector-relative snapshot if available)
         if profitability_snapshot is not None:
@@ -3271,7 +3284,7 @@ class StockOverviewService:
             snapshots.append(growth_snapshot)
         else:
             snapshots.append(self._build_growth_snapshot(
-                inc0, inc1, cf0, cf1, km, key_metrics, excluded_rows=_excluded_rows(),
+                income_annual, cashflow_annual, excluded_rows=_excluded_rows(), ticker=ticker,
             ))
 
         # 3. Price / Valuation (use cached sector-relative snapshot if available)
@@ -3396,8 +3409,8 @@ class StockOverviewService:
         )
 
     def _build_growth_snapshot(
-        self, inc0: Dict, inc1: Dict, cf0: Dict, cf1: Dict,
-        km: Dict, key_metrics: List[Dict], excluded_rows: frozenset = frozenset(),
+        self, income_annual: List[Dict], cashflow_annual: List[Dict], *,
+        excluded_rows: frozenset = frozenset(), ticker: Optional[str] = None,
     ) -> SnapshotItemResponse:
         """DEGRADED fallback for the Growth card: the year-over-year values, with NO verdict.
 
@@ -3409,39 +3422,41 @@ class StockOverviewService:
         shrinking ones read 5★ "High" — a verdict on a card the user cannot tell from the
         real one.
 
-        A side is read with presence, never a 0.0 default: a missing current or prior figure,
-        a prior of 0, or a current of EXACTLY 0 (FMP's zero-fill for "no figure", the
-        growth service's own rule) is no growth ("—"), never "-100.0%"."""
-        def _side(row: Dict, key: str) -> Optional[float]:
-            raw = row.get(key) if isinstance(row, dict) else None
-            return None if isinstance(raw, bool) else _finite(raw)
+        Each row is the figure the REAL card shows: `growth_service.latest_annual_growth`,
+        the newest point of the Growth chart's own series over these same annual rows
+        (OVFIN-2, 2026-12-22). It used to take the first two rows FMP listed, so a same-date
+        amendment compared a year with itself, a fiscal-year-end transition stub was measured
+        as a full year, and a change of reporting currency printed one currency against the
+        other, all while the Growth chart said "—". EPS is `epsDiluted` (the chart's series;
+        no `eps` or key-metrics stand-in), free cash flow reads FMP's zero-fill as no figure
+        (`free_cash_flow_reading`), and a revenue or operating income of exactly 0 is a
+        figure, as on the chart. A missing or zero base is no growth ("—")."""
+        from app.services.growth_service import latest_annual_growth
+        from app.services.growth_snapshot_service import _fmt_growth
+        from app.utils.margins import free_cash_flow_reading
 
-        def _yoy_growth(curr: Dict, prev: Dict, key: str) -> Optional[float]:
-            c, p = _side(curr, key), _side(prev, key)
-            if c is None or p is None or p == 0 or c == 0:
+        def _growth(rows: List[Dict], key: str, reading=None) -> Optional[float]:
+            # One row's failure is that row's "—", never the whole Overview: this card is the
+            # fallback for a Growth build that already raised, and the Growth chart's rules
+            # read the rows' dates, which the old first-two-rows code never touched (a
+            # non-string `date` raised TypeError out of the overview build).
+            try:
+                yoy, _period = latest_annual_growth(
+                    rows if isinstance(rows, list) else [], key, reading=reading,
+                    ticker=ticker or "")
+            except Exception as e:
+                logger.warning(
+                    "Overview Growth fallback: %s growth unreadable for %s, row shows '—' "
+                    "(%s: %s)", key, ticker or "?", type(e).__name__, e, exc_info=True)
                 return None
-            return ((c - p) / abs(p)) * 100
+            return _finite(yoy)
 
-        rev_growth = _yoy_growth(inc0, inc1, "revenue")
-        # EPS: prefer epsDiluted from income statement, fallback to key-metrics
-        eps_curr = _safe_float(inc0, "epsDiluted") or _safe_float(inc0, "eps") or (_safe_float(km, "netIncomePerShare") if km else None)
-        km1 = key_metrics[1] if len(key_metrics) > 1 else {}
-        eps_prev = _safe_float(inc1, "epsDiluted") or _safe_float(inc1, "eps") or (_safe_float(km1, "netIncomePerShare") if km1 else None)
-        eps_growth = None
-        if eps_curr and eps_prev and eps_prev != 0:
-            eps_growth = ((eps_curr - eps_prev) / abs(eps_prev)) * 100
-
+        rev_growth = _growth(income_annual, "revenue")
+        eps_growth = _growth(income_annual, "epsDiluted")
         fcf_excluded = "fcf_growth" in excluded_rows
-        fcf_growth = None if fcf_excluded else _yoy_growth(cf0, cf1, "freeCashFlow")
-        op_growth = _yoy_growth(inc0, inc1, "operatingIncome")
-
-        def _fmt_growth(v: Optional[float]) -> str:
-            if v is None:
-                return "—"
-            # The sign from the value AS SHOWN: -0.04 printed "-0.0%".
-            shown = round(v, 1) + 0.0
-            sign = "+" if shown >= 0 else ""
-            return f"{sign}{shown:.1f}%"
+        fcf_growth = None if fcf_excluded else _growth(
+            cashflow_annual, "freeCashFlow", free_cash_flow_reading)
+        op_growth = _growth(income_annual, "operatingIncome")
 
         metrics = [
             SnapshotMetricResponse(name="Revenue Growth (YoY)", value=_fmt_growth(rev_growth)),

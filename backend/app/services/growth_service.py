@@ -778,6 +778,29 @@ def _compute_growth_points(
     return results
 
 
+def latest_annual_growth(
+    records: Any, metric_key: str, *, reading: Optional[Reading] = None, ticker: str = "",
+) -> Tuple[Optional[float], Optional[str]]:
+    """(YoY %, display period) of the NEWEST annual point the Growth chart draws for
+    ``metric_key``: the figure the Growth card's row shows (`growth_snapshot_service._latest`
+    reads the same point, ``points[-1]``, off the built `GrowthResponse`).
+
+    Every rule of `_compute_growth_points` applies, because it IS that function: one row per
+    period end (the newest filing), a base that ended 350-385 days earlier, no YoY over a short
+    transition period or across a change of reporting currency, one point per fiscal year.
+    (None, None) = no point; (None, "2025") = a newest point with no YoY. Pure. Shared with
+    the overview's DEGRADED Growth card (OVFIN-2, 2026-12-22), which used to take the first
+    two rows FMP listed: a same-date amendment, a transition stub or a currency switch printed
+    a year-over-year figure the Growth chart refuses."""
+    points = _compute_growth_points(
+        records, metric_key, is_quarterly=False, reading=reading, ticker=ticker,
+    )
+    if not points:
+        return None, None
+    newest = points[-1]
+    return newest.get("yoy_change_percent"), newest.get("period")
+
+
 # The income fields the four income-statement charts read; the cash-flow chart reads FCF.
 _CHARTED_INCOME_FIELDS = ("epsDiluted", "revenue", "netIncome", "operatingIncome")
 

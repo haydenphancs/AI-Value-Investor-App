@@ -64,8 +64,10 @@ def test_every_inline_fallback_card_carries_its_build_time():
                                    industry="Semiconductors"),
         svc._build_ownership_snapshot({}),
         svc._build_profitability_snapshot({}, {"operatingProfitMargin": 0.12}, _INC),
-        svc._build_growth_snapshot(_INC, {"revenue": 40.0, "operatingIncome": 5.0}, _CF,
-                                   {"freeCashFlow": 4.0}, {}, []),
+        svc._build_growth_snapshot(
+            [{**_INC, "date": "2025-12-31"}, {"date": "2024-12-31", "revenue": 40.0,
+                                              "operatingIncome": 5.0}],
+            [{**_CF, "date": "2025-12-31"}, {"date": "2024-12-31", "freeCashFlow": 4.0}]),
     ]
     for card in cards:
         assert card.computed_at, card.category

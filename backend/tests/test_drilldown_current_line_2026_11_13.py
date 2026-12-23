@@ -1074,7 +1074,10 @@ async def test_the_nm_fcf_row_and_the_dash_rows_carry_nothing(monkeypatch):
     (0.0, 0.0, "+0.0%", 0.0, 0.0, 3),
     (-0.0, -0.0, "+0.0%", 0.0, 0.0, 3),       # a negative zero printed "+-0.0%"
     (1e9, 2.0, "+1000000000.0%", 1e9, 2.0, 5),
-    (-0.04, None, "-0.0%", -0.04, None, 2),
+    # A tiny decline prints "+0.0%" (the sign of the value AS SHOWN, the app-wide rule since
+    # 2026-12-21; OVFIN-2 review 2026-12-22); the number and the score keep the exact -0.04.
+    (-0.04, None, "+0.0%", -0.04, None, 2),
+    (-0.05, None, "-0.1%", -0.05, None, 2),
 ])
 async def test_growth_rows_never_carry_a_non_finite_number(
     monkeypatch, yoy, peer, value, numeric, median, score,

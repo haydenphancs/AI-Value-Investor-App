@@ -12,7 +12,7 @@
 //  The per-report folder keeps two reports of the same ticker and style apart. It is
 //  removed when the viewer closes (`discardDownloadedPDF`) and the whole folder when a
 //  session ends (`removeCachedReportPDFs`, auth.md §7). Never a cache across opens: a
-//  kept PDF would outlive the session that paid for it.
+//  kept full PDF would outlive a plan downgrade and its Congress gate.
 //
 
 import Foundation
@@ -121,8 +121,8 @@ final class ReportPDFViewModel: ObservableObject {
     }
 
     /// Deletes every downloaded report PDF: tmp/report-pdfs, plus the tmp/caydex_report_*.pdf
-    /// files older builds left. Called when a session ends (paid AI analysis and Congress
-    /// names). Synchronous and best-effort: a failure is logged, never thrown.
+    /// files older builds left. Called when a session ends (paid AI analysis and, on Pro/Max,
+    /// Congress names). Synchronous and best-effort: a failure is logged, never thrown.
     nonisolated static func removeCachedReportPDFs() {
         removeItem(at: rootDirectory, context: "session ended")
         let fm = FileManager.default

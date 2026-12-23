@@ -805,9 +805,10 @@ async def test_a_shipped_build_still_deletes_with_the_bearer_alone(_no_purges):
     db = _DeleteDB()
     assert await _delete(db) == {"deleted": True}
     # The combined order (review 2026-11-27): the 211 fingerprint, then the 213 Apple revoke,
-    # then the login itself — after the purge, which ran first.
+    # then the login itself — after the purge, which ran first. The report PDFs are purged
+    # twice: again after the rows, for a render that stored a file between the two (#52).
     assert db.log == [("rpc", "record_deleted_account"), ("apple_revoke", _UID), ("delete_user", _UID)]
-    assert _no_purges == ["pdfs", "avatars", "rows", "apple_revoke"]
+    assert _no_purges == ["pdfs", "avatars", "rows", "pdfs", "apple_revoke"]
 
 
 @pytest.mark.asyncio

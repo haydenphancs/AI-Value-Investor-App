@@ -355,8 +355,8 @@ def test_apply_display_patches_copies_only_what_it_changes():
     }
     snapshot = copy.deepcopy(report)
     out = P.apply_display_patches(report)
-    # Nothing to patch: the input ITSELF, so a read path that serves the stored object keeps
-    # serving that very object.
+    # Nothing to patch: the input ITSELF (a paid plan's read path serves the stored object, as
+    # `gate_report_congress` does — tests/test_report_congress_gate.py pins `resp is stored`).
     assert out == report and out is report
     assert out["revenue_engine"] is report["revenue_engine"]
     assert out["critical_factors"] is report["critical_factors"]

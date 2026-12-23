@@ -704,7 +704,12 @@ class _Supabase:
 
 
 def _row(**over) -> Dict[str, Any]:
-    return {"id": "r1", "status": "completed", "pdf_status": "ready", "pdf_path": "u/r1.pdf", **over}
+    # The CURRENT render version's key, so a paid open serves the stored file as it is (an older
+    # key is re-rendered first: tests/test_report_pdf_lifecycle_2026_12_21.py).
+    from app.services.pdf_report_service import stored_pdf_path
+
+    return {"id": "r1", "status": "completed", "pdf_status": "ready",
+            "pdf_path": stored_pdf_path("u", "r1"), **over}
 
 
 @pytest.mark.asyncio

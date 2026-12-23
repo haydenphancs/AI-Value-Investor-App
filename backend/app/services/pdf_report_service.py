@@ -12,26 +12,30 @@ Pipeline:  build_context()  ->  render_html() (Jinja2)  ->  render_pdf_bytes()
 
 WeasyPrint is imported lazily INSIDE ``render_pdf_bytes`` so a missing native lib
 (cairo/pango) degrades to a caught failure (``pdf_status='failed'``) instead of
-crashing app boot. The CPU-bound render + the sync Storage upload are pushed to
-``asyncio.to_thread`` so the shared event loop never stalls.
+crashing app boot. Every render (build + HTML + PDF) runs in ONE bounded two-thread pool
+(`_render_executor`), the sync Storage upload in ``asyncio.to_thread``, so the shared event
+loop never stalls. A stored file's key carries `PDF_RENDER_VERSION` (`stored_pdf_path`).
 """
 
 from __future__ import annotations
 
 from app.config import settings
+import asyncio
+import contextvars
+import functools
 import logging
 import math
 import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from app.services import pdf_charts
 from app.services import pdf_signals_format as signals_fmt
-from app.services.report_display_patches import ios_factor_severity
+from app.services.report_display_patches import apply_display_patches, ios_factor_severity
 from app.utils.currency import currency_code, money_prefix
 from app.utils.display_score import display_score
 from app.utils.grounding_links import is_grounding_redirect
@@ -258,8 +262,8 @@ def _fmt_engine_millions(value: Optional[float], prefix: str) -> str:
 
 # ── The Growth chart's frozen-report notes (GrowthChartSheet, RPTFIN-3 / GROWTH-I-1) ──────────
 # The app's words, verbatim (`GrowthChartSheet.lostDataNote` / `.peerLostNote`). The Swift named
-# in this block is the Financials tab's pending app change: until it ships, the app prints none
-# of these notes (documents/OWNER_TASKS.md, the report PDF entry).
+# in this block came with the Financials tab change (on `main` 2026-12-22): until that iOS build
+# reaches phones, the app prints none of these notes (documents/OWNER_TASKS.md, the report PDF entry).
 _GROWTH_LOST_DATA_NOTE = "Some of this chart's data couldn't be loaded for this report."
 _GROWTH_PEER_LOST_NOTE = "Peer comparison couldn't be loaded for this report."
 # iOS `FinancialsDegradedReasons.nonDataLegReasons` / `.peerLookupReason`: "profile" and
@@ -1611,7 +1615,10 @@ def build_context(
     pre-render every chart to an SVG string. Tolerant of missing fields."""
     # Kill switch (settings.DCF_ENABLED off): drop a stored Caydex estimate, and on a report BUILT
     # with it the insight that quotes it, before anything below reads the block.
-    data = strip_caydex_if_disabled(data or {})
+    # Then the read-time display patches (`report_display_patches.apply_display_patches`: the
+    # cleaned segment names, the app's factor severity) — the SAME call the app's two stored-
+    # report routes make (research.py, ticker_report.py), so the PDF prints what the app shows.
+    data = apply_display_patches(strip_caydex_if_disabled(data or {}))
     if not isinstance(data, dict):
         logger.warning("pdf: report data is a %s, not a dict — rendered as an empty report",
                        type(data).__name__)
@@ -2058,6 +2065,7 @@ def build_context(
     if congress_unavailable and not _has_congress_rows(congress):
         congress = None
     # Congress rows in the app's columns: the signed STOCK Act band, owner, price, MM/dd/yyyy.
+    # `congress` is None whenever the plan is locked, so a locked PDF gets no row.
     congress_rows = signals_fmt.congress_trade_rows(
         congress.get("trades") if isinstance(congress, dict) else None)
     # The app draws the populated card only over TRADES (`!congress.trades.isEmpty`); a block
@@ -2579,18 +2587,99 @@ def render_pdf_bytes(html: str) -> bytes:
     return load_weasyprint().HTML(string=html, base_url=str(_TEMPLATE_DIR)).write_pdf()
 
 
+# ── Stored files, the render version and the ONE render pool ──────────────────────────────
+#
+# Storage plumbing and the executor, not output. The render fingerprint
+# (tests/test_report_pdf_lifecycle_2026_12_21.py, `_FINGERPRINT_FILES`) hashes this module
+# WITHOUT the storage names below (the render path `_render_report_pdf_sync` / `_render_in_pool`
+# / `render_report_pdf` IS hashed), plus the template (comments stripped), `pdf_charts`,
+# `pdf_signals_format`, `report_display_patches` and the modules `build_context` imports at the
+# top (app.utils.*, `dcf_report_gate`, the two names from `report_congress_gate`). Its scope is
+# that list: a function-level lazy import (persona_config, moat_scoring_service, …) is not
+# hashed, so a change there that alters what a PDF prints needs a bump by hand.
+
+#: The version of what a STORED PDF prints. Bump it with every change to a render's output
+#: (the fingerprinted files above) — the fingerprint test fails until you do. A stored file at any
+#: other version's key is re-rendered on its next open (`GET /research/reports/{id}/pdf`), so a
+#: fix reaches PDFs rendered before it. Version 1 = the unversioned `reports/<user>/<report>.pdf`:
+#: every file stored before the 2026-12-22 deploy of these keys, and a guest's file relocated at
+#: a claim (`users._relocate_claimed_report_pdfs`, whose render version is unknown). No DCF state
+#: in the key: a `DCF_ENABLED` flip alone re-renders nothing.
+PDF_RENDER_VERSION = 2
+
+
+def stored_pdf_path(user_id: str, report_id: str) -> str:
+    """The Storage key of a report's stored PDF at the CURRENT render version. It stays under
+    `reports/<user_id>/`, the one prefix account deletion purges (`users._purge_research_pdfs`)."""
+    return f"reports/{user_id}/{report_id}.r{PDF_RENDER_VERSION}.pdf"
+
+
+def is_current_pdf_path(path: Any, user_id: str, report_id: str) -> bool:
+    """True only for the current version's key of THIS user's report. The unversioned v1 key,
+    an older version, a guest-era key or a non-string are all stale."""
+    return isinstance(path, str) and path == stored_pdf_path(user_id, report_id)
+
+
+def is_report_pdf_object(path: Any, report_id: Any) -> bool:
+    """A key that can only be THIS report's PDF, under whichever owner prefix it was stamped:
+    exactly `reports/<owner>/<report_id>.<…>.pdf` — three segments, no `..`, no empty segment.
+    Report ids are server-minted UUIDs, so the file name alone names the report. A guest-era
+    key (`reports/<install bucket>/<id>.pdf`, kept by the guest claim when Storage refused both
+    its move and its removal) is one; another report's key or a malformed one never is."""
+    if not (isinstance(path, str) and isinstance(report_id, str)) or not report_id:
+        return False
+    parts = path.split("/")
+    return (
+        len(parts) == 3
+        and ".." not in parts
+        and "" not in parts
+        and parts[0] == "reports"
+        and parts[2].startswith(f"{report_id}.")
+        and parts[2].endswith(".pdf")
+    )
+
+
+def is_removable_pdf_path(path: Any, user_id: Any, report_id: Any) -> bool:
+    """A stored key the server may delete for this report: exactly
+    `reports/<user_id>/<report_id>.<…>.pdf` — three segments, no `..`, no empty segment — so a
+    cleanup never reaches another user's or another report's object."""
+    if not (isinstance(user_id, str) and user_id) or not is_report_pdf_object(path, report_id):
+        return False
+    return path.split("/")[1] == user_id
+
+
+class StoredPdf(NamedTuple):
+    """What `generate_and_store_pdf` stored: the object key and the bytes it holds."""
+
+    path: str
+    content: bytes
+
+
+# EVERY render — the stored file's and a locked plan's on-request copy — runs in these TWO
+# threads: never on the event loop, never on the default executor that every sync Supabase call
+# shares (`asyncio.to_thread`), and never more than two WeasyPrint renders at once (six
+# concurrent renders crashed the process in the 2026-12-21 repro). Threads start on first use.
+_RENDER_THREADS = 2
+_render_executor = ThreadPoolExecutor(
+    max_workers=_RENDER_THREADS, thread_name_prefix="pdf-render",
+)
+
+
 def _render_report_pdf_sync(ticker_report_data: dict, fair_value_estimate: Optional[float]) -> bytes:
+    # The three steps by their module-level names, read at call time.
     return render_pdf_bytes(render_html(build_context(ticker_report_data, fair_value_estimate)))
 
 
-# On-request renders get their OWN two threads. They run on every PDF open by a plan without
-# Congress, so a burst of them must never occupy the default executor that every sync
-# Supabase call in the process shares (`asyncio.to_thread`), and never more than two render
-# at once. Threads start on first use.
-_ON_REQUEST_RENDER_THREADS = 2
-_on_request_render_executor = ThreadPoolExecutor(
-    max_workers=_ON_REQUEST_RENDER_THREADS, thread_name_prefix="report-pdf-on-request",
-)
+async def _render_in_pool(ticker_report_data: dict, fair_value_estimate: Optional[float]) -> bytes:
+    """build_context -> render_html -> render_pdf_bytes, all in ONE `_render_executor` thread,
+    with the caller's context copied (as `asyncio.to_thread` does). A cancelled caller stops
+    waiting; its thread still finishes the render (a thread cannot be interrupted), so the pool
+    stays bounded at two either way."""
+    ctx = contextvars.copy_context()
+    return await asyncio.get_running_loop().run_in_executor(
+        _render_executor,
+        functools.partial(ctx.run, _render_report_pdf_sync, ticker_report_data, fair_value_estimate),
+    )
 
 
 async def render_report_pdf(
@@ -2600,18 +2689,8 @@ async def render_report_pdf(
 
     For a PDF that must never be kept — a plan without Congress gets one rendered on request
     from its gated report (`report_congress_gate`), while the stored file stays the full render
-    (`generate_and_store_pdf`). The whole build and render are CPU work and run in ONE thread
-    of `_on_request_render_executor` (the caller's context copied, as `asyncio.to_thread`
-    does)."""
-    import asyncio
-    import contextvars
-    import functools
-
-    ctx = contextvars.copy_context()
-    return await asyncio.get_running_loop().run_in_executor(
-        _on_request_render_executor,
-        functools.partial(ctx.run, _render_report_pdf_sync, ticker_report_data, fair_value_estimate),
-    )
+    (`generate_and_store_pdf`). Runs in the shared two-thread `_render_executor`."""
+    return await _render_in_pool(ticker_report_data, fair_value_estimate)
 
 
 async def generate_and_store_pdf(
@@ -2619,28 +2698,67 @@ async def generate_and_store_pdf(
     ticker_report_data: dict,
     fair_value_estimate: Optional[float],
     user_id: str,
-) -> str:
-    """Build -> render -> store. Returns the Storage object path.
+    *,
+    supabase: Any = None,
+) -> StoredPdf:
+    """Build -> render -> upload to `stored_pdf_path` (the current render version). Returns
+    the key and the bytes; the CALLER writes the row (`research._store_report_pdf`).
 
-    CPU-bound render and the sync Supabase upload run in ``asyncio.to_thread``.
-    """
-    import asyncio
-
-    from app.database import get_supabase
-
-    context = build_context(ticker_report_data, fair_value_estimate)
-    html = render_html(context)
-    pdf_bytes = await asyncio.to_thread(render_pdf_bytes, html)
-
-    path = f"reports/{user_id}/{report_id}.pdf"
+    The render runs in `_render_executor`, the sync upload in ``asyncio.to_thread``.
+    ``supabase``: the client to upload with (default `get_supabase()`)."""
+    pdf_bytes = await _render_in_pool(ticker_report_data, fair_value_estimate)
+    path = stored_pdf_path(user_id, report_id)
 
     def _upload() -> None:
-        get_supabase().storage.from_(_BUCKET).upload(
+        from app.database import get_supabase
+
+        client = supabase if supabase is not None else get_supabase()
+        client.storage.from_(_BUCKET).upload(
             path,
             pdf_bytes,
             {"content-type": "application/pdf", "upsert": "true"},
         )
 
     await asyncio.to_thread(_upload)
-    logger.info("Stored detailed-analysis PDF at %s (%d bytes)", path, len(pdf_bytes))
-    return path
+    logger.info(
+        "Stored detailed-analysis PDF at %s (%d bytes, render v%d) for report_id=%s user=%s",
+        path, len(pdf_bytes), PDF_RENDER_VERSION, report_id, user_id,
+    )
+    return StoredPdf(path, pdf_bytes)
+
+
+async def remove_stored_pdf(
+    supabase: Any, path: Any, *, user_id: str, report_id: str, step: str,
+    named_by_row: bool = False,
+) -> bool:
+    """Best-effort delete of ONE stored PDF of this report. Never raises: a refusal or a
+    Storage failure is logged with its context and answers False.
+
+    By default only `is_removable_pdf_path` (this report's object under `reports/<user_id>/`).
+    ``named_by_row=True``: ``path`` is the report row's OWN `pdf_path` (the file a new render
+    just replaced), so this report's object under ANY owner prefix (`is_report_pdf_object`) —
+    the row is the proof it is this report's, and once the row names the new file it is the
+    only handle left on a guest-era object outside the account's deletion prefix."""
+    allowed = (is_report_pdf_object(path, report_id) if named_by_row
+               else is_removable_pdf_path(path, user_id, report_id))
+    if not allowed:
+        logger.warning(
+            "Report PDF cleanup refused: %r is not report_id=%s's object%s (step=%s) — left "
+            "in place",
+            path, report_id, "" if named_by_row else f" under reports/{user_id}/", step,
+        )
+        return False
+    try:
+        await asyncio.to_thread(supabase.storage.from_(_BUCKET).remove, [path])
+    except Exception as e:  # noqa: BLE001 — best-effort, logged below
+        logger.warning(
+            "Report PDF cleanup failed: path=%s report_id=%s user=%s step=%s (%s: %s) — the "
+            "object stays in place",
+            path, report_id, user_id, step, type(e).__name__, e,
+        )
+        return False
+    logger.info(
+        "Report PDF cleanup: removed %s for report_id=%s user=%s (step=%s)",
+        path, report_id, user_id, step,
+    )
+    return True

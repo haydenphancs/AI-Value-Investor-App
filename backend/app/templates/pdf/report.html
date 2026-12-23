@@ -557,7 +557,7 @@
   </table>
   {% if hidden.insight %}<div class="insight"><b>Insight</b> {{ hidden.insight }}</div>{% endif %}
   {% else %}
-  {# No trades, no short selling and no failed read: the app still draws its Congress
+  {# No trades, no short selling, no failed read and no lock: the app still draws its Congress
      card, empty (`congressEmptyCard`), then the insight when there is one. #}
   <div class="sub-h has-sub">Congressional Trades</div><div class="sub-sub">Last 12 Months</div>
   <div class="no-data">No congressional trades in the last 12 months.</div>

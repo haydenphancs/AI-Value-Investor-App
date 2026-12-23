@@ -17,24 +17,29 @@ Backend returns snake_case → iOS decodes via .convertFromSnakeCase decoder.
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import Response
 from supabase import Client
-from typing import Annotated, Any, Dict, List, Optional, Tuple
+from typing import Annotated, Any, Awaitable, Callable, Dict, List, Optional, Tuple
 import asyncio
+import functools
 import json
 import logging
+import time
 import uuid
 
 from app.log_redaction import redact_secrets
 from app.api.error_response import (
     ErrorCode,
     error_body_from_exception,
+    make_error_body,
     make_error_response,
     ticker_delisted_error,
 )
 from app.database import get_supabase
+from app.core.security import rate_limiter
 from app.dependencies import (
     get_current_user,
     get_current_user_id,
     StandardRateLimit,
+    UserIdRateLimitChecker,
 )
 from app.schemas.research import (
     GenerateResearchRequest,
@@ -61,9 +66,11 @@ from app.services.credit_service import (
     settle_detached,
     settle_off_loop,
 )
-from app.services.entitlements import congress_holders_unlocked
+from app.services.entitlements import congress_holders_unlocked, normalize_tier
 from app.services.listing_status_service import PAID_DOOR_WAIT, get_delisted_for_symbols
+from app.services.pdf_report_service import is_current_pdf_path
 from app.services.report_congress_gate import gate_report_congress
+from app.services.report_display_patches import apply_display_patches
 from app.services.report_degradation import DegradedReportError
 from app.services.research_reconciliation_service import (
     REFUND_OUTCOME_COLUMN,
@@ -667,9 +674,13 @@ async def get_research_ticker_report(
     distinguish "still generating" (REPORT_NOT_READY → poll again)
     from "doesn't exist" (REPORT_NOT_FOUND).
     """
-    result = supabase.table("research_reports").select(
-        "id, status, ticker, ticker_report_data"
-    ).eq("id", report_id).eq("user_id", user["id"]).maybe_single().execute()
+    # Off the event loop: the Supabase SDK is sync (CLAUDE.md invariant 6). Same query, same
+    # answers; a raised read still propagates exactly as before.
+    result = await sb_exec(
+        supabase.table("research_reports").select(
+            "id, status, ticker, ticker_report_data"
+        ).eq("id", report_id).eq("user_id", user["id"]).maybe_single()
+    )
 
     if not result or not result.data:
         return make_error_response(
@@ -705,7 +716,10 @@ async def get_research_ticker_report(
         ticker_report = await patch_wall_street_consensus_live(
             ticker_report, ticker,
         )
-    payload = patch_legacy_price_action(ticker_report)
+    # The read-time display patches, as the report door (`ticker_report._for_caller`) and the
+    # PDF (`build_context`) apply them: one stored report, one set of segment names and factor
+    # severities on every surface. A copy; the stored row is never touched.
+    payload = apply_display_patches(patch_legacy_price_action(ticker_report))
 
     # Type-check what we are about to serve, but DO NOT withhold it.
     #
@@ -759,13 +773,159 @@ def _validation_probe(payload: Any, ticker: str, report_id: str) -> None:
 
 
 # ── Detailed-Analysis PDF ────────────────────────────────────────────────────
+#
+# One stored file per report, rendered by ONE leader at a time (`_pdf_single_flight`) in the
+# shared two-thread render pool (`pdf_report_service._render_executor`), at the current
+# `PDF_RENDER_VERSION` (`stored_pdf_path`); a file at an older version's key is re-rendered on
+# its next open. A plan without Congress gets a copy rendered on request, never stored.
+
+# Per-user ceilings on the two PDF answers that can start a render. Both answer the API error
+# contract (a SYSTEM_BUSY body with `Retry-After`), never FastAPI's bare `{"detail": "..."}`.
+# iOS reads any 429 as "wait a minute" (`APIError.rateLimited`) and never regenerates on it.
+_PDF_RATE_WINDOW_SECONDS = 60
+_PDF_REGENERATE_MAX_PER_WINDOW = 6
+_PDF_LOCKED_RENDER_MAX_PER_WINDOW = 12
+_PDF_RATE_USER_MESSAGE = (
+    "You've asked for this PDF many times in a row. Please wait a minute and try again."
+)
+
+
+def _pdf_rate_limited(route: str, user_id: Any, max_requests: int, window_seconds: int) -> HTTPException:
+    logger.warning(
+        "Report PDF %s rate-limited for user=%s (more than %d in %d s) — answering 429",
+        route, user_id, max_requests, window_seconds,
+    )
+    return HTTPException(
+        status_code=429,
+        detail=make_error_body(
+            ErrorCode.SYSTEM_BUSY,
+            message=f"Too many report PDF requests ({route})",
+            user_message=_PDF_RATE_USER_MESSAGE,
+            details={"route": route},
+        ),
+        headers={"Retry-After": str(window_seconds)},
+    )
+
+
+class _PdfRegenerateRateLimit(UserIdRateLimitChecker):
+    """`POST .../pdf/regenerate` renders and uploads a FULL PDF on every call that is not
+    joined to one in flight: at most `_PDF_REGENERATE_MAX_PER_WINDOW` per user per window."""
+
+    async def __call__(  # type: ignore[override]
+        self,
+        user_id: str = Depends(get_current_user_id),
+    ) -> None:
+        try:
+            await super().__call__(user_id=user_id)
+        except HTTPException as e:
+            if e.status_code != 429:
+                raise
+            raise _pdf_rate_limited(
+                "regenerate", user_id, self.max_requests, self.window_seconds,
+            ) from e
+
+
+class _LockedPdfRenderRateLimit:
+    """`GET .../pdf` renders a plan WITHOUT Congress its copy on request (never stored): at most
+    `_PDF_LOCKED_RENDER_MAX_PER_WINDOW` per user per window. A plan with Congress is served its
+    stored file and never counted. Reads the same `get_current_user` the route does (FastAPI
+    resolves it once per request)."""
+
+    def __init__(self, bucket: str, max_requests: int, window_seconds: int):
+        self.bucket = bucket
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+
+    async def __call__(self, user: dict = Depends(get_current_user)) -> None:
+        if congress_holders_unlocked(user.get("tier")):
+            return
+        key = f"{self.bucket}:{user['id']}"
+        if not rate_limiter.is_allowed(key, self.max_requests, self.window_seconds):
+            raise _pdf_rate_limited(
+                "locked_render", user["id"], self.max_requests, self.window_seconds,
+            )
+
+
+_PDF_REGENERATE_RATE_LIMIT = _PdfRegenerateRateLimit(
+    "report_pdf_regenerate", _PDF_REGENERATE_MAX_PER_WINDOW, _PDF_RATE_WINDOW_SECONDS,
+)
+_PDF_LOCKED_RENDER_RATE_LIMIT = _LockedPdfRenderRateLimit(
+    "report_pdf_locked_render", _PDF_LOCKED_RENDER_MAX_PER_WINDOW, _PDF_RATE_WINDOW_SECONDS,
+)
+
+
+# Postgres `invalid_text_representation`: what PostgREST answers for a non-uuid `id` filter.
+_PG_INVALID_TEXT = "22P02"
+
+
+def _canonical_report_id(report_id: Any) -> Any:
+    """The URL's report id in the one spelling the server issues (`str(uuid.uuid4())`: lower
+    case, hyphenated). Postgres matches a uuid in any casing, but the stored key
+    (`stored_pdf_path`), the stale check and the single-flight key compare STRINGS: an
+    upper-case request for a lower-case report read as stale and re-rendered on every open.
+    Anything that does not parse is returned as given (the row read then names no row)."""
+    if not isinstance(report_id, str):
+        return report_id
+    try:
+        return str(uuid.UUID(report_id))
+    except ValueError:
+        return report_id
+
+
+def _typed_pdf_errors(step: str) -> Callable:
+    """An unexpected exception in a PDF route — a Supabase read that raised (the SDK's
+    APIError, a dropped connection) — answers the API error contract instead of the generic
+    `{"detail": ...}` 500: SYSTEM_BUSY (409, retry later) in the PDF's own words. Never
+    DATA_INCOMPLETE: the app regenerates on that, and a database blip must not start a render.
+    An HTTPException (a rate limit) and cancellation pass through unchanged."""
+
+    def wrap(route: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        @functools.wraps(route)
+        async def typed(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await route(*args, **kwargs)
+            except HTTPException:
+                raise
+            except Exception as e:
+                report_id = kwargs.get("report_id", args[0] if args else None)
+                user = kwargs.get("user")
+                user_id = user.get("id") if isinstance(user, dict) else None
+                if getattr(e, "code", None) == _PG_INVALID_TEXT:
+                    # The id is not a uuid (`research_reports.id` is one): it names no row.
+                    # Not SYSTEM_BUSY — a retry of the same id can never succeed.
+                    logger.warning(
+                        "Report PDF route: step=%s report_id=%r user=%s is not a uuid (%s) — "
+                        "answering REPORT_NOT_FOUND",
+                        step, str(report_id)[:64], user_id, _PG_INVALID_TEXT,
+                    )
+                    return make_error_response(
+                        ErrorCode.REPORT_NOT_FOUND,
+                        message="report id is not a uuid",
+                        details={"report_id": str(report_id)[:64]},
+                    )
+                logger.error(
+                    "Report PDF route failed: step=%s report_id=%s user=%s: %s: %s",
+                    step, report_id, user_id, type(e).__name__, e, exc_info=True,
+                )
+                return make_error_response(
+                    ErrorCode.SYSTEM_BUSY,
+                    message=f"{step} failed: {type(e).__name__}",
+                    user_message=_PDF_UNAVAILABLE_MESSAGE,
+                    details={"report_id": str(report_id), "step": step},
+                )
+
+        return typed
+
+    return wrap
 
 
 @router.get("/reports/{report_id}/pdf")
+@_typed_pdf_errors("pdf_get")
 async def get_research_report_pdf(
     report_id: str,
     user: dict = Depends(get_current_user),  # account-only: AI generation costs real money
     supabase: Client = Depends(get_supabase),
+    _locked_render_rate: None = Depends(_PDF_LOCKED_RENDER_RATE_LIMIT),
 ):
     """Stream the detailed-analysis PDF for a completed report.
 
@@ -779,7 +939,17 @@ async def get_research_report_pdf(
     rendered on request (`_locked_report_pdf`), so it needs a COMPLETED report, never a stored
     PDF. Asking it for one answered REPORT_NOT_READY on a pending or failed PDF, and the app then
     POSTed /pdf/regenerate — rendering and storing the FULL PDF for a plan that never gets it.
+
+    A plan WITH Congress gets its stored file. One stored under any key but the current
+    `PDF_RENDER_VERSION`'s (the unversioned version-1 key: every file stored before the
+    2026-12-22 deploy, and a guest's file relocated at a claim) is re-rendered first, through
+    the report's single-flight, and the NEW bytes are served; if that render fails, or outlasts
+    `_STALE_RERENDER_WAIT_SECONDS`, the stored file is served as it is (logged) — never an
+    error while a file exists. A stale file that can no longer be downloaded because the
+    render this open stopped waiting for has just replaced it (it removes the previous file)
+    is followed to the file the row now names.
     """
+    report_id = _canonical_report_id(report_id)
     # Off the event loop: the Supabase SDK is sync.
     result = await sb_exec(
         supabase.table("research_reports").select(
@@ -823,24 +993,246 @@ async def get_research_report_pdf(
             details={"report_id": report_id, "pdf_status": row.get("pdf_status")},
         )
 
+    path = row["pdf_path"]
+    stale = not is_current_pdf_path(path, user["id"], report_id)
+    if stale:
+        fresh = await _rerender_stale_pdf(report_id, user["id"], path, supabase)
+        if fresh is not None:
+            return _pdf_response(report_id, fresh)
+
     try:
         pdf_bytes = await asyncio.to_thread(
-            supabase.storage.from_("research-pdfs").download, row["pdf_path"]
+            supabase.storage.from_("research-pdfs").download, path
         )
     except Exception as e:
-        logger.error("PDF download failed for %s: %s", report_id, e)
+        # A stale file: the re-render this open stopped waiting for may have stored the current
+        # file and removed this one between the row read above and this download.
+        newer = await _newer_stored_pdf_path(supabase, report_id, user["id"], path, e) if stale else None
+        pdf_bytes = None
+        if newer is not None:
+            path = newer
+            try:
+                pdf_bytes = await asyncio.to_thread(
+                    supabase.storage.from_("research-pdfs").download, path
+                )
+            except Exception as e2:
+                e = e2
+                logger.warning(
+                    "PDF download of the row's newer file failed for report_id=%s user=%s "
+                    "path=%s: %s: %s", report_id, user["id"], path, type(e2).__name__, e2,
+                )
+        if pdf_bytes is None:
+            logger.error(
+                "PDF download failed for report_id=%s user=%s path=%s: %s: %s",
+                report_id, user["id"], path, type(e).__name__, e,
+            )
+            # DATA_INCOMPLETE on purpose: the app regenerates once on it, which re-stores the file.
+            return make_error_response(
+                ErrorCode.DATA_INCOMPLETE,
+                message="Stored PDF could not be retrieved",
+                user_message=_PDF_UNAVAILABLE_MESSAGE,
+                details={"report_id": report_id, "step": "pdf_download"},
+            )
+    if not isinstance(pdf_bytes, (bytes, bytearray)) or not pdf_bytes:
+        # An empty (or non-bytes) object would reach the app as a 200 it shows as a blank
+        # viewer with no error. Answered like a failed download, so the app's one regenerate
+        # re-stores the file (the upload upserts the same key).
+        logger.error(
+            "PDF download for report_id=%s user=%s path=%s returned no PDF bytes (%s, %s)",
+            report_id, user["id"], path, type(pdf_bytes).__name__,
+            len(pdf_bytes) if isinstance(pdf_bytes, (bytes, bytearray)) else "n/a",
+        )
         return make_error_response(
             ErrorCode.DATA_INCOMPLETE,
-            message="Stored PDF could not be retrieved",
-            details={"report_id": report_id},
+            message="Stored PDF is empty",
+            user_message=_PDF_UNAVAILABLE_MESSAGE,
+            details={"report_id": report_id, "step": "pdf_download"},
         )
 
     return _pdf_response(report_id, pdf_bytes)
 
 
+async def _newer_stored_pdf_path(
+    supabase: Client, report_id: str, user_id: str, path: str, failure: BaseException,
+) -> Optional[str]:
+    """The file the row names NOW, when the stale file ``path`` could not be downloaded and
+    the row has moved on: a re-render (this open's, which outlived its wait, or another) stored
+    the current file and removed ``path`` between the GET's row read and its download. None —
+    the caller answers its failed download — when the row still names ``path``, is no longer a
+    ready live row of this user's, or cannot be read (logged)."""
+    try:
+        result = await sb_exec(
+            supabase.table("research_reports").select("status, pdf_status, pdf_path")
+            .eq("id", report_id).eq("user_id", user_id).maybe_single()
+        )
+        row = result.data if result else None
+    except Exception as e:
+        logger.warning(
+            "Report PDF: re-reading the row of report_id=%s user=%s after its stale file %s "
+            "could not be downloaded (%s: %s) failed: %s: %s",
+            report_id, user_id, path, type(failure).__name__, failure, type(e).__name__, e,
+        )
+        return None
+    if (not isinstance(row, dict) or row.get("status") == "deleted"
+            or row.get("pdf_status") != "ready"):
+        return None
+    newer = row.get("pdf_path")
+    if not isinstance(newer, str) or not newer or newer == path:
+        return None
+    logger.warning(
+        "Report PDF: the stale file %s of report_id=%s user=%s could not be downloaded (%s: %s) "
+        "and the row now names %s (a re-render replaced it meanwhile) — serving that file",
+        path, report_id, user_id, type(failure).__name__, failure, newer,
+    )
+    return newer
+
+
+# How long a paid open waits for its stale file's re-render (queued behind at most two renders
+# in the shared pool) before it serves the stored file instead. Well under the app's 60 s
+# timeout for GET /pdf (`APIEndpoint.getResearchReportPDF`); the render goes on (shielded) and
+# the next open gets the new file.
+_STALE_RERENDER_WAIT_SECONDS = 20.0
+# A stale re-render that FAILED is not tried again for the same report and user for this long:
+# a failure that repeats (an output bug on an old report shape, a Storage refusal) would
+# otherwise run a full doomed render — one of the pool's two threads — on every open before
+# the stored file is served. Process-local and bounded.
+_STALE_RERENDER_BACKOFF_SECONDS = 600.0
+_STALE_RERENDER_FAILED_MAX = 1024
+_STALE_RERENDER_FAILED: Dict[Tuple[str, str], float] = {}
+
+
+def _stale_rerender_backing_off(key: Tuple[str, str]) -> bool:
+    failed_at = _STALE_RERENDER_FAILED.get(key)
+    if failed_at is None:
+        return False
+    if time.monotonic() - failed_at < _STALE_RERENDER_BACKOFF_SECONDS:
+        return True
+    _STALE_RERENDER_FAILED.pop(key, None)
+    return False
+
+
+def _note_stale_rerender_failed(key: Tuple[str, str]) -> None:
+    now = time.monotonic()
+    _STALE_RERENDER_FAILED.pop(key, None)
+    _STALE_RERENDER_FAILED[key] = now          # newest last (insertion order)
+    if len(_STALE_RERENDER_FAILED) > _STALE_RERENDER_FAILED_MAX:
+        for old in [k for k, t in _STALE_RERENDER_FAILED.items()
+                    if now - t >= _STALE_RERENDER_BACKOFF_SECONDS]:
+            _STALE_RERENDER_FAILED.pop(old, None)
+        while len(_STALE_RERENDER_FAILED) > _STALE_RERENDER_FAILED_MAX:
+            _STALE_RERENDER_FAILED.pop(next(iter(_STALE_RERENDER_FAILED)))
+
+
+async def _rerender_stale_pdf(
+    report_id: str, user_id: str, stale_path: Any, supabase: Client,
+) -> Optional[bytes]:
+    """The NEW bytes of a stored PDF whose key is not the current render version's, rendered
+    and stored through the report's single-flight (a concurrent open, regenerate or eager
+    render joins the same one). None — the caller then serves the stored file as it is — when:
+
+    * the stored key is not this report's object (`is_report_pdf_object`): the row is the only
+      handle on it, and a new render would overwrite the row's `pdf_path`;
+    * a re-render for this report and user failed in the last
+      `_STALE_RERENDER_BACKOFF_SECONDS` (no doomed render on every open);
+    * it fails or gives no PDF bytes, or is still running after `_STALE_RERENDER_WAIT_SECONDS`
+      (it goes on).
+
+    The leader is HELD, as the locked open holds its own: a render that ends in the very loop
+    turn the wait runs out has already left the single-flight map, and `wait_for` drops what its
+    waiter received, so its outcome is read from the held task — a finished render is served,
+    never counted as a failure."""
+    from app.services.pdf_report_service import is_report_pdf_object
+
+    if not is_report_pdf_object(stale_path, report_id):
+        logger.warning(
+            "Report PDF: the stored file %r of report_id=%s user=%s is not this report's object "
+            "— not re-rendered (the row keeps its only handle on it); serving it as it is",
+            stale_path, report_id, user_id,
+        )
+        return None
+    backoff_key = (report_id, user_id)
+    if _stale_rerender_backing_off(backoff_key):
+        logger.info(
+            "Report PDF: re-rendering the stale file %s of report_id=%s user=%s failed less "
+            "than %.0f s ago — serving the stored file without trying again",
+            stale_path, report_id, user_id, _STALE_RERENDER_BACKOFF_SECONDS,
+        )
+        return None
+    flight_key = (report_id, f"stored:{user_id}")
+
+    leader = _pdf_flight_leader(
+        flight_key, lambda: _store_report_pdf(report_id, user_id, supabase, stale_only=True),
+    )
+    try:
+        try:
+            fresh = await asyncio.wait_for(
+                _pdf_single_flight(flight_key, None, leader=leader),
+                timeout=_STALE_RERENDER_WAIT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            if not leader.done():
+                logger.warning(
+                    "Report PDF: the re-render of the stale file %s for report_id=%s user=%s is "
+                    "still running after %.0f s — serving the stored file (the render goes on; "
+                    "the next open gets the new one)",
+                    stale_path, report_id, user_id, _STALE_RERENDER_WAIT_SECONDS,
+                )
+                return None
+            # Ended by now: in the loop turn the wait ran out, or by raising a TimeoutError of
+            # its own (an upload's) — either way its outcome is the held task's.
+            fresh = _finished_stale_render(leader, report_id, user_id)
+    except asyncio.CancelledError:
+        logger.warning(
+            "Report PDF: the open of report_id=%s user=%s was cancelled while its stale file "
+            "%s was re-rendered (the render itself goes on)", report_id, user_id, stale_path,
+        )
+        raise
+    except Exception as e:
+        if not isinstance(e, _PdfRenderCancelled):
+            _note_stale_rerender_failed(backoff_key)
+        logger.warning(
+            "Report PDF: re-rendering the stale file %s failed for report_id=%s user=%s "
+            "(%s: %s) — serving the stored file as it is",
+            stale_path, report_id, user_id, type(e).__name__, e,
+        )
+        return None
+    if not isinstance(fresh, (bytes, bytearray)) or not fresh:
+        # Never a blank 200: a re-render with no PDF bytes is a failed one (backoff); the
+        # caller's guarded download of the stored file answers instead.
+        _note_stale_rerender_failed(backoff_key)
+        logger.error(
+            "Report PDF: re-rendering the stale file %s for report_id=%s user=%s gave no PDF "
+            "bytes (%s) — serving the stored file as it is",
+            stale_path, report_id, user_id, type(fresh).__name__,
+        )
+        return None
+    logger.info(
+        "Report PDF: stale file %s re-rendered for report_id=%s user=%s (%d bytes)",
+        stale_path, report_id, user_id, len(fresh),
+    )
+    return fresh
+
+
+def _finished_stale_render(leader: "asyncio.Task[bytes]", report_id: str, user_id: Any) -> Any:
+    """The outcome of a stale re-render that had ended when its open's wait ran out, read from
+    the held task: its bytes, its own exception, or `_PdfRenderCancelled` for a cancelled one."""
+    if leader.cancelled():
+        raise _PdfRenderCancelled(f"the stored render of report_id={report_id} was cancelled")
+    exc = leader.exception()
+    if exc is not None:
+        raise exc
+    logger.info(
+        "Report PDF: the stale re-render of report_id=%s user=%s ended as its open's %.0f s "
+        "wait ran out — served its file, not the stale one",
+        report_id, user_id, _STALE_RERENDER_WAIT_SECONDS,
+    )
+    return leader.result()
+
+
 def _pdf_response(report_id: str, pdf_bytes: bytes) -> Response:
     return Response(
-        content=pdf_bytes,
+        # bytes(): Starlette renders only bytes / memoryview (a bytearray would raise).
+        content=bytes(pdf_bytes),
         media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="caydex_{report_id}.pdf"'},
     )
@@ -852,16 +1244,201 @@ _PDF_UNAVAILABLE_MESSAGE = (
     "We couldn't prepare the PDF of this report right now. Please try again in a moment."
 )
 
-# A stopgap bound on the locked render (2026-12-22), until the PDF session's lifecycle work
-# (one shared render pool, single-flight, a wait bound and a per-account limit) replaces it.
-# Every locked open renders on the two-thread pool and holds its report while it waits, so with
-# no bound a flood of opens grew memory and the queue without limit and pushed every other Free
-# plan's PDF past the app's 60 s download timeout. At most `_LOCKED_PDF_MAX_IN_FLIGHT` locked
-# renders run or wait in this process (two render, four wait); one more answers SYSTEM_BUSY at
-# once, before its report is read. Process-wide: one account can still hold every slot (there is
-# no per-account limit yet), but it can no longer grow memory or the queue.
+# The locked render's in-flight bound (2026-12-22; it began as the Congress lock's stopgap, which
+# counted OPENS). It counts RENDERS, one slot per report and plan (the single-flight key): a locked
+# open stops waiting after `_LOCKED_RENDER_WAIT_SECONDS` while its render goes on in the shared
+# two-thread pool, holding its report, so a count of opens would let the queue grow behind opens
+# that gave up. At most `_LOCKED_PDF_MAX_IN_FLIGHT` locked renders run or wait in this process (two
+# render, four wait), at most `_LOCKED_PDF_MAX_IN_FLIGHT_PER_USER` of them one account's, so one
+# account cannot hold every slot. An open that would take a new slot past either bound answers
+# SYSTEM_BUSY at once, before its report is read; an open of a report and plan that already holds
+# one (its render in flight, or another open about to start it) shares that slot and is never
+# refused, nor is one served the retry memo. A slot is held until its render has ended AND no open
+# of it is left, whichever is last (an open that stopped waiting does not free it).
 _LOCKED_PDF_MAX_IN_FLIGHT = 6
-_locked_pdf_in_flight = 0
+_LOCKED_PDF_MAX_IN_FLIGHT_PER_USER = 2
+# (report_id, "locked:<plan>") → the account whose report holds the slot.
+_LOCKED_PDF_SLOTS: Dict[Tuple[str, str], str] = {}
+# How many opens of that key are still running (reading, starting or waiting on its render).
+_LOCKED_PDF_SLOT_OPENS: Dict[Tuple[str, str], int] = {}
+
+
+# How long a locked plan's open waits for its on-request render. A render queued behind others
+# in the shared two-thread pool (the stale re-renders right after a deploy) could outlast the
+# app's 60 s timeout for GET /pdf (`APIEndpoint.getResearchReportPDF`), which the app shows as a
+# network failure. Past this wait the open answers SYSTEM_BUSY (409) in the PDF's own words: the
+# app shows that sentence with Retry (`AppError.apiError` → `.retry`) and never regenerates on
+# it, which DATA_INCOMPLETE would do (and regenerate is refused for a locked plan). The render
+# goes on (the single-flight leader is shielded).
+_LOCKED_RENDER_WAIT_SECONDS = 45.0
+# The bytes of a render whose open stopped waiting are kept for that user's retry: process-local,
+# never in Storage, keyed (report_id, normalized plan, user_id) — never served to another user or
+# another plan — for at most this long, at most this many at once (oldest dropped first). Only a
+# render some open gave up on is kept, and only when it succeeded: every other open renders, so a
+# plan change still applies on the next open.
+_LOCKED_PDF_KEEP_SECONDS = 120.0
+_LOCKED_PDF_KEEP_MAX = 8
+_LOCKED_PDF_KEPT: Dict[Tuple[str, str, str], Tuple[float, bytes]] = {}
+
+
+class _LockedRenderFailed(Exception):
+    """A locked plan's on-request render failed: it raised a TimeoutError of its OWN (typed
+    apart so a TimeoutError reaching `_locked_report_pdf` can only be its open's wait running
+    out), it failed or was cancelled as that wait ran out, or it produced no PDF bytes."""
+
+
+def _kept_locked_pdf(key: Tuple[str, str, str]) -> Optional[bytes]:
+    """The bytes kept for this (report_id, plan, user_id), or None (none, or older than
+    `_LOCKED_PDF_KEEP_SECONDS`: dropped)."""
+    entry = _LOCKED_PDF_KEPT.get(key)
+    if entry is None:
+        return None
+    kept_at, pdf_bytes = entry
+    if time.monotonic() - kept_at < _LOCKED_PDF_KEEP_SECONDS:
+        return pdf_bytes
+    _LOCKED_PDF_KEPT.pop(key, None)
+    return None
+
+
+def _remember_locked_pdf(key: Tuple[str, str, str], pdf_bytes: bytes) -> None:
+    now = time.monotonic()
+    for old in [k for k, (kept_at, _b) in _LOCKED_PDF_KEPT.items()
+                if now - kept_at >= _LOCKED_PDF_KEEP_SECONDS]:
+        _LOCKED_PDF_KEPT.pop(old, None)
+    _LOCKED_PDF_KEPT.pop(key, None)
+    _LOCKED_PDF_KEPT[key] = (now, pdf_bytes)          # newest last (insertion order)
+    while len(_LOCKED_PDF_KEPT) > _LOCKED_PDF_KEEP_MAX:
+        dropped = next(iter(_LOCKED_PDF_KEPT))
+        _LOCKED_PDF_KEPT.pop(dropped, None)
+        logger.info(
+            "Locked PDF: the bytes kept for report_id=%s plan=%s user=%s were dropped "
+            "(more than %d kept)", dropped[0], dropped[1], dropped[2], _LOCKED_PDF_KEEP_MAX,
+        )
+
+
+def _keep_locked_pdf_for_retry(key: Tuple[str, str, str], task: "asyncio.Task[bytes]") -> None:
+    """Done-callback on a locked render whose open stopped waiting: keep its bytes for that
+    user's retry. A failed or cancelled render, or one that produced no bytes, keeps nothing
+    (the retry renders again). Never raises (it runs on the event loop)."""
+    report_id, tier, user_id = key
+    if task.cancelled():
+        logger.warning(
+            "Locked PDF: the render of report_id=%s plan=%s user=%s was cancelled after its "
+            "open stopped waiting — nothing kept; the retry renders again",
+            report_id, tier, user_id,
+        )
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.warning(
+            "Locked PDF: the render of report_id=%s plan=%s user=%s failed after its open "
+            "stopped waiting (%s: %s) — nothing kept; the retry renders again",
+            report_id, tier, user_id, type(exc).__name__, exc,
+        )
+        return
+    pdf_bytes = task.result()
+    if not isinstance(pdf_bytes, (bytes, bytearray)) or not pdf_bytes:
+        logger.error(
+            "Locked PDF: the render of report_id=%s plan=%s user=%s produced no PDF bytes (%s) "
+            "— nothing kept", report_id, tier, user_id, type(pdf_bytes).__name__,
+        )
+        return
+    _remember_locked_pdf(key, bytes(pdf_bytes))
+    logger.info(
+        "Locked PDF: the render of report_id=%s plan=%s user=%s finished after its open stopped "
+        "waiting — %d bytes kept %.0f s for the retry (process memory only, never stored)",
+        report_id, tier, user_id, len(pdf_bytes), _LOCKED_PDF_KEEP_SECONDS,
+    )
+
+
+def _locked_render_outlived_its_wait(
+    leader: "asyncio.Task[bytes]", keep_key: Tuple[str, str, str], report_id: str, user_id: Any,
+) -> None:
+    """The open's wait for its locked render ran out while the render (``leader``, the very
+    task the open waited on — never one re-read from `_PDF_RENDERS`, which drops a task the
+    moment it ends) still runs: it goes on, and its bytes are kept for this user's retry when
+    it succeeds (logged). The open then answers SYSTEM_BUSY."""
+    leader.add_done_callback(functools.partial(_keep_locked_pdf_for_retry, keep_key))
+    logger.warning(
+        "Locked PDF: the on-request render of report_id=%s user=%s is still running after "
+        "%.0f s — answering SYSTEM_BUSY (the render goes on; a finished PDF is kept %.0f s for "
+        "the retry)",
+        report_id, user_id, _LOCKED_RENDER_WAIT_SECONDS, _LOCKED_PDF_KEEP_SECONDS,
+    )
+
+
+def _finished_locked_render(
+    leader: "asyncio.Task[bytes]", report_id: str, user_id: Any,
+) -> Any:
+    """The outcome of a locked render that ended in the very loop turn its open's wait ran out
+    (`wait_for` then cancels its waiter and drops what the waiter received). Read from the held
+    task, so the open answers exactly what it would have answered a moment earlier: the bytes,
+    or `_LockedRenderFailed` for a failed or cancelled render (DATA_INCOMPLETE)."""
+    if leader.cancelled():
+        raise _LockedRenderFailed(f"the locked render of report_id={report_id} was cancelled")
+    exc = leader.exception()
+    if exc is not None:
+        raise _LockedRenderFailed(f"{type(exc).__name__}: {exc}") from exc
+    logger.info(
+        "Locked PDF: the render of report_id=%s user=%s ended as its open's %.0f s wait ran "
+        "out — answered with its outcome, not SYSTEM_BUSY",
+        report_id, user_id, _LOCKED_RENDER_WAIT_SECONDS,
+    )
+    return leader.result()
+
+
+def _enter_locked_slot(key: Tuple[str, str], report_id: str, user_id: Any) -> Optional[Response]:
+    """This open holds ``key``'s slot and None is returned: the slot its report and plan already
+    hold (never refused), else a new one. A new one past `_LOCKED_PDF_MAX_IN_FLIGHT` or the
+    account's `_LOCKED_PDF_MAX_IN_FLIGHT_PER_USER` is refused: SYSTEM_BUSY, logged with the ids.
+    Synchronous: no other open can interleave between the check and the claim."""
+    uid = str(user_id)
+    if key not in _LOCKED_PDF_SLOTS:
+        total = len(_LOCKED_PDF_SLOTS)
+        mine = sum(1 for owner in _LOCKED_PDF_SLOTS.values() if owner == uid)
+        if total >= _LOCKED_PDF_MAX_IN_FLIGHT or mine >= _LOCKED_PDF_MAX_IN_FLIGHT_PER_USER:
+            logger.warning(
+                "Locked PDF refused, %d locked renders already in flight (cap %d), %d of them "
+                "this account's (cap %d): report_id=%s user=%s answered SYSTEM_BUSY",
+                total, _LOCKED_PDF_MAX_IN_FLIGHT, mine, _LOCKED_PDF_MAX_IN_FLIGHT_PER_USER,
+                report_id, uid,
+            )
+            return make_error_response(
+                ErrorCode.SYSTEM_BUSY,
+                message=(f"{total} locked PDF renders in flight (cap {_LOCKED_PDF_MAX_IN_FLIGHT}), "
+                         f"{mine} of this account's (cap {_LOCKED_PDF_MAX_IN_FLIGHT_PER_USER})"),
+                user_message=_PDF_UNAVAILABLE_MESSAGE,
+                details={"report_id": report_id, "step": "locked_pdf"},
+            )
+        _LOCKED_PDF_SLOTS[key] = uid
+    _LOCKED_PDF_SLOT_OPENS[key] = _LOCKED_PDF_SLOT_OPENS.get(key, 0) + 1
+    return None
+
+
+def _leave_locked_slot(key: Tuple[str, str]) -> None:
+    """An open of ``key`` ended (an answer, an error, a cancellation). Never raises; leaving a
+    slot no open held is an ERROR and changes nothing else."""
+    opens = _LOCKED_PDF_SLOT_OPENS.get(key, 0)
+    if opens <= 0:
+        logger.error(
+            "Locked PDF: an open of report_id=%s (%s) left a slot no open held", key[0], key[1],
+        )
+    if opens > 1:
+        _LOCKED_PDF_SLOT_OPENS[key] = opens - 1
+    else:
+        _LOCKED_PDF_SLOT_OPENS.pop(key, None)
+    _free_locked_slot_if_idle(key)
+
+
+def _free_locked_slot_if_idle(key: Tuple[str, str], _task: Any = None) -> None:
+    """Free ``key``'s slot once no open of it is left and no render of it runs (whichever ends
+    last calls this; also a render's done-callback, so it never raises)."""
+    if _LOCKED_PDF_SLOT_OPENS.get(key, 0) > 0:
+        return
+    task = _PDF_RENDERS.get(key)
+    if task is not None and not task.done():
+        return
+    _LOCKED_PDF_SLOTS.pop(key, None)
 
 
 async def _locked_report_pdf(report_id: str, user: dict, supabase: Client) -> Response:
@@ -870,24 +1447,27 @@ async def _locked_report_pdf(report_id: str, user: dict, supabase: Client) -> Re
     the route's own checks (the caller's row, not deleted, the report completed — never the
     stored PDF's status). Errors answer the route's contract: a missing report body or a failed
     render is DATA_INCOMPLETE, as a failed download of the stored file is, with the PDF's own
-    `_PDF_UNAVAILABLE_MESSAGE` for the user. Past `_LOCKED_PDF_MAX_IN_FLIGHT` an open answers
-    SYSTEM_BUSY (retry later) with the same sentence, before anything is read."""
-    global _locked_pdf_in_flight
-    if _locked_pdf_in_flight >= _LOCKED_PDF_MAX_IN_FLIGHT:
-        logger.warning(
-            "Locked PDF refused, %d locked renders already in flight (cap %d): report_id=%s "
-            "user=%s answered SYSTEM_BUSY",
-            _locked_pdf_in_flight, _LOCKED_PDF_MAX_IN_FLIGHT, report_id, user["id"],
+    `_PDF_UNAVAILABLE_MESSAGE` for the user.
+
+    An open that would take a new render slot past `_LOCKED_PDF_MAX_IN_FLIGHT` (or its account's
+    `_LOCKED_PDF_MAX_IN_FLIGHT_PER_USER`) answers SYSTEM_BUSY with the same sentence, before its
+    report is read; every open of the same report and plan shares one slot. The wait for the render is bounded (`_LOCKED_RENDER_WAIT_SECONDS`): past it
+    the open answers SYSTEM_BUSY and the render goes on; its bytes are kept briefly for this
+    user's retry (`_LOCKED_PDF_KEPT`), which is then served at once."""
+    tier = normalize_tier(user.get("tier"))
+    keep_key = (report_id, tier, str(user["id"]))
+    kept = _kept_locked_pdf(keep_key)
+    if kept is not None:
+        logger.info(
+            "Locked PDF for report_id=%s user=%s served from the retry memo (%d bytes, rendered "
+            "after an earlier open stopped waiting; not stored)",
+            report_id, user["id"], len(kept),
         )
-        return make_error_response(
-            ErrorCode.SYSTEM_BUSY,
-            message=(f"{_locked_pdf_in_flight} locked PDF renders in flight "
-                     f"(cap {_LOCKED_PDF_MAX_IN_FLIGHT})"),
-            user_message=_PDF_UNAVAILABLE_MESSAGE,
-            details={"report_id": report_id, "step": "locked_pdf"},
-        )
-    # No await between the check and the claim: one event loop, so no other open can interleave.
-    _locked_pdf_in_flight += 1
+        return _pdf_response(report_id, kept)
+    flight_key = (report_id, f"locked:{tier}")
+    busy = _enter_locked_slot(flight_key, report_id, user["id"])
+    if busy is not None:
+        return busy
     try:
         try:
             row = await sb_exec(
@@ -911,7 +1491,51 @@ async def _locked_report_pdf(report_id: str, user: dict, supabase: Client) -> Re
             from app.services.pdf_report_service import render_report_pdf
 
             gated = gate_report_congress(report, user.get("tier"), user_id=user["id"])
-            pdf_bytes = await render_report_pdf(gated, data.get("fair_value_estimate"))
+
+            async def _render() -> bytes:
+                pdf_bytes = await render_report_pdf(gated, data.get("fair_value_estimate"))
+                return pdf_bytes
+
+            # Concurrent opens of the same report on the same plan share ONE render: the gated
+            # copy depends only on the report and the normalized plan. The open HOLDS the task
+            # it waits on, so its outcome is still in hand when the wait runs out as it ends.
+            leader = _pdf_flight_leader(flight_key, _render)
+            # The slot is freed when this render has ended and no open of it is left, whichever
+            # is last: a render that goes on after its opens stopped waiting still holds it.
+            leader.add_done_callback(functools.partial(_free_locked_slot_if_idle, flight_key))
+
+            async def _join() -> bytes:
+                try:
+                    return await _pdf_single_flight(flight_key, _render, leader=leader)
+                except asyncio.TimeoutError as e:
+                    # The RENDER's own TimeoutError: a failed render (DATA_INCOMPLETE below).
+                    # The wait running out cancels this frame instead, and only that reaches
+                    # the `except asyncio.TimeoutError` below as one.
+                    raise _LockedRenderFailed(f"{type(e).__name__}: {e}") from e
+
+            try:
+                pdf_bytes = await asyncio.wait_for(_join(), timeout=_LOCKED_RENDER_WAIT_SECONDS)
+            except asyncio.TimeoutError:
+                if not leader.done():
+                    _locked_render_outlived_its_wait(leader, keep_key, report_id, user["id"])
+                    # SYSTEM_BUSY, never DATA_INCOMPLETE: the app shows this sentence with
+                    # Retry and does not regenerate (refused for a locked plan anyway).
+                    return make_error_response(
+                        ErrorCode.SYSTEM_BUSY,
+                        message=f"Locked PDF render still running after "
+                                f"{_LOCKED_RENDER_WAIT_SECONDS:.0f} s",
+                        user_message=_PDF_UNAVAILABLE_MESSAGE,
+                        details={"report_id": report_id, "step": "locked_render_wait"},
+                    )
+                # It ended in the loop turn the wait ran out: `wait_for` dropped the outcome,
+                # the held task still has it — never SYSTEM_BUSY plus a second render on the
+                # retry.
+                pdf_bytes = _finished_locked_render(leader, report_id, user["id"])
+            if not isinstance(pdf_bytes, (bytes, bytearray)) or not pdf_bytes:
+                # Never a 200 the app shows as a blank viewer: a failed render (logged below).
+                raise _LockedRenderFailed(
+                    f"the render produced no PDF bytes ({type(pdf_bytes).__name__})"
+                )
         except Exception as e:
             logger.error(
                 "Locked PDF render failed for report_id=%s user=%s: %s: %s",
@@ -924,9 +1548,7 @@ async def _locked_report_pdf(report_id: str, user: dict, supabase: Client) -> Re
                 details={"report_id": report_id, "step": "locked_pdf"},
             )
     finally:
-        # Every ending frees the slot: an answer, an error, and a cancelled open (a render that
-        # had not started is cancelled with it; one already running finishes on its thread).
-        _locked_pdf_in_flight -= 1
+        _leave_locked_slot(flight_key)
     logger.info(
         "Locked PDF rendered on request for report_id=%s user=%s (%d bytes, not stored)",
         report_id, user["id"], len(pdf_bytes),
@@ -935,17 +1557,23 @@ async def _locked_report_pdf(report_id: str, user: dict, supabase: Client) -> Re
 
 
 @router.post("/reports/{report_id}/pdf/regenerate")
+@_typed_pdf_errors("pdf_regenerate")
 async def regenerate_research_report_pdf(
     report_id: str,
     user: dict = Depends(get_current_user),  # account-only: AI generation costs real money
     supabase: Client = Depends(get_supabase),
+    _rate: None = Depends(_PDF_REGENERATE_RATE_LIMIT),
 ):
     """Generate (or re-generate) the PDF inline. Backfills reports created
     before the PDF feature and recovers pdf_status='failed'. Returns the
-    resulting {pdf_status}."""
-    result = supabase.table("research_reports").select(
-        "id, status"
-    ).eq("id", report_id).eq("user_id", user["id"]).maybe_single().execute()
+    resulting {pdf_status}. Joins a render already in flight for the report
+    (`_pdf_single_flight`); rate-limited per user (`_PDF_REGENERATE_RATE_LIMIT`)."""
+    report_id = _canonical_report_id(report_id)
+    result = await sb_exec(
+        supabase.table("research_reports").select(
+            "id, status"
+        ).eq("id", report_id).eq("user_id", user["id"]).maybe_single()
+    )
 
     if not result or not result.data:
         return make_error_response(
@@ -984,16 +1612,35 @@ async def regenerate_research_report_pdf(
             details={"report_id": report_id, "step": "locked_pdf"},
         )
 
-    await _generate_report_pdf(report_id, user["id"])
+    outcome = await _generate_report_pdf(report_id, user["id"])
+    if outcome == "ready":
+        return {"report_id": report_id, "pdf_status": "ready"}
+    if outcome == "gone":
+        return make_error_response(
+            ErrorCode.REPORT_NOT_FOUND,
+            message=f"research_reports row id={report_id} went away during the PDF render",
+            details={"report_id": report_id},
+        )
+    if outcome == "failed":
+        return make_error_response(
+            ErrorCode.DATA_INCOMPLETE,
+            message="PDF generation did not complete",
+            user_message=_PDF_UNAVAILABLE_MESSAGE,
+            details={"report_id": report_id, "step": "pdf_render"},
+        )
 
-    row = supabase.table("research_reports").select("pdf_status").eq(
-        "id", report_id
-    ).eq("user_id", user["id"]).maybe_single().execute()
+    # Any other outcome: what the row says now.
+    row = await sb_exec(
+        supabase.table("research_reports").select("pdf_status").eq(
+            "id", report_id
+        ).eq("user_id", user["id"]).maybe_single()
+    )
     status = ((row.data if row else None) or {}).get("pdf_status", "failed")
     if status != "ready":
         return make_error_response(
             ErrorCode.DATA_INCOMPLETE,
             message="PDF generation did not complete",
+            user_message=_PDF_UNAVAILABLE_MESSAGE,
             details={"report_id": report_id, "pdf_status": status},
         )
     return {"report_id": report_id, "pdf_status": status}
@@ -1573,56 +2220,304 @@ async def get_trending_analyses():
 # ── Background Task ──────────────────────────────────────────────────────────
 
 
-async def _generate_report_pdf(report_id: str, user_id: str) -> None:
-    """Eagerly render + store the detailed-analysis PDF after a report
-    completes. Best-effort: any failure is logged and recorded as
-    pdf_status='failed' but NEVER propagates — the report is already
-    'completed' and must not be rolled back."""
-    from datetime import datetime, timezone
+class _PdfRowGone(Exception):
+    """The report's row is gone (deleted, or no longer this user's) — its PDF is never stored,
+    and an object already uploaded for it is removed."""
 
-    from app.database import get_supabase
 
-    supabase = get_supabase()
-    try:
-        from app.services.pdf_report_service import generate_and_store_pdf
+class _PdfDataMissing(Exception):
+    """The report's row holds no usable `ticker_report_data` to render."""
 
-        supabase.table("research_reports").update(
-            {"pdf_status": "pending"}
-        ).eq("id", report_id).execute()
 
-        row = supabase.table("research_reports").select(
-            "ticker_report_data, fair_value_estimate"
-        ).eq("id", report_id).maybe_single().execute()
-        data = (row.data if row else None) or {}
-        ticker_report_data = data.get("ticker_report_data")
-        if not ticker_report_data:
-            logger.warning("PDF skipped — no ticker_report_data for %s", report_id)
-            supabase.table("research_reports").update(
-                {"pdf_status": "failed"}
-            ).eq("id", report_id).execute()
-            return
+class _PdfRenderCancelled(Exception):
+    """The render a caller was WAITING on was cancelled (in practice: process shutdown) while
+    the caller itself was not. A failure of the render, never the caller's own cancellation:
+    the caller serves the stored file, answers "failed" or answers the PDF's error contract."""
 
-        path = await generate_and_store_pdf(
-            report_id, ticker_report_data, data.get("fair_value_estimate"), user_id
+
+# Per-report single-flight for PDF renders: (report_id, variant) → the leader task. Variant
+# "stored:<user_id>" = render + upload + row write of the stored (FULL) file — the eager render
+# after a report completes, POST /pdf/regenerate and GET /pdf's stale re-render all go through
+# it; "locked:<plan>" = a plan without Congress's on-request copy (never stored). Process-local:
+# correct under ONE uvicorn worker (tests/test_deploy_command_parity.py).
+_PDF_RENDERS: Dict[Tuple[str, str], "asyncio.Task[bytes]"] = {}
+
+
+def _pdf_flight_leader(
+    key: Tuple[str, str], start: Callable[[], Awaitable[bytes]],
+) -> "asyncio.Task[bytes]":
+    """The leader task of ``key``'s single-flight: the one in flight on this loop, else a new
+    one started from ``start``. Synchronous, so a caller can hold the very task it waits on."""
+    loop = asyncio.get_running_loop()
+    task = _PDF_RENDERS.get(key)
+    if task is None or task.done() or task.get_loop() is not loop:
+        task = loop.create_task(start(), name=f"report-pdf:{key[0]}:{key[1]}")
+        _PDF_RENDERS[key] = task
+        task.add_done_callback(functools.partial(_pdf_render_settled, key))
+    else:
+        logger.info(
+            "Report PDF: joining the in-flight %s render of report_id=%s", key[1], key[0],
         )
-        supabase.table("research_reports").update({
-            "pdf_path": path,
-            "pdf_status": "ready",
-            "pdf_generated_at": datetime.now(timezone.utc).isoformat(),
-        }).eq("id", report_id).execute()
-        logger.info("Detailed-analysis PDF ready for %s → %s", report_id, path)
+    return task
+
+
+async def _pdf_single_flight(
+    key: Tuple[str, str], start: Optional[Callable[[], Awaitable[bytes]]],
+    *, leader: Optional["asyncio.Task[bytes]"] = None,
+) -> bytes:
+    """ONE render per ``key`` at a time. The leader is its own task (`create_task`, never a
+    caller's frame), so a caller that is cancelled or times out only stops waiting: the render
+    goes on for everyone else. Every caller awaits it through `asyncio.shield` and gets the
+    same bytes or the same exception. The entry leaves the map when the task ends, so nothing
+    is cached: the next call after a failure renders again.
+
+    ``leader``: the task `_pdf_flight_leader(key, start)` already gave the caller, awaited as
+    it is (the locked open and the stale re-render, which must still hold it after their own
+    wait ran out); ``start`` may then be None.
+
+    `asyncio.CancelledError` reaches a caller only when THAT caller was cancelled
+    (`Task.cancelling()`). A cancelled LEADER reaches every caller still waiting as
+    `_PdfRenderCancelled`: a failed render, never a cancellation it did not ask for (an
+    un-cancelled request re-raising CancelledError ends as a bare ASGI 500)."""
+    if leader is not None:
+        task = leader
+    elif start is not None:
+        task = _pdf_flight_leader(key, start)
+    else:
+        raise ValueError(f"_pdf_single_flight({key}) needs a leader or a start")
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        caller = asyncio.current_task()
+        if caller is None or caller.cancelling() or not task.cancelled():
+            raise
+        logger.warning(
+            "Report PDF: the %s render of report_id=%s was cancelled under a caller that was "
+            "not — answered as a failed render", key[1], key[0],
+        )
+        raise _PdfRenderCancelled(
+            f"the {key[1]} render of report_id={key[0]} was cancelled"
+        ) from None
+
+
+def _pdf_render_settled(key: Tuple[str, str], task: "asyncio.Task[bytes]") -> None:
+    if _PDF_RENDERS.get(key) is task:
+        del _PDF_RENDERS[key]
+    if task.cancelled():
+        logger.warning(
+            "Report PDF: the %s render of report_id=%s was cancelled", key[1], key[0],
+        )
+        return
+    # Retrieved so a leader whose callers all stopped waiting is never reported as "Task
+    # exception was never retrieved": the leader logged it at its step, each caller on receipt.
+    task.exception()
+
+
+async def _mark_pdf_failed(supabase: Client, report_id: str, user_id: str, step: str) -> None:
+    try:
+        await sb_exec(
+            supabase.table("research_reports").update({"pdf_status": "failed"})
+            .eq("id", report_id).eq("user_id", user_id)
+        )
     except Exception as e:
         logger.error(
-            "PDF generation failed for %s (report unaffected): %s: %s",
-            report_id, type(e).__name__, e, exc_info=True,
+            "Report PDF: could not record pdf_status='failed' for report_id=%s user=%s after "
+            "step=%s (%s: %s) — it stays 'pending'; GET answers REPORT_NOT_READY and the app's "
+            "regenerate renders it again",
+            report_id, user_id, step, type(e).__name__, e,
         )
-        try:
-            supabase.table("research_reports").update(
-                {"pdf_status": "failed"}
-            ).eq("id", report_id).execute()
-        except Exception:
-            pass
 
+
+async def _store_report_pdf(
+    report_id: str, user_id: str, supabase: Client, *, stale_only: bool = False,
+) -> bytes:
+    """THE stored render of one report, run ONLY as the leader of
+    `_pdf_single_flight((report_id, "stored:<user_id>"), …)`: read the row, render the FULL
+    report at the current `PDF_RENDER_VERSION`, upload, write the row, remove the previous file.
+    Returns the new bytes.
+
+    ``stale_only`` (GET's stale re-render): a row that already holds the CURRENT version's file
+    — an earlier render stored it after this open read the stale row — is served by
+    downloading that file, never rendered a second time (a failed download renders).
+
+    * Every Supabase call off the event loop (`sb_exec` / `asyncio.to_thread`), every write
+      conditional on (id, user_id).
+    * A row that is not 'ready' is marked 'pending' first; a failure then records 'failed'.
+      A row that IS ready (a stale file being re-rendered) keeps 'ready' and its old file on a
+      failure, so GET keeps serving it.
+    * The row write matching nothing (the report or the account was deleted mid-render) removes
+      the object just uploaded (best-effort, logged) and raises `_PdfRowGone`.
+    * After a successful write, the previous file (the key the row named) is removed when it is
+      this report's object (`is_report_pdf_object`, any owner prefix: the row proves it is
+      this report's, and a guest-era key outside the account's deletion prefix would otherwise
+      lose its only handle). A previous file that is NOT removed while outside
+      `reports/<user_id>/` is logged at ERROR with its full key, for removal by hand.
+    * Cancelled (shutdown): logged and re-raised with NO write — the row stays 'pending', so
+      GET answers REPORT_NOT_READY and the app's one regenerate renders it again."""
+    from datetime import datetime, timezone
+
+    from app.services.pdf_report_service import (
+        generate_and_store_pdf,
+        is_removable_pdf_path,
+        remove_stored_pdf,
+    )
+
+    step = "read_row"
+    # None until the row is read: a failed read writes nothing (the row may hold a good file).
+    was_ready: Optional[bool] = None
+    try:
+        result = await sb_exec(
+            supabase.table("research_reports").select(
+                "status, pdf_status, pdf_path, ticker_report_data, fair_value_estimate"
+            ).eq("id", report_id).eq("user_id", user_id).maybe_single()
+        )
+        row = result.data if result else None
+        if not isinstance(row, dict) or row.get("status") == "deleted":
+            raise _PdfRowGone(f"no live research_reports row id={report_id} for user={user_id}")
+        old_path = row.get("pdf_path")
+        was_ready = row.get("pdf_status") == "ready" and bool(old_path)
+        if stale_only and was_ready and is_current_pdf_path(old_path, user_id, report_id):
+            step = "download_current"
+            try:
+                current = await asyncio.to_thread(
+                    supabase.storage.from_("research-pdfs").download, old_path
+                )
+            except Exception as e:
+                logger.warning(
+                    "Report PDF: report_id=%s user=%s already holds the current file %s but its "
+                    "download failed (%s: %s) — rendering it again",
+                    report_id, user_id, old_path, type(e).__name__, e,
+                )
+            else:
+                if isinstance(current, (bytes, bytearray)) and current:
+                    logger.info(
+                        "Report PDF: report_id=%s user=%s was re-rendered by an earlier render "
+                        "(%s) — serving that file, no second render",
+                        report_id, user_id, old_path,
+                    )
+                    return bytes(current)
+                # An empty (or non-bytes) object is no PDF: never served as a blank 200. The
+                # render below re-stores it (the upload upserts the same key).
+                logger.warning(
+                    "Report PDF: report_id=%s user=%s already holds the current file %s but it "
+                    "downloaded with no PDF bytes (%s) — rendering it again",
+                    report_id, user_id, old_path, type(current).__name__,
+                )
+        if not was_ready:
+            step = "mark_pending"
+            await sb_exec(
+                supabase.table("research_reports").update({"pdf_status": "pending"})
+                .eq("id", report_id).eq("user_id", user_id)
+            )
+        data = row.get("ticker_report_data")
+        if not isinstance(data, dict) or not data:
+            raise _PdfDataMissing(f"no usable ticker_report_data ({type(data).__name__})")
+
+        step = "render_upload"
+        stored = await generate_and_store_pdf(
+            report_id, data, row.get("fair_value_estimate"), user_id, supabase=supabase,
+        )
+
+        step = "write_row"
+        written = await sb_exec(
+            supabase.table("research_reports").update({
+                "pdf_path": stored.path,
+                "pdf_status": "ready",
+                "pdf_generated_at": datetime.now(timezone.utc).isoformat(),
+            }).eq("id", report_id).eq("user_id", user_id)
+        )
+        if not (written.data if written is not None else None):
+            step = "row_gone_cleanup"
+            await remove_stored_pdf(
+                supabase, stored.path, user_id=user_id, report_id=report_id, step=step,
+            )
+            raise _PdfRowGone(
+                f"research_reports row id={report_id} user={user_id} went away during the render"
+            )
+
+        if isinstance(old_path, str) and old_path and old_path != stored.path:
+            removed = await remove_stored_pdf(
+                supabase, old_path, user_id=user_id, report_id=report_id,
+                step="previous_file_cleanup", named_by_row=True,
+            )
+            if not removed and not is_removable_pdf_path(old_path, user_id, report_id):
+                logger.error(
+                    "Report PDF: the previous file %r of report_id=%s user=%s is OUTSIDE the "
+                    "account's deletion prefix reports/%s/ and was not removed — the row now "
+                    "names %s, so this log line is its only handle: remove it by hand",
+                    old_path, report_id, user_id, user_id, stored.path,
+                )
+        logger.info(
+            "Detailed-analysis PDF ready for report_id=%s user=%s → %s (was %s)",
+            report_id, user_id, stored.path, old_path,
+        )
+        return stored.content
+    except asyncio.CancelledError:
+        logger.warning(
+            "Report PDF render cancelled at step=%s for report_id=%s user=%s — nothing written: %s",
+            step, report_id, user_id,
+            "pdf_status stays 'ready' and the stored file is served as it is" if was_ready
+            else "pdf_status stays 'pending', so the next open answers REPORT_NOT_READY and "
+                 "the app's regenerate renders it again" if was_ready is False
+            else "the row was never read",
+        )
+        raise
+    except _PdfRowGone as e:
+        logger.warning(
+            "Report PDF not stored at step=%s for report_id=%s user=%s: %s",
+            step, report_id, user_id, e,
+        )
+        raise
+    except Exception as e:
+        logger.error(
+            "Report PDF render failed at step=%s for report_id=%s user=%s (report unaffected; "
+            "%s): %s: %s",
+            step, report_id, user_id,
+            "the stored file stays as it is" if was_ready
+            else "recording pdf_status='failed'" if was_ready is False
+            else "the row was never read, nothing written",
+            type(e).__name__, e, exc_info=not isinstance(e, _PdfDataMissing),
+        )
+        if was_ready is False:
+            await _mark_pdf_failed(supabase, report_id, user_id, step)
+        raise
+
+
+async def _generate_report_pdf(report_id: str, user_id: str) -> str:
+    """Render + store the report's detailed-analysis PDF (after a report completes, and for
+    POST .../pdf/regenerate), through the report's single-flight: a render already in flight
+    for it is joined, never duplicated. Best-effort: never raises (the report is already
+    'completed' and must not be rolled back) — answers "ready", "failed" (logged; the row says
+    'failed', or keeps its older file; a cancelled render leaves it 'pending') or "gone" (the
+    row went away). Cancellation of THIS caller is logged and re-raised; the render itself goes
+    on. A cancelled RENDER under a caller that was not cancelled is "failed"
+    (`_PdfRenderCancelled`), never a CancelledError the caller did not ask for."""
+    from app.database import get_supabase
+
+    try:
+        await _pdf_single_flight(
+            (report_id, f"stored:{user_id}"),
+            lambda: _store_report_pdf(report_id, user_id, get_supabase()),
+        )
+    except asyncio.CancelledError:
+        logger.warning(
+            "PDF generation for report_id=%s user=%s: the caller was cancelled while waiting "
+            "(the render, if it had started, goes on)", report_id, user_id,
+        )
+        raise
+    except _PdfRowGone as e:
+        logger.warning(
+            "PDF generation for report_id=%s user=%s: nothing stored, the report row went "
+            "away (%s)", report_id, user_id, e,
+        )
+        return "gone"
+    except Exception as e:
+        logger.warning(
+            "PDF generation failed for report_id=%s user=%s (report unaffected): %s: %s",
+            report_id, user_id, type(e).__name__, e,
+        )
+        return "failed"
+    return "ready"
 
 async def _run_research_task(
     report_id: str, ticker: str, persona_key: str, user_id: str

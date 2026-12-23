@@ -526,6 +526,18 @@ def test_the_pdf_prints_congress_rows_as_the_app():
     assert f'color:{f.GREEN}">1</div>' in sec                   # buyers green, as the app
 
 
+def test_a_locked_report_prints_no_congress_row():
+    data = {"hidden_market_signals": {"congress_locked": True, "congress": {
+        "num_buyers": 1, "trades": [{"name": "SIGNAL Member", "role": "Senator (CA)",
+                                     "amount_range": "$250,001 - $500,000",
+                                     "change_in_millions": 0.3}]}}}
+    ctx = build_context(data)
+    assert ctx["hidden"]["congress_rows"] == []
+    text = _plain(_sec06(render_html(ctx)))
+    for leak in ("SIGNAL Member", "Senator (CA)", "$250K - $500K", "$250,001"):
+        assert leak not in text, leak
+
+
 # ── #36 / #38 Institutions (13F) ─────────────────────────────────────────────
 
 def _smart(*rows, summary=None, tab="Institutions") -> dict:

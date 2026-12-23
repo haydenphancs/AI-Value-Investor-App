@@ -746,13 +746,19 @@ def _relocate_claimed_report_pdfs(
 
       * no PDF                             → reset by the caller (regenerated on demand)
       * under `reports/<bucket>/`, move OK → `pdf_path` = `reports/<user_id>/<id>.pdf`, the
-                                             same key `pdf_report_service` writes, so the
-                                             deletion purge and a regenerate both find it
+                                             unversioned (render v1) key under the account's
+                                             prefix: the deletion purge finds it, and its next
+                                             open on a plan WITH Congress re-renders it at the
+                                             current `PDF_RENDER_VERSION` (`stored_pdf_path`)
+                                             and removes this copy (a locked plan's open renders
+                                             on request and leaves it; the purge still finds it)
       * move fails, removing the old object succeeds
                                            → reset; nothing is left under the guest prefix
       * move AND remove fail (Storage down) → columns kept AS THEY ARE: the old path is then
                                              the only record the object exists, and erasing
-                                             it is exactly the orphan this replaces
+                                             it is exactly the orphan this replaces (a later
+                                             stored render of the report removes it when it
+                                             replaces the row's path: `research._store_report_pdf`)
       * any other path                     → kept as is, never moved or deleted: it is not
                                              provably this install's object
 
@@ -1565,7 +1571,10 @@ def _purge_research_pdfs(supabase: Client, user_id: str) -> Optional[str]:
 
     `storage.objects` has no FK to auth.users, and nothing in the app ever deleted these,
     so PDFs — with the user's UUID in the object path — survived account deletion
-    indefinitely. Path convention is set by pdf_report_service: reports/<user_id>/<id>.pdf
+    indefinitely. Path convention is set by pdf_report_service: every stored PDF lives under
+    reports/<user_id>/ (`stored_pdf_path`: reports/<user_id>/<id>.r<version>.pdf; the unversioned
+    reports/<user_id>/<id>.pdf = files stored before the 2026-12-22 deploy and guest files
+    relocated at a claim), so this one prefix covers every version.
     """
     prefix = f"reports/{user_id}"
     # storage3 silently caps an unpaginated `list()` at 100 objects
@@ -1825,7 +1834,8 @@ async def delete_account(
        object path is the only remaining handle on those files; if the auth row went
        first and step 5 then failed, the PDFs would be orphaned with no way to find them.
     2. Un-FK'd tables — `_UNLINKED_USER_TABLES`. These have no foreign key to
-       `public.users`, so the cascade in step 5 does not reach them.
+       `public.users`, so the cascade in step 5 does not reach them. Then the report PDFs once
+       more: a render in flight can store a file between step 1 and the rows' deletion.
     3. The deleted-account fingerprint (migration 211, audit CC-01) — keyed HMACs of the
        canonical email and the Apple/Google subject, kept 90 days, no user id. It must be read
        from `auth.users` / `auth.identities` before step 5 removes them. Fails open (see
@@ -1899,6 +1909,17 @@ async def delete_account(
 
     # 2. Tables the cascade cannot reach.
     failures.update((await asyncio.to_thread(_purge_unlinked_rows, supabase, user_id)))
+
+    # 2b. The report PDFs AGAIN, now that the `research_reports` rows are gone (2026-12-21,
+    #     finding #52). A PDF render in flight during this deletion (the eager render of a report
+    #     that just completed, or a stale file's re-render) can upload AFTER step 1 listed the
+    #     prefix and write its row BEFORE step 2 deletes it — its own "row gone" cleanup then
+    #     never runs, and the object would outlive the account. Listing again here closes the
+    #     window: an upload that landed before this listing is removed by it, and one that lands
+    #     after it finds no row to write and removes its own object (`research._store_report_pdf`).
+    late_pdf_error = await asyncio.to_thread(_purge_research_pdfs, supabase, user_id)
+    if late_pdf_error:
+        failures.setdefault(f"storage:{_RESEARCH_PDF_BUCKET}", late_pdf_error)
 
     if failures:
         logger.error(

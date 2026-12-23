@@ -429,12 +429,12 @@ def test_a_grounding_redirect_is_never_listed_or_numbered():
 # ── #41 Hidden Market Signals: no block → no section ─────────────────────────────────────────
 
 # A truthy non-dict block ("x", 5, [1]) used to fail the whole PDF at `hidden.get(...)`; it
-# reads as no block now, exactly as `present` does — never a row or a crash.
+# reads as no block now, exactly as `present` does — never a lock, a row or a crash.
 @pytest.mark.parametrize("hms", [None, [], "", "x", 5, 1.5, True, [1], [{"congress": {}}]])
 def test_no_hidden_signals_block_means_no_section(hms):
     ctx = build_context({"hidden_market_signals": hms})
     assert ctx["hidden"]["present"] is False
-    assert ctx["hidden"]["congress"] is None
+    assert ctx["hidden"]["congress"] is None and ctx["hidden"]["congress_locked"] is False
     assert ctx["hidden"]["congress_rows"] == [] and ctx["hidden"]["insight"] == ""
     html = render_html(ctx)
     assert "Hidden Market Signals</div>" not in html and "No hidden-signal data" not in html
@@ -543,10 +543,11 @@ def test_one_bad_sources_value_never_drops_another_sections_citation():
 
 # ── Stored-report display: only what the app's read path also does ───────────────────────────
 
-def test_the_pdf_prints_stored_segment_names_as_the_apps_report_routes_do():
-    """A report built from 2026-12-21 carries clean names from the collector. An OLDER stored
-    report keeps "Wafer [member]" on BOTH surfaces until the app's report routes and the PDF
-    apply `apply_display_patches` together — never a cleaner name on one surface only."""
+def test_the_pdf_cleans_stored_segment_names_as_the_apps_report_routes_do():
+    """Since 2026-12-21 the app's two stored-report routes AND the PDF apply the same display
+    patches (`apply_display_patches`), so a stored "Wafer [member]" is "Wafer" on both — never a
+    cleaner name on one surface than the other (tests/test_report_pdf_lifecycle_2026_12_21.py
+    pins all three call sites and their agreement)."""
     engine = {"total_revenue": 3_570_000.0, "segments": [
         {"name": "Wafer [member]", "revenue": 3_000_000.0, "percentage": 84.0, "growth": 50.0},
         {"name": "Other [member]", "revenue": 570_000.0, "percentage": 16.0, "growth": 1.0},
@@ -554,8 +555,7 @@ def test_the_pdf_prints_stored_segment_names_as_the_apps_report_routes_do():
     stored = {"revenue_engine": engine}
     before = copy.deepcopy(stored)
     ctx = build_context(stored)
-    assert [s["name"] for s in ctx["revenue_engine"]["segments"]] == [
-        "Wafer [member]", "Other [member]"]
+    assert [s["name"] for s in ctx["revenue_engine"]["segments"]] == ["Wafer", "Other"]
     assert stored == before, "the stored report is never patched in place"
 
 

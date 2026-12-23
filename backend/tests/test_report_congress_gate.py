@@ -605,9 +605,15 @@ class _Supabase:
 
 
 def _research_row(report: Any, **over) -> Dict[str, Any]:
+    # The stored file at the CURRENT render version (`stored_pdf_path`). An older key — the
+    # unversioned v1 `reports/<uid>/r-1.pdf` included — is stale, and a paid plan's GET then
+    # re-renders it through the real WeasyPrint render (2026-12-21, render versions). That
+    # render, run late in one long pytest process, segfaulted the full suite (cffi dlopen of
+    # pango in the render pool), so this file never reaches it: the stale path is covered by
+    # the PDF lifecycle tests, and `_Renders` fails any real render loudly.
     return {"id": "r-1", "status": "completed", "ticker": _TICKER, "ticker_report_data": report,
             "fair_value_estimate": 123.4, "pdf_status": "ready",
-            "pdf_path": f"reports/{_UID}/r-1.pdf", **over}
+            "pdf_path": pdf.stored_pdf_path(_UID, "r-1"), **over}
 
 
 @pytest.fixture
@@ -676,6 +682,9 @@ class _Renders:
             raise AssertionError("a real WeasyPrint render ran in test_report_congress_gate")
 
         monkeypatch.setattr(pdf, "render_pdf_bytes", _real_render)
+        # A failed stale re-render backs off per (report, user) in a module-global dict: start
+        # each test clean, so one test's failure never hides the next one's re-render.
+        monkeypatch.setattr(research_ep, "_STALE_RERENDER_FAILED", {})
 
 
 @pytest.mark.asyncio
@@ -686,7 +695,7 @@ async def test_a_paid_plan_downloads_the_stored_pdf(tier, monkeypatch):
     resp = await research_ep.get_research_report_pdf(
         "r-1", user={"id": _UID, "tier": tier}, supabase=sb)
     assert resp.status_code == 200 and resp.body == b"%PDF-stored-full"
-    assert sb.downloads == [f"reports/{_UID}/r-1.pdf"]
+    assert sb.downloads == [pdf.stored_pdf_path(_UID, "r-1")]
     assert renders.calls == [] and renders.real == []
 
 
@@ -1063,9 +1072,10 @@ async def test_render_report_pdf_renders_what_it_is_given_and_stores_nothing(mon
     assert out == b"%PDF-x" and len(seen) == 1
     for marker in _LEAK_MARKERS:
         assert marker not in seen[0], marker
-    # Its own bounded threads, never the default executor every sync Supabase call shares.
-    assert threads[0].startswith("report-pdf-on-request"), threads
-    assert pdf._on_request_render_executor._max_workers == 2
+    # THE one bounded render pool (every render, stored or on request — 2026-12-21, finding
+    # #48), never the default executor every sync Supabase call shares.
+    assert threads[0].startswith("pdf-render"), threads
+    assert pdf._render_executor._max_workers == 2
 
 
 @pytest.mark.asyncio
@@ -1087,11 +1097,27 @@ async def test_on_request_renders_never_run_more_than_two_at_once(monkeypatch):
 
     monkeypatch.setattr(pdf, "render_pdf_bytes", _slow)
     gated = gate_report_congress(_report(), "free")
+    names: List[str] = []
+    real_sync = pdf._render_report_pdf_sync
+
+    def _named(*a):
+        names.append(threading.current_thread().name)
+        return real_sync(*a)
+
+    monkeypatch.setattr(pdf, "_render_report_pdf_sync", _named)
     outs = await asyncio.gather(*(pdf.render_report_pdf(gated, None) for _ in range(6)))
     assert outs == [b"%PDF-x"] * 6 and peak[0] <= 2
+    # The locked renders share THE one pool with the stored renders: two threads, never more.
+    assert names and all(n.startswith("pdf-render") for n in names), names
+    assert len(set(names)) <= 2 and pdf._render_executor._max_workers == 2
 
 
-# ── the locked render's in-flight cap (stopgap, 2026-12-22) ───────────────────
+# ── the locked render's in-flight bound (2026-12-22) ─────────────────────────
+# It began as the Congress lock's stopgap, which counted OPENS; the PDF session's second half
+# made it count RENDERS (an open stops waiting after `_LOCKED_RENDER_WAIT_SECONDS` while its render
+# goes on, one slot per report and plan) and added a per-account bound. Opens of the same report on
+# the same plan share one render and one slot, so these tests open DIFFERENT reports to start
+# different renders.
 
 _REPORT_READ = "ticker_report_data, fair_value_estimate"
 
@@ -1130,7 +1156,7 @@ class _ConcurrentSupabase(_Supabase):
 
 
 class _HeldRenders:
-    """A locked render that stays in flight until `release` is set."""
+    """Locked renders that stay in flight until `release` is set."""
 
     def __init__(self, monkeypatch, *, fails: bool = False):
         self.started = 0
@@ -1153,74 +1179,160 @@ class _HeldRenders:
         raise AssertionError(f"{self.started} of {n} renders started")
 
 
-def _open(sb: Any, user: Dict[str, Any] = _FREE) -> Any:
-    return research_ep.get_research_report_pdf("r-1", user=user, supabase=sb)
+def _open(sb: Any, user: Dict[str, Any] = _FREE, report_id: str = "r-1") -> Any:
+    return research_ep.get_research_report_pdf(report_id, user=user, supabase=sb)
 
 
-def test_the_locked_pdf_cap_is_six_and_starts_empty():
+def _slots() -> tuple:
+    """(slot key → owner, slot key → opens still running)."""
+    return dict(research_ep._LOCKED_PDF_SLOTS), dict(research_ep._LOCKED_PDF_SLOT_OPENS)
+
+
+def _key(report_id: str = "r-1", tier: str = "free") -> tuple:
+    return (report_id, f"locked:{tier}")
+
+
+async def _until_slots(want: tuple) -> None:
+    """The slot is freed by the render's done-callback: wait a few loop turns for it."""
+    for _ in range(2000):
+        if _slots() == want:
+            return
+        await asyncio.sleep(0.001)
+    raise AssertionError(f"slots {_slots()} never became {want}")
+
+
+@pytest.fixture(autouse=True)
+def _no_locked_slot_leaks():
+    assert _slots() == ({}, {}), "a locked render slot leaked into this test"
+    yield
+    left = _slots()
+    research_ep._LOCKED_PDF_SLOTS.clear()
+    research_ep._LOCKED_PDF_SLOT_OPENS.clear()
+    assert left == ({}, {}), f"a locked render slot outlived its test: {left}"
+
+
+def test_the_locked_pdf_bounds_are_six_two_per_account_and_start_empty():
     assert research_ep._LOCKED_PDF_MAX_IN_FLIGHT == 6
-    assert research_ep._locked_pdf_in_flight == 0
+    assert research_ep._LOCKED_PDF_MAX_IN_FLIGHT_PER_USER == 2
+    assert _slots() == ({}, {})
+
+
+def _busy(resp: Any) -> None:
+    assert resp.status_code == 409
+    body = _error_body(resp)
+    assert body["error_code"] == "SYSTEM_BUSY" and body["action"] == "retry_later"
+    assert body["user_message"] == _PDF_COPY
+    assert set(body["details"]) == {"report_id", "step"} and body["details"]["step"] == "locked_pdf"
 
 
 @pytest.mark.asyncio
-async def test_locked_opens_past_the_cap_answer_system_busy_before_any_read(monkeypatch, caplog):
+async def test_renders_past_the_process_bound_answer_system_busy_before_any_read(monkeypatch, caplog):
     cap = research_ep._LOCKED_PDF_MAX_IN_FLIGHT
     renders = _HeldRenders(monkeypatch)
     sb = _ConcurrentSupabase(_research_row(_report()))
-    held = [asyncio.create_task(_open(sb)) for _ in range(cap)]
+    # One render per account, each on its own report: only the PROCESS bound can refuse.
+    held = [asyncio.create_task(_open(sb, {"id": f"h-{i}", "tier": "free"}, f"r-{i}"))
+            for i in range(cap)]
     try:
         await renders.until_started(cap)
-        assert research_ep._locked_pdf_in_flight == cap
+        assert len(_slots()[0]) == cap
         with caplog.at_level(logging.WARNING, logger=research_ep.__name__):
-            # Bounded: an open the cap wrongly admits waits on `release` and fails here, never hangs.
-            refused = [await asyncio.wait_for(_open(sb, {"id": f"u-{i}", "tier": "free"}), 5)
-                       for i in range(3)]
+            # Bounded: an open the bound wrongly admits waits on `release` and fails here.
+            refused = [await asyncio.wait_for(
+                _open(sb, {"id": f"u-{i}", "tier": "free"}, f"n-{i}"), 5) for i in range(3)]
         for i, resp in enumerate(refused):
-            assert resp.status_code == 409
-            body = _error_body(resp)
-            assert body["error_code"] == "SYSTEM_BUSY" and body["action"] == "retry_later"
-            assert body["user_message"] == _PDF_COPY
-            assert body["details"] == {"report_id": "r-1", "step": "locked_pdf"}
+            _busy(resp)
+            assert _error_body(resp)["details"]["report_id"] == f"n-{i}"
         # Refused before its report was read: only the held opens read one.
         assert sb.report_reads() == cap and renders.started == cap
         warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
                   and "Locked PDF refused" in r.getMessage()]
         assert len(warned) == 3
-        assert all("report_id=r-1" in w and f"cap {cap}" in w for w in warned)
-        assert [f"user=u-{i}" in w for i, w in enumerate(warned)] == [True] * 3
+        assert all(f"cap {cap})" in w for w in warned)
+        assert [f"report_id=n-{i} user=u-{i}" in w for i, w in enumerate(warned)] == [True] * 3
     finally:
         renders.release.set()
         done = await asyncio.gather(*held)
     assert [r.body for r in done] == [b"%PDF-rendered-locked"] * cap
-    assert research_ep._locked_pdf_in_flight == 0
-    # A freed slot takes the next open.
-    renders.release.set()
-    resp = await _open(sb)
+    await _until_slots(({}, {}))
+    resp = await _open(sb, {"id": "u-0", "tier": "free"}, "n-0")     # a freed slot takes it
     assert resp.status_code == 200 and resp.body == b"%PDF-rendered-locked"
-    assert research_ep._locked_pdf_in_flight == 0
+    await _until_slots(({}, {}))
+
+
+@pytest.mark.asyncio
+async def test_one_account_holds_at_most_its_own_bound(monkeypatch, caplog):
+    per = research_ep._LOCKED_PDF_MAX_IN_FLIGHT_PER_USER
+    renders = _HeldRenders(monkeypatch)
+    sb = _ConcurrentSupabase(_research_row(_report()))
+    held = [asyncio.create_task(_open(sb, _FREE, f"r-{i}")) for i in range(per)]
+    try:
+        await renders.until_started(per)
+        with caplog.at_level(logging.WARNING, logger=research_ep.__name__):
+            mine = await asyncio.wait_for(_open(sb, _FREE, "r-extra"), 5)
+        _busy(mine)
+        assert sb.report_reads() == per, "refused before its report was read"
+        warned = [r.getMessage() for r in caplog.records if "Locked PDF refused" in r.getMessage()]
+        assert len(warned) == 1 and f"{per} of them this account's (cap {per})" in warned[0]
+        assert f"user={_FREE['id']}" in warned[0]
+        # Another account still gets a slot: the process bound is not full.
+        other = asyncio.create_task(_open(sb, {"id": "someone-else", "tier": "free"}, "r-other"))
+        await renders.until_started(per + 1)
+        owners = list(_slots()[0].values())
+        assert sorted(owners) == sorted([str(_FREE["id"])] * per + ["someone-else"])
+    finally:
+        renders.release.set()
+        done = await asyncio.gather(*held, other)
+    assert [r.status_code for r in done] == [200] * (per + 1)
+    await _until_slots(({}, {}))
+
+
+@pytest.mark.asyncio
+async def test_an_open_that_joins_a_render_in_flight_is_never_refused(monkeypatch):
+    """A full bound refuses only an open that would START a render: the same report on the same
+    plan joins the one in flight (single-flight) and takes no slot."""
+    per = research_ep._LOCKED_PDF_MAX_IN_FLIGHT_PER_USER
+    renders = _HeldRenders(monkeypatch)
+    sb = _ConcurrentSupabase(_research_row(_report()))
+    held = [asyncio.create_task(_open(sb, _FREE, f"r-{i}")) for i in range(per)]
+    try:
+        await renders.until_started(per)
+        joiners = [asyncio.create_task(_open(sb, _FREE, "r-0")) for _ in range(3)]
+        await asyncio.sleep(0.05)
+        assert renders.started == per and len(_slots()[0]) == per
+        assert _slots()[1][_key("r-0")] == 4, "the leader's open and three joiners share r-0's slot"
+    finally:
+        renders.release.set()
+        done = await asyncio.gather(*held, *joiners)
+    assert [r.status_code for r in done] == [200] * (per + 3)
+    assert renders.started == per
+    await _until_slots(({}, {}))
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tier", ["pro", "premium"])
-async def test_a_full_locked_cap_never_touches_a_paid_plan(tier, monkeypatch):
+async def test_a_full_locked_bound_never_touches_a_paid_plan(tier, monkeypatch):
     renders = _Renders(monkeypatch)
-    monkeypatch.setattr(research_ep, "_locked_pdf_in_flight", research_ep._LOCKED_PDF_MAX_IN_FLIGHT)
+    cap = research_ep._LOCKED_PDF_MAX_IN_FLIGHT
+    full = {(f"x-{i}", "locked:free"): f"o-{i}" for i in range(cap)}
+    monkeypatch.setattr(research_ep, "_LOCKED_PDF_SLOTS", dict(full))
     sb = _Supabase(_research_row(_report()))
     resp = await _open(sb, {"id": _UID, "tier": tier})
     assert resp.status_code == 200 and resp.body == b"%PDF-stored-full"
-    assert research_ep._locked_pdf_in_flight == research_ep._LOCKED_PDF_MAX_IN_FLIGHT
+    assert research_ep._LOCKED_PDF_SLOTS == full
     free = await _open(_Supabase(_research_row(_report())))
     assert _error_body(free)["error_code"] == "SYSTEM_BUSY" and renders.calls == []
+    assert research_ep._LOCKED_PDF_SLOTS == full
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cap", [0, 1])
-async def test_the_cap_is_read_at_call_time_and_counts_from_zero(cap, monkeypatch):
+async def test_the_bound_is_read_at_call_time_and_counts_from_zero(cap, monkeypatch):
     _Renders(monkeypatch)
     monkeypatch.setattr(research_ep, "_LOCKED_PDF_MAX_IN_FLIGHT", cap)
     resp = await _open(_Supabase(_research_row(_report())))
     assert resp.status_code == (200 if cap else 409)
-    assert research_ep._locked_pdf_in_flight == 0
+    await _until_slots(({}, {}))
 
 
 @pytest.mark.asyncio
@@ -1229,26 +1341,66 @@ async def test_every_ending_frees_its_slot(ending, monkeypatch):
     _Renders(monkeypatch, fails=ending == "render_raises")
     row = _research_row(None if ending == "no_report_body" else _report())
     sb = _ConcurrentSupabase(row, raises_on=_REPORT_READ if ending == "read_raises" else None)
-    for _ in range(research_ep._LOCKED_PDF_MAX_IN_FLIGHT + 2):     # more than the cap, in turn
-        resp = await _open(sb)
+    for i in range(research_ep._LOCKED_PDF_MAX_IN_FLIGHT + 2):     # more than the bound, in turn
+        resp = await _open(sb, _FREE, f"r-{i}")
         if ending == "rendered":
             assert resp.status_code == 200
         else:
             assert _error_body(resp)["error_code"] == "DATA_INCOMPLETE"
-        assert research_ep._locked_pdf_in_flight == 0
+        await _until_slots(({}, {}))
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_open_frees_its_slot(monkeypatch):
+async def test_a_cancelled_open_keeps_the_slot_until_its_render_ends(monkeypatch):
+    """The render goes on after its open is cancelled (the leader is shielded), so it still
+    holds its report and its slot: freed when the render ends, not when the open does."""
     renders = _HeldRenders(monkeypatch)
     sb = _ConcurrentSupabase(_research_row(_report()))
     task = asyncio.create_task(_open(sb))
     await renders.until_started(1)
-    assert research_ep._locked_pdf_in_flight == 1
+    assert _slots() == ({_key(): _FREE["id"]}, {_key(): 1})
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert research_ep._locked_pdf_in_flight == 0
+    assert _slots() == ({_key(): _FREE["id"]}, {}), "the render goes on, holding its slot"
+    renders.release.set()
+    await _until_slots(({}, {}))
+    assert research_ep._PDF_RENDERS == {}
+
+
+@pytest.mark.asyncio
+async def test_an_open_cancelled_during_its_report_read_frees_its_slot_at_once(monkeypatch):
+    renders = _HeldRenders(monkeypatch)
+    reading = asyncio.Event()
+    real_sb_exec = research_ep.sb_exec
+
+    async def _slow_read(query, *a, **k):
+        if getattr(query, "columns", None) == _REPORT_READ:
+            reading.set()
+            await asyncio.Event().wait()            # never answers: the open is cancelled here
+        return await real_sb_exec(query, *a, **k)
+
+    monkeypatch.setattr(research_ep, "sb_exec", _slow_read)
+    task = asyncio.create_task(_open(_ConcurrentSupabase(_research_row(_report()))))
+    await asyncio.wait_for(reading.wait(), 5)
+    assert _slots() == ({_key(): _FREE["id"]}, {_key(): 1})
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert _slots() == ({}, {}) and renders.started == 0
+
+
+@pytest.mark.asyncio
+async def test_a_render_that_outlives_its_open_wait_holds_the_slot_until_it_ends(monkeypatch):
+    renders = _HeldRenders(monkeypatch)
+    monkeypatch.setattr(research_ep, "_LOCKED_RENDER_WAIT_SECONDS", 0.05)
+    sb = _ConcurrentSupabase(_research_row(_report()))
+    resp = await _open(sb)
+    assert _error_body(resp)["details"]["step"] == "locked_render_wait"
+    assert _slots() == ({_key(): _FREE["id"]}, {}), "the render goes on, holding its slot"
+    renders.release.set()
+    await _until_slots(({}, {}))
+    research_ep._LOCKED_PDF_KEPT.clear()
 
 
 @pytest.mark.asyncio
@@ -1256,12 +1408,71 @@ async def test_renders_that_fail_together_free_every_slot(monkeypatch):
     cap = research_ep._LOCKED_PDF_MAX_IN_FLIGHT
     renders = _HeldRenders(monkeypatch, fails=True)
     sb = _ConcurrentSupabase(_research_row(_report()))
-    held = [asyncio.create_task(_open(sb)) for _ in range(cap)]
+    held = [asyncio.create_task(_open(sb, {"id": f"h-{i}", "tier": "free"}, f"r-{i}"))
+            for i in range(cap)]
     await renders.until_started(cap)
     renders.release.set()
     out = await asyncio.gather(*held)
     assert [_error_body(r)["error_code"] for r in out] == ["DATA_INCOMPLETE"] * cap
-    assert research_ep._locked_pdf_in_flight == 0
+    await _until_slots(({}, {}))
+
+
+def test_leaving_a_slot_no_open_held_is_an_error_and_changes_nothing(caplog):
+    with caplog.at_level(logging.ERROR, logger=research_ep.__name__):
+        research_ep._leave_locked_slot(_key("r-nobody"))
+    assert _slots() == ({}, {})
+    assert any("left a slot no open held" in r.getMessage() and "r-nobody" in r.getMessage()
+               for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_opens_of_one_report_that_arrive_together_share_one_slot(monkeypatch):
+    """Opens that arrive before the first one's render has started (each still reading its
+    report) take ONE slot, never one each: the account bound must not refuse the same report's
+    second, third... open (a double tap, Share right after View)."""
+    renders = _HeldRenders(monkeypatch)
+    sb = _ConcurrentSupabase(_research_row(_report()))
+    opens = [asyncio.create_task(_open(sb)) for _ in range(5)]
+    try:
+        await renders.until_started(1)
+        await asyncio.sleep(0.05)
+        assert renders.started == 1
+        assert _slots() == ({_key(): _FREE["id"]}, {_key(): 5})
+    finally:
+        renders.release.set()
+        done = await asyncio.gather(*opens)
+    assert [r.status_code for r in done] == [200] * 5
+    await _until_slots(({}, {}))
+
+
+@pytest.mark.asyncio
+async def test_a_render_that_ends_while_an_open_reads_keeps_the_slot_for_its_restart(monkeypatch):
+    """An open that found its report's render in flight shares its slot; when that render ends
+    while the open still reads, the slot stays (the open holds it) and the open's own render
+    runs in it — never a second slot, never a render outside the bound."""
+    renders = _HeldRenders(monkeypatch)
+    sb = _ConcurrentSupabase(_research_row(_report()))
+    first = asyncio.create_task(_open(sb))
+    await renders.until_started(1)
+    reading, go = asyncio.Event(), asyncio.Event()
+    real_sb_exec = research_ep.sb_exec
+
+    async def _slow_read(query, *a, **k):
+        if getattr(query, "columns", None) == _REPORT_READ:
+            reading.set()
+            await go.wait()
+        return await real_sb_exec(query, *a, **k)
+
+    monkeypatch.setattr(research_ep, "sb_exec", _slow_read)
+    second = asyncio.create_task(_open(sb))
+    await asyncio.wait_for(reading.wait(), 5)
+    renders.release.set()
+    assert (await first).status_code == 200
+    await asyncio.sleep(0.01)
+    assert _slots() == ({_key(): _FREE["id"]}, {_key(): 1}), "the reading open keeps the slot"
+    go.set()
+    assert (await second).status_code == 200 and renders.started == 2
+    await _until_slots(({}, {}))
 
 
 # ── the report chat's grounding ──────────────────────────────────────────────
@@ -2031,9 +2242,12 @@ def test_a_pdf_plan_check_moved_out_of_place_is_caught(before):
 
 
 # `_free_report` holds both free cache reads (shared by the two report routes since 2026-12-21).
+# The last three return the stored FULL PDF's bytes (with Congress names) to their caller
+# (2026-12-22, the PDF's second half): a route reaching one must be gated like the rest.
 _REPORT_READERS = {"get_cached_report", "_check_legacy_report_cache", "_free_report",
                    "_billable_generation", "generate_fresh_report", "_locked_report_pdf",
-                   "_generate_report_pdf"}
+                   "_generate_report_pdf", "_store_report_pdf", "_rerender_stale_pdf",
+                   "_pdf_single_flight"}
 _GATED_ROUTES = {
     "app/api/v1/endpoints/ticker_report.py::get_ticker_report",
     "app/api/v1/endpoints/ticker_report.py::get_cached_ticker_report",
@@ -2081,6 +2295,9 @@ def test_every_api_route_that_reads_a_stored_report_is_known():
     "    return await get_cached_report(ticker, 'warren_buffett')",
     "    return await _free_report(ticker, 'warren_buffett')",
     "    return supabase.table('research_reports').select('ticker_report_data').execute().data",
+    "    return await _rerender_stale_pdf(ticker, 'u', 'reports/u/x.pdf', supabase)",
+    "    return await _store_report_pdf(ticker, 'u', supabase)",
+    "    return await _pdf_single_flight((ticker, 'stored:u'), lambda: None)",
 ])
 def test_a_new_route_reading_a_report_is_caught(body):
     sources = _api_sources()

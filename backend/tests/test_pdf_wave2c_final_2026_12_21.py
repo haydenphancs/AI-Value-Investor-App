@@ -595,6 +595,12 @@ def test_an_empty_block_is_the_empty_card_never_a_no_data_sentence():
     assert "No hidden-signal data" not in sec and "Short Selling" not in sec
 
 
+def test_a_locked_plan_never_reads_as_no_trades():
+    ctx, sec = _hidden({"congress_locked": True, "short_interest": _SHORT})
+    assert "included with Pro and Max" in sec
+    assert _NO_TRADES not in sec and "No congressional activity" not in sec
+
+
 def test_no_capital_block_is_no_capital_card():
     for cap in (None, {}, "x", 5):
         html = render_html(build_context({"insider_data": {

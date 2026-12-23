@@ -4,9 +4,10 @@ A report is frozen when it is built, so a display fix made at build time reaches
 built after it. The app's report routes and the report PDF both render the stored
 ``ticker_report_data``; applying the SAME patches on both read paths keeps the two surfaces
 identical for every stored report (the owner's rule: the PDF must match the in-app report).
-So ``apply_display_patches`` is wired into ALL THREE at once, never one: the app's two
-stored-report routes and the PDF's `build_context`. That wiring ships with the report PDF
-routes change; until then no read path calls it (the PDF imports only `ios_factor_severity`).
+So ``apply_display_patches`` is wired into ALL THREE at once (2026-12-21), never one: the app's
+two stored-report routes (`research.get_research_ticker_report`, `ticker_report._for_caller`)
+and the PDF (`pdf_report_service.build_context`) — pinned by
+tests/test_report_pdf_lifecycle_2026_12_21.py.
 
 What is patched — display only, never a figure, never a stored row:
 
@@ -78,8 +79,8 @@ def _patched_factors(factors: List[Any]) -> List[Any] | None:
 
 def apply_display_patches(report: Any) -> Any:
     """``report`` with the display patches applied: a NEW top-level dict when a patch changed
-    something, the input ITSELF when none did, so a read path that serves the stored object
-    keeps serving that object.
+    something, the input ITSELF when none did (as `gate_report_congress` returns a paid plan's
+    report itself), so a read path that serves the stored object keeps serving that object.
 
     Never mutates ``report`` or anything inside it: every container on a patched path is
     copied before it changes, and untouched branches are SHARED with the input (a shallow

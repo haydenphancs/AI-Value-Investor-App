@@ -221,8 +221,14 @@ struct CryptoDetailView: View {
             // one ≤40-row response here serves the bell on every screen for 5 min.
             Task { await priceAlerts.loadIfStale() }
         }
+        // News enrichment sends only while the screen is on screen: an article's full-screen
+        // cover fires both too, and on the way back the stopped run starts again.
+        .onAppear {
+            viewModel.screenAppeared()
+        }
         .onDisappear {
             viewModel.stopLivePriceUpdates()
+            viewModel.screenDisappeared()
         }
         .backSwipe { handleBackTapped() }
         // OUTSIDE `.backSwipe`, so the modifier and the chart inside read the same box.
@@ -363,7 +369,12 @@ struct CryptoDetailView: View {
                 // A failed load with nothing on screen is a failure card with a retry,
                 // never "No News Available".
                 loadFailureMessage: viewModel.newsError,
-                onRetry: { Task { await viewModel.retryNews() } }
+                onRetry: { Task { await viewModel.retryNews() } },
+                assetType: .crypto,
+                isLoadingMore: viewModel.newsPager.isLoadingMore,
+                loadMoreFailureMessage: viewModel.newsPager.loadMoreFailure,
+                onRetryLoadMore: { viewModel.retryMoreNews() },
+                loadMoreToken: viewModel.newsPager.sentinelToken
             )
             // Defer AI enrichment to when the News tab is actually viewed.
             .onAppear { viewModel.newsTabAppeared() }

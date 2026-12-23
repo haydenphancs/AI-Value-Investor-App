@@ -397,8 +397,12 @@ def _is_flex_tier_refusal(exc: BaseException) -> bool:
 
 
 def route_for(scope: str) -> Optional[Tuple[str, str]]:
-    """``(feed, symbols)`` exactly as `refresh_scope_news` routes the scope, or None when the
-    scope has no backfillable feed."""
+    """``(feed, symbols)`` exactly as `refresh_scope_news` routes the scope
+    (`news_cache_service.news_source`), or None when the scope has no backfillable feed.
+
+    One deliberate difference: an INDEX scope (``^GSPC``) is not backfilled, although the
+    refresh now reads its constituents. Ninety days of ten mega-caps' news is not a history
+    of the index, and the backfill's label log keys on the scope."""
     from app.services.news_cache_service import (
         _commodity_news_proxies,
         _is_withdrawn_commodity,

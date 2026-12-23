@@ -8,7 +8,7 @@ Frontend: GET /stocks/search, /stocks/{ticker}, /stocks/{ticker}/quote,
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.responses import JSONResponse
-from typing import List, Dict, Any, Optional
+from typing import Annotated, List, Dict, Any, Optional
 from datetime import datetime
 import asyncio
 import logging
@@ -31,6 +31,7 @@ from app.api.error_response import (
 )
 from app.schemas.news import (
     MAX_ENRICH_ARTICLE_IDS,
+    MAX_NEWS_OFFSET,
     EnrichNewsResponse,
     TickerNewsFeedResponse,
     news_articles_from_rows,
@@ -91,6 +92,8 @@ from app.dependencies import (
     StandardRateLimit,
     MarketRateLimit,
     MarketFanoutRateLimit,
+    NewsHistoryRateLimit,
+    NewsEnrichRateLimit,
 )
 from app.services.ticker_data_cache import warm_ticker_collection
 from app.services.price_service import (
@@ -1112,11 +1115,17 @@ def _invalid_news_symbol(raw: str) -> JSONResponse:
 async def get_stock_news(
     ticker: str,
     limit: int = Query(50, ge=1, le=50),
+    # Annotated, so a direct call (a test, another handler) gets a real 0, never the
+    # `Query(...)` marker object; FastAPI still enforces 0..MAX_NEWS_OFFSET.
+    offset: Annotated[int, Query(ge=0, le=MAX_NEWS_OFFSET)] = 0,
+    _history: None = NewsHistoryRateLimit,
 ):
     """
     Get news for a specific ticker (raw + any previously enriched).
 
-    Fetches up to 50 articles from FMP, caches all in Supabase.
+    Page 0 fetches up to 50 articles from FMP and caches them; ``offset > 0`` pages the
+    cached history and reaches back into FMP's older history when it runs out
+    (``has_more`` says whether another page may follow).
     AI enrichment is NOT automatic — use POST /{ticker}/news/enrich
     to enrich specific articles on demand.
     """
@@ -1128,7 +1137,7 @@ async def get_stock_news(
 
     try:
         service = get_news_cache_service()
-        feed = await service.get_ticker_news(symbol, limit)
+        feed = await service.get_ticker_news(symbol, limit, offset=offset)
     except Exception as e:
         # A known upstream failure (e.g. FMP_RATE_LIMITED) keeps its code; anything else is a
         # typed body too, never a bare 500 (invariant #3). The helper logs.
@@ -1148,7 +1157,7 @@ async def enrich_stock_news(
     # Throttled: an unauthenticated caller could otherwise trigger up to
     # MAX_ENRICH_ARTICLE_IDS paid Gemini enrichments per request, unbounded.
     # Per-install for guests (X-Guest-Id); mirrors updates.py's enrich route.
-    _rate: None = StandardRateLimit,
+    _rate: None = NewsEnrichRateLimit,
 ):
     """
     AI-enrich specific news articles on demand.

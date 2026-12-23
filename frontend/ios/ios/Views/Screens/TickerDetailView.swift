@@ -307,8 +307,14 @@ struct TickerDetailView: View {
             // one ≤40-row response here serves the bell on every screen for 5 min.
             Task { await priceAlerts.loadIfStale() }
         }
+        // News enrichment sends only while the screen is on screen: an article's full-screen
+        // cover fires both too, and on the way back the stopped run starts again.
+        .onAppear {
+            viewModel.screenAppeared()
+        }
         .onDisappear {
             viewModel.stopLivePriceUpdates()
+            viewModel.screenDisappeared()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
             viewModel.stopLivePriceUpdates()
@@ -470,12 +476,23 @@ struct TickerDetailView: View {
                 hasMoreNews: viewModel.hasMoreNews,
                 onArticleTap: { article in viewModel.handleNewsArticleTap(article) },
                 onExternalLinkTap: { article in viewModel.handleNewsExternalLink(article) },
-                onRelatedTickerTap: { ticker in viewModel.handleNewsTickerTap(ticker) },
+                // The chip carries its asset class (an ETF chip opens the ETF screen); the
+                // screen's own symbol answers nil and is never pushed again.
+                onRelatedTickerTap: { ticker in
+                    if let selection = viewModel.handleNewsTickerTap(ticker) {
+                        selectedSearchResult = selection
+                    }
+                },
                 onLoadMore: { viewModel.loadMoreNews() },
                 // A failed fetch with nothing on screen is a failure card with a retry,
                 // never "No News Available".
                 loadFailureMessage: viewModel.newsError,
-                onRetry: { Task { await viewModel.retryNews() } }
+                onRetry: { Task { await viewModel.retryNews() } },
+                assetType: .stock,
+                isLoadingMore: viewModel.newsPager.isLoadingMore,
+                loadMoreFailureMessage: viewModel.newsPager.loadMoreFailure,
+                onRetryLoadMore: { viewModel.retryMoreNews() },
+                loadMoreToken: viewModel.newsPager.sentinelToken
             )
             // Enrichment is deferred to here: this view is in the tree only when
             // the News tab is selected, so AI spend happens when news is read,

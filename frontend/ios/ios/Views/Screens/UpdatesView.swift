@@ -273,6 +273,11 @@ struct UpdatesView: View {
                                     newsSections()
                                 }
 
+                                // The timeline's last row: paging state (spinner / Retry / end).
+                                // Also under a filtered EMPTY list, where older pages may hold
+                                // the matches. One child, fixed height (see `timelineFooterRow`).
+                                timelineFooterRow
+
                                 // Bottom spacing for tab bar
                                 Spacer()
                                     .frame(height: 100)
@@ -359,6 +364,17 @@ struct UpdatesView: View {
                 viewModel.reloadFeedIfDayRolledOver()
                 // A feed of the same day, but minutes old: check again behind the rows.
                 viewModel.refreshFeedIfAged()
+                // TODAY / YESTERDAY are fixed when the rows are grouped: a new local day
+                // regroups them even when no new story arrives.
+                viewModel.regroupIfLocalDayChanged()
+            }
+            // Midnight (or a time-zone change) while the app is open: same regroup.
+            .onReceive(
+                NotificationCenter.default.publisher(
+                    for: UIApplication.significantTimeChangeNotification
+                )
+            ) { _ in
+                viewModel.regroupIfLocalDayChanged()
             }
             // `loadIfNeeded()` early-returns on `hasLoadedOnce`, which latches on the first
             // successful load and is never reset — and this screen is opacity-mounted, so the
@@ -395,6 +411,8 @@ struct UpdatesView: View {
             // sign-in does not pay for a second load. Same trigger, and the same reasoning, as
             // `AlertsTabContent`'s `onChange(of: appState.auth.status)`.
             .onChange(of: appState.auth.status) { _, status in
+                // A page refused while the session restored (its footer offers no Retry).
+                if status == .authenticated { viewModel.sessionDidHeal() }
                 guard status == .authenticated,
                       viewModel.requiresSignIn || viewModel.isReconnecting else { return }
                 Task { await viewModel.refresh() }
@@ -846,6 +864,31 @@ struct UpdatesView: View {
         .padding(.vertical, AppSpacing.xxl)
     }
 
+    /// The timeline's paging row. Before it, a page that failed was only logged, and a reader
+    /// at the end of a short (or filtered) list — every row already on screen, so no row's
+    /// `onAppear` could ask again — just saw the list stop. Its own `onAppear` asks for the
+    /// next page; its identity changes after each page run and each reload
+    /// (`timelineFooterID`), so it asks again while it stays on screen.
+    ///
+    /// Present or absent, never resized: a LazyVStack child that changes height in place is
+    /// the 100%-CPU layout hang, so the states swap INSIDE one fixed frame
+    /// (`UpdatesTimelineFooter`). Nothing for snapshot rows, the account gate, or a load of
+    /// another chip (`timelineFooter` is `.none` there).
+    @ViewBuilder
+    private var timelineFooterRow: some View {
+        let state = viewModel.timelineFooter
+        if state != .hidden {
+            UpdatesTimelineFooter(
+                state: state,
+                hasActiveFilter: viewModel.hasActiveFeedFilter,
+                onRetry: { viewModel.retryLoadMore() },
+                onReload: { Task { await viewModel.refresh() } }
+            )
+            .id(viewModel.timelineFooterID)
+            .onAppear { viewModel.timelineFooterDidAppear() }
+        }
+    }
+
     // MARK: - Action Handlers
     private func handleSearchTapped() {
         showSearch = true
@@ -875,6 +918,98 @@ struct UpdatesView: View {
         // guards the scheme; a missing URL simply no-ops.
         guard let url = article.articleURL else { return }
         openExternal(url, into: &browserLink)
+    }
+}
+
+// MARK: - Timeline footer
+
+/// The Updates timeline's paging row (`UpdatesView.timelineFooterRow`): one FIXED height for
+/// every state — a spinner, a failure with Retry (none while the session restores: that page
+/// would be refused again), a paused walk with "Load older stories", the end of the feed — so
+/// switching states never resizes a LazyVStack child in place. The height scales with Dynamic
+/// Type, since what it holds is text.
+private struct UpdatesTimelineFooter: View {
+    let state: UpdatesViewModel.TimelineFooter
+    let hasActiveFilter: Bool
+    let onRetry: () -> Void
+    /// Reloads page 0 (`.firstPageUnavailable`): a placeholder page has no deeper page to retry.
+    let onReload: () -> Void
+    @ScaledMetric(relativeTo: .body) private var height: CGFloat = 96
+
+    // Explicit: the private @ScaledMetric would make the memberwise init private.
+    init(
+        state: UpdatesViewModel.TimelineFooter,
+        hasActiveFilter: Bool,
+        onRetry: @escaping () -> Void,
+        onReload: @escaping () -> Void
+    ) {
+        self.state = state
+        self.hasActiveFilter = hasActiveFilter
+        self.onRetry = onRetry
+        self.onReload = onReload
+    }
+
+    var body: some View {
+        ZStack {
+            switch state {
+            case .hidden:
+                Color.clear
+            case .loading, .more:
+                ProgressView()
+                    .accessibilityLabel("Loading older stories")
+            case .failed(let canRetry):
+                if canRetry {
+                    InlineRetryNotice(
+                        message: "Couldn't load older stories.",
+                        retryTitle: "Retry",
+                        onRetry: onRetry
+                    )
+                } else {
+                    InlineRetryNotice(
+                        message: "Reconnecting to load older stories…",
+                        systemImage: "arrow.triangle.2.circlepath",
+                        iconColor: AppColors.textMuted,
+                        onRetry: nil
+                    )
+                }
+            case .paused(let unratedRemain):
+                // Never "no matching stories" while a sentiment filter hides rows that have no
+                // sentiment yet: those were never checked. The button scores the ones not sent yet
+                // (a batch whose request failed is unsent again; a degraded answer is not), then
+                // pages on — or, at the end of the feed, only scores.
+                InlineRetryNotice(
+                    message: Self.pausedMessage(unratedRemain: unratedRemain, hasActiveFilter: hasActiveFilter),
+                    systemImage: "clock.arrow.circlepath",
+                    iconColor: AppColors.textMuted,
+                    retryTitle: unratedRemain ? "Keep looking" : "Load older stories",
+                    onRetry: onRetry
+                )
+            case .firstPageUnavailable:
+                // The server could not read its feed and sent a read-only first page: that is not
+                // the end of the feed, and the retry asks for page 0 again, never a deeper page.
+                InlineRetryNotice(
+                    message: "Couldn't load older stories.",
+                    retryTitle: "Retry",
+                    onRetry: onReload
+                )
+            case .end:
+                Text("No older stories")
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.textMuted)
+            }
+        }
+        .padding(.horizontal, AppSpacing.lg)
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+    }
+
+    /// The paused footer's line. `unratedRemain` wins over the filter: rows hidden only for want
+    /// of a sentiment are unknown, not unmatched.
+    private static func pausedMessage(unratedRemain: Bool, hasActiveFilter: Bool) -> String {
+        if unratedRemain { return "Some older stories don't have a sentiment yet." }
+        return hasActiveFilter
+            ? "No matching stories in the last few pages."
+            : "No new stories in the last few pages."
     }
 }
 

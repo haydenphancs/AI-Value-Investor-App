@@ -5,10 +5,10 @@ Auth, rate limiting, and utility dependencies.
 
 import asyncio
 from dataclasses import dataclass
-from typing import Optional
+from typing import Annotated, Optional
 from datetime import datetime, timezone
 import uuid
-from fastapi import Depends, HTTPException, status, Header, Request
+from fastapi import Depends, HTTPException, status, Header, Query, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from supabase import Client
 import logging
@@ -24,6 +24,7 @@ from app.core.security import (
 )
 from app.api.error_response import ErrorCode, auth_error
 from app.config import settings
+from app.schemas.news import MAX_NEWS_OFFSET
 from app.services import widget_holdings_grant_service as holdings_grants
 
 logger = logging.getLogger(__name__)
@@ -1036,6 +1037,46 @@ MarketRateLimit = Depends(
 MarketFanoutRateLimit = Depends(
     UserIdRateLimitChecker("market_fanout", settings.MARKET_FANOUT_RATE_LIMIT_PER_MINUTE, 60)
 )
+
+
+class NewsHistoryRateLimitChecker(UserIdRateLimitChecker):
+    """`UserIdRateLimitChecker` that spends a token only on a DEEP news page (``offset > 0``).
+
+    Review round 4 (r4-contract-1): a deep page on a cold scope reaches back into FMP's
+    history — up to `news_cache_service._HISTORY_MAX_CALLS` (3) FMP calls and ~200 cache
+    rows per request, and the per-scope dedup does not help a loop over distinct tickers.
+    Under the router's 300/min market ceiling alone one account could spend ~900 FMP
+    calls/min, over the plan's window. Page 0 (every detail screen's first read) stays on
+    the market ceiling only; it never touches this bucket.
+
+    ``offset`` is the SAME query parameter the five ``GET /{symbol}/news`` handlers declare,
+    with EXACTLY their bounds (0..`MAX_NEWS_OFFSET`): an out-of-range offset fails this
+    dependency's validation too, so it is a 422 that spends no token, never a pass here and
+    a different refusal there.
+    """
+
+    async def __call__(  # type: ignore[override]
+        self,
+        user_id: str = Depends(get_current_user_id),
+        offset: Annotated[int, Query(ge=0, le=MAX_NEWS_OFFSET)] = 0,
+    ) -> None:
+        if offset > 0:
+            await super().__call__(user_id=user_id)
+
+
+#: The deep-page bound on the five detail news routes (`GET /{symbol}/news` on stocks, ETFs,
+#: crypto, indices, commodities). Its OWN bucket, not `market_fanout`: that one is shared
+#: with the ~5 fan-out routes every detail screen open fires, and a reader paging a News tab
+#: must not lose those. 60 deep pages/min ≈ 180 FMP calls/min worst case per account (the
+#: same order as the fan-out bound); a person paging makes a few a minute.
+NewsHistoryRateLimit = Depends(NewsHistoryRateLimitChecker("news_history", 60, 60))
+#: The six ``POST …/news/enrich`` routes (Updates + the five detail News tabs). Their own
+#: bucket (review round 5, r5-contract-enrich-1): a row the server holds as unsummarisable
+#: is answered bare at once, and an app build that re-sends it on every scroll pass would
+#: otherwise spend the account's shared `StandardRateLimit` window — turning the next feed
+#: read, pull-to-refresh or report request into a 429. Same 60/min as before: enrich is
+#: still the gate in front of paid model calls.
+NewsEnrichRateLimit = Depends(UserIdRateLimitChecker("news_enrich", 60, 60))
 #: The search-screen chips (`GET /search/trending`). Their own bucket: opening a search sheet
 #: must never spend the account's market-data allowance. The answer is cached for an hour,
 #: so 20/min is only ever reached by a loop.

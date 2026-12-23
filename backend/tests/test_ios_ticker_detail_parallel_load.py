@@ -368,7 +368,7 @@ def test_the_repository_epoch_moves_on_clear_and_invalidate():
 @pytest.mark.parametrize("sig", [
     'func fetchStockOverview(ticker: String, range: String = "3M"',
     'func getStockOverviewCore(ticker: String, range: String = "3M"',
-    "func getStockNews(ticker: String, limit: Int = 50)",
+    "func getStockNews(ticker: String, limit: Int = 50, offset: Int = 0)",
     "func fetchAnalystAnalysis(ticker: String)",
     "func getSentimentAnalysis(ticker: String)",
     "func fetchTechnicalAnalysis(ticker: String)",

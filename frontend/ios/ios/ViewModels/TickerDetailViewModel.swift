@@ -19,14 +19,19 @@ class TickerDetailViewModel: ObservableObject {
     /// arrives so the screen isn't blank while the full `tickerData` loads. Once
     /// `tickerData` (full) lands it supersedes this (the view prefers `tickerData`).
     @Published var coreData: TickerCoreData?
-    @Published var newsArticles: [TickerNewsArticle] = []  // displayed (paginated)
+    /// The News tab's feed: every loaded row, what is on screen, and the server paging
+    /// (`NewsFeedPager`, shared with the ETF / index / crypto / commodity tabs).
+    @Published private(set) var newsPager = NewsFeedPager()
+    /// The rows on screen.
+    var newsArticles: [TickerNewsArticle] { newsPager.visible }
     /// TRUE from the start: the news fetch runs at t0 with every other tab, so the tab's
     /// first frame is its loading state, never a premature "No News Available".
     @Published var isNewsLoading: Bool = true
     /// Set only when the news fetch FAILED (routed through `AppError`). With no article on
     /// screen the tab shows it with a retry, instead of stating "No News Available".
     @Published private(set) var newsError: String?
-    @Published var hasMoreNews: Bool = false
+    /// More rows in memory, or another server page to ask for.
+    var hasMoreNews: Bool { newsPager.hasMore }
     @Published var isLoadingMoreNews: Bool = false
     @Published var analystRatingsData: AnalystRatingsData?
     @Published var sentimentAnalysisData: SentimentAnalysisData?
@@ -184,12 +189,16 @@ class TickerDetailViewModel: ObservableObject {
     private let tickerSymbol: String
     private let stockRepository: StockRepository
     private var cancellables = Set<AnyCancellable>()
-    private var allNewsArticles: [TickerNewsArticle] = []  // full set from API
-    private var newsDisplayCount: Int = 10
     /// Serialises news enrichment so the News-tab-appear trigger and a
     /// fetch/load-more completion cannot fire the same paid batch twice.
     private var isEnrichingNews = false
-    private let newsPageSize: Int = 10
+    /// A trigger (a reveal, a page, the tab appearing) returned at `enrichVisibleArticles`'s
+    /// guard while a run was out: the run takes its rows before it stops (review #7).
+    private var enrichAskedDuringRun = false
+    /// The screen is on screen (`screenAppeared` / `screenDisappeared`, from the view's
+    /// appear / disappear). An enrichment run sends a batch only while it is: the run is an
+    /// unstructured task holding this view model, so nothing else stops it after a pop.
+    private var isScreenVisible = false
     private var chartRefreshTask: Task<Void, Never>?
     private var quotePollTask: Task<Void, Never>?
     /// Owns the `/extended-hours` reads and their cadence; republished as `extendedHours`.
@@ -992,20 +1001,18 @@ class TickerDetailViewModel: ObservableObject {
     private func fetchStockNews(_ ticker: String) async {
         self.isNewsLoading = true
         do {
-            let response = try await stockRepository.getStockNews(ticker: ticker, limit: 50)
+            let response = try await stockRepository.getStockNews(
+                ticker: ticker, limit: NewsFeedPager.serverPageSize
+            )
             let apiNews = response.articles
             let cached = response.cached ?? false
             print("✅ TickerDetailVM: Got \(apiNews.count) news articles for \(ticker) (cached: \(cached))")
 
             // Convert all API news to UI models, dropping unrenderable rows
             // (no parseable date) instead of stamping them "now" — matches the
-            // Updates screen so the SAME feed shows the SAME articles.
-            self.allNewsArticles = apiNews.compactMap { mapApiToUiArticle($0) }
-            self.newsDisplayCount = newsPageSize
-            self.hasMoreNews = allNewsArticles.count > newsDisplayCount
-
-            // Show articles IMMEDIATELY with raw data
-            self.newsArticles = Array(allNewsArticles.prefix(newsDisplayCount))
+            // Updates screen so the SAME feed shows the SAME articles. Shown
+            // IMMEDIATELY with raw data; deeper pages come from the server.
+            self.newsPager.takeFirstPage(response) { mapApiToUiArticle($0) }
             self.newsError = nil
             self.isNewsLoading = false
 
@@ -2084,42 +2091,74 @@ class TickerDetailViewModel: ObservableObject {
 
     func loadMoreNews() {
         guard !isLoadingMoreNews, hasMoreNews else { return }
-        isLoadingMoreNews = true
-
-        newsDisplayCount += newsPageSize
-        newsArticles = Array(allNewsArticles.prefix(newsDisplayCount))
-        hasMoreNews = allNewsArticles.count > newsDisplayCount
-
-        // Released once the new rows have laid out, NOT when their summaries arrive: the
-        // sentinel fires only when it appears, so a refusal while the AI batch ran (up to two
-        // attempts) left the list looking finished. Released at once, the sentinel re-appearing
-        // during layout would reveal every remaining page in one tick.
-        Task {
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            isLoadingMoreNews = false
+        switch newsPager.requestNextPage() {
+        case .none:
+            return
+        case .fetch(let offset, let generation):
+            // Every loaded row is on screen: the next page comes from the server.
+            Task { await fetchMoreNews(offset: offset, generation: generation) }
+        case .revealed:
+            isLoadingMoreNews = true
+            // Released once the new rows have laid out, NOT when their summaries arrive: the
+            // sentinel fires only when it appears, so a refusal while the AI batch ran (up to
+            // two attempts) left the list looking finished. Released at once, the sentinel
+            // re-appearing during layout would reveal every remaining page in one tick. The
+            // sentinel is re-armed with the release, so one still on screen asks again.
+            Task {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                isLoadingMoreNews = false
+                newsPager.rearmSentinel()
+            }
+            // A run already in flight returns at once here and takes this page next.
+            Task { await enrichVisibleArticles() }
         }
-        // A run already in flight returns at once here and takes this page next.
-        Task { await enrichVisibleArticles() }
+    }
+
+    /// The News tab's retry row: asks again for the deeper page that failed.
+    func retryMoreNews() {
+        guard newsPager.loadMoreFailure != nil else { return }
+        loadMoreNews()
+    }
+
+    /// One deeper server page, folded into the feed; its rows are then enriched like any
+    /// revealed page. A failure stays on the tab as a retry row (`NewsFeedPager.apply`).
+    private func fetchMoreNews(offset: Int, generation: Int) async {
+        let ticker = tickerSymbol
+        let outcome = await NewsFeedPager.fetchPage(screen: "Ticker", symbol: ticker, offset: offset) {
+            try await stockRepository.getStockNews(
+                ticker: ticker, limit: NewsFeedPager.serverPageSize, offset: offset
+            )
+        }
+        let applied = newsPager.apply(outcome, offset: offset, generation: generation) {
+            mapApiToUiArticle($0)
+        }
+        guard applied, case .page = outcome else { return }
+        await enrichVisibleArticles()
     }
 
     /// Attempt enrichment with one retry on failure (3s delay between attempts)
-    private func attemptEnrichment(ticker: String, articleIds: [String], maxAttempts: Int = 2) async {
+    /// Returns the server's ANSWER (the last attempt's rows), or nil when the last attempt
+    /// threw: only an answered batch is settled, from that answer (`NewsFeedPager.settleEnrichBatch`).
+    private func attemptEnrichment(ticker: String, articleIds: [String], maxAttempts: Int = 2) async -> [StockNewsArticle]? {
         let sent = Set(articleIds)
+        var answer: [StockNewsArticle]?
         for attempt in 1...maxAttempts {
+            // The retry is a request too: none once the screen is gone (`screenDisappeared`).
+            guard attempt == 1 || isScreenVisible else { break }
             do {
                 let enrichResponse = try await stockRepository.enrichStockNews(
                     ticker: ticker,
                     articleIds: articleIds
                 )
+                answer = enrichResponse.articles
                 mergeEnrichment(enrichResponse.articles)
 
-                // Check if any articles were actually enriched
-                // Only the rows sent: rows enriched earlier hid a batch that returned nothing.
-                let enrichedCount = allNewsArticles
-                    .filter { $0.aiProcessed && sent.contains($0.apiId) }.count
+                // Only rows THIS answer summarised, among those sent: a sent row a first-page
+                // merge marked while the batch was out says nothing about the answer.
+                let enrichedCount = NewsFeedPager.summarisedIds(in: enrichResponse.articles, sent: sent).count
                 if enrichedCount > 0 {
                     print("✅ TickerDetailVM: Attempt \(attempt) enriched \(enrichedCount) articles")
-                    return
+                    return answer
                 } else if attempt < maxAttempts {
                     print("⚠️ TickerDetailVM: Attempt \(attempt) returned 0 enriched, retrying in 3s...")
                     try await Task.sleep(nanoseconds: 3_000_000_000)
@@ -2127,6 +2166,7 @@ class TickerDetailViewModel: ObservableObject {
                     print("⚠️ TickerDetailVM: Enrichment returned 0 enriched after \(maxAttempts) attempts")
                 }
             } catch {
+                answer = nil
                 if attempt < maxAttempts {
                     print("⚠️ TickerDetailVM: Enrichment attempt \(attempt) failed: \(error), retrying...")
                     try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -2135,6 +2175,7 @@ class TickerDetailViewModel: ObservableObject {
                 }
             }
         }
+        return answer
     }
 
     /// Called when the News tab becomes visible. Enriches the visible batch if
@@ -2145,10 +2186,28 @@ class TickerDetailViewModel: ObservableObject {
         Task { await enrichVisibleArticles() }
     }
 
+    /// The screen is on screen (first shown, an article's full-screen cover closed, a pushed
+    /// screen popped): enrichment may send again, and on the News tab the run the
+    /// disappearance stopped starts over from the rows still unsummarised.
+    func screenAppeared() {
+        isScreenVisible = true
+        guard selectedTab == .news else { return }
+        Task { await enrichVisibleArticles() }
+    }
+
+    /// The screen left (popped or dismissed, or covered by an article, which fires this too):
+    /// a running enrichment run sends no further batch or retry (`enrichVisibleArticles`).
+    func screenDisappeared() {
+        isScreenVisible = false
+    }
+
     private func enrichVisibleArticles() async {
         // Re-entrancy guard: the tab-appear trigger, a just-completed fetch and a load-more
         // can race; without this two of them would send the same ids.
-        guard !isEnrichingNews else { return }
+        guard !isEnrichingNews else {
+            enrichAskedDuringRun = true
+            return
+        }
         isEnrichingNews = true
         defer { isEnrichingNews = false }
 
@@ -2157,44 +2216,37 @@ class TickerDetailViewModel: ObservableObject {
         // sent once per run, or a row the model cannot enrich would loop on paid calls.
         var attempted: Set<String> = []
         while !Task.isCancelled {
+            // Never once the screen is gone: a backlog (a fast fling through deep pages) kept
+            // sending paid batches after a pop. `screenAppeared` starts a run again on return.
             // Later passes only while the News tab is still open.
-            guard attempted.isEmpty || selectedTab == .news else { break }
-            let pending = newsArticles.filter { !$0.aiProcessed }.map { $0.apiId }
-            let ids = pending.filter { id in
-                !id.isEmpty && !id.hasPrefix("temp_") && !id.hasPrefix("raw_")
-                    && !attempted.contains(id)
+            guard isScreenVisible, attempted.isEmpty || selectedTab == .news else { break }
+            // At most `maxEnrichIds` per request (the routes refuse more than 50, the whole
+            // batch); only the batch SENT is marked, so the rest go in the next pass.
+            // This batch takes every row revealed so far; a trigger from here on is new.
+            enrichAskedDuringRun = false
+            let batch = newsPager.nextEnrichBatch(excluding: attempted)
+            guard !batch.isEmpty else { break }
+            attempted.formUnion(batch)
+            let answer = await attemptEnrichment(ticker: tickerSymbol, articleIds: batch)
+            // A batch that threw, or came back with nothing summarised, ends the run: the
+            // next reveal asks again, instead of every remaining batch failing the same way.
+            guard let answer,
+                  newsPager.settleEnrichBatch(batch, answer: answer, screen: "Ticker", symbol: tickerSymbol)
+            else {
+                // A trigger that came while this batch was out (rows the reader just
+                // revealed) returned at the guard above: take them now, once, instead of
+                // leaving them bare until a trigger that may never come (review #7).
+                // `attempted` keeps this run's rows out of the next batch.
+                guard enrichAskedDuringRun else { break }
+                continue
             }
-            guard !ids.isEmpty else { break }
-            attempted.formUnion(ids)
-            await attemptEnrichment(ticker: tickerSymbol, articleIds: ids)
-            newsArticles = Array(allNewsArticles.prefix(newsDisplayCount))
         }
     }
 
+    /// Only rows the backend actually enriched are marked processed; the rest stay
+    /// retryable (`NewsFeedPager.mergeEnrichment`, shared by the five News tabs).
     private func mergeEnrichment(_ enrichedArticles: [StockNewsArticle]) {
-        let enrichedById = Dictionary(
-            enrichedArticles.map { ($0.id, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-
-        var actuallyEnriched = 0
-        for i in allNewsArticles.indices {
-            if let enriched = enrichedById[allNewsArticles[i].apiId] {
-                // Only mark as processed if the backend actually enriched it
-                let wasProcessed = enriched.aiProcessed ?? false
-                let hasBullets = enriched.summaryBullets?.isEmpty == false
-
-                if wasProcessed || hasBullets {
-                    // Only real AI bullets — no raw-summary pseudo-bullet (parity
-                    // with the Updates enrich-merge, which sets bullets directly).
-                    allNewsArticles[i].summaryBullets = enriched.summaryBullets ?? []
-                    allNewsArticles[i].sentiment = mapSentiment(enriched.sentiment)
-                    allNewsArticles[i].aiProcessed = true
-                    actuallyEnriched += 1
-                }
-                // If not processed, leave aiProcessed = false so we can retry
-            }
-        }
+        let actuallyEnriched = newsPager.mergeEnrichment(enrichedArticles)
         print("📰 TickerDetailVM: Merged \(actuallyEnriched)/\(enrichedArticles.count) truly enriched articles")
     }
 
@@ -2230,7 +2282,8 @@ class TickerDetailViewModel: ObservableObject {
             // until enrichment lands (parity with the Updates feed).
             summaryBullets: article.summaryBullets ?? [],
             articleURL: article.url.flatMap { URL(string: $0) },
-            aiProcessed: article.aiProcessed ?? false
+            aiProcessed: article.aiProcessed ?? false,
+            relatedTickerTypes: NewsTickerChip.routableTypes(article.relatedTickerTypes)
         )
     }
 
@@ -2277,7 +2330,21 @@ class TickerDetailViewModel: ObservableObject {
         // task awaited) and changed nothing. Backend caches still absorb the upstream
         // cost — this only bypasses the on-device copy.
         stockRepository.invalidate(symbol: tickerSymbol)
+        // Pull-to-refresh: this first page replaces the feed. Every other load (the screen's
+        // `.task` again after an article closes or a pushed screen pops) keeps the reader's place.
+        newsPager.startOverOnNextFirstPage()
+        // `loadTickerData()` JOINS a load still in flight (the same condition as its own
+        // coalescer), and that load's news may have landed already (~1 s, while its slower
+        // tabs run on for up to ~45 s): nothing would then load the first page this pull
+        // asked for, and the mark would wait for the next re-appear to throw away the deep
+        // pages the reader paged in since. Load the news here instead, unless a news load is
+        // still in flight (`isNewsLoading`, until its first page is placed): that page takes the
+        // mark, and a second request would double it.
+        let joinsLoad = loadTask.map { !$0.isCancelled } ?? false
         loadTickerData()
+        if joinsLoad, !isNewsLoading {
+            await fetchStockNews(tickerSymbol)
+        }
         await loadTask?.value
         // The overview phase runs apart from `loadTask` (and may be a retry the coalescer
         // just started): the spinner waits for it too.
@@ -2381,8 +2448,11 @@ class TickerDetailViewModel: ObservableObject {
         openExternal(url, into: &browserLink)
     }
 
-    func handleNewsTickerTap(_ ticker: String) {
-        pendingTickerNavigation = ticker
+    /// A news card's related-ticker chip: where it goes, with the class the server gave it
+    /// (an ETF chip used to open the equity screen). nil for this screen's own symbol. The
+    /// screen pushes the answer; `pendingTickerNavigation` would drop the class.
+    func handleNewsTickerTap(_ ticker: String) -> SearchSelection? {
+        newsPager.tickerSelection(for: ticker, screenSymbol: tickerSymbol, assetType: .stock)
     }
 
     /// A suggestion chip FILLS the Ask bar (the bar already did, and focused it) and never sends:

@@ -8,15 +8,26 @@
 import Foundation
 
 // MARK: - Shared Formatters
+//
+// Static (one per process), so they follow the phone's settings through `.autoupdatingCurrent`:
+// a formatter left on its defaults keeps the zone and locale it was CREATED with, so after a
+// flight (or a time-zone change) the row times and the dated section titles stayed in the old
+// zone while TODAY / YESTERDAY (`Calendar.current`) moved — a story filed under TODAY at a time
+// from yesterday. The calendar is deliberately the phone's (not pinned Gregorian): it must
+// agree with the `Calendar.current` that decides TODAY / YESTERDAY.
 private enum UpdatesFormatters {
     static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
+        f.timeZone = .autoupdatingCurrent
+        f.locale = .autoupdatingCurrent
         f.dateFormat = "h:mm a"
         return f
     }()
 
     static let sectionDateFormatter: DateFormatter = {
         let f = DateFormatter()
+        f.timeZone = .autoupdatingCurrent
+        f.locale = .autoupdatingCurrent
         f.dateFormat = "MMM d, yyyy"
         return f
     }()
@@ -181,6 +192,12 @@ struct NewsArticle: Identifiable, Hashable {
             && !apiId.hasPrefix("temp_")
             && !apiId.hasPrefix("raw_")
             && !apiId.hasPrefix("sample_")
+    }
+
+    /// A degraded-path id the server mints when a cache write or read failed (`temp_N`,
+    /// `raw_N`, or none at all). `sample_` fixture rows are NOT placeholders.
+    var isServerPlaceholder: Bool {
+        apiId.isEmpty || apiId.hasPrefix("temp_") || apiId.hasPrefix("raw_")
     }
 
     /// Stable `ForEach` identity. `id` is a fresh `UUID()` minted on every

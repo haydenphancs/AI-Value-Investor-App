@@ -247,11 +247,60 @@ def test_fallback_does_not_promise_a_refresh_while_the_sweeper_is_asleep(svc):
 
 
 def test_fallback_pads_a_single_article_to_meet_the_minimum(svc):
-    card = svc.build_fallback_card("AAPL", [{"headline": "Only one"}])
+    # market_active pinned: without it the pad line follows the wall clock.
+    card = svc.build_fallback_card("AAPL", [{"headline": "Only one"}], market_active=True)
     assert len(card["bullets"]) >= MIN_BULLETS
     assert card["bullets"][0] == "Only one"
     # The padding must be honest provenance, not invented commentary.
     assert "AI summary" in card["bullets"][1]
+
+
+def test_fallback_pad_counts_the_deduplicated_story_not_its_syndications(svc):
+    """Two syndicated copies of one headline (different URLs) survive the corpus
+    dedup. The card shows ONE headline and cites ONE source, so the pad line and
+    `article_count` must say one story — not "the latest 2 stories"."""
+    rows = [
+        {"headline": "Joby Aviation completes test flight", "article_url": "https://x/1"},
+        {"headline": "Joby Aviation completes test flight", "article_url": "https://y/1"},
+    ]
+    card = svc.build_fallback_card("JOBY", rows, market_active=False)
+    assert card["bullets"] == [
+        "Joby Aviation completes test flight",
+        "Showing the latest story.",
+    ]
+    assert card["article_count"] == 1
+    assert len(card["sources"]) == 1
+    assert card["refreshing"] is False
+
+
+def test_fallback_pad_promises_a_summary_only_while_a_sweep_is_coming(svc):
+    """The pad line's "the AI summary is still being prepared" is the same promise as
+    `refreshing`: an equity off-hours has no sweep coming, so the line must not make it."""
+    rows = [{"headline": "Only one"}]
+    closed = svc.build_fallback_card("AAPL", rows, market_active=False)
+    assert closed["refreshing"] is False
+    assert len(closed["bullets"]) >= MIN_BULLETS
+    assert "being prepared" not in closed["bullets"][1]
+    assert closed["bullets"][1] == "Showing the latest story."
+
+    open_ = svc.build_fallback_card("AAPL", rows, market_active=True)
+    assert open_["refreshing"] is True
+    assert open_["bullets"][1] == (
+        "Showing the latest story; the AI summary is still being prepared."
+    )
+
+    # A coin is swept around the clock, so the promise holds even off-hours.
+    coin = svc.build_fallback_card("BTCUSD", rows, market_active=False)
+    assert coin["refreshing"] is True
+    assert "being prepared" in coin["bullets"][1]
+
+
+def test_fallback_pad_line_names_no_model_or_provider(svc):
+    for active in (True, False):
+        card = svc.build_fallback_card("AAPL", [{"headline": "Only one"}], market_active=active)
+        pad = card["bullets"][1].lower()
+        for banned in ("gemini", "google", "openai", "claude", "model"):
+            assert banned not in pad
 
 
 def test_fallback_cites_exactly_the_headlines_it_shows(svc):

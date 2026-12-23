@@ -21,6 +21,22 @@ struct TickerNewsContent: View {
     /// All five detail screens pass it (`newsError` on their view models).
     var loadFailureMessage: String? = nil
     var onRetry: (() -> Void)? = nil
+    /// The screen's asset class: decides how the own symbol's chip is matched (a coin or a
+    /// commodity also by its pair root, `NewsTickerChip.ownChipSymbol`).
+    var assetType: MarketTickerType = .stock
+    /// A deeper SERVER page is loading (`NewsFeedPager.isLoadingMore`): a spinner row.
+    var isLoadingMore: Bool = false
+    /// Why the last deeper page failed (already mapped through `AppError`): a retry row in
+    /// place of the sentinel, so a failed page never reads as the end of the feed.
+    var loadMoreFailureMessage: String? = nil
+    var onRetryLoadMore: (() -> Void)? = nil
+    /// The sentinel's identity (`NewsFeedPager.sentinelToken`). A new value re-creates it, so
+    /// a sentinel still on screen (a short list) fires `onLoadMore` again.
+    var loadMoreToken: Int = 0
+
+    /// One height for the spinner row and the retry row's floor, so swapping one for the
+    /// other (or for the sentinel) never shifts the cards above it.
+    private static let footerRowHeight: CGFloat = 64
 
     var body: some View {
         LazyVStack(spacing: AppSpacing.md) {
@@ -43,7 +59,7 @@ struct TickerNewsContent: View {
                 ForEach(articles) { article in
                     TickerNewsCard(
                         article: article,
-                        currentTicker: currentTicker,
+                        currentTicker: ownChipSymbol,
                         onCardTap: {
                             onArticleTap?(article)
                         },
@@ -56,10 +72,24 @@ struct TickerNewsContent: View {
                     )
                 }
 
-                // Load more trigger
-                if hasMoreNews {
+                // Load more: a failed page's retry row, a loading page's spinner row, or the
+                // sentinel that asks for the next rows when it scrolls into view.
+                if let loadMoreFailureMessage {
+                    InlineRetryNotice(
+                        message: loadMoreFailureMessage,
+                        onRetry: { onRetryLoadMore?() }
+                    )
+                    .frame(minHeight: Self.footerRowHeight)
+                } else if isLoadingMore {
+                    ProgressView()
+                        .tint(AppColors.accentCyan)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: Self.footerRowHeight)
+                        .accessibilityLabel("Loading older stories")
+                } else if hasMoreNews {
                     Color.clear
                         .frame(height: 1)
+                        .id(loadMoreToken)
                         .onAppear {
                             onLoadMore?()
                         }
@@ -72,6 +102,11 @@ struct TickerNewsContent: View {
         }
         .padding(.horizontal, AppSpacing.lg)
         .padding(.top, AppSpacing.lg)
+    }
+
+    /// The own symbol in the chip row's spelling.
+    private var ownChipSymbol: String {
+        NewsTickerChip.ownChipSymbol(currentTicker, assetType: assetType)
     }
 
     private var loadingStateView: some View {
@@ -127,6 +162,33 @@ struct TickerNewsContent: View {
         TickerNewsContent(
             articles: TickerNewsArticle.sampleDataForTicker("AAPL"),
             currentTicker: "AAPL"
+        )
+    }
+    .background(AppColors.background)
+}
+
+#Preview("Older page failed") {
+    // The first page is on screen; the next server page failed: a retry row, never the end.
+    ScrollView {
+        TickerNewsContent(
+            articles: TickerNewsArticle.sampleDataForTicker("AAPL"),
+            currentTicker: "AAPL",
+            hasMoreNews: true,
+            loadMoreFailureMessage: "We couldn't load older stories. Try again.",
+            onRetryLoadMore: {}
+        )
+    }
+    .background(AppColors.background)
+}
+
+#Preview("Loading older page") {
+    ScrollView {
+        TickerNewsContent(
+            articles: TickerNewsArticle.sampleDataForTicker("BTC"),
+            currentTicker: "BTC",
+            hasMoreNews: true,
+            assetType: .crypto,
+            isLoadingMore: true
         )
     }
     .background(AppColors.background)

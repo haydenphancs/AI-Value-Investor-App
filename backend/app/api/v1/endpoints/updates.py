@@ -31,6 +31,8 @@ from app.api.error_response import (
 )
 from app.database import get_supabase
 from app.dependencies import (
+    NewsEnrichRateLimit,
+    NewsHistoryRateLimit,
     StandardRateLimit,
     get_current_user_id,
     get_current_user_or_guest,
@@ -63,6 +65,7 @@ from app.utils.iso_dates import iso_utc_millis
 from app.services.crypto_names import crypto_display_name
 from app.services.news_cache_service import (
     MARKET_SCOPE,
+    NewsPageUnavailable,
     get_news_cache_service,
     is_crypto_scope,
     news_outage,
@@ -76,6 +79,7 @@ from app.services.news_insight_service import (
     move_card_today,
     select_recent_corpus,
     get_news_insight_service,
+    subject_name_for,
     web_only_card_visible,
 )
 from app.services.news_sentiment_trend_service import (
@@ -529,16 +533,21 @@ async def get_updates_tabs(
 async def get_updates_feed(
     scope: str = Query(MARKET_SCOPE, description="'__MARKET__' or a ticker symbol"),
     limit: int = Query(50, ge=1, le=50),
-    # Page-through of retained history. The sweeper refreshes on a 96h lookback,
-    # so a busy scope holds several days of rows while one page shows well under
-    # a day — without this the client could never reach yesterday. Bounded so a
-    # scripted deep-offset scan cannot make Postgres walk an unbounded range.
+    # Page-through of history. A ticker scope's deep page reaches back into FMP's own
+    # history when the cache runs out (`NewsCacheService._deep_page`, 2026-12-21: a thin
+    # ticker such as JOBY used to stop after a handful of stories); the Market feed keeps
+    # its rows for 36 h (`MARKET_CACHE_TTL_HOURS`). Bounded so a scripted deep-offset scan
+    # cannot make Postgres walk, or FMP serve, an unbounded range.
     offset: int = Query(0, ge=0, le=500),
     # Public, but throttled: a cache MISS costs a live FMP call, and an
     # unrecognised scope never caches, so an unthrottled loop over junk scopes
     # would drain the FMP quota. The sweeper's spend ceilings do not cover this
     # path — they govern Gemini, not FMP.
     _rate_limit=StandardRateLimit,
+    # A DEEP page (offset > 0) also spends the account's news-history token — the SAME
+    # bucket as the five detail `/news` routes, so paging Updates and a News tab together
+    # cannot double the FMP reach-back ceiling (review #4). Page 0 never pays.
+    _history: None = NewsHistoryRateLimit,
 ):
     """One tab's content: the news timeline plus its AI Insights card.
 
@@ -596,6 +605,15 @@ async def get_updates_feed(
             scope, type(cards_res).__name__, cards_res,
         )
 
+    if isinstance(feed, NewsPageUnavailable):
+        # An expected, retryable failure of a deeper page (a cache read that failed twice):
+        # a WARNING without a stack, like the detail /news routes — 503 NEWS_UNAVAILABLE,
+        # never an empty page the client would read as the end of the feed.
+        logger.warning(
+            "Updates feed page unavailable for scope=%s offset=%d: %s",
+            scope, offset, feed,
+        )
+        return error_response_from_exception(feed, ticker=scope, step="updates_feed")
     if isinstance(feed, Exception):
         logger.error(
             "Updates feed failed for scope=%s: %s: %s",
@@ -641,12 +659,19 @@ async def get_updates_feed(
         subject_recent, subject_window = select_recent_corpus(
             raw_articles, now,
             scope=None if scope == MARKET_SCOPE else scope,
-            # A coin's name is a pure lookup, so it costs this hot path nothing;
-            # an equity's would be a DB read per feed load and stays None (the
-            # sweeper resolves it — the lead tag carries the badge for equities).
+            # A coin's name is a pure lookup, so it costs this hot path nothing.
+            # An equity's is the name the SWEEPER windowed its corpus with
+            # (`subject_name_for`, a process-local memo it fills each sweep — never a
+            # DB read per feed load): the two callers of `select_recent_corpus` must
+            # agree, or this subject set is smaller than the one the card summarised
+            # and the badge widens past it ("48h" over a 24h card). None until the
+            # first sweep after a restart — symbol + lead tag alone, as before.
             # GATED on is_crypto_scope: LINK / BTC / ATOM / ONE are listed
             # securities whose tickers collide with coin names.
-            company_name=crypto_display_name(scope) if is_crypto_scope(scope) else None,
+            company_name=(
+                crypto_display_name(scope) if is_crypto_scope(scope)
+                else subject_name_for(scope)
+            ),
         )
         # Entered over an EMPTY window too (2026-11-12, "Web search fills it"): a jumper
         # with no FMP news in its window may hold a card written from the jump search's
@@ -710,7 +735,10 @@ async def get_updates_feed(
                     # old news. The card's `refreshing` flag says whether the
                     # sweeper is actually awake to replace it — outside market
                     # hours it is not, and promising otherwise is what pinned the
-                    # UI on "Catching up…" all weekend.
+                    # UI on "Catching up…" all weekend. It is the sweeper's SCHEDULE,
+                    # not a verdict on this scope: `subject_recent` is deliberately not
+                    # consulted (a jumper may still get a web-only card over an empty
+                    # subject window — see `build_fallback_card`).
                     #
                     # Built from the UNFILTERED window on purpose. The fallback makes
                     # no claim of authorship — its bullets ARE the headlines, verbatim
@@ -797,9 +825,16 @@ async def get_updates_feed(
     # read, so its page length no longer says whether more exist — it scans until it
     # knows (`NewsCacheService._get_cached_market_page`). Every other feed (and the
     # Market's cold fetch) leaves the key out and keeps the page-length rule.
+    #
+    # When the feed answers, the ceiling counts the rows SERVED (review round 4,
+    # r4-contract-2): the app's next offset is the number of rows it received
+    # (`loadedOffset += dtos.count`), the same rule as the detail routes
+    # (`news_feed_from_payload`). `offset + limit` ended a short deep page (460 + 30 rows)
+    # one page early. An EMPTY page never says "more": the app would re-ask the same
+    # offset forever.
     feed_has_more = feed.get("has_more")
     if isinstance(feed_has_more, bool):
-        has_more = feed_has_more and (offset + limit) <= 500
+        has_more = feed_has_more and bool(articles) and (offset + len(articles)) <= 500
     else:
         has_more = len(articles) >= limit and (offset + limit) <= 500
 
@@ -827,7 +862,7 @@ async def get_updates_feed(
 async def enrich_updates_news(
     body: EnrichUpdatesNewsRequest,
     # Throttled: this is the one public path that can trigger a paid Gemini call.
-    _rate_limit=StandardRateLimit,
+    _rate_limit=NewsEnrichRateLimit,
 ):
     """AI-enrich specific timeline articles (bullets + sentiment), on demand.
 

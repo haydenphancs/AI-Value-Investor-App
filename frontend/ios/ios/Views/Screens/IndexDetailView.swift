@@ -237,8 +237,14 @@ struct IndexDetailView: View {
             // one ≤40-row response here serves the bell on every screen for 5 min.
             Task { await priceAlerts.loadIfStale() }
         }
+        // News enrichment sends only while the screen is on screen: an article's full-screen
+        // cover fires both too, and on the way back the stopped run starts again.
+        .onAppear {
+            viewModel.screenAppeared()
+        }
         .onDisappear {
             viewModel.stopLivePriceUpdates()
+            viewModel.screenDisappeared()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
             viewModel.stopLivePriceUpdates()
@@ -369,12 +375,23 @@ struct IndexDetailView: View {
                 hasMoreNews: viewModel.hasMoreNews,
                 onArticleTap: viewModel.handleNewsArticleTap,
                 onExternalLinkTap: viewModel.handleNewsExternalLink,
-                onRelatedTickerTap: viewModel.handleNewsTickerTap,
+                // The chip carries its asset class (an ETF chip opens the ETF screen); the
+                // index's own symbol answers nil and is never pushed again.
+                onRelatedTickerTap: { ticker in
+                    if let selection = viewModel.handleNewsTickerTap(ticker) {
+                        selectedSearchResult = selection
+                    }
+                },
                 onLoadMore: viewModel.loadMoreNews,
                 // A failed load with nothing on screen is a failure card with a retry,
                 // never "No News Available".
                 loadFailureMessage: viewModel.newsError,
-                onRetry: { Task { await viewModel.retryNews() } }
+                onRetry: { Task { await viewModel.retryNews() } },
+                assetType: .index,
+                isLoadingMore: viewModel.newsPager.isLoadingMore,
+                loadMoreFailureMessage: viewModel.newsPager.loadMoreFailure,
+                onRetryLoadMore: { viewModel.retryMoreNews() },
+                loadMoreToken: viewModel.newsPager.sentinelToken
             )
             // Defer AI enrichment to when the News tab is actually viewed.
             .onAppear { viewModel.newsTabAppeared() }

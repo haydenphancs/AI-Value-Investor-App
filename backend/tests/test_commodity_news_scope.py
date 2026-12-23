@@ -148,13 +148,15 @@ def _cold_service(monkeypatch, fmp):
     svc = NCS.NewsCacheService.__new__(NCS.NewsCacheService)
     svc.fmp = fmp
     svc._inflight = {}
-    monkeypatch.setattr(svc, "_get_cached", lambda ticker, limit, offset=0: [])
+    monkeypatch.setattr(svc, "_get_cached", lambda ticker, limit, offset=0, **_k: [])
     written: dict = {}
 
     def _build(cache_key, raw, limit, fallback, label, ingest_only=False):
         written["key"] = cache_key
         written["fallback"] = fallback
-        return [{"headline": a.get("title"), "ticker": cache_key} for a in raw]
+        # The real writer always stamps `published_at`; the pagers serve dated rows only.
+        return [{"headline": a.get("title"), "ticker": cache_key,
+                 "published_at": "2026-12-20T15:00:00+00:00"} for a in raw]
 
     monkeypatch.setattr(svc, "_build_and_cache_rows", _build)
     return svc, written

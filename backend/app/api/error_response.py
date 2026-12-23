@@ -29,11 +29,14 @@ import re
 
 from app.log_redaction import redact_secrets
 
+import logging
 from datetime import date
 from enum import Enum
 from typing import Any, Dict, Optional, Tuple
 
 from fastapi.responses import JSONResponse
+
+logger = logging.getLogger(__name__)
 
 
 # ── Error code registry ───────────────────────────────────────────────
@@ -230,6 +233,10 @@ class ErrorCode(str, Enum):
     # yet" and "we couldn't reach the log" must stay distinguishable in the logs, and the
     # generic mapping would have said "The report failed to generate".
     SENTIMENT_TREND_UNAVAILABLE = "SENTIMENT_TREND_UNAVAILABLE"
+    # A deeper news page (offset > 0) could not be read or extended from the provider's
+    # history (`news_cache_service.NewsPageUnavailable`). Retryable, and deliberately NOT an
+    # empty 200: an empty page reads as "the end of the feed" and the client stops paging.
+    NEWS_UNAVAILABLE = "NEWS_UNAVAILABLE"
     # Terminal, NOT retryable. Ownership of an App Store transaction never moves, so this
     # condition can never clear — which is why it must not share a code with the retryable
     # billing failures. See PurchaseBoundToAnotherAccount in iap_service.py.
@@ -666,6 +673,9 @@ _USER_MESSAGES: Dict[ErrorCode, str] = {
     ErrorCode.SENTIMENT_TREND_UNAVAILABLE: (
         "We couldn't load the news sentiment trend right now. Please try again shortly."
     ),
+    ErrorCode.NEWS_UNAVAILABLE: (
+        "We couldn't load older stories. Try again."
+    ),
     ErrorCode.WHALE_NOT_FOUND: (
         "We couldn't find this investor. They may no longer be tracked."
     ),
@@ -780,6 +790,7 @@ _DEFAULT_ACTIONS: Dict[ErrorCode, str] = {
     ErrorCode.TRILLION_CLUB_UNAVAILABLE: "retry",
     ErrorCode.SIGNAL_DETAIL_UNAVAILABLE: "retry",
     ErrorCode.SENTIMENT_TREND_UNAVAILABLE: "retry_later",
+    ErrorCode.NEWS_UNAVAILABLE: "retry",
     ErrorCode.WHALE_FOLLOW_LOCKED: "upgrade",
     # NOT "retry_later": retrying can never succeed, and telling the client to wait is what
     # left StoreKit redelivering the transaction on every launch forever.
@@ -894,6 +905,7 @@ _DEFAULT_STATUS: Dict[ErrorCode, int] = {
     ErrorCode.TRILLION_CLUB_UNAVAILABLE: 503,
     ErrorCode.SIGNAL_DETAIL_UNAVAILABLE: 503,
     ErrorCode.SENTIMENT_TREND_UNAVAILABLE: 503,
+    ErrorCode.NEWS_UNAVAILABLE: 503,
     ErrorCode.WHALE_NOT_FOUND: 404,
     ErrorCode.WHALE_FOLLOW_LOCKED: 403,
     # 409 conflict — a terminal 4xx, so the client finishes the transaction instead of
@@ -1295,6 +1307,11 @@ def classify_exception(exc: BaseException) -> Tuple[ErrorCode, int]:
         # outlet_base.MarketingPublishRefused: a post the publisher's own guard refused before any
         # platform call (a URL on X, two cashtags, over the length) — the same post can never pass.
         return ErrorCode.MARKETING_REQUEST_INVALID, _DEFAULT_STATUS[ErrorCode.MARKETING_REQUEST_INVALID]
+    # ── News deep pages (app/services/news_cache_service.NewsPageUnavailable) ──────────
+    # By NAME, ahead of the heuristics: its message names a cache read or write, and a
+    # "timeout" in it would otherwise be filed as an FMP outage.
+    if cls == "newspageunavailable":
+        return ErrorCode.NEWS_UNAVAILABLE, _DEFAULT_STATUS[ErrorCode.NEWS_UNAVAILABLE]
     if "marketingjudge" in cls:
         # judge.MarketingJudgeUnavailable: the compliance judge answered with no usable verdict
         # (blocked / cut off / not JSON). A writer failure — the script is simply not ready; its
@@ -1607,7 +1624,34 @@ _UPSTREAM_CODES = frozenset({
     ErrorCode.GEMINI_QUOTA_EXCEEDED,
     ErrorCode.GEMINI_UNAVAILABLE,
     ErrorCode.TICKER_NOT_FOUND,
+    # A deeper news page that could not be read (`NewsPageUnavailable`): an expected,
+    # retryable failure with its own message, never the generic detail fallback.
+    ErrorCode.NEWS_UNAVAILABLE,
 })
+
+
+def news_error_response(exc: BaseException, *, ticker: str, step: str) -> JSONResponse:
+    """The typed body for a failed `/{symbol}/news` route (ETF, crypto, index, commodity;
+    stocks has its own `_detail_error_response`). Replaces a bare
+    `HTTPException(500, "News service unavailable")`, which iOS could only show as a
+    generic server error and could not retry by code (invariant #3).
+
+    A classified upstream failure (FMP 429 / outage, NEWS_UNAVAILABLE) keeps its code and
+    message and logs a WARNING; anything else logs its stack and answers its classified
+    status with a news-specific `user_message` (the classifier's fallback code carries
+    report copy).
+    """
+    known = upstream_error_response(exc, ticker=ticker, step=step)
+    if known is not None:
+        logger.warning("[news] %s failed for %s (upstream): %s: %s",
+                       step, ticker, type(exc).__name__, exc)
+        return known
+    logger.error("[news] %s failed for %s (unexpected): %s: %s",
+                 step, ticker, type(exc).__name__, exc, exc_info=True)
+    _code, status_code = classify_exception(exc)
+    body = error_body_from_exception(exc, ticker=ticker, step=step)
+    body["user_message"] = "We couldn't load the news right now. Please try again."
+    return JSONResponse(status_code=status_code, content=body)
 
 
 def upstream_error_response(

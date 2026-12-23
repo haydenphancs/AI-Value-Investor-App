@@ -87,6 +87,7 @@ from app.services.news_cache_service import (
 from app.services.news_insight_service import (
     INSIGHT_MODEL,
     get_news_insight_service,
+    remember_subject_names,
     select_market_items,
     select_move_corpus,
     select_recent_corpus,
@@ -616,6 +617,10 @@ class InsightSweeper:
         # In-process ET-day cap on proactive enrichment batch calls.
         self._enrich_day = None
         self._enrich_count = 0
+        # True once a COMPLETE names read over the equities reached the subject-name memo
+        # (a market pass, or the off-hours seed). Read with getattr: the suite's stubs
+        # never run this `__init__`.
+        self._equity_names_seeded = False
 
     # ── Universe ──────────────────────────────────────────────────────
 
@@ -703,6 +708,41 @@ class InsightSweeper:
                 continue
             names.setdefault(ticker, name)
         return _MarkedRead(names, complete=True)
+
+    async def _seed_equity_subject_names(self, universe: List[str]) -> None:
+        """Off-hours: put the EQUITIES' names in the subject-name memo once per process.
+
+        Only the market pass windows equities, so after a restart outside the session
+        (20:00-04:00 ET, a weekend) `subject_name_for(<equity>)` stayed None until 04:00
+        ET on the next trading day — up to ~54 h — and the Updates endpoint windowed
+        ORCL without "Oracle", widening the badge past the 24 h its card summarised.
+        One paged `watchlist_items` read (no FMP, no model call), equities only (the
+        crypto pass records its coins itself), and no read on the /updates/feed path. A
+        failed read records nothing new and is retried on the next crypto pass; a
+        complete one, here or in a market pass, ends the seeding. Never raises."""
+        if getattr(self, "_equity_names_seeded", False):
+            return
+        equities = [s for s in universe if s != MARKET_SCOPE and not is_crypto_scope(s)]
+        if not equities:
+            return
+        try:
+            names = await asyncio.to_thread(self._company_names, equities)
+        except Exception as e:                    # `_company_names` never raises; belt only
+            logger.warning(
+                "Insight sweeper could not seed equity subject names off-hours (%s: %s) — "
+                "the Updates badge windows equities by symbol + tag until the next pass",
+                type(e).__name__, e,
+            )
+            return
+        complete = _read_is_complete(names)
+        remember_subject_names(equities, names, complete=complete)
+        if complete:
+            self._equity_names_seeded = True
+            logger.info(
+                "Insight sweeper: seeded %d of %d equity subject names off-hours",
+                len(names), len(equities),
+            )
+        # Incomplete: `_company_names` already logged the failure; the next pass retries.
 
     # ── State ─────────────────────────────────────────────────────────
 
@@ -1809,6 +1849,10 @@ class InsightSweeper:
         phase = session_phase(now)
         scopes = await self._universe()
         if crypto_only:
+            # BEFORE the coin filter (and before the empty-universe return): the equities'
+            # names are recorded here once per process, or an off-hours restart leaves the
+            # Updates badge without them until the next session opens (review F2).
+            await self._seed_equity_subject_names(scopes)
             scopes = [s for s in scopes if is_crypto_scope(s)]
         if not scopes:
             return {}
@@ -1973,6 +2017,17 @@ class InsightSweeper:
             )[0]
             for scope, rows in corpora.items()
         }
+        # The Updates endpoint recomputes each card's badge window over the same rows and
+        # must window with the SAME name, or its subject set is smaller and the badge
+        # widens past what the card summarised. It reads this memo (no per-request I/O).
+        # Every swept scope, not only those the bulk read had rows for: the endpoint's
+        # feed can hold rows this sweep's corpus read did not (a later news refresh).
+        remember_subject_names(
+            list(scopes), names, complete=_read_is_complete(names),
+        )
+        if not crypto_only and _read_is_complete(names):
+            # The full universe's names are in the memo: the off-hours seed is not needed.
+            self._equity_names_seeded = True
 
         # 4. Evaluate the gate for every scope.
         states = await asyncio.to_thread(self._load_state, scopes)

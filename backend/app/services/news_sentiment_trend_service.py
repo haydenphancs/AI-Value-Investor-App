@@ -77,7 +77,10 @@ TREND_DAYS: Tuple[int, ...] = (7, 30, 90)
 #: Rows older than this are swept. Covers the longest window with a month to spare.
 RETENTION_DAYS = 120
 #: An article labelled later than this after publication is not logged (see module doc).
-#: Equal to news_cache_service.REFRESH_LOOKBACK_HOURS: the sweeper never re-fetches older.
+#: Was tied to news_cache_service.REFRESH_LOOKBACK_HOURS. Since 2026-12-21 a ticker refresh
+#: takes FMP's newest page whatever its age (a thin ticker's rows can be weeks old) and deep
+#: pages reach back into history, so a row can be labelled long after it was published —
+#: this cap is what keeps such a late label off the chart (see the module doc).
 MAX_LABEL_AGE_HOURS = 96
 #: A published_at this far in the future is a bad timestamp; the label day falls back to
 #: the labelling day instead of charting news on a day that has not happened.

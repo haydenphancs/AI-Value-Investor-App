@@ -490,7 +490,9 @@ def test_the_fallback_lists_and_cites_only_real_headlines(monkeypatch):
     assert card is not None and card.ai_generated is False
     assert card.bullets == NEWS[:3], "the three newest REAL headlines, not the filler above"
     assert [s.title for s in card.sources] == card.bullets, '"N sources" = the headlines shown'
-    assert card.article_count == len(NEWS)
+    # The stories SHOWN (de-duplicated), matching the sources — never the filler, and never
+    # the raw window, which counts each syndicated copy of a headline (2026-12-21).
+    assert card.article_count == len(card.bullets) == 3
     assert not any(t in card.model_dump_json() for t in FILLER)
     assert len(resp.articles) == len(FILLER) + len(NEWS), "the feed keeps every row"
 

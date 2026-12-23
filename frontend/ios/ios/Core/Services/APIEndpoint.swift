@@ -226,7 +226,9 @@ enum APIEndpoint: Sendable {
     case getStockOverviewCore(ticker: String, range: String, interval: String? = nil, extendedHours: Bool = false)
     case getStockQuote(ticker: String)
     case getStockFundamentals(ticker: String)
-    case getStockNews(ticker: String, limit: Int)
+    /// `offset` pages the feed (the five detail news routes, 2026-12-21: `0...500`). It is sent
+    /// only when > 0, so the first page's request line is byte-identical to the pre-paging one.
+    case getStockNews(ticker: String, limit: Int, offset: Int = 0)
     case enrichStockNews(ticker: String, articleIds: [String])
     case getStockChart(ticker: String, range: String, interval: String? = nil, extendedHours: Bool = false)
     case getAnalystAnalysis(ticker: String)
@@ -260,7 +262,7 @@ enum APIEndpoint: Sendable {
     /// is therefore exactly as slow on a cold cache. This is assembled from the cheap
     /// sections only. Measured cold: `^GSPC` full 5.63s vs core ~0.3s.
     case getIndexCore(symbol: String, range: String, interval: String? = nil)
-    case getIndexNews(symbol: String, limit: Int)
+    case getIndexNews(symbol: String, limit: Int, offset: Int = 0)
     case enrichIndexNews(symbol: String, articleIds: [String])
 
     // MARK: - Crypto
@@ -272,7 +274,7 @@ enum APIEndpoint: Sendable {
     /// is therefore exactly as slow on a cold cache. This is assembled from the cheap
     /// sections only. Measured cold: `^GSPC` full 5.63s vs core ~0.3s.
     case getCryptoCore(symbol: String, range: String, interval: String? = nil)
-    case getCryptoNews(symbol: String, limit: Int)
+    case getCryptoNews(symbol: String, limit: Int, offset: Int = 0)
     case enrichCryptoNews(symbol: String, articleIds: [String])
     case getCryptoFearGreed
     case getCryptoSentiment(symbol: String)
@@ -288,7 +290,7 @@ enum APIEndpoint: Sendable {
     case getETFDividends(symbol: String)
     case getETFHoldingsRisk(symbol: String)
     case getETFProfile(symbol: String)
-    case getETFNews(symbol: String, limit: Int)
+    case getETFNews(symbol: String, limit: Int, offset: Int = 0)
     case enrichETFNews(symbol: String, articleIds: [String])
     /// Light refresh slice — price, market status, key stats, related, optional chart.
     /// `range` is optional on purpose: the 30s loop asks for bars only on an intraday
@@ -315,7 +317,7 @@ enum APIEndpoint: Sendable {
     /// is therefore exactly as slow on a cold cache. This is assembled from the cheap
     /// sections only. Measured cold: `^GSPC` full 5.63s vs core ~0.3s.
     case getCommodityCore(symbol: String, range: String, interval: String? = nil)
-    case getCommodityNews(symbol: String, limit: Int)
+    case getCommodityNews(symbol: String, limit: Int, offset: Int = 0)
     case enrichCommodityNews(symbol: String, articleIds: [String])
 
     // MARK: - Chart history (all five detail screens)
@@ -623,7 +625,7 @@ enum APIEndpoint: Sendable {
             return "/api/v1/stocks/\(ticker)/quote"
         case .getStockFundamentals(let ticker):
             return "/api/v1/stocks/\(ticker)/fundamentals"
-        case .getStockNews(let ticker, _):
+        case .getStockNews(let ticker, _, _):
             return "/api/v1/stocks/\(ticker)/news"
         case .enrichStockNews(let ticker, _):
             return "/api/v1/stocks/\(ticker)/news/enrich"
@@ -661,7 +663,7 @@ enum APIEndpoint: Sendable {
             return "/api/v1/crypto/\(symbol)"
         case .getCryptoCore(let symbol, _, _):
             return "/api/v1/crypto/\(symbol)/core"
-        case .getCryptoNews(let symbol, _):
+        case .getCryptoNews(let symbol, _, _):
             return "/api/v1/crypto/\(symbol)/news"
         case .enrichCryptoNews(let symbol, _):
             return "/api/v1/crypto/\(symbol)/news/enrich"
@@ -683,7 +685,7 @@ enum APIEndpoint: Sendable {
             return "/api/v1/indices/\(symbol)/quote"
         case .getIndexCore(let symbol, _, _):
             return "/api/v1/indices/\(symbol)/core"
-        case .getIndexNews(let symbol, _):
+        case .getIndexNews(let symbol, _, _):
             return "/api/v1/indices/\(symbol)/news"
         case .enrichIndexNews(let symbol, _):
             return "/api/v1/indices/\(symbol)/news/enrich"
@@ -701,7 +703,7 @@ enum APIEndpoint: Sendable {
             return "/api/v1/etfs/\(symbol)/holdings-risk"
         case .getETFProfile(let symbol):
             return "/api/v1/etfs/\(symbol)/profile"
-        case .getETFNews(let symbol, _):
+        case .getETFNews(let symbol, _, _):
             return "/api/v1/etfs/\(symbol)/news"
         case .enrichETFNews(let symbol, _):
             return "/api/v1/etfs/\(symbol)/news/enrich"
@@ -713,7 +715,7 @@ enum APIEndpoint: Sendable {
             return "/api/v1/commodities/\(symbol)/quote"
         case .getCommodityCore(let symbol, _, _):
             return "/api/v1/commodities/\(symbol)/core"
-        case .getCommodityNews(let symbol, _):
+        case .getCommodityNews(let symbol, _, _):
             return "/api/v1/commodities/\(symbol)/news"
         case .enrichCommodityNews(let symbol, _):
             return "/api/v1/commodities/\(symbol)/news/enrich"
@@ -999,8 +1001,16 @@ enum APIEndpoint: Sendable {
             guard let ticker, !ticker.isEmpty else { return nil }
             return ["ticker": ticker.uppercased()]
 
-        case .getStockNews(_, let limit):
-            return ["limit": String(limit)]
+        case .getStockNews(_, let limit, let offset),
+             .getCryptoNews(_, let limit, let offset),
+             .getIndexNews(_, let limit, let offset),
+             .getCommodityNews(_, let limit, let offset),
+             .getETFNews(_, let limit, let offset):
+            // The five detail News tabs. `offset` only past the first page, exactly as
+            // `getUpdatesFeed` does: page 0's request line stays byte-identical.
+            var q = ["limit": String(limit)]
+            if offset > 0 { q["offset"] = String(offset) }
+            return q
 
         case .deleteReport(_, let forRetry):
             // Omitted on a plain delete so that request line stays byte-identical.
@@ -1015,18 +1025,6 @@ enum APIEndpoint: Sendable {
             // the pre-pagination one — same URL, same CDN/cache key.
             if offset > 0 { q["offset"] = String(offset) }
             return q
-
-        case .getCryptoNews(_, let limit):
-            return ["limit": String(limit)]
-
-        case .getIndexNews(_, let limit):
-            return ["limit": String(limit)]
-
-        case .getCommodityNews(_, let limit):
-            return ["limit": String(limit)]
-
-        case .getETFNews(_, let limit):
-            return ["limit": String(limit)]
 
         case .getStockOverview(_, let range, let interval, let extendedHours),
              .getStockOverviewCore(_, let range, let interval, let extendedHours):

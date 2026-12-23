@@ -28,13 +28,20 @@ def _no_sleep(monkeypatch):
 class _Builder:
     def __init__(self, client):
         self.client, self.mode, self.data, self.eq_ = client, None, None, None
+        self.filter_ = None
 
     def select(self, *_a, **_k):
         self.mode = "select"
         return self
 
-    def update(self, data):
+    def update(self, data, **_k):
         self.mode, self.data = "update", data
+        return self
+
+    def filter(self, col, operator, criteria):
+        # The first-writer-wins guard (`ai_processed IS NOT TRUE`); recorded apart from
+        # `eq_`, which stays the row id these tests route on.
+        self.filter_ = (col, operator, criteria)
         return self
 
     def eq(self, col, val):
@@ -53,11 +60,16 @@ class _FlakyUpdates:
     that is None, consumes the next of `outcomes`. One builder per call, so the
     concurrent update threads share no builder state."""
 
-    def __init__(self, rows=(), outcomes=(), fail=None):
+    def __init__(self, rows=(), outcomes=(), fail=None, select_error=None):
         self.rows = list(rows)
+        #: Per UPDATE: an exception to raise, None (it lands) or "lost" (another writer got
+        #: there first: the first-writer-wins guard matched no row).
         self.outcomes = list(outcomes)
         self.fail = fail
+        #: Raised by every SELECT (the loser's re-read of the stored row).
+        self.select_error = select_error
         self.updates = []
+        self.filters = []
         self.attempts = []
         self._lock = threading.Lock()
 
@@ -67,6 +79,8 @@ class _FlakyUpdates:
 
     def execute(self, b):
         if b.mode == "select":
+            if self.select_error is not None:
+                raise self.select_error
             return type("R", (), {"data": [dict(r) for r in self.rows]})()
         with self._lock:
             self.attempts.append(b.eq_)
@@ -76,8 +90,13 @@ class _FlakyUpdates:
                 outcome = self.outcomes.pop(0) if self.outcomes else None
             if isinstance(outcome, BaseException):
                 raise outcome
+            if outcome == "lost":
+                self.filters.append(b.filter_)
+                return type("R", (), {"data": []})()
             self.updates.append((b.eq_, b.data))
-        return type("R", (), {"data": []})()
+            self.filters.append(b.filter_)
+        # returning=representation (postgrest-py's default): the row this UPDATE changed.
+        return type("R", (), {"data": [{"id": b.eq_[1], **b.data}]})()
 
 
 def _disconnect():
@@ -185,3 +204,48 @@ async def test_a_non_transient_failure_stays_an_error_with_the_stack(monkeypatch
     assert len(errors) == 1
     assert "id1" in errors[0].getMessage() and "ORCL" in errors[0].getMessage()
     assert errors[0].exc_info is not None
+
+
+# ── First writer wins (2026-12-21, finding overlapping-enrich-batches-double-bill) ──
+
+
+@pytest.mark.asyncio
+async def test_the_update_only_matches_a_row_not_yet_processed():
+    client = _FlakyUpdates(outcomes=[None])
+    assert await _svc(client)._update_enrichment_row("row-1", {"ai_processed": True}) is None
+    assert client.filters == [("ai_processed", "not.is", "true")], (
+        "IS NOT TRUE — a NULL ai_processed must still match (`eq false` would not)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_deliberate_relabel_overwrites_unconditionally():
+    client = _FlakyUpdates(outcomes=[None])
+    await _svc(client)._update_enrichment_row("row-1", {"ai_processed": True}, overwrite=True)
+    assert client.filters == [None]
+
+
+@pytest.mark.asyncio
+async def test_a_late_writer_gets_the_stored_row_back(caplog):
+    stored = {"id": "row-1", "ai_processed": True, "summary_bullets": "[\"Winner.\"]"}
+    client = _FlakyUpdates(rows=[stored], outcomes=["lost"])
+    with caplog.at_level(logging.INFO):
+        got = await _svc(client)._update_enrichment_row("row-1", {"ai_processed": True})
+    assert got == stored
+    assert client.updates == [], "nothing was overwritten"
+    assert "already summarised by another request" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_late_writer_whose_reread_fails_keeps_its_own_answer(caplog):
+    client = _FlakyUpdates(outcomes=["lost"], select_error=_disconnect())
+    with caplog.at_level(logging.WARNING):
+        got = await _svc(client)._update_enrichment_row("row-1", {"ai_processed": True})
+    assert got == {}
+    assert "re-reading it failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_row_deleted_before_the_write_is_not_an_error():
+    client = _FlakyUpdates(rows=[], outcomes=["lost"])
+    assert await _svc(client)._update_enrichment_row("gone", {"ai_processed": True}) == {}

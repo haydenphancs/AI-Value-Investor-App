@@ -1,8 +1,11 @@
 """News schemas matching DB news_articles table."""
 
+import logging
 from enum import Enum
 from pydantic import BaseModel, validator
 from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 
 class SentimentValue(str, Enum):
@@ -56,6 +59,10 @@ class TickerNewsArticleResponse(BaseModel):
     thumbnail_url: Optional[str] = None
     article_url: Optional[str] = None
     related_tickers: List[str] = []
+    #: ``{SYMBOL: "etf"|"crypto"|"commodity"|"index"}`` for the related tickers known to
+    #: be something other than a stock, so a chip opens the right screen. Absent symbol =
+    #: unknown (opens as a stock). Optional: an older app ignores it.
+    related_ticker_types: Optional[Dict[str, str]] = None
     ai_processed: bool = False
 
     @validator("sentiment", pre=True, always=True)
@@ -80,6 +87,11 @@ class TickerNewsFeedResponse(BaseModel):
     ticker: str
     cached: bool = False
     cache_age_seconds: Optional[int] = None
+    #: The offset this page started at, and whether another page may follow (older
+    #: history is fetched on demand, so a SHORT page can still say True; an empty page
+    #: with False is the end).
+    offset: int = 0
+    has_more: bool = False
 
 
 class EnrichNewsResponse(BaseModel):
@@ -94,6 +106,10 @@ class EnrichNewsResponse(BaseModel):
 # All four asset endpoints serve rows from the same `ticker_news_cache`
 # table, so the guarded mapping lives beside the model it protects rather
 # than being copy-pasted four times.
+
+#: The deepest `offset` a `/{symbol}/news` route accepts (and Updates' feed ceiling).
+#: `has_more` is never True when the next page would start past it.
+MAX_NEWS_OFFSET = 500
 
 # Enrichment costs one Gemini call per batch; a caller asking for more than
 # this is a bug or an abuse, not a screenful of articles.
@@ -112,7 +128,9 @@ def _opt_str(value: Any) -> Optional[str]:
     return str(value)
 
 
-def news_article_from_row(row: Dict[str, Any]) -> TickerNewsArticleResponse:
+def news_article_from_row(
+    row: Dict[str, Any], ticker_types: Optional[Dict[str, str]] = None,
+) -> TickerNewsArticleResponse:
     """Map one cache/service row to the wire model, coercing every field.
 
     Nothing here is cosmetic: `summary_bullets`, `related_tickers`,
@@ -130,6 +148,14 @@ def news_article_from_row(row: Dict[str, Any]) -> TickerNewsArticleResponse:
     bullets = row.get("summary_bullets")
     related = row.get("related_tickers")
     ai_processed = bool(row.get("ai_processed"))
+    related_list = (
+        [t for t in related if isinstance(t, str) and t] if isinstance(related, list) else []
+    )
+    chip_types = {
+        t.upper(): ticker_types[t.upper()]
+        for t in related_list
+        if ticker_types and t.upper() in ticker_types
+    }
 
     return TickerNewsArticleResponse(
         id=_opt_str(row.get("id")) or "",
@@ -157,9 +183,8 @@ def news_article_from_row(row: Dict[str, Any]) -> TickerNewsArticleResponse:
         published_at=_opt_str(row.get("published_at")),
         thumbnail_url=_opt_str(row.get("thumbnail_url")),
         article_url=_opt_str(row.get("article_url")),
-        related_tickers=(
-            [t for t in related if isinstance(t, str) and t] if isinstance(related, list) else []
-        ),
+        related_tickers=related_list,
+        related_ticker_types=chip_types or None,
         ai_processed=ai_processed,
     )
 
@@ -168,7 +193,29 @@ def news_articles_from_rows(rows: Any) -> List[TickerNewsArticleResponse]:
     """Map a list of cache rows, skipping anything that isn't a dict."""
     if not isinstance(rows, list):
         return []
-    return [news_article_from_row(r) for r in rows if isinstance(r, dict)]
+    dict_rows = [r for r in rows if isinstance(r, dict)]
+    types = _related_ticker_types(dict_rows)
+    return [news_article_from_row(r, types) for r in dict_rows]
+
+
+def _related_ticker_types(rows: List[Dict[str, Any]]) -> Dict[str, str]:
+    """One classification for the whole page's chips (`asset_class.news_ticker_types`:
+    zero I/O). Never raises: a failure only leaves the chips untyped (they open as a
+    stock, as before), and is logged."""
+    symbols = {
+        t for r in rows
+        for t in (r.get("related_tickers") if isinstance(r.get("related_tickers"), list) else [])
+        if isinstance(t, str) and t
+    }
+    if not symbols:
+        return {}
+    try:
+        from app.services.asset_class import news_ticker_types
+
+        return news_ticker_types(symbols)
+    except Exception as e:  # noqa: BLE001 — chips degrade to untyped
+        logger.warning("News chip classification failed: %s: %s", type(e).__name__, e)
+        return {}
 
 
 def news_feed_from_payload(payload: Any, *, ticker: str) -> TickerNewsFeedResponse:
@@ -186,11 +233,19 @@ def news_feed_from_payload(payload: Any, *, ticker: str) -> TickerNewsFeedRespon
     except (TypeError, ValueError):
         age = None
 
+    offset = payload.get("offset")
+    offset = offset if isinstance(offset, int) and not isinstance(offset, bool) and offset >= 0 else 0
+    articles = news_articles_from_rows(payload.get("articles"))
+    # Only an explicit True from the service: a malformed envelope must never invite the
+    # client to page forever. And never past the routes' offset ceiling.
+    has_more = payload.get("has_more") is True and offset + len(articles) <= MAX_NEWS_OFFSET
     return TickerNewsFeedResponse(
-        articles=news_articles_from_rows(payload.get("articles")),
+        articles=articles,
         ticker=_opt_str(payload.get("ticker")) or ticker,
         cached=bool(payload.get("cached")),
         cache_age_seconds=age,
+        offset=offset,
+        has_more=has_more,
     )
 
 

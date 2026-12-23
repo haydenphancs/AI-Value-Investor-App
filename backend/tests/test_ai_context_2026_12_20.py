@@ -571,14 +571,24 @@ def test_ios_a_news_page_added_during_a_running_batch_is_enriched_next(name):
     run = _decl(name, "private func enrichVisibleArticles() async")
     loop = run[run.index("while !Task.isCancelled"):]
     # Each pass re-reads the visible rows and skips what this run already asked for (a row the
-    # model cannot enrich must not loop on paid calls).
-    assert "newsArticles.filter" in loop and "attempted.contains" in loop
-    assert loop.index("attempted.formUnion(ids)") < loop.index("await attemptEnrichment(")
-    assert "guard !ids.isEmpty else { break }" in loop
-    assert "guard !isEnrichingNews else { return }" in run
+    # model cannot enrich must not loop on paid calls). Since 2026-12-21 through the pager's
+    # capped batch rule (`NewsFeedPager.nextEnrichBatch`: the routes refuse more than 50 ids;
+    # pinned in test_ios_detail_news_paging_guards.py §3b), which keeps the visible-rows read
+    # and the `attempted` skip.
+    assert "newsPager.nextEnrichBatch(excluding: attempted)" in loop
+    assert loop.index("attempted.formUnion(batch)") < loop.index("await attemptEnrichment(")
+    assert "guard !batch.isEmpty else { break }" in loop
+    # The re-entrancy guard still returns, but records the trigger first (review #7): a failed
+    # batch then goes on to the rows that trigger revealed (pinned in
+    # test_ios_detail_news_paging_guards.py).
+    assert re.search(r"guard !isEnrichingNews else \{\s*enrichAskedDuringRun = true\s*return\s*\}", run)
     attempt = _decl(name, "private func attemptEnrichment(")
     count = attempt[attempt.index("let enrichedCount"):attempt.index("if enrichedCount > 0")]
-    assert "sent.contains($0.apiId)" in count and "newsDisplayCount" not in count
+    # Only the rows sent, counted from THIS answer (review 2026-12-21, round 3: rows a first-page
+    # merge marked in between hid a batch that returned nothing). The helper's own filter on
+    # `sent` is pinned in test_ios_detail_news_paging_guards.py §3b.
+    assert "NewsFeedPager.summarisedIds(in: enrichResponse.articles, sent: sent)" in count
+    assert "newsDisplayCount" not in count
     assert "let sent = Set(articleIds)" in attempt
 
 

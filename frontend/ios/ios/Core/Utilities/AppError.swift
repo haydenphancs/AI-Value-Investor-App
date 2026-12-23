@@ -853,6 +853,13 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
             if code == "SENTIMENT_TREND_UNAVAILABLE" {
                 return .apiError(code: code, message: message)
             }
+            // 503 NEWS_UNAVAILABLE: a deeper page of a news feed (a detail News tab's "load
+            // more", the Updates timeline) could not be read. Retryable, so the backend's own
+            // copy ("We couldn't load older stories. Try again.") through `.apiError`, shown by
+            // the feed's inline retry row; never an end of the feed, never a generic message.
+            if code == "NEWS_UNAVAILABLE" {
+                return .apiError(code: code, message: message)
+            }
             // Chat message over the length ceiling (HTTP 400) → a typed validation
             // error (title "Invalid Input", .fixInput action) surfacing the backend's
             // specific message, per the "don't fall through to a generic" rule.

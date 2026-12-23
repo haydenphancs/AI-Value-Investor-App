@@ -13,8 +13,9 @@ from fastapi.responses import JSONResponse
 
 from app.dependencies import (
     MarketFanoutRateLimit,
+    NewsEnrichRateLimit,
+    NewsHistoryRateLimit,
     MarketRateLimit,
-    StandardRateLimit,
     get_current_user_id,
 )
 from app.api.chart_history_http import (
@@ -24,7 +25,7 @@ from app.api.chart_history_http import (
 )
 from app.schemas.chart_history import ChartHistoryResponse, ChartPricesResponse
 from app.services.price_history_service import ASSET_CRYPTO, MAX_PAGE_LIMIT
-from typing import Optional, Dict, Any
+from typing import Annotated, Optional, Dict, Any
 import logging
 import re
 
@@ -32,12 +33,14 @@ from app.api.error_response import (
     ErrorCode,
     error_response_from_exception,
     make_error_response,
+    news_error_response,
     upstream_error_response,
 )
 from app.services.crypto_service import get_crypto_service
 from app.schemas.crypto import CryptoCoreResponse, CryptoDetailResponse
 from app.schemas.news import (
     MAX_ENRICH_ARTICLE_IDS,
+    MAX_NEWS_OFFSET,
     EnrichNewsResponse,
     TickerNewsFeedResponse,
     news_articles_from_rows,
@@ -291,6 +294,10 @@ def _invalid_news_symbol(raw: str) -> JSONResponse:
 async def get_crypto_news(
     symbol: str,
     limit: int = Query(50, ge=1, le=50),
+    # Annotated, so a direct call (a test, another handler) gets a real 0, never the
+    # `Query(...)` marker object; FastAPI still enforces 0..MAX_NEWS_OFFSET.
+    offset: Annotated[int, Query(ge=0, le=MAX_NEWS_OFFSET)] = 0,
+    _history: None = NewsHistoryRateLimit,
 ):
     """
     Get news for a crypto symbol (raw + any previously enriched).
@@ -308,14 +315,10 @@ async def get_crypto_news(
 
     try:
         service = get_news_cache_service()
-        feed = await service.get_ticker_news(fmp_symbol, limit, is_crypto=True)
+        feed = await service.get_ticker_news(fmp_symbol, limit, is_crypto=True, offset=offset)
     except Exception as e:
-        logger.error(
-            f"Crypto news failed for {symbol}: {type(e).__name__}: {e}", exc_info=True
-        )
-        if (resp := upstream_error_response(e, ticker=symbol, step="crypto_news")) is not None:
-            return resp
-        raise HTTPException(status_code=500, detail="Crypto news service unavailable")
+        # Typed body, never a bare 500 (invariant #3); the helper logs.
+        return news_error_response(e, ticker=symbol, step="crypto_news")
 
     # An outage with nothing stored must not read as "no news" (as on the stock route).
     # The BARE coin: a pair can spell a withdrawn futures code (CC + USD), which `news_outage` skips.
@@ -333,7 +336,7 @@ async def enrich_crypto_news(
     # Throttled: an unauthenticated caller could otherwise trigger up to
     # MAX_ENRICH_ARTICLE_IDS paid Gemini enrichments per request, unbounded.
     # Per-install for guests (X-Guest-Id); mirrors updates.py's enrich route.
-    _rate: None = StandardRateLimit,
+    _rate: None = NewsEnrichRateLimit,
 ):
     """
     AI-enrich specific crypto news articles on demand.

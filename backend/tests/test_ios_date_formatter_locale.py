@@ -87,8 +87,6 @@ _KNOWN_UNLOCALISED = {
     # already pinned ET — said "Resets on Sep 1" about the same field in the same session.
     "Models/SignalOfConfidenceModels.swift",
     "Models/TickerDetailModels.swift",
-    "Models/TickerNewsModels.swift",
-    "Models/UpdatesModels.swift",
     "Models/WhaleDTOs.swift",
     "ViewModels/CryptoDetailViewModel.swift",
     "ViewModels/TickerDetailViewModel.swift",

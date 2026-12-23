@@ -12,8 +12,9 @@ from fastapi.responses import JSONResponse
 
 from app.dependencies import (
     MarketFanoutRateLimit,
+    NewsEnrichRateLimit,
+    NewsHistoryRateLimit,
     MarketRateLimit,
-    StandardRateLimit,
     get_current_user_id,
 )
 from app.api.chart_history_http import (
@@ -23,7 +24,7 @@ from app.api.chart_history_http import (
 )
 from app.schemas.chart_history import ChartHistoryResponse, ChartPricesResponse
 from app.services.price_history_service import ASSET_COMMODITY, MAX_PAGE_LIMIT
-from typing import Optional, Dict, Any
+from typing import Annotated, Optional, Dict, Any
 import logging
 import re
 
@@ -31,6 +32,7 @@ from app.api.error_response import (
     ErrorCode,
     error_response_from_exception,
     make_error_response,
+    news_error_response,
     upstream_error_response,
 )
 from app.services.commodity_service import etf_ref_for, get_commodity_service
@@ -43,6 +45,7 @@ from app.schemas.commodity import (
 )
 from app.schemas.news import (
     MAX_ENRICH_ARTICLE_IDS,
+    MAX_NEWS_OFFSET,
     EnrichNewsResponse,
     TickerNewsFeedResponse,
     news_articles_from_rows,
@@ -95,6 +98,27 @@ def _invalid_news_symbol(raw: str) -> JSONResponse:
     )
 
 
+def _commodity_news_key(base: str) -> Optional[str]:
+    """The cache key of a commodity's news — its pair (`GC` → `GCUSD`), shared with the
+    Updates timeline — or None for a root with no news proxies (no feed at all)."""
+    from app.services.news_cache_service import _commodity_news_proxies
+
+    pair = f"{base}USD"
+    return pair if _commodity_news_proxies(pair) else None
+
+
+def _uncovered_news_commodity(base: str) -> JSONResponse:
+    """A root with no news feed is refused with a typed 404, never answered with another
+    feed's news (an empty proxy list used to send `news/stock` with no symbols: AAPL)."""
+    return make_error_response(
+        ErrorCode.TICKER_NOT_FOUND,
+        status_code=404,
+        message=f"No news feed for commodity {base[:16]!r}",
+        user_message="We don't have news for this commodity.",
+        details={"symbol": base[:16], "step": "commodity_news"},
+    )
+
+
 # ── News endpoints MUST come before /{symbol} to avoid route conflict ──
 
 
@@ -102,6 +126,10 @@ def _invalid_news_symbol(raw: str) -> JSONResponse:
 async def get_commodity_news(
     symbol: str,
     limit: int = Query(50, ge=1, le=50),
+    # Annotated, so a direct call (a test, another handler) gets a real 0, never the
+    # `Query(...)` marker object; FastAPI still enforces 0..MAX_NEWS_OFFSET.
+    offset: Annotated[int, Query(ge=0, le=MAX_NEWS_OFFSET)] = 0,
+    _history: None = NewsHistoryRateLimit,
 ):
     """
     Get news for a commodity using ETF/stock proxy tickers.
@@ -127,19 +155,19 @@ async def get_commodity_news(
         if (resp := upstream_error_response(e, ticker=base, step="commodity_news")) is not None:
             return resp
         raise
-    news_tickers = _COMMODITY_NEWS_TICKERS.get(base, "")
-    cache_key = f"COMMODITY_{base}"
+    cache_key = _commodity_news_key(base)
+    if cache_key is None:
+        return _uncovered_news_commodity(base)
 
     try:
         service = get_news_cache_service()
-        feed = await service.get_index_news(cache_key, limit, news_tickers=news_tickers)
+        # The PAIR key (`GCUSD`), the one the Updates timeline and the insight sweeper write
+        # for a starred commodity — through the same proxy map (`news_source`). It used to be
+        # `COMMODITY_GC`: the same proxy stories cached, and paid for, twice.
+        feed = await service.get_ticker_news(cache_key, limit, offset=offset)
     except Exception as e:
-        logger.error(
-            f"Commodity news failed for {base}: {type(e).__name__}: {e}", exc_info=True
-        )
-        if (resp := upstream_error_response(e, ticker=base, step="commodity_news")) is not None:
-            return resp
-        raise HTTPException(status_code=500, detail="News service unavailable")
+        # Typed body, never a bare 500 (invariant #3); the helper logs.
+        return news_error_response(e, ticker=base, step="commodity_news")
 
     # An outage with nothing stored must not read as "no news" (as on the stock route).
     # A withdrawn commodity never gets here: it was refused above, with no retry to offer.
@@ -157,7 +185,7 @@ async def enrich_commodity_news(
     # Throttled: an unauthenticated caller could otherwise trigger up to
     # MAX_ENRICH_ARTICLE_IDS paid Gemini enrichments per request, unbounded.
     # Per-install for guests (X-Guest-Id); mirrors updates.py's enrich route.
-    _rate: None = StandardRateLimit,
+    _rate: None = NewsEnrichRateLimit,
 ):
     """
     AI-enrich specific commodity news articles on demand.
@@ -169,7 +197,9 @@ async def enrich_commodity_news(
     base = _normalize_commodity_symbol(symbol)
     if not _COMMODITY_SYMBOL_RE.match(base):
         return _invalid_news_symbol(symbol)
-    cache_key = f"COMMODITY_{base}"
+    cache_key = _commodity_news_key(base)
+    if cache_key is None:
+        return _uncovered_news_commodity(base)
 
     raw_ids = body.get("article_ids")
     if not isinstance(raw_ids, list) or not raw_ids:

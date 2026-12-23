@@ -756,5 +756,270 @@ def test_a_cold_coin_fallback_promises_the_off_hours_pass(monkeypatch):
 
 
 def test_the_fallback_still_promises_during_the_session(monkeypatch):
+    """`refreshing` follows the sweeper's SCHEDULE, not this scope's subject window —
+    a deliberate choice (review F3, 2026-12-21). The feed here holds only a story about
+    ANOTHER asset, so AAPL's subject window is empty and the gate would answer
+    `no_corpus` for an article card; but the endpoint cannot see the jump band, and a
+    live jumper in exactly this state can still get a web-only card. Changing this to
+    consult `subject_recent` must be a decision that handles jumpers, not a drive-by."""
+    now = datetime.now(timezone.utc)
+    feed = [_live_row("Ethereum ETF inflows top $1B", ["ETHUSD"])]
+    assert select_recent_corpus(feed, now, scope="AAPL")[0] == [], (
+        "anti-vacuity: the subject window must be empty, or this pins nothing"
+    )
     equity = _real_fallback_feed(monkeypatch, "AAPL", market_active=True)
     assert equity.insight is not None and equity.insight.refreshing is True
+    assert equity.insight.bullets[-1].endswith("the AI summary is still being prepared."), (
+        "the pad line and the flag must make the same promise"
+    )
+
+
+# ── 8. The endpoint windows an equity with the name the SWEEPER used ─────────
+#
+# `select_recent_corpus` has two callers that must agree. The sweeper windows ORCL's
+# corpus with "Oracle Corporation"; the endpoint used to pass `company_name=None` for
+# every non-crypto scope, so its subject set (an OR of tag / symbol / NAME) could only be
+# smaller — the badge widened to "48h" over a card the sweeper wrote from the last 24 h.
+# The fix: the sweeper records its names in a process-local memo the endpoint reads.
+
+def _orcl_by_name_articles():
+    """Three fresh stories about Oracle that only the NAME can attribute (another
+    company's lead tag, no "ORCL" token), plus one 30h-old story led by ORCL."""
+    rows = [
+        _live_row("Oracle signs a multibillion cloud deal", ["MSFT", "ORCL"], hours_ago=2),
+        _live_row("Oracle expands its data-centre footprint", ["AMZN", "ORCL"], hours_ago=5),
+        _live_row("Oracle names a new cloud chief", ["GOOGL", "ORCL"], hours_ago=9),
+        _live_row("Database backlog update", ["ORCL"], hours_ago=30),
+    ]
+    for i, r in enumerate(rows, 1):
+        r["article_url"] = f"https://x.test/u{i}"
+    return rows
+
+
+def _orcl_ai_card():
+    """An AI card that cites exactly the three fresh, name-attributed stories."""
+    return {
+        "scope": "ORCL", "headline": "Oracle cloud momentum", "bullets": ["a", "b"],
+        "sentiment": "Neutral", "article_count": 3,
+        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "is_stale": False, "refreshing": False, "ai_generated": True,
+        "trigger_reason": None,
+        "sources": [{"title": f"s{i}", "url": f"https://x.test/u{i}"} for i in (1, 2, 3)],
+    }
+
+
+def _orcl_feed(monkeypatch, articles):
+    class _HasCard(_InsightsStub):
+        async def get_cards(self, scopes):
+            return {"ORCL": _orcl_ai_card()}
+
+    monkeypatch.setattr(
+        updates_endpoint, "get_news_cache_service", lambda: _NewsStub(articles)
+    )
+    monkeypatch.setattr(updates_endpoint, "get_news_insight_service", _HasCard)
+    return asyncio.run(updates_endpoint.get_updates_feed(scope="ORCL", limit=50, offset=0))
+
+
+@pytest.fixture
+def _fresh_name_memo(monkeypatch):
+    import app.services.news_insight_service as nis
+    monkeypatch.setattr(nis, "_SUBJECT_NAMES", {})
+    return nis
+
+
+def test_the_badge_matches_the_sweepers_window_once_the_name_is_known(
+    monkeypatch, _fresh_name_memo,
+):
+    nis = _fresh_name_memo
+    articles = _orcl_by_name_articles()
+    now = datetime.now(timezone.utc)
+    # Preconditions — what each caller's window really is on these rows.
+    assert select_recent_corpus(articles, now, scope="ORCL",
+                                company_name="Oracle Corporation")[1] == 24
+    assert select_recent_corpus(articles, now, scope="ORCL")[1] == 48, (
+        "anti-vacuity: without the name the subject window must widen, or this test "
+        "cannot tell the two callers apart"
+    )
+
+    # Before any sweep: no name, today's behaviour (the drift this fix closes).
+    assert _orcl_feed(monkeypatch, articles).insight.badge == "48h"
+
+    # The sweeper windowed ORCL with the watchlist name and recorded it.
+    nis.remember_subject_names(["ORCL"], {"ORCL": "Oracle Corporation"}, complete=True)
+    resp = _orcl_feed(monkeypatch, articles)
+    assert resp.insight is not None and resp.insight.ai_generated is True
+    assert resp.insight.badge == "24h", (
+        "the endpoint windowed without the sweeper's company name — the badge widened "
+        "past the 24 h the card summarised"
+    )
+
+
+def test_a_coin_keeps_its_own_display_name_not_the_memo(monkeypatch, _fresh_name_memo):
+    """Crypto stays on `crypto_display_name`: a stale or odd memo entry for a coin must
+    not change which name its subject window uses."""
+    nis = _fresh_name_memo
+    nis.remember_subject_names(["ETHUSD"], {"ETHUSD": "Totally Different"}, complete=True)
+    calls = []
+    real = updates_endpoint.select_recent_corpus
+
+    def _recording(rows, now, **kwargs):
+        calls.append(kwargs)
+        return real(rows, now, **kwargs)
+
+    monkeypatch.setattr(updates_endpoint, "select_recent_corpus", _recording)
+    monkeypatch.setattr(
+        updates_endpoint, "get_news_cache_service",
+        lambda: _NewsStub([_live_row("Ethereum ETF inflows top $1B", ["ETHUSD"])]),
+    )
+    monkeypatch.setattr(updates_endpoint, "get_news_insight_service", _InsightsStub)
+    asyncio.run(updates_endpoint.get_updates_feed(scope="ETHUSD", limit=50, offset=0))
+    subject_calls = [c for c in calls if c.get("scope") == "ETHUSD"]
+    assert subject_calls and subject_calls[0]["company_name"] != "Totally Different"
+    assert subject_calls[0]["company_name"]          # the coin's real display name
+
+
+def test_the_name_memo_forgets_only_on_a_complete_read_and_is_bounded(_fresh_name_memo):
+    nis = _fresh_name_memo
+    nis.remember_subject_names(
+        ["__MARKET__", "orcl", "PLUG"], {"ORCL": "Oracle Corporation"}, complete=True,
+    )
+    assert nis.subject_name_for("ORCL") == "Oracle Corporation"
+    assert nis.subject_name_for("orcl") == "Oracle Corporation", "keyed upper-case"
+    assert nis.subject_name_for("PLUG") is None
+    assert nis.subject_name_for("__MARKET__") is None, "the market has no company name"
+    assert nis.subject_name_for(None) is None
+
+    # A FAILED names read keeps the last names (the cards on screen were written with them).
+    nis.remember_subject_names(["ORCL"], {}, complete=False)
+    assert nis.subject_name_for("ORCL") == "Oracle Corporation"
+    # A complete read that has no name for it: the sweep windowed by symbol + tag alone.
+    nis.remember_subject_names(["ORCL"], {}, complete=True)
+    assert nis.subject_name_for("ORCL") is None
+
+    # Junk never raises.
+    nis.remember_subject_names(None, None, complete=True)
+    nis.remember_subject_names(["X"], {"X": 42}, complete=False)
+    assert nis.subject_name_for("X") is None
+
+    # Bounded: the oldest entries go first, the newest survive.
+    cap = nis._SUBJECT_NAMES_MAX_ENTRIES
+    nis.remember_subject_names(
+        [f"T{i}" for i in range(cap + 10)],
+        {f"T{i}": f"Name {i}" for i in range(cap + 10)}, complete=True,
+    )
+    assert len(nis._SUBJECT_NAMES) == cap
+    assert nis.subject_name_for("T0") is None
+    assert nis.subject_name_for(f"T{cap + 9}") == f"Name {cap + 9}"
+
+
+def test_the_sweep_records_the_names_it_windowed_with(monkeypatch, _fresh_name_memo):
+    """The CALL-SITE half: deleting the sweeper's `remember_subject_names(...)` call
+    leaves the memo empty and the endpoint silently back on `company_name=None`."""
+    import app.services.updates_insight_sweeper as sweeper_mod
+    from app.services.updates_insight_sweeper import _MarkedRead
+
+    nis = _fresh_name_memo
+
+    class _CompleteNames(_SweepStub):
+        def _company_names(self, scopes):
+            return _MarkedRead({"ORCL": "Oracle Corporation"}, complete=True)
+
+    monkeypatch.setattr(sweeper_mod, "is_market_active", lambda: True)
+    asyncio.run(_CompleteNames().run_sweep(refresh_news=False))
+    assert nis.subject_name_for("ORCL") == "Oracle Corporation"
+
+
+# ── 9. An off-hours restart: the crypto pass seeds the EQUITIES' names once ──
+#
+# Review F2 (2026-12-21): only the market pass windowed equities, so a restart at 20:00 ET
+# or over a weekend left `subject_name_for("ORCL")` None until 04:00 ET on the next
+# trading day (~54 h) — and the badge drift section 8 fixes came back for that long.
+
+class _OffHoursStub(_SweepStub):
+    """Universe MARKET + ORCL + ETHUSD; records every names read it is asked for."""
+
+    def __init__(self, *, names_complete=True, universe=None):
+        super().__init__()
+        self.name_reads = []
+        self.names_complete = names_complete
+        self.universe = universe or [MARKET_SCOPE, "ORCL", "ETHUSD"]
+
+    async def _universe(self):
+        return list(self.universe)
+
+    def _company_names(self, scopes):
+        from app.services.updates_insight_sweeper import _MarkedRead
+
+        self.name_reads.append(list(scopes))
+        if not self.names_complete:
+            return _MarkedRead(complete=False)
+        known = {"ORCL": "Oracle Corporation", "ETHUSD": "Ethereum"}
+        return _MarkedRead({s: known[s] for s in scopes if s in known}, complete=True)
+
+    def get_cached_bulk(self, scopes, limit):
+        return {s: [] for s in scopes}
+
+
+def _equity_reads(stub):
+    return [r for r in stub.name_reads if "ORCL" in r]
+
+
+def test_an_off_hours_restart_seeds_the_equity_names_once(monkeypatch, _fresh_name_memo):
+    import app.services.updates_insight_sweeper as sweeper_mod
+
+    nis = _fresh_name_memo
+    monkeypatch.setattr(sweeper_mod, "is_market_active", lambda: False)
+    stub = _OffHoursStub()
+    asyncio.run(stub.run_sweep(refresh_news=False, crypto_only=True))
+    assert nis.subject_name_for("ORCL") == "Oracle Corporation", (
+        "the off-hours pass left the equity without the name its card was written with"
+    )
+    assert nis.subject_name_for("ETHUSD") == "Ethereum", "the coin pass still records coins"
+    assert _equity_reads(stub) == [["ORCL"]], (
+        "the seed reads the equities only — never MARKET, never the coins twice"
+    )
+
+    asyncio.run(stub.run_sweep(refresh_news=False, crypto_only=True))
+    assert len(_equity_reads(stub)) == 1, "a complete seed is read once per process"
+
+
+def test_the_seed_runs_even_when_the_universe_holds_no_coin(monkeypatch, _fresh_name_memo):
+    """The crypto pass returns early on a coin-free universe — the seed comes first."""
+    import app.services.updates_insight_sweeper as sweeper_mod
+
+    nis = _fresh_name_memo
+    monkeypatch.setattr(sweeper_mod, "is_market_active", lambda: False)
+    stub = _OffHoursStub(universe=[MARKET_SCOPE, "ORCL"])
+    assert asyncio.run(stub.run_sweep(refresh_news=False, crypto_only=True)) == {}
+    assert nis.subject_name_for("ORCL") == "Oracle Corporation"
+
+
+def test_a_failed_seed_keeps_the_old_names_and_retries(monkeypatch, _fresh_name_memo):
+    import app.services.updates_insight_sweeper as sweeper_mod
+
+    nis = _fresh_name_memo
+    nis.remember_subject_names(["ORCL"], {"ORCL": "Oracle Corporation"}, complete=True)
+    monkeypatch.setattr(sweeper_mod, "is_market_active", lambda: False)
+    stub = _OffHoursStub(names_complete=False)
+    asyncio.run(stub.run_sweep(refresh_news=False, crypto_only=True))
+    assert nis.subject_name_for("ORCL") == "Oracle Corporation", (
+        "a FAILED read must not forget the name the card on screen was written with"
+    )
+    asyncio.run(stub.run_sweep(refresh_news=False, crypto_only=True))
+    assert len(_equity_reads(stub)) == 2, "a failed seed must be retried on the next pass"
+
+
+def test_a_market_pass_makes_the_seed_unnecessary(monkeypatch, _fresh_name_memo):
+    import app.services.updates_insight_sweeper as sweeper_mod
+
+    nis = _fresh_name_memo
+    stub = _OffHoursStub()
+    monkeypatch.setattr(sweeper_mod, "is_market_active", lambda: True)
+    asyncio.run(stub.run_sweep(refresh_news=False))
+    assert nis.subject_name_for("ORCL") == "Oracle Corporation"
+    reads_after_market = len(_equity_reads(stub))
+    monkeypatch.setattr(sweeper_mod, "is_market_active", lambda: False)
+    asyncio.run(stub.run_sweep(refresh_news=False, crypto_only=True))
+    assert len(_equity_reads(stub)) == reads_after_market, (
+        "the market pass already recorded every equity's name"
+    )

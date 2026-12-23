@@ -63,6 +63,10 @@ final class UpdatesViewModel: ObservableObject {
             // Not for the identity handler's re-read: a restore never writes the store back.
             if !isRereadingSavedFilter { filterOptions.save() }
             applyFiltersAndGroup()
+            // A new footer identity: a sentiment filter put over a list already paged to its end
+            // hides rows nobody scored, and the footer (`.end` → `.more`) must ask again — a
+            // footer whose identity is unchanged fires `onAppear` once (`timelineFooterID`).
+            pageGeneration &+= 1
         }
     }
     /// True only while `handleIdentityChange` re-reads the saved filter into `filterOptions`.
@@ -312,21 +316,144 @@ final class UpdatesViewModel: ObservableObject {
     nonisolated private static let log = Logger(subsystem: "com.phan.caydex", category: "updates")
 
     private let feedLimit = 50
+    /// The deepest `offset` `/updates/feed` accepts (`Query(ge=0, le=500)` in
+    /// `endpoints/updates.py`; pinned to it by `tests/test_ios_updates_paging_guards.py`). A
+    /// deeper page is a 422 that no Retry can fix: the page at 500 says has_more=false, but an
+    /// aged refresh's full page 0 says true, and re-arming on it asked for offset 550 behind a
+    /// Retry that failed forever. Every `hasMorePages` re-arm goes through `pageMayFollow`.
+    private let maxFeedOffset = 500
+
+    /// Whether another page may be ASKED for once `offset` rows were requested: the server says
+    /// one may exist AND `offset` is one the route accepts (`maxFeedOffset`). The one gate on
+    /// every `hasMorePages` assignment that is not a plain `false`.
+    private func pageMayFollow(_ serverSaysMore: Bool?, after offset: Int) -> Bool {
+        serverSaysMore == true && offset <= maxFeedOffset
+    }
 
     // MARK: - Pagination
 
-    /// Whether the backend says more retained history exists for the current
-    /// scope. Defaults false so a backend that predates pagination — or a scope
-    /// with less than one page — never triggers a fetch loop.
-    private var hasMorePages = false
+    /// Whether the backend says another page MAY exist for the current scope (2026-12-21: the
+    /// server reads older history from its provider on demand, so a short page can still say
+    /// true, and a deeper page can come back empty with false — that is the end). Defaults false
+    /// so a backend that predates pagination never triggers a fetch loop. Published for the
+    /// timeline footer (`timelineFooter`).
+    @Published private(set) var hasMorePages = false
     /// Guards against the scroll trigger firing repeatedly while a page is in
     /// flight. `onAppear` fires per row, so the last few rows would otherwise
-    /// each launch their own request for the same offset.
-    private var isLoadingMore = false
+    /// each launch their own request for the same offset. Published: the footer's spinner.
+    @Published private(set) var isLoadingMore = false
     /// Rows already requested. Kept separate from `allNewsArticles.count`, which
     /// shrinks when the backend drops unrenderable rows — paging off the
     /// rendered count would then re-request the ones that were dropped forever.
     private var loadedOffset = 0
+
+    /// Why the last page did not land. A page that failed used to be only `print()`ed, with
+    /// nothing on screen: a reader parked at the end of a short list (every row already on
+    /// screen, so no row's `onAppear` could fire again) just saw the list stop. Cleared when a
+    /// page starts and on every load / identity change.
+    enum LoadMoreFailure: Equatable {
+        /// A network or server failure: the footer offers Retry.
+        case retryable
+        /// Refused for want of an armed session (it is restoring): no Retry — the request
+        /// would be refused again before it left. `sessionDidHeal()` asks again.
+        case signInRequired
+    }
+    @Published private(set) var loadMoreFailure: LoadMoreFailure?
+    /// Automatic paging stopped after `maxFruitlessAutoPages` pages in a row that added no
+    /// visible row (a filter hides them, or they repeat rows already on screen). Each page
+    /// may now cost the server a provider read, so the walk is bounded; the footer offers
+    /// "Load older stories" instead. A page that shows a row, Retry, or a new load re-arms it.
+    @Published private(set) var pagingPaused = false
+    /// Bumped once per paging run that finished a round, when a run is dropped because an aged
+    /// refresh restarted the list, and when a cached paint puts a list back: the footer's
+    /// identity, so it is removed and inserted again and its `onAppear` fires once more while
+    /// it is still on screen (a page that added no row above it leaves it in place, and an
+    /// `onAppear` fires once).
+    @Published private(set) var pageGeneration = 0
+    /// Consecutive rounds that added no visible row (see `pagingPaused`). Under a sentiment
+    /// filter a page is judged only after its hidden rows were scored (`scoreUnratedRows`).
+    private var fruitlessAutoPages = 0
+    private let maxFruitlessAutoPages = 3
+    /// Pages one trigger may fetch back to back while they add fewer than `prefetchThreshold`
+    /// visible rows: a page that adds no row leaves no new row whose `onAppear` could ask for
+    /// the next one. Never under a sentiment filter: there a run is ONE round, since every
+    /// round may pay for its scoring.
+    private let maxChainedPages = 3
+    /// Paid scoring batches (`enrichBatchSize` rows each) one round may send under a sentiment
+    /// filter: 3 × 20 covers a whole page (`feedLimit`), so a page is judged on what it holds.
+    private let maxScoringBatchesPerRound = 3
+    /// The page run in flight (`startPaging`). Its own task, so no caller — the scroll pass,
+    /// the footer, Retry — waits on it. Cancelled on every load and identity change.
+    private var pagingTask: Task<Void, Never>?
+
+    /// What the timeline's last row shows (`UpdatesView.timelineFooterRow`).
+    enum TimelineFooter: Equatable {
+        /// No footer: no live feed of the selected scope on screen (skeleton, snapshot, account
+        /// gate, error), or an unfiltered empty list.
+        case hidden
+        /// A page (or a page-0 reload over the rows) is on the wire.
+        case loading
+        /// Another page may exist and nothing is in flight: the footer coming on screen asks.
+        case more
+        /// Automatic paging is paused (`pagingPaused`); the footer offers to go on.
+        /// `unratedRemain`: a sentiment filter hides rows that have no sentiment yet
+        /// (`unratedHiddenRows`), so the footer must not say that nothing matched.
+        case paused(unratedRemain: Bool)
+        /// The last page failed; `canRetry` is false for a refusal while the session restores.
+        case failed(canRetry: Bool)
+        /// Every row is a placeholder (`feedRowsArePlaceholders`): page 0 came back degraded —
+        /// the read-only page of provider rows (has_more=false), or a cold fetch whose cache
+        /// write failed (`temp_` rows, which may still say has_more=true). Not the end of the
+        /// feed: Retry reloads page 0 (`refresh()`), never a deeper page — `startPaging` refuses
+        /// one, since an offset counted over placeholder rows maps to no row of the server's feed.
+        case firstPageUnavailable
+        /// The server said there is no older page.
+        case end
+    }
+
+    /// The feed on screen holds rows and every one is a server placeholder
+    /// (`NewsArticle.isServerPlaceholder`): a degraded page 0 (the read-only page of provider
+    /// rows, `raw_0`…, or a cold page whose cache write failed, `temp_0`…). Defined POSITIVELY:
+    /// the Store-screenshot fixture's `sample_` rows are not enrichable either, yet they are a
+    /// healthy page and end on "No older stories". DERIVED from the rows, never stored: a tab
+    /// revisit restores these rows from `feedCache`, and must offer the retry again.
+    private var feedRowsArePlaceholders: Bool {
+        !allNewsArticles.isEmpty && allNewsArticles.allSatisfy { $0.isServerPlaceholder }
+    }
+
+    var timelineFooter: TimelineFooter {
+        // Live rows of the selected scope only: never under a snapshot (its rows are not a
+        // page of anything), the account gate, or a load of another scope.
+        guard snapshotSavedAt == nil, !requiresSignIn, !isReconnecting,
+              let shown = shownFeedScope, shown == selectedTab?.scope else { return .hidden }
+        // The walk goes on while a page may follow OR, under a sentiment filter, rows wait for a
+        // score — the end of the feed included (a short page 0 says has_more=false). Never "No
+        // older stories" or the empty state's "No stories match" over rows nobody scored.
+        let walkGoesOn = hasMorePages || hiddenRowsAwaitScore
+        if groupedNews.isEmpty {
+            // An unfiltered empty list has nothing older to page to (the empty state says so);
+            // a FILTERED one may — matches can sit on the next page, or in rows not scored yet.
+            // A degraded page 0 a filter hides entirely still offers its retry.
+            guard hasActiveFeedFilter, walkGoesOn || isLoadingMore || loadMoreFailure != nil || feedRowsArePlaceholders
+            else { return .hidden }
+        }
+        if isLoading || isLoadingMore { return .loading }
+        if let failure = loadMoreFailure { return .failed(canRetry: failure == .retryable) }
+        // A degraded page 0 says has_more=false too: never "No older stories" over it.
+        if feedRowsArePlaceholders { return .firstPageUnavailable }
+        if walkGoesOn {
+            guard pagingPaused else { return .more }
+            return .paused(unratedRemain: !unratedHiddenRows(unsentOnly: false).isEmpty)
+        }
+        return groupedNews.isEmpty ? .hidden : .end
+    }
+
+    /// The footer's identity (`.id`): a new page run, a page-0 load (a pull) ending, or paging
+    /// re-armed without a run (an aged refresh's page 0 said has_more again) removes and inserts
+    /// it, so its `onAppear` asks again while it stays on screen. A row whose identity is
+    /// unchanged fires `onAppear` once — and on a short list every row is on screen — so `.more`
+    /// with no new identity was a spinner that never stopped, with nothing in flight.
+    var timelineFooterID: String { "\(pageGeneration).\(isLoading ? 1 : 0).\(hasMorePages ? 1 : 0)" }
 
     // MARK: - Enrichment
 
@@ -343,6 +470,44 @@ final class UpdatesViewModel: ObservableObject {
     /// The on-TAP path (`summarizeArticle`) is intentionally NOT gated by this —
     /// a tap is high-intent and must respond immediately.
     private var isEnriching = false
+    /// The scroll pass's window enrichment (`startWindowEnrichment`), in its own task so the
+    /// pass never holds the next page behind a paid POST. Cancelled with `enrichTask` on every
+    /// load and identity change.
+    private var windowEnrichTask: Task<Void, Never>?
+    /// Ids this load already sent while they were HIDDEN by a sentiment filter (see
+    /// `enrichmentWindowIDs`). A degraded enrichment is not merged, so without this the same
+    /// hidden rows would be paid for again on every pass. Cleared on every load.
+    private var hiddenEnrichAttempts: Set<String> = []
+    /// Per row, this load: how many window passes the server ANSWERED without a summary for it
+    /// (sent, and carried back with ai_processed false and no bullets, or left out of the answer
+    /// — `EnrichOutcome.merged`'s `bare`). A batch that threw or was dropped takes no strike.
+    /// Cleared with `hiddenEnrichAttempts`, never kept in `feedCache`.
+    private var windowEnrichStrikes: [String: Int] = [:]
+    /// Rows out of the window passes, each with the time that ends: declined at
+    /// `windowEnrichStrikesToDecline` strikes (`windowEnrichDeclineSeconds`), or cooling down
+    /// after a first strike (`windowEnrichCooldownSeconds`). Not sent again by a window pass of this load until then
+    /// (`enrichmentWindowIDs`, both branches). A row the server holds is answered bare at once
+    /// with no model call, so without this every scroll pass re-sent it. A tap
+    /// (`summarizeArticle`) is intent and stays ungated. Cleared with `hiddenEnrichAttempts`,
+    /// never kept in `feedCache`.
+    private var windowEnrichDeclined: [String: Date] = [:]
+    /// Strikes before a row is declined: two separate passes, as `NewsFeedPager`'s
+    /// `enrichStrikesToDecline` (the server's own `_UNENRICHABLE_AFTER_FAILURES`).
+    private let windowEnrichStrikesToDecline = 2
+    /// How long a declined row stays out of the window passes. The server holds a refused row
+    /// for hours, so asking again every few minutes costs one cheap bare answer; a row struck
+    /// while the model was briefly down is summarised again once it is back.
+    private let windowEnrichDeclineSeconds: TimeInterval = 300
+    /// How long a row sits out after its FIRST strike: longer than the server's 30 s model quota
+    /// circuit, so one outage burst of sub-second passes can never give a row its second strike
+    /// (review #7). Every first strike, not only one from an answer that summarised nothing
+    /// (review #8): during an outage the server still answers the rows it summarised earlier,
+    /// so "something came back summarised" says nothing about the model. A held row still
+    /// reaches its decline, one minute later; a cooling row is not sent, so this adds no call.
+    private let windowEnrichCooldownSeconds: TimeInterval = 60
+    /// The phone's day (`Calendar.current`) the section titles were last computed on: TODAY /
+    /// YESTERDAY are fixed into `groupedNews` at grouping time (`regroupIfLocalDayChanged`).
+    private var groupedLocalDay: Date?
     /// Rows from the end at which scrolling triggers the next page.
     private let prefetchThreshold = 5
     /// Debounce for scroll-driven work. `onAppear` fires in bursts — fast scroll,
@@ -459,6 +624,7 @@ final class UpdatesViewModel: ObservableObject {
         refreshPollTask?.cancel(); appearWorkTask?.cancel(); agedRefreshTask?.cancel()
         trendTask?.cancel(); trendPollTask?.cancel()
         enrichTask?.cancel(); initialLoadTask?.cancel(); refreshTask?.cancel()
+        windowEnrichTask?.cancel(); pagingTask?.cancel()
     }
 
     // MARK: - Snapshot lifecycle
@@ -733,6 +899,10 @@ final class UpdatesViewModel: ObservableObject {
         inFlightScope = nil
         enrichTask?.cancel()
         enrichTask = nil
+        windowEnrichTask?.cancel()
+        windowEnrichTask = nil
+        pagingTask?.cancel()
+        pagingTask = nil
         deferredPostPaint = nil
         refreshPollTask?.cancel()
         refreshPollTask = nil
@@ -743,6 +913,9 @@ final class UpdatesViewModel: ObservableObject {
         appearWorkTask?.cancel()
         appearWorkTask = nil
         isEnriching = false
+        hiddenEnrichAttempts.removeAll()
+        windowEnrichStrikes.removeAll()
+        windowEnrichDeclined.removeAll()
         summarizingIDs.removeAll()
         feedCache.removeAll()
         feedCacheDay.removeAll()
@@ -754,6 +927,7 @@ final class UpdatesViewModel: ObservableObject {
         loadedOffset = 0
         hasMorePages = false
         isLoadingMore = false
+        resetPagingProgress()
         // `selectedTab = nil` is the one selection reset that fires no load (its `.onChange`
         // ignores nil); selecting Market here would fetch for a HIDDEN tab.
         filterTabs = []
@@ -1160,6 +1334,11 @@ final class UpdatesViewModel: ObservableObject {
         // finishes a request it already received; the merge would be dropped on the token).
         enrichTask?.cancel()
         enrichTask = nil
+        // The scroll pass's own enrichment and page run belong to the outgoing feed too.
+        windowEnrichTask?.cancel()
+        windowEnrichTask = nil
+        pagingTask?.cancel()
+        pagingTask = nil
         // Reset the enrichment throttle for the incoming tab. `isEnriching` is a
         // shared Bool; if the OUTGOING tab's enrich POST (seconds long) is still
         // in flight, the new tab's initial + debounced enrichment would both
@@ -1167,6 +1346,11 @@ final class UpdatesViewModel: ObservableObject {
         // sentiment/summary until a manual scroll. Any stale in-flight enrich is
         // still pinned to its own scope+token, so it can't mis-merge here.
         isEnriching = false
+        hiddenEnrichAttempts.removeAll()
+        windowEnrichStrikes.removeAll()
+        windowEnrichDeclined.removeAll()
+        // A failed or paused page of the previous load says nothing about this one.
+        resetPagingProgress()
         // Clear per-card summarise spinners: `summarizingIDs` is keyed on bare
         // apiId, so a same-apiId card in the new scope would otherwise show a
         // phantom spinner.
@@ -1200,13 +1384,18 @@ final class UpdatesViewModel: ObservableObject {
             shownFeedDay = feedCacheDay[scope]
             hasShownFeed = true
             loadedOffset = cached.offset
-            hasMorePages = cached.hasMore
+            // Gated like every re-arm: an entry written at the offset bound never asks past it.
+            hasMorePages = pageMayFollow(cached.hasMore, after: loadedOffset)
             isLoadingMore = false
             applyFiltersAndGroup()
             // Must clear: returning to a tab that was cached EMPTY would
             // otherwise leave the shimmer up forever instead of showing the
             // empty state.
             isLoading = false
+            // A new footer identity: this paint cleared the pause and the failure above and
+            // cancelled any page run, but `isLoading` never flipped here — a footer already on
+            // screen (the same chip painted again) would sit on `.more` with nothing asking.
+            pageGeneration &+= 1
             print("✅ UpdatesVM: Served \(cached.articles.count) articles for \(scope) from memory")
             // Still enrich: a cached scope whose first enrich pass failed (or was
             // cut short) would otherwise keep its sentiment badges hidden until a
@@ -1239,6 +1428,11 @@ final class UpdatesViewModel: ObservableObject {
         }
         isLoading = true
         error = nil
+        // The paging of the rows a reload KEEPS on screen (a pull, a day-rollover or widget
+        // `fresh` reload), so every exit that leaves them there without an answer gives it back.
+        // Without it a failed pull left 150 rows on screen with paging off for good, and the
+        // next aged merge restarted it at offset 50 — two pages of repeats under them.
+        let keptPaging: (offset: Int, hasMore: Bool)? = keepsShownRows ? (loadedOffset, hasMorePages) : nil
         // Reset pagination with the feed. Carrying the previous tab's offset
         // over would make the new scope's first "load more" skip its opening
         // rows — a silent hole in the timeline.
@@ -1296,7 +1490,7 @@ final class UpdatesViewModel: ObservableObject {
             // exceed `articles.count` when rows are unrenderable, and paging off
             // the rendered count would re-request the dropped rows forever.
             loadedOffset = dtos.count
-            hasMorePages = response.hasMore ?? false
+            hasMorePages = pageMayFollow(response.hasMore, after: loadedOffset)
             // Cache AFTER the pagination state is updated. Writing it above (with
             // the reset offset=0 / hasMore=false) meant every tab REVISIT restored
             // those dead values from cache → "load more" was permanently disabled
@@ -1341,11 +1535,21 @@ final class UpdatesViewModel: ObservableObject {
             // Not a failure — show nothing. Only for THIS load: a load the identity handler
             // cancelled must not clear the next identity's skeleton.
             if loadToken != token { return }
+            // The kept rows are still on screen: so is their paging.
+            if let keptPaging {
+                loadedOffset = keptPaging.offset
+                hasMorePages = pageMayFollow(keptPaging.hasMore, after: loadedOffset)
+            }
             isLoading = false
             return
         } catch {
             guard loadToken == token else { return }
             let appError = AppError.from(error)
+            // A cancelled reload leaves the kept rows on screen, and their paging with them.
+            if appError.isCancellation, let keptPaging {
+                loadedOffset = keptPaging.offset
+                hasMorePages = pageMayFollow(keptPaging.hasMore, after: loadedOffset)
+            }
             if appError.isCancellation {
                 // URLSession surfaces task cancellation as URLError.cancelled (often nested in
                 // the API error), whose message is the literal "cancelled". Rendering that as
@@ -1372,6 +1576,12 @@ final class UpdatesViewModel: ObservableObject {
                 // still bounded by its display window. So do live rows a pull-to-refresh kept
                 // (`showsRefreshFailure`).
                 expireSnapshotIfStale()
+                // ...and so does their paging (the cross-day case below drops only the card).
+                // Never in the refusal branch above: it drops the rows.
+                if let keptPaging {
+                    loadedOffset = keptPaging.offset
+                    hasMorePages = pageMayFollow(keptPaging.hasMore, after: loadedOffset)
+                }
                 // A failed reload of rows from an EARLIER ET day (a day-rollover reload, or a
                 // pull after midnight) keeps the rows but not their Insights card (pre-commit
                 // review 2026-11-13): it may be a web-only card, which the server shows only on
@@ -1421,6 +1631,13 @@ final class UpdatesViewModel: ObservableObject {
             if pending.token == loadToken, pending.scope == selectedTab?.scope {
                 startPostPaintWork(scope: pending.scope, token: pending.token, pollInsight: pending.pollInsight)
             }
+        }
+        if active {
+            // TODAY / YESTERDAY were fixed when the rows were grouped, maybe on another day.
+            regroupIfLocalDayChanged()
+            // Rows (and the footer) built behind another tab fired their `onAppear` there, where
+            // it pages nothing, and they do not appear again: a short list never paged on.
+            resumePagingOnReturn()
         }
     }
 
@@ -1524,7 +1741,12 @@ final class UpdatesViewModel: ObservableObject {
             )
             // `feedIsFromEarlierETDay`: ET midnight passed on the way, and the day rule reloads.
             guard loadToken == token, selectedTab?.scope == scope, !feedIsFromEarlierETDay else { return }
-            mergeNewestPage(response)
+            // Rows the merge added may be hidden and unscored (a sentiment filter over a list
+            // that had ended): the footer then turns `.end` → `.more` with its identity
+            // unchanged, and its `onAppear` never asks — a spinner forever. A new identity makes
+            // a footer on screen ask once (`timelineFooterDidAppear`); an off-screen one pays
+            // nothing until the reader reaches it. Never a page or a scoring batch from here.
+            if mergeNewestPage(response) { pageGeneration &+= 1 }
             let card: NewsInsightSummary? = response.insight.flatMap { NewsInsightSummary(dto: $0) }
             applyInsight(card)
             noteInsightForWidget(card, stamp: response.insight?.generatedAt, scope: scope)
@@ -1545,35 +1767,56 @@ final class UpdatesViewModel: ObservableObject {
     /// Merge page 0's new stories into the ones on screen, keeping the pages already read. The
     /// offset stays: the server's rows moved down by the new ones, so the next page repeats a
     /// few (dropped by id) and never skips one. A page that shares no story with the list
-    /// leaves a gap no append can fill, so it replaces the list.
-    private func mergeNewestPage(_ response: UpdatesFeedResponse) {
+    /// leaves a gap no append can fill, so it replaces the list. Returns whether the rows
+    /// changed (stories prepended, or the list replaced): the caller gives the footer a new
+    /// identity then (`refreshAgedFeed`).
+    private func mergeNewestPage(_ response: UpdatesFeedResponse) -> Bool {
+        // EVERY exit regroups, the ones that merge nothing included: TODAY / YESTERDAY are fixed
+        // at grouping time, and on a quiet chip this check (on a foreground, the day after) was
+        // the only regroup — it returned before it, so yesterday's stories stayed under TODAY.
+        defer { applyFiltersAndGroup() }
         let dtos = response.articles ?? []
         let page: [NewsArticle] = dedupedByApiID(dtos.compactMap { NewsArticle(dto: $0) })
         // Real server ids only: a degraded page's placeholders (`raw_0`) match any other's.
-        guard page.contains(where: { $0.isEnrichable }) else { return }
+        guard page.contains(where: { $0.isEnrichable }) else { return false }
         let known: Set<String> = Set(allNewsArticles.filter { $0.isEnrichable }.map { $0.apiId })
         let overlaps: Bool = page.contains(where: { known.contains($0.apiId) })
         if loadedOffset == 0 {
-            // A failed pull reset the paging and kept the rows: start it again from page 0.
-            loadedOffset = dtos.count
-            hasMorePages = response.hasMore ?? false
+            // Paging was reset with rows still on screen (a failed reload now gives it back,
+            // `loadFeed`'s `keptPaging`, so this is the fallback): start again, but never BELOW
+            // the rows on screen — offset 50 under 150 rows made the next two pages repeats.
+            // The rendered count can only under-count the server rows (unrenderable rows are
+            // dropped), so a few rows may repeat (dropped by id); none is skipped. Past the
+            // route's offset bound (500+ rows on screen) that is the end (`pageMayFollow`).
+            loadedOffset = max(dtos.count, allNewsArticles.count)
+            hasMorePages = pageMayFollow(response.hasMore, after: loadedOffset)
         }
         if overlaps {
             // The cache also grows at its OLD end (the Analysis tab stores two weeks of a thinly
-            // covered ticker), so a list that had ended may page on again.
-            if response.hasMore == true { hasMorePages = true }
+            // covered ticker), so a list that had ended may page on again — never past the
+            // route's offset bound: a full page 0 always says has_more, and re-arming a list
+            // that ended AT the bound asked for offset 550, a 422 behind a Retry that never
+            // works. A re-arm changes the footer's identity (`timelineFooterID`), so a footer on
+            // screen asks for the page.
+            if response.hasMore == true { hasMorePages = pageMayFollow(response.hasMore, after: loadedOffset) }
             let fresh: [NewsArticle] = page.filter { $0.isEnrichable && !known.contains($0.apiId) }
-            guard !fresh.isEmpty else { return }
+            guard !fresh.isEmpty else { return false }
             // Newest first, like the server: a back-filled story is older than the rows on
             // screen, and enrichment is paid for from the top of this list.
             let merged: [NewsArticle] = fresh + allNewsArticles
             allNewsArticles = merged.sorted { $0.publishedAt > $1.publishedAt }
+            return true
         } else {
             allNewsArticles = page
             loadedOffset = dtos.count
-            hasMorePages = response.hasMore ?? false
+            hasMorePages = pageMayFollow(response.hasMore, after: loadedOffset)
+            // The list restarted, as a page-0 load does: the old list's paused walk or failed
+            // page says nothing about this one, and would hold its footer (and the automatic
+            // ask the bumped footer makes) on `.paused` / `.failed`. Never in the overlap branch
+            // above: a prepend continues the same walk.
+            resetPagingProgress()
+            return true
         }
-        applyFiltersAndGroup()
     }
 
     /// The same card again keeps its identity (a new `id` is a remove + insert on screen) and
@@ -1755,78 +1998,322 @@ final class UpdatesViewModel: ObservableObject {
             guard let scope = self.selectedTab?.scope else { return }
             let idx = self.lastAppearedIndex
             let token = self.loadToken
-            // Enrich the window the reader is ACTUALLY looking at (this row + a
-            // lookahead), not the first N rows from the top.
-            await self.enrichVisibleWindow(around: idx, scope: scope, token: token)
-            // Paginate only near the end of the list.
+            // Paginate only near the end of the list — FIRST, and in its own task: the page is a
+            // cheap read, the window enrichment a paid POST that can take seconds (its 30 s
+            // timeout when the model is degraded, and then it is re-sent on every pass). Awaited
+            // first, it held a reader at the end of the list with no page and no spinner.
+            // A row the reader scrolled to is intent, so it pages even when the footer paused.
             if idx >= self.newsArticles.count - self.prefetchThreshold {
-                await self.loadMoreIfNeeded(scope: scope, token: token)
+                self.startPaging(scope: scope, token: token, automatic: false)
             }
+            // Enrich the window the reader is ACTUALLY looking at (this row + a
+            // lookahead), not the first N rows from the top — beside the page, never ahead of it.
+            self.startWindowEnrichment(around: idx, scope: scope, token: token)
         }
     }
 
-    /// Fetch the next page of retained history and append it.
+    /// The timeline's footer came on screen (`UpdatesView.timelineFooterRow`): the reader is at the
+    /// end of what is loaded — or a filter left the list so short that every row is on screen,
+    /// where no row's `onAppear` fires again. Its identity changes after every page run, a
+    /// page-0 load and a re-arm of paging (`timelineFooterID`), so this fires again while it
+    /// stays on screen. Automatic: a failed or paused footer waits for its button.
+    func timelineFooterDidAppear() {
+        // Not during a page-0 load: its answer replaces these rows (the footer is inserted again
+        // when it ends — `timelineFooterID`).
+        guard isTabActive, snapshotSavedAt == nil, !isLoading, let scope = selectedTab?.scope else { return }
+        let token = loadToken
+        startPaging(scope: scope, token: token, automatic: true)
+        // Under a sentiment filter the rows that could fill the screen are hidden until they
+        // are scored: score the next ones past the last visible row (`enrichmentWindowIDs`).
+        if !effectiveFilterOptions.sentiments.isEmpty {
+            startWindowEnrichment(around: max(newsArticles.count - 1, 0), scope: scope, token: token)
+        }
+    }
+
+    /// The footer's Retry (after a failed page) and "Load older stories" (after a pause): the
+    /// reader asked, so the failure and the pause are cleared first. Under a sentiment filter it
+    /// also scores the hidden rows past the last visible one, as the footer does: paging alone
+    /// only piled more unscored rows under the button.
+    func retryLoadMore() {
+        guard isTabActive, snapshotSavedAt == nil, let scope = selectedTab?.scope else { return }
+        resetPagingProgress()
+        startPaging(scope: scope, token: loadToken, automatic: false)
+        if !effectiveFilterOptions.sentiments.isEmpty {
+            startWindowEnrichment(around: max(newsArticles.count - 1, 0), scope: scope, token: loadToken)
+        }
+    }
+
+    /// The session healed (`UpdatesView`'s `onChange(of: appState.auth.status)`). A page refused
+    /// while it restored has no Retry (it would be refused again), so it is asked for here.
+    func sessionDidHeal() {
+        guard loadMoreFailure == .signInRequired else { return }
+        loadMoreFailure = nil
+        guard isTabActive, snapshotSavedAt == nil, let scope = selectedTab?.scope else { return }
+        startPaging(scope: scope, token: loadToken, automatic: true)
+    }
+
+    /// A tab return (`setTabActive(true)`): the last row seen was near the end — which is every
+    /// row of a short list — so page on, as its `onAppear` would have on an active tab.
+    private func resumePagingOnReturn() {
+        guard let scope = selectedTab?.scope,
+              lastAppearedIndex >= newsArticles.count - prefetchThreshold else { return }
+        startPaging(scope: scope, token: loadToken, automatic: true)
+    }
+
+    /// The one way a page run starts: in `pagingTask`, so no caller waits on it, one at a time,
+    /// and only for the feed on screen of the active tab. `automatic` (the footer, a tab return,
+    /// a healed session) leaves a failed or paused footer to its button; a row the reader
+    /// scrolled to, or the button itself, does not.
+    private func startPaging(scope: String, token: UUID, automatic: Bool) {
+        guard isTabActive, snapshotSavedAt == nil, loadToken == token, selectedTab?.scope == scope,
+              !isLoadingMore, !isLoading, pagingTask == nil else { return }
+        // Never a deep page over a placeholder page 0: a cold page whose cache write failed says
+        // has_more=true over `temp_` rows, but an offset counted over them maps to no row of the
+        // server's feed, and a failed deep page's Retry would ask that offset again. The footer's
+        // only Retry there is the page-0 reload (`.firstPageUnavailable` → `refresh()`).
+        guard !feedRowsArePlaceholders else { return }
+        // Never past the route's offset bound: that page is a 422 no Retry can fix, so the feed
+        // ends there. Every re-arm is gated already (`pageMayFollow`); this is the last line,
+        // and it ends the feed rather than leaving `.more` up with nothing asking.
+        if hasMorePages, loadedOffset > maxFeedOffset {
+            hasMorePages = false
+            Self.log.warning("updates: paging \(scope, privacy: .public) re-armed at offset \(self.loadedOffset, privacy: .public), past the feed's bound — ended")
+        }
+        // A run is a page, or — under a sentiment filter, the end of the feed included — the
+        // scoring of rows hidden only for want of a score (`loadMoreIfNeeded`).
+        guard hasMorePages || hiddenRowsAwaitScore else { return }
+        if automatic, pagingPaused || loadMoreFailure != nil { return }
+        pagingTask = Task { [weak self] in
+            await self?.loadMoreIfNeeded(scope: scope, token: token)
+            // A newer load or an identity change already dropped (and cancelled) this task.
+            guard let self, self.loadToken == token else { return }
+            self.pagingTask = nil
+        }
+    }
+
+    /// A failed or paused footer of the previous list says nothing about the next one.
+    private func resetPagingProgress() {
+        loadMoreFailure = nil
+        pagingPaused = false
+        fruitlessAutoPages = 0
+    }
+
+    /// Fetch the next page of retained history and append it — and the next, up to
+    /// `maxChainedPages` in a row, while a page adds fewer than `prefetchThreshold` visible rows.
+    /// A page a filter hides (or that only repeats rows on screen) inserts no row whose
+    /// `onAppear` could ask for the one after it, so paging used to stop there for good with
+    /// `hasMorePages` still true. Loops HERE, never by re-entering through `isLoadingMore`.
+    ///
+    /// Under a SENTIMENT filter a row with no score yet is hidden, so a page of fresh history
+    /// (written without sentiment) showed nothing and counted as fruitless: three such pages
+    /// paused the walk under "No matching stories" while most of their rows were never scored.
+    /// There a round is the page AND the scoring of the rows it hides (`scoreUnratedRows`,
+    /// bounded), a page is fetched only once no row already here waits for a score (else the
+    /// round scores those instead), and a run is ONE round: each one may pay for its scoring.
+    /// That scoring runs at the end of the feed too (no page follows): a short page 0 says
+    /// has_more=false, and its unscored rows would otherwise stay hidden under "No stories match".
     private func loadMoreIfNeeded(scope: String, token: UUID) async {
-        guard hasMorePages, !isLoadingMore, !isLoading else { return }
+        // The feed this run was started for, first: a run created under a token a chip switch or
+        // reload has since replaced still runs its body once cancelled, and setting
+        // `isLoadingMore` here would leave the NEW feed's footer spinning (its defer clears the
+        // flag only for its own token) with paging refused until the next load.
+        guard loadToken == token, !Task.isCancelled, selectedTab?.scope == scope else { return }
+        // Backstop of `startPaging`'s: never a deep page over a placeholder page 0.
+        guard (hasMorePages && loadedOffset <= maxFeedOffset) || hiddenRowsAwaitScore,
+              !feedRowsArePlaceholders, !isLoadingMore, !isLoading else { return }
         isLoadingMore = true
+        loadMoreFailure = nil
         // Only for the load that set it: a page answered after a refresh would clear the
         // NEW load's flag, two requests would leave for one offset, and the offset would
         // move twice — a page of stories skipped. Every token change resets the flag itself.
         defer { if loadToken == token { isLoadingMore = false } }
-        let requestedOffset = loadedOffset
+        // One new footer identity per run that finished a round, never per round: the footer's
+        // `onAppear` should ask again only once this run is over (`pageGeneration`). Also for a
+        // run dropped because an aged refresh restarted the list under it: nothing else changes
+        // the footer's identity then, and it would sit on `.more` with nothing asking.
+        var rounds = 0
+        var listRestarted = false
+        defer { if rounds > 0 || listRestarted, loadToken == token { pageGeneration &+= 1 } }
 
-        do {
-            let response: UpdatesFeedResponse = try await apiClient.request(
-                endpoint: .getUpdatesFeed(
-                    scope: scope, limit: feedLimit, offset: requestedOffset
-                ),
-                responseType: UpdatesFeedResponse.self
-            )
-            // The user switched tabs (or pulled to refresh) mid-flight —
-            // appending now would splice this scope's history into another's.
-            guard loadToken == token, selectedTab?.scope == scope else { return }
-            // The aged refresh restarted the list meanwhile: this page no longer follows it.
-            guard loadedOffset == requestedOffset else { return }
+        while true {
+            let visibleBefore = newsArticles.count
+            let scoresHidden = !effectiveFilterOptions.sentiments.isEmpty
+            // nil: no page this round — rows already here wait for a score first, or no page
+            // follows (the end of the feed, or the route's offset bound) and the round only scores.
+            var pageRowCount: Int?
+            if hasMorePages, loadedOffset <= maxFeedOffset, !hiddenRowsAwaitScore {
+                let requestedOffset = loadedOffset
+                let response: UpdatesFeedResponse
+                do {
+                    response = try await apiClient.request(
+                        endpoint: .getUpdatesFeed(
+                            scope: scope, limit: feedLimit, offset: requestedOffset
+                        ),
+                        responseType: UpdatesFeedResponse.self
+                    )
+                } catch {
+                    // A newer load (or an identity change) owns the footer now.
+                    guard loadToken == token else { return }
+                    let appError = AppError.from(error)
+                    if error is CancellationError || appError.isCancellation { return }
+                    // Deliberately NOT surfaced as `self.error`: the timeline already on screen is
+                    // valid, and replacing it with a full-screen failure because page 3 did not
+                    // load would destroy what the reader has. `hasMorePages` stays true: the
+                    // footer says so and offers Retry (never for a refusal while the session
+                    // restores — that request would be refused again), and the next scroll retries.
+                    if case .signInRequired = appError {
+                        loadMoreFailure = .signInRequired
+                    } else {
+                        loadMoreFailure = .retryable
+                    }
+                    Self.log.warning("updates: load-more \(scope, privacy: .public) at offset \(requestedOffset, privacy: .public) failed: \(appError.message)")
+                    return
+                }
+                // The user switched tabs (or pulled to refresh) mid-flight —
+                // appending now would splice this scope's history into another's.
+                guard loadToken == token, selectedTab?.scope == scope else { return }
+                // The aged refresh restarted the list meanwhile: this page no longer follows it.
+                // The footer is inserted again (`listRestarted`), so it asks for the NEW list's.
+                guard loadedOffset == requestedOffset else {
+                    listRestarted = true
+                    return
+                }
 
-            let dtos = response.articles ?? []
-            let page = dtos.compactMap { NewsArticle(dto: $0) }
+                let dtos = response.articles ?? []
+                let page = dtos.compactMap { NewsArticle(dto: $0) }
 
-            // De-dup by the backend id. `published_at` is not unique (FMP stamps
-            // whole batches to the same minute) and a refresh between pages can
-            // shift the window, so a non-empty id already on screen must never be
-            // appended again — the timeline's `ForEach(id: \.stableID)` renders
-            // garbled rows on a duplicate. Seed only NON-EMPTY ids: empty-`apiId`
-            // rows carry a unique UUID and must all survive (the old
-            // `Set(map { apiId })` lumped them under "" and dropped every
-            // empty-id page row after the first).
-            let seen = Set(allNewsArticles.map { $0.apiId }.filter { !$0.isEmpty })
-            let fresh = dedupedByApiID(page, alreadySeen: seen)
+                // De-dup by the backend id. `published_at` is not unique (FMP stamps
+                // whole batches to the same minute) and a refresh between pages can
+                // shift the window, so a non-empty id already on screen must never be
+                // appended again — the timeline's `ForEach(id: \.stableID)` renders
+                // garbled rows on a duplicate. Seed only NON-EMPTY ids: empty-`apiId`
+                // rows carry a unique UUID and must all survive (the old
+                // `Set(map { apiId })` lumped them under "" and dropped every
+                // empty-id page row after the first).
+                let seen = Set(allNewsArticles.map { $0.apiId }.filter { !$0.isEmpty })
+                let fresh = dedupedByApiID(page, alreadySeen: seen)
 
-            allNewsArticles.append(contentsOf: fresh)
-            loadedOffset += dtos.count
-            hasMorePages = response.hasMore ?? false
-            // Accepted trade-off: a saved publisher first seen on this page starts filtering mid-scroll.
-            applyFiltersAndGroup()
-            feedCache[scope] = (allNewsArticles, insightSummary, loadedOffset, hasMorePages)
+                allNewsArticles.append(contentsOf: fresh)
+                loadedOffset += dtos.count
+                hasMorePages = pageMayFollow(response.hasMore, after: loadedOffset)
+                // Accepted trade-off: a saved publisher first seen on this page starts filtering mid-scroll.
+                applyFiltersAndGroup()
+                feedCache[scope] = (allNewsArticles, insightSummary, loadedOffset, hasMorePages)
+                pageRowCount = dtos.count
+                let shownNow = newsArticles.count - visibleBefore
+                let freshCount = fresh.count, dupes = dtos.count - fresh.count
+                let total = allNewsArticles.count, more = hasMorePages
+                Self.log.info("updates: page \(scope, privacy: .public) at offset \(requestedOffset, privacy: .public) → +\(freshCount, privacy: .public) new (\(dupes, privacy: .public) dupes, \(shownNow, privacy: .public) visible), total \(total, privacy: .public), more: \(more, privacy: .public)")
+            }
+            // Under a sentiment filter the round is judged only after the rows it hides for want
+            // of a score were scored (bounded): unscored is unknown, not "no match".
+            if scoresHidden {
+                await scoreUnratedRows(scope: scope, token: token)
+                guard loadToken == token, selectedTab?.scope == scope else { return }
+            }
+            rounds += 1
+            // Rows that became VISIBLE (a filter can hide a whole page; a narrowed source list
+            // can even shrink it; a score can reveal one), not rows appended.
+            let addedRows = newsArticles.count - visibleBefore
 
-            print("""
-            ✅ UpdatesVM: Page at offset \(response.offset ?? loadedOffset) for \(scope) \
-            → +\(fresh.count) new (\(dtos.count - fresh.count) dupes), \
-            total \(allNewsArticles.count), more: \(hasMorePages)
-            """)
-        } catch is CancellationError {
-            return
-        } catch {
-            if (error as? URLError)?.code == .cancelled { return }
-            // Deliberately NOT surfaced as `self.error`: the timeline already on
-            // screen is valid, and replacing it with a full-screen failure
-            // because page 3 did not load would destroy what the reader has.
-            // Leave `hasMorePages` true so the next scroll retries.
-            print("⚠️ UpdatesVM: Load-more failed for \(scope) at offset \(loadedOffset): \(AppError.from(error).message)")
+            if addedRows > 0 {
+                fruitlessAutoPages = 0
+                pagingPaused = false
+            } else {
+                fruitlessAutoPages += 1
+            }
+            // The end: has_more false — a deeper page that came back empty with has_more false
+            // included, or the route's offset bound — and no row left to score. The footer then
+            // says there is nothing older.
+            guard hasMorePages || hiddenRowsAwaitScore else { return }
+            // Bounded: each deeper page may cost the server a provider read, each scoring round a
+            // paid batch, and a filter can hide page after page. The footer offers to go on
+            // (`pagingPaused`) — and says so honestly when rows still wait for a score. Rounds
+            // that only score (no page follows) are bounded the same way.
+            if fruitlessAutoPages >= maxFruitlessAutoPages {
+                pagingPaused = true
+                let fruitless = fruitlessAutoPages
+                Self.log.info("updates: paging \(scope, privacy: .public) paused at offset \(self.loadedOffset, privacy: .public) — \(fruitless, privacy: .public) rounds in a row added no visible story")
+                return
+            }
+            // Chain on only while the page left the reader short of rows: a sentiment filter (a
+            // run is one round there), a round with no page or an empty page (it moved nothing, so
+            // the same request would answer the same), a page that filled the screen, the
+            // per-trigger cap, a hidden tab or a cancelled run all stop here.
+            guard !scoresHidden, (pageRowCount ?? 0) > 0, addedRows < prefetchThreshold,
+                  rounds < maxChainedPages, isTabActive, !Task.isCancelled else { return }
         }
     }
 
     // MARK: - AI enrichment
+
+    /// Under a sentiment filter, the rows hidden ONLY because they have no score yet: no
+    /// sentiment, un-enriched and enrichable, and shown by the SOURCE filter (a row that filter
+    /// hides stays hidden whatever its score). `unsentOnly` leaves out the rows this load already
+    /// sent (`hiddenEnrichAttempts`) — what a scoring batch may still pay for; without it, what
+    /// the paused footer must not call "no match". Newest first; empty without a sentiment filter.
+    private func unratedHiddenRows(unsentOnly: Bool) -> [NewsArticle] {
+        let effective = effectiveFilterOptions
+        guard !effective.sentiments.isEmpty else { return [] }
+        var sourceOnly = effective
+        sourceOnly.sentiments = []
+        let attempted: Set<String> = unsentOnly ? hiddenEnrichAttempts : []
+        return allNewsArticles.filter { (article: NewsArticle) -> Bool in
+            article.sentiment == nil && !article.aiProcessed && article.isEnrichable
+                && sourceOnly.matches(article) && !attempted.contains(article.apiId)
+        }
+    }
+
+    /// Rows a scoring round may still send (`unratedHiddenRows(unsentOnly: true)`): a page run
+    /// scores them even when no page follows, and the footer keeps the walk going over them.
+    /// Unsent only — a row whose answer came back degraded stays sent, so it never holds a
+    /// spinner or a button up for good.
+    private var hiddenRowsAwaitScore: Bool {
+        !unratedHiddenRows(unsentOnly: true).isEmpty
+    }
+
+    /// A paging round's scoring under a sentiment filter (`loadMoreIfNeeded`): the rows hidden
+    /// for want of a score (`unratedHiddenRows`, newest first), at most
+    /// `maxScoringBatchesPerRound` paid batches of `enrichBatchSize`, so a page is judged on what
+    /// it holds. Each row is sent once per load (`hiddenEnrichAttempts`, as the window does): a
+    /// degraded answer is not merged and would otherwise be paid for again every round. A batch
+    /// whose request THREW (offline, a timeout, a 5xx or 429 — it may never have reached the
+    /// model) is unsent again, so a later round or "Keep looking" sends it; the rounds stay
+    /// bounded by the pause (`maxFruitlessAutoPages`). Stops at a batch that scored nothing (a
+    /// degraded model, an outage, a refusal), a hidden tab, a new load or a cancelled run. Shares
+    /// `isEnriching` with the window batches, so the same ids never go out twice: a batch already
+    /// out is waited for, never doubled.
+    private func scoreUnratedRows(scope: String, token: UUID) async {
+        for _ in 0..<maxScoringBatchesPerRound {
+            guard !Task.isCancelled, loadToken == token, selectedTab?.scope == scope, isTabActive
+            else { return }
+            if isEnriching {
+                // The footer's window or the post-paint batch: it may score some of these rows.
+                _ = await windowEnrichTask?.value
+                _ = await enrichTask?.value
+                guard !isEnriching, !Task.isCancelled, loadToken == token, selectedTab?.scope == scope,
+                      isTabActive else { return }
+            }
+            let ids: [String] = unratedHiddenRows(unsentOnly: true).prefix(enrichBatchSize).map { $0.apiId }
+            guard !ids.isEmpty else { return }
+            hiddenEnrichAttempts.formUnion(ids)
+            isEnriching = true
+            let outcome = await requestEnrichment(ids: ids, scope: scope, token: token, source: "hidden")
+            // Only this load's flag: a newer load reset it and may own it by now.
+            if loadToken == token { isEnriching = false }
+            // Thrown, not answered: these rows may be sent again (this load's set only).
+            if case .failed = outcome, loadToken == token { hiddenEnrichAttempts.subtract(ids) }
+            let scored = outcome.mergedCount
+            guard scored > 0 else {
+                // A new load or a cancelled run is not a scoring failure worth a line.
+                if loadToken == token, !Task.isCancelled {
+                    let sent = ids.count
+                    Self.log.info("updates: scoring hidden rows of \(scope, privacy: .public) stopped — a batch of \(sent, privacy: .public) scored none")
+                }
+                return
+            }
+        }
+    }
 
     /// Enrich the un-enriched rows in the reader's current window (the row that
     /// just appeared, a couple behind it, and a lookahead ahead of it). This is
@@ -1836,19 +2323,152 @@ final class UpdatesViewModel: ObservableObject {
         // Never a paid enrich for snapshot rows: the live page replaces them within a few
         // hundred ms. (The on-tap `summarizeArticle` stays allowed — a tap is intent.)
         guard snapshotSavedAt == nil else { return }
+        // Only for the feed this window was started for: a window task created under a token a
+        // chip switch or reload has since replaced still runs its body once cancelled. It must
+        // not take the new feed's ids, mark them sent, or set `isEnriching` (the new feed's
+        // post-paint batch would return on it, leaving its top rows bare).
+        guard loadToken == token, !Task.isCancelled, selectedTab?.scope == scope else { return }
         guard !isEnriching else { return }
-        let list = newsArticles
-        guard !list.isEmpty, index >= 0, index < list.count else { return }
-        let lower = max(0, index - 2)
-        let upper = min(list.count, index + enrichLookahead)
-        let ids = list[lower..<upper]
-            .filter { !$0.aiProcessed && $0.isEnrichable }
-            .prefix(enrichBatchSize)
-            .map { $0.apiId }
+        let sentBefore = hiddenEnrichAttempts
+        let ids = enrichmentWindowIDs(around: index)
         guard !ids.isEmpty else { return }
+        // The hidden rows this batch marked sent (`enrichmentWindowIDs`).
+        let markedNow = hiddenEnrichAttempts.subtracting(sentBefore)
         isEnriching = true
-        defer { isEnriching = false }
-        await requestEnrichment(ids: Array(ids), scope: scope, token: token, source: "window")
+        // Only this load's flag: a newer load reset it and may own it by now.
+        defer { if loadToken == token { isEnriching = false } }
+        let outcome = await requestEnrichment(ids: ids, scope: scope, token: token, source: "window")
+        // An ANSWERED pass only (`.merged`): each sent row it came back without a summary for takes
+        // a strike, however many rows were sent and whatever the others got. Review #6: an answer
+        // that summarised nothing used to strike nothing (it may be a model outage), so two rows
+        // the server holds — answered bare at once, no model call — were re-sent on every scroll
+        // pass and drained the account's enrich bucket. The decline ends after
+        // `windowEnrichDeclineSeconds`. A first strike cools the row down for
+        // `windowEnrichCooldownSeconds` (reviews #7, #8), so one burst of passes during a brief
+        // model outage cannot strike a row twice.
+        if loadToken == token, case .merged(_, let bare) = outcome, !bare.isEmpty {
+            strikeBareWindowRows(bare, scope: scope)
+        }
+        guard loadToken == token, !markedNow.isEmpty else { return }
+        // The hidden rows this batch took are sent now — or, if it threw, unsent again. Neither is
+        // a published change, and the footer's walk reads them (`hiddenRowsAwaitScore`): redraw it,
+        // or a footer drawn while they were out keeps its `.more` spinner with nothing asking.
+        objectWillChange.send()
+        // Thrown, not answered: its hidden rows may be sent again (a degraded answer stays sent).
+        if case .failed = outcome {
+            hiddenEnrichAttempts.subtract(markedNow)
+            // At the end of the feed a footer already drawn (`.end`, or `.more` whose `onAppear`
+            // already fired) keeps its identity: ask for the round here. Automatic, so a paused or
+            // failed walk waits for its button — never a loop.
+            if !hasMorePages { startPaging(scope: scope, token: token, automatic: true) }
+        }
+    }
+
+    /// One strike per row a window pass's ANSWER gave no summary (`windowEnrichStrikes`); a row
+    /// at `windowEnrichStrikesToDecline` is declined for `windowEnrichDeclineSeconds`
+    /// (`windowEnrichDeclined`) and starts again from no strikes once that ends. Each pass sends
+    /// a row at most once, so every strike is a separate pass. A struck row below the threshold
+    /// cools down for `windowEnrichCooldownSeconds` instead of going out again on the next pass,
+    /// so its two strikes are at least that far apart.
+    private func strikeBareWindowRows(_ bare: Set<String>, scope: String) {
+        let now = Date()
+        var declinedNow = 0
+        for id in bare where (windowEnrichDeclined[id] ?? .distantPast) <= now {
+            let strikes = windowEnrichStrikes[id, default: 0] + 1
+            windowEnrichStrikes[id] = strikes
+            if strikes >= windowEnrichStrikesToDecline {
+                windowEnrichDeclined[id] = now.addingTimeInterval(windowEnrichDeclineSeconds)
+                windowEnrichStrikes[id] = nil
+                declinedNow += 1
+            } else {
+                windowEnrichDeclined[id] = now.addingTimeInterval(windowEnrichCooldownSeconds)
+            }
+        }
+        guard declinedNow > 0 else { return }
+        let bareCount = bare.count, declined = declinedNow, strikesToDecline = windowEnrichStrikesToDecline
+        let minutes = Int(windowEnrichDeclineSeconds / 60)
+        Self.log.info("updates: window enrichment of \(scope, privacy: .public): \(bareCount, privacy: .public) row(s) came back bare — \(declined, privacy: .public) now declined for \(minutes, privacy: .public) min (\(strikesToDecline, privacy: .public) strikes); a tap still asks")
+    }
+
+    /// The ids one window batch sends: the un-enriched rows around the `index`-th VISIBLE row.
+    ///
+    /// Under a SENTIMENT filter the candidates come from the whole feed instead: a row is
+    /// hidden there until it is scored (no sentiment fails the facet), so picking from the
+    /// visible list sent only rows that were already scored — nothing — and the hidden rows
+    /// never got the score that would show them. The window starts at the place in
+    /// `allNewsArticles` of the visible row two behind `index` (as the visible window does),
+    /// or at the top when that is the first row, the list is empty or the index is gone — so
+    /// the hidden rows ABOVE the first visible one are reached too. Rows the SOURCE filter
+    /// hides stay out (they stay hidden whatever their score), and a hidden row is sent at
+    /// most once per load (`hiddenEnrichAttempts`): a degraded answer is not merged, so it
+    /// would otherwise be paid for again on every pass. In both branches a row the server
+    /// answered bare in two passes (`windowEnrichDeclined`) is not sent again while declined.
+    private func enrichmentWindowIDs(around index: Int) -> [String] {
+        let visible = newsArticles
+        let effective = effectiveFilterOptions
+        let now = Date()
+        let declined = Set(windowEnrichDeclined.compactMap { $0.value > now ? $0.key : nil })
+        guard !effective.sentiments.isEmpty else {
+            guard !visible.isEmpty, index >= 0, index < visible.count else { return [] }
+            let lower = max(0, index - 2)
+            let upper = min(visible.count, index + enrichLookahead)
+            return visible[lower..<upper]
+                .filter { !$0.aiProcessed && $0.isEnrichable && !declined.contains($0.apiId) }
+                .prefix(enrichBatchSize)
+                .map { $0.apiId }
+        }
+        let all = allNewsArticles
+        guard !all.isEmpty else { return [] }
+        var start = 0
+        let lowerRow = max(0, index - 2)
+        if lowerRow > 0, lowerRow < visible.count {
+            let anchorID = visible[lowerRow].id
+            start = all.firstIndex(where: { $0.id == anchorID }) ?? 0
+        }
+        var sourceOnly = effective
+        sourceOnly.sentiments = []
+        let attempted = hiddenEnrichAttempts
+        let picked: [NewsArticle] = Array(
+            all[start...]
+                .filter { (article: NewsArticle) -> Bool in
+                    guard !article.aiProcessed, article.isEnrichable, !declined.contains(article.apiId),
+                          sourceOnly.matches(article) else { return false }
+                    // A shown row is retried like any visible one; a hidden one is sent once.
+                    return effective.matches(article) || !attempted.contains(article.apiId)
+                }
+                .prefix(enrichBatchSize)
+        )
+        hiddenEnrichAttempts.formUnion(picked.filter { !effective.matches($0) }.map { $0.apiId })
+        return picked.map { $0.apiId }
+    }
+
+    /// The scroll pass's window enrichment, in its own task (`windowEnrichTask`) so the pass —
+    /// and the page it starts — never waits on a paid POST. While a batch is out, later passes
+    /// are dropped (`isEnriching`), so when it returns the reader may have scrolled past what it
+    /// covered: then exactly ONE follow-up window runs at the row they reached, if the feed and
+    /// the tab are still the same.
+    private func startWindowEnrichment(around index: Int, scope: String, token: UUID) {
+        guard isTabActive, snapshotSavedAt == nil, !isEnriching, windowEnrichTask == nil else { return }
+        windowEnrichTask = Task { [weak self] in
+            await self?.enrichVisibleWindow(around: index, scope: scope, token: token)
+            await self?.followUpWindowIfMoved(after: index, scope: scope, token: token)
+            // A newer load or an identity change already dropped (and cancelled) this task.
+            guard let self, self.loadToken == token else { return }
+            self.windowEnrichTask = nil
+        }
+    }
+
+    /// After a window batch: while it was out, every later pass was dropped (`isEnriching`), so
+    /// if the reader has since scrolled outside the window it covered, enrich ONE more window
+    /// at the row they reached — once, never a loop — while the feed, the chip and the tab are
+    /// the ones the batch was for. Without it the rows they stopped on stayed bare until they
+    /// scrolled again.
+    private func followUpWindowIfMoved(after index: Int, scope: String, token: UUID) async {
+        let reached = lastAppearedIndex
+        let covered = max(0, index - 2)..<(index + enrichLookahead)
+        guard !Task.isCancelled, loadToken == token, selectedTab?.scope == scope, isTabActive,
+              !covered.contains(reached) else { return }
+        await enrichVisibleWindow(around: reached, scope: scope, token: token)
     }
 
     /// Everything a load starts once its rows have painted: the enrichment of the top of the
@@ -1874,6 +2494,8 @@ final class UpdatesViewModel: ObservableObject {
         enrichTask?.cancel()
         enrichTask = Task { [weak self] in
             await self?.enrichVisibleWindow(around: 0, scope: scope, token: token)
+            // The reader may scroll while this first batch is out (their passes are dropped).
+            await self?.followUpWindowIfMoved(after: 0, scope: scope, token: token)
         }
     }
 
@@ -1895,12 +2517,35 @@ final class UpdatesViewModel: ObservableObject {
         }
     }
 
+    /// What one POST /enrich came to. The callers that send a HIDDEN row once per load
+    /// (`hiddenEnrichAttempts`) tell a degraded answer (sent: never re-sent automatically) from a
+    /// request that threw (it may never have reached the model: it may be sent again).
+    private enum EnrichOutcome {
+        /// A 2xx answer for the feed on screen: how many rows it merged (0 = a degraded answer),
+        /// and `bare` — the SENT ids the answer gave no summary: carried back with ai_processed
+        /// false and no bullets, or left out (a row the server no longer has). The window strikes
+        /// those (`strikeBareWindowRows`).
+        case merged(Int, bare: Set<String>)
+        /// The request threw — offline, a timeout, a 5xx, a 429 — not a cancellation.
+        case failed
+        /// Cancelled, or answered for a feed no longer on screen.
+        case dropped
+
+        var mergedCount: Int {
+            if case .merged(let count, _) = self { return count }
+            return 0
+        }
+    }
+
     /// Shared POST /enrich + merge. Never surfaced as `self.error`: the timeline
-    /// already on screen is valid, it just lacks AI bullets on some rows.
+    /// already on screen is valid, it just lacks AI bullets on some rows. Returns what it came to
+    /// (`EnrichOutcome`): merged rows — 0 for a degraded answer (`scoreUnratedRows` stops on it) —
+    /// a request that threw, or a cancelled / stale one.
+    @discardableResult
     private func requestEnrichment(
         ids: [String], scope: String, token: UUID, source: String
-    ) async {
-        guard !ids.isEmpty else { return }
+    ) async -> EnrichOutcome {
+        guard !ids.isEmpty else { return .merged(0, bare: []) }
         do {
             let response: EnrichUpdatesNewsResponse = try await apiClient.request(
                 endpoint: .enrichUpdatesNews(scope: scope, articleIds: ids),
@@ -1909,15 +2554,37 @@ final class UpdatesViewModel: ObservableObject {
             // Two-part staleness check: the token alone can pass against a NEWER
             // tab, applying this scope's enrichment to the wrong feed. The scope
             // check pins it to the visible tab.
-            guard loadToken == token, selectedTab?.scope == scope else { return }
+            guard loadToken == token, selectedTab?.scope == scope else { return .dropped }
             let merged = mergeEnrichment(response, scope: scope)
-            print("✅ UpdatesVM: Enriched \(merged)/\(ids.count) articles for \(scope) (\(source))")
+            let bare = Self.bareEnrichedIDs(in: response, sent: ids)
+            let sent = ids.count, bareCount = bare.count
+            Self.log.info("updates: enriched \(merged, privacy: .public)/\(sent, privacy: .public) rows of \(scope, privacy: .public) (\(source, privacy: .public)), \(bareCount, privacy: .public) answered bare")
+            return .merged(merged, bare: bare)
         } catch {
             let appError = AppError.from(error)
             // A cancelled enrich (scope or identity change) is not a failure worth a log line.
-            if appError.isCancellation { return }
-            print("⚠️ UpdatesVM: Enrichment (\(source)) failed for \(scope): \(appError.message)")
+            // APIClient wraps a cancellation into a network error, so the task is asked too.
+            if appError.isCancellation || Task.isCancelled { return .dropped }
+            let sent = ids.count
+            Self.log.warning("updates: enrichment (\(source, privacy: .public)) of \(sent, privacy: .public) rows of \(scope, privacy: .public) failed: \(appError.message)")
+            return .failed
         }
+    }
+
+    /// The SENT ids an answer gave no summary: every sent id except those it carried back
+    /// processed or with bullets. So a row carried back bare (ai_processed false, no bullets —
+    /// the rows `mergeEnrichment` skips) AND a row the answer left out are both here. Review #6:
+    /// the server answers nothing for a row it no longer has (the cleanup deleted it), and an
+    /// id left out was never struck, so it was re-sent on every pass. An id nobody sent never is.
+    private static func bareEnrichedIDs(in response: EnrichUpdatesNewsResponse, sent ids: [String]) -> Set<String> {
+        let sent = Set(ids)
+        var summarised: Set<String> = []
+        for dto in response.articles ?? [] where sent.contains(dto.id) {
+            let processed = dto.aiProcessed ?? false
+            let bullets = dto.summaryBullets ?? []
+            if processed || !bullets.isEmpty { summarised.insert(dto.id) }
+        }
+        return sent.subtracting(summarised)
     }
 
     /// Merge enrichment DTOs into `allNewsArticles` by id. Returns how many rows
@@ -2040,6 +2707,18 @@ final class UpdatesViewModel: ObservableObject {
 
     // MARK: - Filtering + grouping
 
+    /// Regroup when the phone's day changed since the rows were grouped: the section titles
+    /// (TODAY / YESTERDAY) are fixed at grouping time, and a quiet chip — no new story, so no
+    /// merge — kept yesterday's stories under TODAY after midnight. Called on a foreground
+    /// (`UpdatesView`'s didBecomeActive), a clock / day change, and a tab return. Snapshot rows
+    /// on a hidden tab wait for the tab (the live page replaces them on activation).
+    func regroupIfLocalDayChanged() {
+        guard let day = groupedLocalDay,
+              day != Calendar.current.startOfDay(for: Date()) else { return }
+        guard isTabActive || snapshotSavedAt == nil else { return }
+        applyFiltersAndGroup()
+    }
+
     /// True when the source/sentiment sheet is narrowing the feed. Drives the empty state's
     /// copy ("No stories match your filters" vs "No recent stories").
     var hasActiveFeedFilter: Bool {
@@ -2061,6 +2740,8 @@ final class UpdatesViewModel: ObservableObject {
     }
 
     private func groupNewsArticles() {
+        // TODAY / YESTERDAY below are relative to this day (`regroupIfLocalDayChanged`).
+        groupedLocalDay = Calendar.current.startOfDay(for: Date())
         var groups: [String: [NewsArticle]] = [:]
         for article in newsArticles {
             groups[article.sectionTitle, default: []].append(article)

@@ -225,7 +225,10 @@ def _news_svc(news_result):
     svc.fmp = MagicMock()
     svc.fmp.get_stock_news = AsyncMock(return_value=news_result)
     built = []
-    svc._build_and_cache_rows = lambda *a, **k: built.append(a) or [{"title": "row"}]
+    # The real writer always stamps `published_at`; the pagers serve dated rows only.
+    svc._build_and_cache_rows = lambda *a, **k: built.append(a) or [
+        {"title": "row", "published_at": "2026-12-20T15:00:00+00:00"}
+    ]
     svc._get_cached = lambda *a, **k: []
     svc._inflight = {}
     return svc, built
@@ -263,7 +266,7 @@ async def test_get_index_news_envelope_carries_fetch_failed_like_the_ticker_one(
 
     svc3, _ = _news_svc([{"title": "x"}])
     out3 = await svc3.get_index_news("^GSPC", 10, news_tickers="AAPL")
-    assert "fetch_failed" not in out3 and out3["articles"] == [{"title": "row"}]
+    assert "fetch_failed" not in out3 and [a["title"] for a in out3["articles"]] == ["row"]
 
 
 # ── W2 regress-C-1: a RAISED FMP news fetch (429 / auth) is an outage too ────────

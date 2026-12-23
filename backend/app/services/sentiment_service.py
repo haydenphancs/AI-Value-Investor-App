@@ -76,8 +76,9 @@ _NEWS_WINDOW_DAYS = 7
 # returned 250). Two pages cover ~12 days of ETH-grade coverage; the cap bounds the cost.
 _NEWS_PAGE_SIZE = 250
 _NEWS_MAX_PAGES = 2
-# How long a ticker's OWN 14-day fetch counts as done (`_own_fetch_at`). Matches the
-# `cached_at` freshness rule, so the two cannot disagree.
+# How long a ticker's OWN 14-day fetch counts as done (`_own_fetch_at`, the coverage
+# rule) and its STORED window counts as fresh (`_own_stored_at`, the freshness rule).
+# Matches the `cached_at` freshness rule, so the three cannot disagree.
 _OWN_FETCH_TTL = _DB_REFRESH_TTL
 # Hard cap, for the reason `_CACHE_MAX_ENTRIES` exists above: the memo lives on the
 # process-wide singleton and `_fetched_own_window` only READS a stamp, so nothing ever
@@ -251,6 +252,13 @@ class SentimentService:
         # do not reach back 7 days — the set would be judged "truncated" forever and
         # every uncached request would refetch.
         self._own_fetch_at: Dict[str, float] = {}
+        # ticker → monotonic stamp of the last time THIS service's fetched window was
+        # really STORED (the merge upsert succeeded), or the feed answered with nothing new
+        # so the stored rows are already current. The FRESHNESS rule reads this one, never
+        # the fetch memo above: that is stamped before the fire-and-forget persist, and a
+        # lost write (or a reader that lands before the write) must not pass the old rows
+        # off as fresh for 4 h. Same bound, same TTL.
+        self._own_stored_at: Dict[str, float] = {}
         # ticker → (monotonic stamp, instant since which that window is complete), set once
         # the fetched window is actually stored. Same reasons, same bound.
         self._own_coverage: Dict[str, Tuple[float, datetime]] = {}
@@ -276,6 +284,19 @@ class SentimentService:
 
     def _fetched_own_window(self, ticker: str) -> bool:
         stamp = self._own_fetch_map().get(ticker.upper())
+        return stamp is not None and (time.monotonic() - stamp) < _OWN_FETCH_TTL
+
+    def _note_own_store(self, ticker: str) -> None:
+        """Our fetched window is in the table now (see `_own_stored_at`). Runs on the
+        persist thread too, so it never raises and evicts over a list copy."""
+        memo = self.__dict__.setdefault("_own_stored_at", {})
+        memo.pop(ticker.upper(), None)          # re-insert so the order is by recency
+        memo[ticker.upper()] = time.monotonic()
+        for stale in list(memo)[: max(0, len(memo) - _OWN_FETCH_MAX_ENTRIES)]:
+            memo.pop(stale, None)
+
+    def _stored_own_window(self, ticker: str) -> bool:
+        stamp = self.__dict__.get("_own_stored_at", {}).get(ticker.upper())
         return stamp is not None and (time.monotonic() - stamp) < _OWN_FETCH_TTL
 
     def _note_own_coverage(self, ticker: str, covered_since: datetime) -> None:
@@ -563,6 +584,13 @@ class SentimentService:
         fmp_articles = await self._fetch_news(ticker, is_crypto=is_crypto)
 
         if not fmp_articles:
+            if not getattr(fmp_articles, "fetch_failed", False):
+                # A MEASURED empty feed: FMP has nothing new, so the stored rows are as
+                # current as they can be — fresh for the stamp's TTL. Without this, a
+                # ticker with old stored rows and a quiet feed would refetch on every
+                # request past the 15-minute result cache. A FAILED feed never stamps:
+                # the next request must retry it.
+                self._note_own_store(ticker)
             # Try loading stale DB data as fallback
             stale = await asyncio.to_thread(
                 self._load_from_db, ticker, stale_ok=True
@@ -612,9 +640,21 @@ class SentimentService:
             if not result.data:
                 return None
 
-            # Check freshness — is the most recent cached_at within 4h?
+            # Check freshness. FRESH = this process STORED the ticker's own 14-day window
+            # within the 4 h TTL (`_stored_own_window`: the merge upsert succeeded, or the
+            # feed had nothing new); otherwise the newest `cached_at` within 4 h. The
+            # stored stamp comes FIRST because `_persist_articles` no longer re-stamps
+            # `cached_at` on rows that already exist (the Updates sweeper reads it as a
+            # story's arrival): for a thin ticker whose refetch brought no new story,
+            # max(cached_at) stays old after our own fetch, and judged on it alone every
+            # request past the 15-minute result cache would refetch two FMP pages, forever.
+            # ⚠️ Never the FETCH memo here (`_fetched_own_window`, coverage rule only): it
+            # is stamped before the fire-and-forget persist, so a lost write — or a reader
+            # that lands before the write — would pass the OLD rows off as fresh for 4 h
+            # and cache a confident "0 articles". The stamp is per process, so a restart
+            # costs one extra fetch — the max(cached_at) fallback below.
             if not stale_ok:
-                latest_cached = max(
+                latest_cached = "" if self._stored_own_window(ticker) else max(
                     (r.get("cached_at") or "") for r in result.data
                 )
                 if latest_cached:
@@ -782,7 +822,20 @@ class SentimentService:
                 "published_at": published,  # None when unparseable — see above
                 "thumbnail_url": a.get("image") or "",
                 "article_url": url,
-                "cached_at": now.isoformat(),
+                # `cached_at` is DELIBERATELY NOT in the merge row: it is a FIRST-WRITE
+                # stamp, set only by the create-only pre-pass below (and by the column's
+                # `now()` default if the merge creates the row). The Updates sweeper reads
+                # max(published_at, cached_at) as a story's ARRIVAL (`_newest_arrival`), so
+                # re-stamping every existing row of this ticker on a sentiment refresh made
+                # week-old stories look like they had just landed and broke held move
+                # cards for nothing. `NewsCacheService` never re-stamps it either
+                # (`_first_write_columns`). This service's own 4-hour freshness rule reads
+                # its STORED stamp first for the same reason — see `_load_from_db`.
+                # `expires_at` stays in the merge row, reviving a FETCHED row that had
+                # expired (review #4, 2026-12-21, weighed): without it this write creates
+                # older rows live below an expired newer one, a hole every News-tab reader
+                # skips until the newest page lapses. A revival lands mid-list — a reader
+                # mid-walk may see one story twice — the same trade the Market feed makes.
                 "expires_at": expires,
             })
 
@@ -791,12 +844,19 @@ class SentimentService:
 
         # A NEW row gets its ticker chips here, or never: the merge below must leave
         # `related_tickers` out (it would strip the tickers the model added to a row that
-        # exists), so a row it creates takes the column's empty default. Create-only.
+        # exists), so a row it creates takes the column's empty default. Create-only —
+        # which is also why `cached_at` is set HERE and only here (`ignore_duplicates`
+        # never touches an existing row).
         from app.services.news_cache_service import NewsCacheService
+        first_seen = now.isoformat()
         try:
             self.supabase.table("ticker_news_cache").upsert(
                 [
-                    {**row, "related_tickers": NewsCacheService._parse_tickers(raw, ticker)}
+                    {
+                        **row,
+                        "related_tickers": NewsCacheService._parse_tickers(raw, ticker),
+                        "cached_at": first_seen,
+                    }
                     for row, raw in zip(rows, sources)
                 ],
                 on_conflict="ticker,external_id",
@@ -818,12 +878,58 @@ class SentimentService:
                 f"Persisted {len(rows)} articles for {ticker} "
                 f"to ticker_news_cache"
             )
+            self._renew_news_group(ticker, rows, expires)
+            # Only HERE, after the write landed: the freshness rule trusts this stamp
+            # (`_load_from_db`), so a failed merge leaves it unset and the next read
+            # past the result cache falls back to max(cached_at) and refetches.
+            self._note_own_store(ticker)
             since = getattr(articles, "covered_since", None)
             if since is not None:
                 self._note_own_coverage(ticker, since)
         except Exception as e:
             logger.warning(
-                f"Article persist failed for {ticker}: {e}"
+                "Article persist failed for %s: %s: %s — the window is not marked stored, "
+                "so freshness falls back to max(cached_at)", ticker, type(e).__name__, e,
+            )
+
+    def _renew_news_group(self, ticker: str, rows: List[Dict[str, Any]], expires: str) -> None:
+        """Renew every LIVE row of the ticker published at or after this write's oldest
+        instant to this write's expiry, as the news owner's newest-page writes do
+        (`NewsCacheService._build_and_cache_rows`).
+
+        Why (review #4, 2026-12-21): the news pager's offsets assume no row expires before
+        an older one, and FMP stamps batches to the same second. A same-second neighbour
+        this write did not send kept its old expiry and lapsed first; written back later,
+        it sat at a place a reader had already counted past. Live rows only: an expired
+        row this write did not fetch is never revived mid-list (the merge revives only the
+        rows it fetched). Never shortened, never a row dated over 2 h ahead, no column but
+        `expires_at`. Best-effort: a failure is logged, the next write retries it."""
+        from app.services.news_cache_service import NewsCacheService
+
+        now = datetime.now(timezone.utc)
+        future_limit = now + timedelta(hours=NewsCacheService._MARKET_FUTURE_SKEW_HOURS)
+        dated = [
+            t for t in (to_utc_instant(r.get("published_at")) for r in rows)
+            if t is not None and t <= future_limit
+        ]
+        if not dated:
+            return
+        try:
+            (
+                self.supabase.table("ticker_news_cache")
+                .update({"expires_at": expires}, returning="minimal")
+                .eq("ticker", ticker)
+                .gte("published_at", min(dated).isoformat())
+                .lte("published_at", future_limit.isoformat())
+                .gte("expires_at", now.isoformat())
+                .lt("expires_at", expires)
+                .execute()
+            )
+        except Exception as e:
+            logger.warning(
+                "Sentiment news expiry renewal failed for %s: %s: %s — a same-second group "
+                "or a newer row may expire before this write's rows; the next write renews "
+                "them", ticker, type(e).__name__, e,
             )
 
     # ── Data fetching ─────────────────────────────────────────────
@@ -863,9 +969,11 @@ class SentimentService:
 
             articles = await _page(0)
             if not getattr(articles, "fetch_failed", False):
-                # Our own window has been pulled for this ticker — see `_load_from_db`.
-                # Stamped on the FETCH, not on the persist: the write is fire-and-forget
-                # and a lost upsert must not re-arm the refetch loop.
+                # Our own window has been pulled for this ticker — the COVERAGE rule in
+                # `_load_from_db` (FMP has no more to give a busy ticker until it expires).
+                # Stamped on the FETCH, not on the persist, so a lost upsert cannot re-arm
+                # the truncated-set refetch loop. Freshness never reads it: that is the
+                # stored stamp (`_note_own_store`), set only once the write landed.
                 self._note_own_fetch(ticker)
             if getattr(articles, "fetch_failed", False):
                 # Keep the marker. `articles if articles else []` rebuilt a PLAIN `[]`

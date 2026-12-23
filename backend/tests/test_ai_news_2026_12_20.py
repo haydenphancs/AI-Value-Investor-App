@@ -58,6 +58,19 @@ class _Table:
     def gte(self, *a):
         return self
 
+    @property
+    def not_(self):
+        # `_get_cached(dated_only=True)` (the ticker / index pagers) reads dated rows only.
+        table = self
+
+        class _Not:
+            def is_(self, col, value):
+                assert value == "null"
+                table.filters.setdefault("_not_null", []).append(col)
+                return table
+
+        return _Not()
+
     def order(self, *a, **k):
         return self
 
@@ -76,6 +89,8 @@ class _Table:
                 db.fail_selects -= 1
                 raise RuntimeError("connection reset")
             rows = [dict(r) for r in db.rows.values() if r["ticker"] == self.filters.get("ticker")]
+            for col in self.filters.get("_not_null", []):
+                rows = [r for r in rows if r.get(col) is not None]
             rows.sort(key=lambda r: r.get("published_at") or "", reverse=True)
             start, end = getattr(self, "window", (0, len(rows)))
             return SimpleNamespace(data=rows[start:end + 1])
@@ -606,7 +621,8 @@ def test_only_the_load_that_set_the_paging_flag_clears_it():
     assert "defer{ifloadToken==token{isLoadingMore=false}}" in body
     assert "defer{isLoadingMore=false}" not in body
     assert "offset:requestedOffset" in body
-    assert body.index("guardloadedOffset==requestedOffsetelse{return}") < body.index("loadedOffset+=")
+    # The drop exit marks the run so the footer gets a new identity (review UPD-1, 2026-12-21).
+    assert body.index("guardloadedOffset==requestedOffsetelse{listRestarted=truereturn}") < body.index("loadedOffset+=")
 
 
 def test_an_aged_feed_is_checked_again_on_every_return():
@@ -650,10 +666,11 @@ def test_an_unchecked_card_claims_nothing_but_its_age():
 
 
 def test_the_background_merge_never_drops_the_pages_already_read():
-    merge = _body(_swift(_VM), "private func mergeNewestPage(_ response: UpdatesFeedResponse) {")
+    merge = _body(_swift(_VM), "private func mergeNewestPage(_ response: UpdatesFeedResponse) -> Bool {")
     kept = merge[merge.index("ifoverlaps{"):merge.index("}else{")]
     assert "letmerged:[NewsArticle]=fresh+allNewsArticles" in kept
-    assert "loadedOffset" not in kept, "moving the offset by the new rows can skip a story"
+    # Read (the offset-bound gate, review UPD-2 2026-12-21), never written.
+    assert not re.search(r"loadedOffset[+\-]?=(?!=)", kept), "moving the offset by the new rows can skip a story"
     assert "isEnrichable" in merge, "placeholder ids (raw_0) would match unrelated stories"
 
 
@@ -661,10 +678,11 @@ def test_the_background_merge_pages_on_and_keeps_the_newest_first():
     """A thin ticker's 20 rows (has_more false) gain a back-filled fortnight: the rest must be
     reachable, and the older rows must not take the top of the list (paid enrichment starts
     there)."""
-    merge = _body(_swift(_VM), "private func mergeNewestPage(_ response: UpdatesFeedResponse) {")
+    merge = _body(_swift(_VM), "private func mergeNewestPage(_ response: UpdatesFeedResponse) -> Bool {")
     kept = merge[merge.index("ifoverlaps{"):merge.index("}else{")]
-    more = "ifresponse.hasMore==true{hasMorePages=true}"
-    assert more in kept and kept.index(more) < kept.index("guard!fresh.isEmptyelse{return}"), (
+    # Through the offset-bound gate (review UPD-2 2026-12-21): never re-armed past offset 500.
+    more = "ifresponse.hasMore==true{hasMorePages=pageMayFollow(response.hasMore,after:loadedOffset)}"
+    assert more in kept and kept.index(more) < kept.index("guard!fresh.isEmptyelse{returnfalse}"), (
         "has_more must be taken even when the page holds no new story")
     assert "hasMorePages=false" not in kept, "page 0 cannot say that the pages below it ended"
     assert "allNewsArticles=merged.sorted{$0.publishedAt>$1.publishedAt}" in kept

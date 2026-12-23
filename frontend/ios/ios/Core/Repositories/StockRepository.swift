@@ -30,7 +30,7 @@ protocol StockRepositoryProtocol {
     func getStockOverview(ticker: String, range: String, interval: String?, extendedHours: Bool) async throws -> StockOverviewResponseDTO
     func getStockOverviewCore(ticker: String, range: String, interval: String?, extendedHours: Bool) async throws -> StockOverviewCoreResponseDTO
     func getStockQuote(ticker: String) async throws -> StockQuote
-    func getStockNews(ticker: String, limit: Int) async throws -> TickerNewsFeedResponse
+    func getStockNews(ticker: String, limit: Int, offset: Int) async throws -> TickerNewsFeedResponse
     func enrichStockNews(ticker: String, articleIds: [String]) async throws -> EnrichStockNewsResponse
     func getStockChart(ticker: String, range: String, interval: String?, extendedHours: Bool) async throws -> StockChartResponse
     func getAnalystAnalysis(ticker: String) async throws -> AnalystAnalysisDTO
@@ -534,21 +534,31 @@ final class StockRepository: StockRepositoryProtocol {
     }
 
     // MARK: - News
+    //
+    // The three detail feeds below page with `offset` (2026-12-21). Only the FIRST page is
+    // cached, under the same key as before: a deeper page shifts as new stories land at the
+    // head, and one key per offset would crowd the 200-entry cache, so it always goes to the
+    // network (the backend's own cache tiers absorb the cost). Page 0 is fenced like every
+    // ticker-detail read (`cacheFence`), and a successful enrichment is written into it
+    // (`mergeEnrichmentIntoCachedNews`).
 
-    func getStockNews(ticker: String, limit: Int = 50) async throws -> TickerNewsFeedResponse {
+    func getStockNews(ticker: String, limit: Int = 50, offset: Int = 0) async throws -> TickerNewsFeedResponse {
         let cacheKey = "news_\(ticker)"
+        let isFirstPage = offset <= 0
 
-        if let cached: TickerNewsFeedResponse = getCached(cacheKey, maxAge: CacheTTL.news) {
+        if isFirstPage, let cached: TickerNewsFeedResponse = getCached(cacheKey, maxAge: CacheTTL.news) {
             return cached
         }
 
         let epoch = cacheFence
         let response = try await apiClient.request(
-            endpoint: .getStockNews(ticker: ticker, limit: limit),
+            endpoint: .getStockNews(ticker: ticker, limit: limit, offset: max(0, offset)),
             responseType: TickerNewsFeedResponse.self
         )
 
-        setCache(cacheKey, value: response, ifEpoch: epoch)
+        if isFirstPage {
+            setCache(cacheKey, value: response, ifEpoch: epoch)
+        }
         return response
     }
 
@@ -557,24 +567,31 @@ final class StockRepository: StockRepositoryProtocol {
             endpoint: .enrichStockNews(ticker: ticker, articleIds: articleIds),
             responseType: EnrichStockNewsResponse.self
         )
+        mergeEnrichmentIntoCachedNews("news_\(ticker)", enriched: response.articles)
         return response
     }
 
     // MARK: - Crypto News
 
-    func getCryptoNews(symbol: String, limit: Int = 50) async throws -> TickerNewsFeedResponse {
+    func getCryptoNews(symbol: String, limit: Int = 50, offset: Int = 0) async throws -> TickerNewsFeedResponse {
         let cacheKey = "crypto_news_\(symbol)"
+        let isFirstPage = offset <= 0
 
-        if let cached: TickerNewsFeedResponse = getCached(cacheKey, maxAge: CacheTTL.news) {
+        if isFirstPage, let cached: TickerNewsFeedResponse = getCached(cacheKey, maxAge: CacheTTL.news) {
             return cached
         }
 
+        // Fenced like `getStockNews`: an answer still in flight across a sign-out, or across a
+        // pull-to-refresh whose faster answer already landed, must not overwrite the cache.
+        let epoch = cacheFence
         let response = try await apiClient.request(
-            endpoint: .getCryptoNews(symbol: symbol, limit: limit),
+            endpoint: .getCryptoNews(symbol: symbol, limit: limit, offset: max(0, offset)),
             responseType: TickerNewsFeedResponse.self
         )
 
-        setCache(cacheKey, value: response)
+        if isFirstPage {
+            setCache(cacheKey, value: response, ifEpoch: epoch)
+        }
         return response
     }
 
@@ -583,6 +600,7 @@ final class StockRepository: StockRepositoryProtocol {
             endpoint: .enrichCryptoNews(symbol: symbol, articleIds: articleIds),
             responseType: EnrichStockNewsResponse.self
         )
+        mergeEnrichmentIntoCachedNews("crypto_news_\(symbol)", enriched: response.articles)
         return response
     }
 
@@ -591,19 +609,24 @@ final class StockRepository: StockRepositoryProtocol {
     // /etfs/{symbol}/news → news_cache_service), so an ETF's News tab and its
     // Updates tab show the same articles + AI summaries.
 
-    func getETFNews(symbol: String, limit: Int = 50) async throws -> TickerNewsFeedResponse {
+    func getETFNews(symbol: String, limit: Int = 50, offset: Int = 0) async throws -> TickerNewsFeedResponse {
         let cacheKey = "etf_news_\(symbol)"
+        let isFirstPage = offset <= 0
 
-        if let cached: TickerNewsFeedResponse = getCached(cacheKey, maxAge: CacheTTL.news) {
+        if isFirstPage, let cached: TickerNewsFeedResponse = getCached(cacheKey, maxAge: CacheTTL.news) {
             return cached
         }
 
+        // Fenced like `getStockNews` (see `getCryptoNews`).
+        let epoch = cacheFence
         let response = try await apiClient.request(
-            endpoint: .getETFNews(symbol: symbol, limit: limit),
+            endpoint: .getETFNews(symbol: symbol, limit: limit, offset: max(0, offset)),
             responseType: TickerNewsFeedResponse.self
         )
 
-        setCache(cacheKey, value: response)
+        if isFirstPage {
+            setCache(cacheKey, value: response, ifEpoch: epoch)
+        }
         return response
     }
 
@@ -612,7 +635,32 @@ final class StockRepository: StockRepositoryProtocol {
             endpoint: .enrichETFNews(symbol: symbol, articleIds: articleIds),
             responseType: EnrichStockNewsResponse.self
         )
+        mergeEnrichmentIntoCachedNews("etf_news_\(symbol)", enriched: response.articles)
         return response
+    }
+
+    /// Writes a successful enrichment into the CACHED first page of that feed. The view models
+    /// merge it into their own rows only, so reopening the screen within `CacheTTL.news` showed
+    /// the pre-enrichment page again (no summaries) and sent the same ids to be enriched again.
+    /// Only an entry still cached changes, and it keeps its age and cap: this never extends a
+    /// page's life, nor brings back one a sign-out or a pull-to-refresh dropped.
+    private func mergeEnrichmentIntoCachedNews(_ cacheKey: String, enriched: [StockNewsArticle]) {
+        guard let entry = cache[cacheKey], let page = entry.data as? TickerNewsFeedResponse else { return }
+        let byId = Dictionary(
+            enriched.filter { $0.isEnriched }.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        guard !byId.isEmpty else { return }
+        var changed = 0
+        let merged = page.articles.map { article -> StockNewsArticle in
+            guard let row = byId[article.id] else { return article }
+            changed += 1
+            return article.applyingEnrichment(row)
+        }
+        guard changed > 0 else { return }
+        cache[cacheKey] = CacheEntry(
+            data: page.replacingArticles(merged), timestamp: entry.timestamp, maxAge: entry.maxAge
+        )
     }
 
     // MARK: - Crypto Fear & Greed
@@ -1527,6 +1575,12 @@ struct StockNewsArticle: nonisolated Codable, Identifiable {
     let sentimentConfidence: Int?
     let relatedTickers: [String]?
     let aiProcessed: Bool?
+    /// `related_ticker_types`: the asset class of each NON-stock related symbol the server
+    /// could classify (`{"SPY": "etf", "GCUSD": "commodity"}`), so a chip opens the ETF /
+    /// coin / commodity / index screen instead of the equity one. Absent from an older
+    /// backend, and read LOSSILY (`NewsTickerTypeMap`): a malformed map is an empty one, never
+    /// a feed that fails to decode. `var` with a default, for the reason `sourceLogoUrl` gives.
+    var relatedTickerTypes: NewsTickerTypeMap? = nil
 
     // Backend returns: headline, source_name, source_logo_url, thumbnail_url,
     // article_url, published_at, summary_bullets, sentiment_confidence,
@@ -1545,7 +1599,80 @@ struct StockNewsArticle: nonisolated Codable, Identifiable {
         case sentimentConfidence = "sentiment_confidence"
         case relatedTickers = "related_tickers"
         case aiProcessed = "ai_processed"
+        case relatedTickerTypes = "related_ticker_types"
     }
+}
+
+extension StockNewsArticle {
+    /// The server really enriched this row: it says so, or it carries AI bullets. The one test
+    /// every enrichment merge applies, so a row the model could not summarise stays retryable.
+    var isEnriched: Bool {
+        (aiProcessed ?? false) || summaryBullets?.isEmpty == false
+    }
+
+    /// This row with the AI fields of `enriched` (bullets, sentiment, confidence), for the
+    /// repository's cached first page. Only real AI bullets, never a raw-summary pseudo-bullet
+    /// (the view models' merge, `NewsFeedPager.mergeEnrichment`, does the same).
+    func applyingEnrichment(_ enriched: StockNewsArticle) -> StockNewsArticle {
+        StockNewsArticle(
+            id: id,
+            title: title,
+            summary: summary,
+            summaryBullets: enriched.summaryBullets ?? [],
+            source: source,
+            sourceLogoUrl: sourceLogoUrl,
+            publishedAt: publishedAt,
+            url: url,
+            imageUrl: imageUrl,
+            sentiment: enriched.sentiment,
+            sentimentConfidence: enriched.sentimentConfidence,
+            relatedTickers: relatedTickers,
+            aiProcessed: true,
+            relatedTickerTypes: relatedTickerTypes
+        )
+    }
+}
+
+/// `related_ticker_types`, decoded key by key. A value that is not a string is skipped, and a
+/// field that is not an object at all decodes as an empty map: one malformed entry must never
+/// fail the whole news feed (a decode failure is the tab's failure card). The symbol keys and
+/// class values are kept as sent; `NewsTickerChip.routableTypes(_:)` normalises and filters.
+struct NewsTickerTypeMap: nonisolated Codable, Sendable {
+    let types: [String: String]
+
+    init(_ types: [String: String] = [:]) {
+        self.types = types
+    }
+
+    nonisolated init(from decoder: Decoder) throws {
+        guard let object = try? decoder.container(keyedBy: NewsTickerTypeKey.self) else {
+            self.types = [:]
+            return
+        }
+        var types: [String: String] = [:]
+        for key in object.allKeys {
+            if let value = try? object.decode(String.self, forKey: key) {
+                types[key.stringValue] = value
+            }
+        }
+        self.types = types
+    }
+
+    nonisolated func encode(to encoder: Encoder) throws {
+        var object = encoder.container(keyedBy: NewsTickerTypeKey.self)
+        for (symbol, value) in types {
+            guard let key = NewsTickerTypeKey(stringValue: symbol) else { continue }
+            try object.encode(value, forKey: key)
+        }
+    }
+}
+
+/// Dynamic coding key: `related_ticker_types` is keyed by ticker symbol.
+private struct NewsTickerTypeKey: CodingKey {
+    var stringValue: String
+    var intValue: Int?
+    init?(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { self.stringValue = String(intValue); self.intValue = intValue }
 }
 
 // MARK: - Ticker News Feed Response (wrapper from /stocks/{ticker}/news)
@@ -1555,10 +1682,30 @@ struct TickerNewsFeedResponse: nonisolated Codable {
     let ticker: String
     let cached: Bool?
     let cacheAgeSeconds: Int?
+    /// The `offset` this page starts at (the five detail news routes page since 2026-12-21).
+    /// Optional: an older backend omits it. `var` with a default, as `StockNewsArticle` explains.
+    var offset: Int? = nil
+    /// `has_more`: another page MAY exist at `offset + articles.count`. Missing (an older
+    /// backend) means no: the tab then reveals only what this page holds, as it always did.
+    var hasMore: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
         case articles, ticker, cached
         case cacheAgeSeconds = "cache_age_seconds"
+        case offset
+        case hasMore = "has_more"
+    }
+
+    /// This page with `articles` in place of its own (the repository's enrichment merge).
+    func replacingArticles(_ articles: [StockNewsArticle]) -> TickerNewsFeedResponse {
+        TickerNewsFeedResponse(
+            articles: articles,
+            ticker: ticker,
+            cached: cached,
+            cacheAgeSeconds: cacheAgeSeconds,
+            offset: offset,
+            hasMore: hasMore
+        )
     }
 }
 
@@ -3897,8 +4044,15 @@ final class MockStockRepository: StockRepositoryProtocol {
         )
     }
 
-    func getStockNews(ticker: String, limit: Int) async throws -> TickerNewsFeedResponse {
-        TickerNewsFeedResponse(
+    func getStockNews(ticker: String, limit: Int, offset: Int) async throws -> TickerNewsFeedResponse {
+        // One page: anything deeper is the end of the feed.
+        guard offset <= 0 else {
+            return TickerNewsFeedResponse(
+                articles: [], ticker: ticker, cached: true, cacheAgeSeconds: 0,
+                offset: offset, hasMore: false
+            )
+        }
+        return TickerNewsFeedResponse(
             articles: [
                 StockNewsArticle(
                     id: "1",
@@ -3921,7 +4075,9 @@ final class MockStockRepository: StockRepositoryProtocol {
             ],
             ticker: ticker,
             cached: true,
-            cacheAgeSeconds: 0
+            cacheAgeSeconds: 0,
+            offset: 0,
+            hasMore: false
         )
     }
 

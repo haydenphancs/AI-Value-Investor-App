@@ -23,7 +23,10 @@ to be a stock. A stored value is honoured when it is meaningful; otherwise the
 symbol decides.
 """
 
-from typing import Any, Optional
+import logging
+from typing import Any, Dict, FrozenSet, Iterable, Optional
+
+logger = logging.getLogger(__name__)
 
 # FMP's USD-suffixed commodity codes. Checked BEFORE the crypto heuristic below:
 # the generic `endswith("USD")` test would otherwise swallow GCUSD/CLUSD/... and
@@ -291,3 +294,66 @@ def profile_is_fund(profile: Any) -> bool:
     if not isinstance(profile, dict):
         return False
     return profile.get("isEtf") is True or profile.get("isFund") is True
+
+
+# ── News related-ticker chips ─────────────────────────────────────────────────
+
+#: Codes in `market_news_relevance.MARKET_INSTRUMENT_SYMBOLS` that are NOT a listed fund
+#: (index / rate / dollar codes, bare coin names, and symbols that are also a company or
+#: another instrument: DOW is Dow Inc., USD a leveraged ETF, OIL an ETN and a word).
+_NOT_A_FUND = frozenset({
+    "SPX", "INX", "GSPC", "DJI", "DJIA", "DOW", "IXIC", "NDX", "RUT", "VIX", "NYA",
+    "SP500", "NASDAQ", "NYSE", "DXY", "TNX", "TYX", "FVX", "IRX", "USD", "OIL",
+    "BTC", "ETH", "SOL", "XRP", "DOGE", "ADA", "BNB", "AVAX", "USDT", "USDC",
+})
+#: Commodity-proxy funds the news routes ask about (`COMMODITY_NEWS_TICKERS`) that the
+#: relevance list does not carry.
+_EXTRA_FUNDS = frozenset({"PPLT", "PALL", "GLDM", "SGOL", "AAAU", "BAR", "SIVR"})
+_WELL_KNOWN_FUNDS: Optional[FrozenSet[str]] = None
+
+
+def _well_known_funds() -> FrozenSet[str]:
+    global _WELL_KNOWN_FUNDS
+    if _WELL_KNOWN_FUNDS is None:
+        from app.services.market_news_relevance import MARKET_INSTRUMENT_SYMBOLS
+
+        _WELL_KNOWN_FUNDS = frozenset(MARKET_INSTRUMENT_SYMBOLS - _NOT_A_FUND) | _EXTRA_FUNDS
+    return _WELL_KNOWN_FUNDS
+
+
+def news_ticker_types(symbols: Iterable[Any]) -> Dict[str, str]:
+    """``{SYMBOL: class}`` for the related-ticker chips of a news page, listing ONLY the
+    symbols known to be something other than a stock (``etf`` | ``crypto`` |
+    ``commodity`` | ``index``). A symbol left out is unknown and opens as a stock, as
+    every chip did before (an ETF chip opened the stock screen, which cannot render a
+    fund).
+
+    Zero I/O: the symbol rules above, a fixed list of well-known funds, and the ETF
+    bundles this process already holds (`etf_service.fund_symbols_in_memory`). Never
+    raises: a failed evidence read only leaves symbols unknown (logged).
+    """
+    out: Dict[str, str] = {}
+    pending = []
+    for raw in symbols or ():
+        sym = raw.strip().upper() if isinstance(raw, str) else ""
+        if not sym or sym in out:
+            continue
+        cls = detect_asset_class(sym)
+        if cls != "stock":
+            out[sym] = cls
+        elif sym in _well_known_funds():
+            out[sym] = "etf"
+        else:
+            pending.append(sym)
+    if pending:
+        try:
+            from app.services.etf_service import fund_symbols_in_memory
+
+            for sym in fund_symbols_in_memory(pending):
+                out[sym] = "etf"
+        except Exception as e:  # noqa: BLE001 — evidence is optional
+            logger.warning(
+                "News chip fund evidence failed for %d symbol(s): %s: %s",
+                len(pending), type(e).__name__, e,
+            )
+    return out

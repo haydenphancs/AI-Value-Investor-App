@@ -26,33 +26,63 @@ struct TickerNewsArticle: Identifiable {
     var summaryBullets: [String]
     let articleURL: URL?
     var aiProcessed: Bool
+    /// The NON-stock related symbols the server could classify (`related_ticker_types`), keyed
+    /// by upper-cased symbol, valued with a class `MarketTickerType.resolve` trusts ("etf",
+    /// "crypto", "commodity", "index") — built only by `NewsTickerChip.routableTypes(_:)`. A
+    /// symbol not in it is unknown and routes as before. Empty from an older backend.
+    var relatedTickerTypes: [String: String] = [:]
 
+    /// The card's relative time, by calendar day in the phone's own calendar and zone.
     var timeAgo: String {
-        let interval = Date().timeIntervalSince(publishedAt)
-        guard interval > 0 else { return "Just now" }
-        let minutes = Int(interval / 60)
-        let hours = Int(interval / 3600)
-        let days = Int(interval / 86400)
-
-        if minutes < 1 {
-            return "Just now"
-        } else if minutes < 60 {
-            return "\(minutes)m ago"
-        } else if hours < 24 {
-            return "\(hours)h ago"
-        } else if days == 1 {
-            return "Yesterday"
-        } else if days < 7 {
-            return "\(days)d ago"
-        } else {
-            let formatter = DateFormatter()
-            formatter.dateFormat = "MMM d"
-            return formatter.string(from: publishedAt)
-        }
+        TickerNewsTimeLabel.label(for: publishedAt)
     }
 
     var hasSummary: Bool {
         !summaryBullets.isEmpty
+    }
+}
+
+// MARK: - Relative Time Label
+
+/// The detail News card's time label, counted in CALENDAR days rather than 24-hour blocks.
+///
+/// It used to divide the elapsed seconds: a story from 20:00 two days back read "Yesterday" at
+/// 09:00, and anything older than a week printed "Dec 19" with no year, so a thin ticker's
+/// year-old story read as two days old. Now: minutes, then hours while it is still the same
+/// day; "Yesterday" for the calendar day before; "Nd ago" under a week of calendar days; then
+/// the date, with the year whenever it is not this year. The formatters are built once.
+enum TickerNewsTimeLabel {
+    static func label(
+        for date: Date,
+        now: Date = Date(),
+        calendar: Calendar = .autoupdatingCurrent
+    ) -> String {
+        let interval = now.timeIntervalSince(date)
+        // A server clock slightly ahead of the phone is "Just now", never a negative age.
+        guard interval >= 60 else { return "Just now" }
+        // Under an hour reads in minutes even across midnight: a five-minute-old story is not
+        // "Yesterday".
+        if interval < 3600 { return "\(Int(interval / 60))m ago" }
+        if calendar.isDate(date, inSameDayAs: now) { return "\(Int(interval / 3600))h ago" }
+        let days = calendar.dateComponents(
+            [.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)
+        ).day ?? 0
+        if days <= 1 { return "Yesterday" }
+        if days < 7 { return "\(days)d ago" }
+        let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
+        return (sameYear ? dayFormatter : dayYearFormatter).string(from: date)
+    }
+
+    private static let dayFormatter = makeFormatter(template: "MMMd")
+    private static let dayYearFormatter = makeFormatter(template: "MMMdyyyy")
+
+    private static func makeFormatter(template: String) -> DateFormatter {
+        let f = DateFormatter()
+        f.locale = .autoupdatingCurrent
+        f.calendar = .autoupdatingCurrent
+        f.timeZone = .autoupdatingCurrent
+        f.setLocalizedDateFormatFromTemplate(template)
+        return f
     }
 }
 

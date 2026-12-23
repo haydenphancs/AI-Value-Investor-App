@@ -40,6 +40,9 @@ _IOS_ARTICLE_KEYS = {
     "thumbnail_url",
     "article_url",
     "related_tickers",
+    # 2026-12-21: `{SYMBOL: class}` for non-stock chips; iOS `StockNewsArticle` decodes it
+    # as an OPTIONAL dictionary (an older app ignores it).
+    "related_ticker_types",
     "ai_processed",
 }
 
@@ -80,11 +83,59 @@ def test_feed_envelope_keys_match_ios():
         ticker="NVDA",
     )
     assert set(feed.model_dump().keys()) == {
-        "articles", "ticker", "cached", "cache_age_seconds"
+        # `offset` / `has_more` (2026-12-21): iOS `TickerNewsFeedResponse` decodes both as
+        # OPTIONAL (an older backend omits them; a missing has_more reads as false).
+        "articles", "ticker", "cached", "cache_age_seconds", "offset", "has_more",
     }
     assert feed.ticker == "NVDA"
     assert feed.cached is True
     assert feed.cache_age_seconds == 42
+    assert feed.offset == 0 and feed.has_more is False, "an envelope without them pages nothing"
+
+
+@pytest.mark.parametrize("has_more,offset,n,expected", [
+    (True, 0, 1, True),
+    (True, 450, 50, True),        # next offset 500: still a valid request
+    (True, 451, 50, False),       # next offset 501 would be refused by the route
+    ("true", 0, 1, False),        # only an explicit bool True
+    (1, 0, 1, False),
+    (None, 0, 1, False),
+    (False, 0, 1, False),
+])
+def test_feed_has_more_is_explicit_and_capped(has_more, offset, n, expected):
+    feed = news_feed_from_payload(
+        {"articles": [_cache_row(id=f"id-{i}") for i in range(n)], "has_more": has_more,
+         "offset": offset},
+        ticker="NVDA",
+    )
+    assert feed.has_more is expected
+
+
+@pytest.mark.parametrize("offset,expected", [(50, 50), (-3, 0), ("50", 0), (True, 0), (None, 0)])
+def test_feed_offset_is_sanitised(offset, expected):
+    feed = news_feed_from_payload({"articles": [], "offset": offset}, ticker="NVDA")
+    assert feed.offset == expected
+
+
+def test_chip_types_list_only_known_non_stock_symbols():
+    row = _cache_row(related_tickers=["NVDA", "GLD", "BTCUSD", "^GSPC", "GCUSD", "DOW", "", None, 7])
+    [article] = news_articles_from_rows([row])
+    assert article.related_ticker_types == {
+        "GLD": "etf", "BTCUSD": "crypto", "^GSPC": "index", "GCUSD": "commodity",
+    }, "DOW is Dow Inc. (a stock); an unknown symbol is left out, never guessed"
+    plain = news_article_from_row(_cache_row(related_tickers=["NVDA"]))
+    assert plain.related_ticker_types is None
+
+
+def test_a_failing_chip_classifier_never_fails_the_feed(monkeypatch):
+    import app.services.asset_class as ac
+
+    def boom(_symbols):
+        raise RuntimeError("classifier broke")
+
+    monkeypatch.setattr(ac, "news_ticker_types", boom)
+    feed = news_feed_from_payload({"articles": [_cache_row()]}, ticker="NVDA")
+    assert len(feed.articles) == 1 and feed.articles[0].related_ticker_types is None
 
 
 def test_enrich_response_keys_match_ios():

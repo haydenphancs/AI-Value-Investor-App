@@ -12,8 +12,9 @@ from fastapi.responses import JSONResponse
 
 from app.dependencies import (
     MarketFanoutRateLimit,
+    NewsEnrichRateLimit,
+    NewsHistoryRateLimit,
     MarketRateLimit,
-    StandardRateLimit,
     get_current_user_id,
 )
 from app.api.chart_history_http import (
@@ -23,7 +24,7 @@ from app.api.chart_history_http import (
 )
 from app.schemas.chart_history import ChartHistoryResponse, ChartPricesResponse
 from app.services.price_history_service import ASSET_INDEX, MAX_PAGE_LIMIT
-from typing import Optional, Dict, Any
+from typing import Annotated, Optional, Dict, Any
 import logging
 import re
 import traceback
@@ -32,6 +33,7 @@ from app.api.error_response import (
     ErrorCode,
     error_response_from_exception,
     make_error_response,
+    news_error_response,
     upstream_error_response,
 )
 from app.services.index_service import get_index_service, profiled_proxy_symbol
@@ -44,6 +46,7 @@ from app.schemas.index import (
 )
 from app.schemas.news import (
     MAX_ENRICH_ARTICLE_IDS,
+    MAX_NEWS_OFFSET,
     EnrichNewsResponse,
     TickerNewsFeedResponse,
     news_articles_from_rows,
@@ -67,12 +70,10 @@ logger = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(get_current_user_id), MarketRateLimit])
 
 
-# Top-weighted constituent tickers for news queries
-_INDEX_NEWS_TICKERS: Dict[str, str] = {
-    "^GSPC": "AAPL,MSFT,NVDA,AMZN,GOOGL,META,TSLA,BRK-B,JPM,V",
-    "^DJI":  "AAPL,MSFT,AMZN,NVDA,JPM,V,UNH,HD,PG,JNJ",
-    "^IXIC": "AAPL,MSFT,NVDA,AMZN,GOOGL,META,TSLA,AVGO,COST,NFLX",
-}
+# Top-weighted constituent tickers for news queries. The map lives in the news service
+# now: the Updates timeline and the insight sweeper write the same `^GSPC` cache key and
+# must fetch the same constituents (`news_cache_service.news_source`).
+from app.services.news_cache_service import INDEX_NEWS_TICKERS as _INDEX_NEWS_TICKERS  # noqa: E402
 
 
 # Normalization always prefixes '^', so a valid index symbol is that caret plus
@@ -103,6 +104,10 @@ def _invalid_news_symbol(raw: str) -> JSONResponse:
 async def get_index_news(
     symbol: str,
     limit: int = Query(50, ge=1, le=50),
+    # Annotated, so a direct call (a test, another handler) gets a real 0, never the
+    # `Query(...)` marker object; FastAPI still enforces 0..MAX_NEWS_OFFSET.
+    offset: Annotated[int, Query(ge=0, le=MAX_NEWS_OFFSET)] = 0,
+    _history: None = NewsHistoryRateLimit,
 ):
     """
     Get news for an index using its top constituent tickers.
@@ -120,14 +125,14 @@ async def get_index_news(
 
     try:
         service = get_news_cache_service()
-        feed = await service.get_index_news(symbol, limit, news_tickers=news_tickers)
-    except Exception as e:
-        logger.error(
-            f"Index news failed for {symbol}: {type(e).__name__}: {e}", exc_info=True
+        # An index with no constituent map (^VIX) has no feed: the service answers an
+        # empty page for it and never asks FMP (`news/stock` with no symbols is AAPL's news).
+        feed = await service.get_index_news(
+            symbol, limit, news_tickers=news_tickers, offset=offset,
         )
-        if (resp := upstream_error_response(e, ticker=symbol, step="index_news")) is not None:
-            return resp
-        raise HTTPException(status_code=500, detail="News service unavailable")
+    except Exception as e:
+        # Typed body, never a bare 500 (invariant #3); the helper logs.
+        return news_error_response(e, ticker=symbol, step="index_news")
 
     # An outage with nothing stored must not read as "no news" (as on the stock route).
     outage = news_outage(feed, symbol)
@@ -144,7 +149,7 @@ async def enrich_index_news(
     # Throttled: an unauthenticated caller could otherwise trigger up to
     # MAX_ENRICH_ARTICLE_IDS paid Gemini enrichments per request, unbounded.
     # Per-install for guests (X-Guest-Id); mirrors updates.py's enrich route.
-    _rate: None = StandardRateLimit,
+    _rate: None = NewsEnrichRateLimit,
 ):
     """
     AI-enrich specific index news articles on demand.

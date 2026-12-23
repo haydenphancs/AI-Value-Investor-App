@@ -52,7 +52,19 @@ from _price_fakes import PriceFromFMPFake
 
 NOW = datetime.now(timezone.utc)
 MODEL = "gemini-2.5-flash-lite"
+#: The Market page scan's projection, as the fake parses a `select(...)`.
+_SCAN_COLS = [c.strip() for c in NewsCacheService._MARKET_SCAN_COLUMNS.split(",")]
 FAR = (NOW + timedelta(days=2)).isoformat()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_now():
+    """`NOW` / `FAR` are read per test, never only at import: a long suite run collects this
+    file up to ~40 min before it runs, and an import-time `NOW` was then past by the service's
+    real clock (2026-12-22: test_f2 / test_mi2 failed in a 46-min run, pass alone)."""
+    global NOW, FAR
+    NOW = datetime.now(timezone.utc)
+    FAR = (NOW + timedelta(days=2)).isoformat()
 
 
 # ── An in-memory `ticker_news_cache` (reads, projections, updates, upserts) ──
@@ -68,7 +80,9 @@ class _DB:
         self.calls = []
         self.fail_on_call = fail_on_call
         self.fail_lookup = fail_lookup
-        #: The next N page reads (`select("*")`) raise, like a transient PostgREST error.
+        #: The next N page reads raise, like a transient PostgREST error. A PAGE READ is the
+        #: Market page scan (`_MARKET_SCAN_COLUMNS`) or any other `select("*")` — never the
+        #: page's whole-row read by id that follows a scan (`fail_page_rows` for that one).
         self.fail_reads = 0
         #: Every upsert raises (a write outage).
         self.fail_upserts = False
@@ -76,10 +90,35 @@ class _DB:
         #: upsert after them still succeeds (review round 5, R5-1).
         self.fail_prepass = 0
         self.prepass_failures = 0
-        #: 1-based ordinals of page reads (`select("*")`) that raise.
+        #: 1-based ordinals of page reads (see `fail_reads`) that raise.
         self.fail_read_calls = set()
         self.read_calls = 0
         self.upserts = []
+        #: Every UPDATE: (payload, filters, rows matched).
+        self.updates = []
+        #: Every UPDATE raises (the Market renewal's / an enrichment write's outage).
+        self.fail_updates = False
+        #: PostgREST's max-rows: a `.range()` read returns at most this many rows.
+        self.max_rows = None
+        #: The Market ingest's cached-headline lookup (a projected read with `headline`
+        #: and no `external_id` filter) raises.
+        self.fail_copy_lookup = False
+        #: The next N whole-row reads of a Market page (`select("*")` by id, after its
+        #: projected scan) raise.
+        self.fail_page_rows = 0
+        #: Runs (with this DB) just before a whole-row page read is answered — e.g. a row
+        #: expiring between the scan and the row read.
+        self.before_page_rows = None
+        #: Raised in order, one per existing-row lookup (`in_("external_id")`): blips.
+        self.lookup_errors = []
+        #: Raised in order, one per cached-headline (syndicated-copy) lookup: blips.
+        self.copy_lookup_errors = []
+        #: The kind of every read, in order: "scan", "page_rows", "lookup", "copies",
+        #: "select" (any other `select("*")`) or "projected".
+        self.reads = []
+        #: The ids each whole-row page read asked for, and each scan's `.order()` calls.
+        self.page_row_ids = []
+        self.scan_orders = []
         self._n = 0
 
     def table(self, name):
@@ -125,6 +164,7 @@ class _Query:
         self._filters = []
         self._lo, self._hi = 0, None
         self._ordered = False
+        self._orders = []
         self._payload = None
         self._kw = {}
 
@@ -146,36 +186,91 @@ class _Query:
         self._filters.append((col, "gte", value))
         return self
 
+    def lte(self, col, value):
+        self._filters.append((col, "lte", value))
+        return self
+
+    def lt(self, col, value):
+        self._filters.append((col, "lt", value))
+        return self
+
+    def filter(self, col, operator, criteria):
+        # Only the form the service sends: the enrichment's first-writer-wins guard,
+        # `ai_processed IS NOT TRUE` (NULL counts as not processed).
+        assert (operator, criteria) == ("not.is", "true"), (operator, criteria)
+        self._filters.append((col, "is_not_true", None))
+        return self
+
     def order(self, col, **kwargs):
         self._ordered = True
+        self._orders.append((col, dict(kwargs)))
         return self
 
     def range(self, lo, hi):
         self._lo, self._hi = lo, hi
         return self
 
-    def update(self, data):
-        self._mode, self._payload = "update", data
+    def update(self, data, **kwargs):
+        self._mode, self._payload, self._kw = "update", data, kwargs
         return self
 
     def upsert(self, rows, **kwargs):
         self._mode, self._payload, self._kw = "upsert", rows, kwargs
         return self
 
+    def _read_kind(self):
+        if self._mode != "select":
+            return None
+        ops = {(c, o) for c, o, _ in self._filters}
+        if self._cols == _SCAN_COLS:
+            return "scan"
+        if self._cols is None:
+            if ("id", "in") in ops and ("expires_at", "gte") in ops:
+                return "page_rows"
+            return "select"
+        if ("external_id", "in") in ops:
+            return "lookup"
+        if "headline" in self._cols:
+            return "copies"
+        return "projected"
+
     def execute(self):
         db = self._db
         db.calls.append((self._mode, tuple((c, o) for c, o, _ in self._filters)))
+        kind = self._read_kind()
+        if kind is not None:
+            db.reads.append(kind)
+        if kind == "scan":
+            db.scan_orders.append(list(self._orders))
+        if kind == "page_rows":
+            db.page_row_ids.append(next(v for c, o, v in self._filters if (c, o) == ("id", "in")))
         if db.fail_on_call is not None and len(db.calls) == db.fail_on_call:
             raise RuntimeError("supabase 520")
-        if db.fail_lookup and any(c == "external_id" for c, _, _ in self._filters):
+        if kind == "lookup" and db.lookup_errors:
+            raise db.lookup_errors.pop(0)
+        if kind == "copies" and db.copy_lookup_errors:
+            raise db.copy_lookup_errors.pop(0)
+        # The existence lookup is a READ: an expires_at-only UPDATE by external id (the
+        # MI-2 revival) is not one.
+        if db.fail_lookup and kind == "lookup":
             raise RuntimeError("supabase 520 on lookup")
-        if self._mode == "select" and self._cols is None:
+        if db.fail_copy_lookup and kind == "copies":
+            raise RuntimeError("supabase 520 on the cached-headline lookup")
+        if self._mode == "update" and db.fail_updates:
+            raise RuntimeError("supabase 520 on update")
+        if kind in ("scan", "select"):                         # a page read
             db.read_calls += 1
             if db.read_calls in db.fail_read_calls:
                 raise RuntimeError(f"supabase 520 on read #{db.read_calls}")
-        if self._mode == "select" and self._cols is None and db.fail_reads > 0:
-            db.fail_reads -= 1
-            raise RuntimeError("supabase 520 on read")
+            if db.fail_reads > 0:
+                db.fail_reads -= 1
+                raise RuntimeError("supabase 520 on read")
+        if kind == "page_rows":
+            if db.fail_page_rows > 0:
+                db.fail_page_rows -= 1
+                raise RuntimeError("supabase 520 on the page's row read")
+            if db.before_page_rows is not None:
+                db.before_page_rows(db)
         if self._mode == "upsert":
             if db.fail_upserts:
                 raise RuntimeError("supabase 520 on write")
@@ -188,12 +283,17 @@ class _Query:
         if self._mode == "update":
             for r in matched:
                 r.update(self._payload)
-            return _Result([])
+            db.updates.append((dict(self._payload), tuple(self._filters), len(matched)))
+            # postgrest-py's default is returning=representation: the changed rows.
+            return _Result([] if self._kw.get("returning") == "minimal"
+                           else [dict(r) for r in matched])
         if self._ordered:
             matched.sort(key=lambda r: (r.get("published_at") or "", r.get("id") or ""),
                          reverse=True)
         if self._hi is not None:
             matched = matched[self._lo: self._hi + 1]
+            if db.max_rows is not None:
+                matched = matched[: db.max_rows]
         if self._cols is not None:
             return _Result([{c: r.get(c) for c in self._cols} for r in matched])
         return _Result([dict(r) for r in matched])
@@ -205,7 +305,15 @@ def _match(row, flt):
         return row.get(col) == value
     if op == "in":
         return row.get(col) in value
-    return (row.get(col) or "") >= value
+    if op == "is_not_true":
+        return row.get(col) is not True
+    if op == "lt":
+        # SQL: NULL < x is unknown — never a match.
+        return row.get(col) is not None and row.get(col) < value
+    if op == "lte":
+        return row.get(col) is not None and row.get(col) <= value
+    # gte — NULL never matches either (`published_at >= bound` skips an undated row).
+    return row.get(col) is not None and row.get(col) >= value
 
 
 def _cache_row(i, headline, *, scope=MARKET_SCOPE, verdict=None, tags=None,
@@ -256,8 +364,12 @@ _TITLE = re.compile(r"^Title: (.*)$", re.MULTILINE)
 
 class _Model:
     def __init__(self, scope_for, *, tags_for=None, delay=0.0, fail=False, on_call=None,
-                 delay_for=None):
+                 delay_for=None, refuse_for=None, empty_for=None):
         self.scope_for = scope_for
+        #: `refuse_for(titles)` True → the provider's moderation refuses this prompt.
+        self.refuse_for = refuse_for
+        #: `empty_for(title)` True → that article's answer carries no bullets.
+        self.empty_for = empty_for or (lambda title: False)
         self.tags_for = tags_for or (lambda title: [])
         self.delay = delay
         self.fail = fail
@@ -277,9 +389,14 @@ class _Model:
             await asyncio.sleep(delay)
         if self.fail:
             raise RuntimeError("model 500")
+        if self.refuse_for is not None and self.refuse_for(titles):
+            from app.integrations.openai_compat import OpenAICompatContentRejected
+
+            raise OpenAICompatContentRejected("400 data_inspection_failed")
         items = []
         for i, title in enumerate(titles):
-            item = {"index": i, "bullets": ["A point.", "The conclusion."],
+            item = {"index": i,
+                    "bullets": [] if self.empty_for(title) else ["A point.", "The conclusion."],
                     "sentiment": "bearish", "confidence": 70,
                     "related_tickers": self.tags_for(title)}
             scope = self.scope_for(title)
@@ -664,7 +781,8 @@ def test_page_zero_hides_judged_company_rows_and_says_more_exist():
     assert len(env["articles"]) == 10
     assert not any("Acme" in a["headline"] for a in env["articles"])
     assert env["has_more"] is True and env["cached"] is True
-    assert len([c for c in svc.supabase.calls if c[0] == "select"]) == 1
+    # One projected scan, then the page's own rows read whole (review 2026-12-21).
+    assert svc.supabase.reads == ["scan", "page_rows"]
 
 
 def test_a_chunk_of_only_hidden_rows_does_not_stall_the_client():
@@ -746,14 +864,14 @@ def test_a_deep_page_settles_in_one_round_trip():
     env = asyncio.run(svc.get_market_news(limit=50, offset=100))
     assert [a["id"] for a in env["articles"]] == [_market(i)["id"] for i in range(100, 150)]
     assert env["has_more"] is True
-    assert len([c for c in svc.supabase.calls if c[0] == "select"]) == 1
+    assert svc.supabase.reads == ["scan", "page_rows"]
 
 
 def test_the_scan_guard_stops_a_runaway(monkeypatch, caplog):
     svc = _service([_company(i) for i in range(400)])
     monkeypatch.setattr(NewsCacheService, "_MARKET_MAX_SCAN_ROWS", 200)
     page, has_more = svc._get_cached_market_page(10, 0)
-    assert len([c for c in svc.supabase.calls if c[0] == "select"]) == 4
+    assert svc.supabase.reads == ["scan"] * 4 + ["page_rows"]
     assert "scan guard" in caplog.text
     assert len(page) == 3 and has_more is False
 
@@ -1109,11 +1227,14 @@ def test_a_cold_fetch_over_existing_rows_only_renews_them(labels):
         len(env["articles"]) == 3, "page 0 honours the stored verdicts (floor aside)"
 
 
-def test_a_failed_page_read_past_page_zero_ends_paging_without_looping(labels):
-    """A deep page that cannot be read ends the paging — it must NEVER fall into the
-    read-only FMP page, whose `raw_` ids would be appended below the reader as copies of
-    the newest stories (review round 5, R5-3). The stub RECORDS and returns real rows:
-    a raising stub would be swallowed by the read-only page's own `except`."""
+def test_a_failed_page_read_past_page_zero_is_a_typed_retry_never_the_end(labels):
+    """A deep page that cannot be read is `NewsPageUnavailable` (503 NEWS_UNAVAILABLE, a
+    retry), never an empty page with has_more false — the app read that as the end of the
+    feed and showed "No older stories" over a database blip (review 2026-12-21). It must
+    still NEVER fall into the read-only FMP page, whose `raw_` ids would be appended below
+    the reader as copies of the newest stories (review round 5, R5-3). The stub RECORDS
+    and returns real rows: a raising stub would be swallowed by the read-only page's own
+    `except`."""
     svc = _service([_market(i) for i in range(80)])
     svc.supabase.fail_reads = 2                     # the read and its retry
     fetched = []
@@ -1123,10 +1244,36 @@ def test_a_failed_page_read_past_page_zero_ends_paging_without_looping(labels):
         return [_raw(0, "Fed holds rates steady"), _raw(1, "Treasury yields climb")]
 
     svc._fetch_market_raw = _record
-    env = asyncio.run(svc.get_market_news(limit=50, offset=50))
+    with pytest.raises(ncs.NewsPageUnavailable, match="offset 50"):
+        asyncio.run(svc.get_market_news(limit=50, offset=50))
     assert fetched == [], "a deep page fetched from FMP"
-    assert env["articles"] == [] and env["has_more"] is False
     assert svc.supabase.upserts == []
+    assert svc.supabase.read_calls == 2, "the failed read was not retried once"
+
+    # The same request once the blip has passed: the page the client asked for.
+    env = asyncio.run(svc.get_market_news(limit=50, offset=50))
+    assert len(env["articles"]) == 30 and env["has_more"] is False
+
+
+def test_a_failed_market_deep_page_reaches_the_app_as_a_retry(monkeypatch, caplog):
+    """End to end through `/updates/feed`: 503 NEWS_UNAVAILABLE with a retry action and a
+    WARNING (an expected, transient failure) — no ERROR record, no stack."""
+    import logging
+
+    svc = _service([_market(i) for i in range(80)])
+    svc.supabase.fail_reads = 2
+    monkeypatch.setattr(updates_endpoint, "get_news_cache_service", lambda: svc)
+    monkeypatch.setattr(updates_endpoint, "get_news_insight_service", _NoCardInsights)
+    with caplog.at_level(logging.WARNING):
+        resp = asyncio.run(updates_endpoint.get_updates_feed(
+            scope=MARKET_SCOPE, limit=50, offset=50))
+    assert resp.status_code == 503, resp
+    body = json.loads(resp.body)
+    assert body["error_code"] == "NEWS_UNAVAILABLE" and body["action"] == "retry"
+    assert "unreadable" not in body["user_message"], "a raw error string reached the user"
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR], \
+        "an expected deep-page failure was logged as an error"
+    assert any("Updates feed page unavailable" in r.getMessage() for r in caplog.records)
 
 
 # ── 9. Final review 2026-10-07 — F2: a slow batch never costs a finished one ──
@@ -1472,9 +1619,14 @@ def test_a_market_write_asked_for_as_a_full_write_is_forced_create_only(labels, 
         "bullets": ["Rewritten."], "sentiment": "bullish", "confidence": 99,
         "related_tickers": ["ZZZ"], "scope": "market",
     }}
+    # The writer did its existing-row lookup (an unknown existence skips the merge
+    # outright — MI-2 — which would make this test vacuous) but forgot `ingest_only`.
+    found = {stored["external_id"]: {"headline": stored["headline"],
+                                      "published_at": stored["published_at"]}}
     with caplog.at_level(logging.ERROR, logger=ncs.__name__):
         svc._build_and_cache_rows(MARKET_SCOPE, [_raw_for(stored)], 10, None,
-                                  "a future writer", enrichments=disagreeing)
+                                  "a future writer", enrichments=disagreeing,
+                                  existing=found)
 
     [row] = svc.supabase.scope_rows(MARKET_SCOPE)
     for col in ("ai_model", "ai_processed", "summary_bullets", "sentiment",
@@ -1702,13 +1854,37 @@ class _DeletingQuery(_Query):
         self._filters.append((col, "lt", value))
         return self
 
+    def or_(self, expr):
+        # The cleanup's retention clause (paid summaries kept 14 days): a row is deleted
+        # only when ONE of these holds. Evaluated, not ignored, so the fake deletes what
+        # the real statement deletes.
+        self._or = expr
+        return self
+
+    @staticmethod
+    def _or_holds(row, expr):
+        for clause in expr.split(","):
+            col, op, value = clause.split(".", 2)
+            have = row.get(col)
+            if op == "is" and value == "null" and have is None:
+                return True
+            if op == "is" and value == "false" and have is False:
+                return True
+            if op == "lt" and have is not None and str(have) < value:
+                return True
+        return False
+
     def execute(self):
         if self._mode != "delete":
             return super().execute()
         db = self._db
         db.calls.append(("delete", tuple((c, o) for c, o, _ in self._filters)))
         [(col, _op, value)] = self._filters
-        db.rows = [r for r in db.rows if not ((r.get(col) or "") < value)]
+        expr = getattr(self, "_or", None)
+        db.rows = [
+            r for r in db.rows
+            if not ((r.get(col) or "") < value and (expr is None or self._or_holds(r, expr)))
+        ]
         return _Result([])
 
 
@@ -1719,7 +1895,7 @@ class _DeletingDB(_DB):
 
 
 def test_the_expired_row_cleanup_drops_the_memory():
-    stale = _market(99)
+    stale = _market(99, enriched=False)
     stale["expires_at"] = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
     svc = _service()
     svc.supabase = _DeletingDB([_market(i) for i in range(10)] + [stale])
@@ -1731,6 +1907,28 @@ def test_the_expired_row_cleanup_drops_the_memory():
 
     assert stale["id"] not in {r["id"] for r in svc.supabase.rows}, "the fake delete ran"
     assert len(reads) == 2, "the cleanup DELETE did not drop page 0's memory"
+
+
+def test_the_cleanup_keeps_a_recent_paid_summary_and_drops_the_rest():
+    """Expired rows are never served, but one that carries a paid summary is kept for 14
+    days so a re-ingest overlays it instead of billing it again. Un-enriched, undated or
+    older enriched rows still go; a live row is never touched."""
+    past = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    paid_recent = _market(1)                       # enriched, published minutes ago
+    paid_old = _market(2, hours_ago=15 * 24)       # enriched, 15 days old
+    paid_undated = _market(3)
+    paid_undated["published_at"] = None
+    unpaid = _market(4, enriched=False)
+    live_unpaid = _market(5, enriched=False)       # not expired: never deleted
+    for r in (paid_recent, paid_old, paid_undated, unpaid):
+        r["expires_at"] = past
+    svc = _service()
+    svc.supabase = _DeletingDB([paid_recent, paid_old, paid_undated, unpaid, live_unpaid])
+
+    asyncio.run(svc.cleanup_expired_cache())
+
+    left = {r["id"] for r in svc.supabase.rows}
+    assert left == {paid_recent["id"], live_unpaid["id"]}
 
 
 def test_a_failing_cleanup_still_drops_the_memory(caplog):
@@ -2513,3 +2711,1097 @@ def test_a_writer_named_only_in_comments_does_not_satisfy_the_guards():
              '            """' + real + '"""')
     with pytest.raises(AssertionError, match="cleanup DELETE"):
         _guard_enrichment_and_cleanup_go_through_the_wrapper(src.replace(real, prose, 1))
+
+
+# ── 15. Review 2026-12-21 — the Market writer and the enrichment path ──────────────
+#
+# Seven findings, each pinned here end to end on the in-memory table:
+#   F1 market-syndicated-copy-duplicates        F5 market-renewal-rewrites-verdict-inputs
+#   F2 market-unrenewed-row-expiry-left-shift   F6 overlapping-enrich-batches-double-bill
+#   F3 market-feed-depth-gap                    F7 unenrichable-article-rebilled-every-pass
+#   F4 market-cold-path-limit-blind
+
+def _refresh(svc, raws, model=None):
+    _stub_raw(svc, raws)
+    svc.gemini = model or _Model(lambda t: "market")
+    return asyncio.run(svc.refresh_scope_news(MARKET_SCOPE, limit=50))
+
+
+def _expire_before(svc, instant):
+    """The clock moves on to `instant`: every row that expires before it is expired."""
+    past = (NOW - timedelta(minutes=1)).isoformat()
+    for r in svc.supabase.rows:
+        if r.get("expires_at") and r["expires_at"] < instant.isoformat():
+            r["expires_at"] = past
+
+
+def _hours_left(row):
+    return (datetime.fromisoformat(row["expires_at"]) - datetime.now(timezone.utc)
+            ).total_seconds() / 3600
+
+
+# F1 ─ a later wire's copy of a cached story is not written beside it
+
+def test_f1_a_later_syndicated_copy_is_dropped_and_the_first_copy_renewed(labels):
+    svc = _service()
+    _refresh(svc, [_raw(5, "Fed holds rates steady as inflation cools")])
+    [first] = svc.supabase.scope_rows(MARKET_SCOPE)
+    first["expires_at"] = (NOW + timedelta(hours=1)).isoformat()            # ageing
+    # A higher-tier wire's copy, published later, different url, cosmetic differences.
+    copy = dict(_raw(1, "FED holds rates steady — as inflation cools!"),
+                url="https://reuters.example/fed-holds")
+    model = _Model(lambda t: "market")
+    _refresh(svc, [copy], model)
+
+    rows = svc.supabase.scope_rows(MARKET_SCOPE)
+    assert [r["id"] for r in rows] == [first["id"]], "the copy was written beside the first"
+    assert model.calls == [], "a dropped copy must not cost a model call"
+    assert _hours_left(rows[0]) > ncs.MARKET_CACHE_TTL_HOURS - 1, "the first copy was not renewed"
+    svc._invalidate_market_page_memo("test")
+    env = asyncio.run(svc.get_market_news(limit=50, offset=0))
+    assert [a["id"] for a in env["articles"]] == [first["id"]]
+
+
+def test_f1_the_original_and_its_copy_in_one_later_fetch_renew_only_the_original(labels):
+    svc = _service()
+    original = _raw(5, "Oil slides as OPEC weighs output hike")
+    _refresh(svc, [original])
+    copy = dict(_raw(2, "Oil slides as OPEC weighs output hike"), url="https://wire.example/oil")
+    model = _Model(lambda t: "market")
+    _refresh(svc, [copy, original, _raw(1, "Treasury yields edge higher")], model)
+    ext = sorted(r["external_id"] for r in svc.supabase.scope_rows(MARKET_SCOPE))
+    assert ext == ["https://g/1", "https://g/5"]
+    assert model.calls == [["Treasury yields edge higher"]], "only the new story is judged"
+
+
+def test_f1_a_failed_lookup_writes_as_before(labels, caplog):
+    svc = _service()
+    _refresh(svc, [_raw(5, "Fed holds rates steady")])
+    svc.supabase.fail_copy_lookup = True
+    _refresh(svc, [dict(_raw(1, "Fed holds rates steady"), url="https://wire.example/fed")])
+    assert len(svc.supabase.scope_rows(MARKET_SCOPE)) == 2, "fail-open: today's behaviour"
+    assert "cached-headline lookup failed" in caplog.text
+
+
+def test_f1_one_copy_lookup_blip_is_retried_and_the_copy_is_still_dropped(labels, monkeypatch):
+    """Review 2026-12-21: the lookup was a single bare read. One transient blip wrote the
+    copy, and from then on its own id counted as a renewal on every later write — the
+    headline showed twice for as long as either wire was fetched. Retried like the
+    existence lookup (`retry_idempotent_sync`)."""
+    import httpx
+
+    import app.utils.supabase_errors as supabase_errors
+
+    monkeypatch.setattr(supabase_errors.time, "sleep", lambda *_a: None)
+    svc = _service()
+    _refresh(svc, [_raw(5, "Fed holds rates steady as inflation cools")])
+    [first] = svc.supabase.scope_rows(MARKET_SCOPE)
+    svc.supabase.reads.clear()
+    svc.supabase.copy_lookup_errors = [httpx.RemoteProtocolError("Server disconnected")]
+    copy = dict(_raw(1, "Fed holds rates steady as inflation cools"),
+                url="https://reuters.example/fed")
+    model = _Model(lambda t: "market")
+    _refresh(svc, [copy], model)
+    assert svc.supabase.reads.count("copies") == 2, "the blip was not retried"
+    assert [r["id"] for r in svc.supabase.scope_rows(MARKET_SCOPE)] == [first["id"]], \
+        "one blip wrote the copy beside the first"
+    for _ in range(2):                                  # healthy writes afterwards
+        _refresh(svc, [copy, _raw(5, "Fed holds rates steady as inflation cools")], model)
+    svc._invalidate_market_page_memo("test")
+    env = asyncio.run(svc.get_market_news(limit=50, offset=0))
+    assert [a["id"] for a in env["articles"]] == [first["id"]]
+    assert model.calls == []
+
+
+def test_f1_untitled_rows_are_never_taken_for_copies(labels):
+    held = _market(3)
+    held["headline"] = ""                       # a blank stored headline (legacy row)
+    svc = _service([held])
+    blank = dict(_raw(1, None), url="https://wire.example/untitled")
+    _refresh(svc, [blank, _raw(2, "")])
+    assert {r["external_id"] for r in svc.supabase.scope_rows(MARKET_SCOPE)} == {
+        held["external_id"], "https://wire.example/untitled", "https://g/2"}
+
+
+def test_f1_an_expired_cached_copy_does_not_hold_the_story_back(labels):
+    old = _market(30)
+    old["headline"] = "Fed holds rates steady"
+    old["expires_at"] = (NOW - timedelta(minutes=5)).isoformat()            # gone from the feed
+    svc = _service([old])
+    _refresh(svc, [_raw(1, "Fed holds rates steady")])
+    ext = {r["external_id"] for r in svc.supabase.scope_rows(MARKET_SCOPE)}
+    assert "https://g/1" in ext, "a story whose only copy expired must be written again"
+
+
+# F2 ─ a mid-list row never expires before an older one
+
+def _served_then_refreshed(svc, refetch, *, page=10):
+    page0 = asyncio.run(svc.get_market_news(limit=page, offset=0))
+    _refresh(svc, refetch)
+    return page0
+
+
+def test_f2_a_row_the_refresh_did_not_fetch_is_renewed_and_no_story_is_skipped(labels):
+    rows = [_market(i) for i in range(40)]
+    rows[5]["expires_at"] = (NOW + timedelta(minutes=2)).isoformat()      # about to lapse
+    svc = _service(rows)
+    # The refresh fetches rows 0-3 and 7 — not 5 (a cooled-off buzz rescue, a copy).
+    page0 = _served_then_refreshed(svc, [_raw_for(rows[i]) for i in (0, 1, 2, 3, 7)])
+    assert _hours_left(svc.supabase.scope_rows(MARKET_SCOPE)[5]) > 30
+    _expire_before(svc, NOW + timedelta(minutes=10))                       # time passes
+    page1 = asyncio.run(svc.get_market_news(limit=10, offset=len(page0["articles"])))
+    served = [a["id"] for a in page0["articles"] + page1["articles"]]
+    assert served == [r["id"] for r in rows[:20]], "a story was skipped"
+
+
+def test_f2_documented_without_a_write_a_served_row_expiring_first_still_shifts_left():
+    """The pager's guarantee rests on the WRITER keeping expiry monotone in publish order.
+    A row that lapses before an older one with no Market write in between (only a legacy
+    row can: every write now renews forward) still moves later stories one place left —
+    documented here so the dependency is visible."""
+    rows = [_market(i) for i in range(40)]
+    svc = _service(rows)
+    page0 = asyncio.run(svc.get_market_news(limit=10, offset=0))
+    svc.supabase.scope_rows(MARKET_SCOPE)[5]["expires_at"] = (NOW - timedelta(minutes=1)).isoformat()
+    page1 = asyncio.run(svc.get_market_news(limit=10, offset=10))
+    assert [a["id"] for a in page1["articles"]] == [r["id"] for r in rows[11:21]]
+
+
+def test_f2_the_renewal_never_revives_shortens_or_touches_undated_rows(labels):
+    rows = [_market(i) for i in range(12)]
+    rows[2]["expires_at"] = (NOW - timedelta(minutes=1)).isoformat()      # expired
+    rows[3]["published_at"] = None                                         # undated
+    rows[3]["expires_at"] = (NOW + timedelta(minutes=3)).isoformat()
+    rows[4]["expires_at"] = (NOW + timedelta(days=5)).isoformat()          # longer already
+    svc = _service(rows)
+    _refresh(svc, [_raw_for(rows[0]), _raw_for(rows[9])])
+    held = {r["id"]: r for r in svc.supabase.scope_rows(MARKET_SCOPE)}
+    assert held[rows[2]["id"]]["expires_at"] < NOW.isoformat(), "an expired row was revived"
+    assert held[rows[3]["id"]]["expires_at"] == rows[3]["expires_at"], "an undated row moved"
+    assert held[rows[4]["id"]]["expires_at"] == rows[4]["expires_at"], "a longer life was cut"
+    assert _hours_left(held[rows[6]["id"]]) > 30, "a row inside the span was not renewed"
+    assert held[rows[11]["id"]]["expires_at"] == FAR, "a row OLDER than the write was touched"
+    [(payload, _filters, _n)] = svc.supabase.updates
+    assert set(payload) == {"expires_at"}, "the renewal carries no AI or verdict column"
+
+
+def test_f2_no_renewal_after_a_failed_write_or_an_empty_fetch(labels):
+    rows = [_market(i) for i in range(5)]
+    svc = _service(rows)
+    svc.supabase.fail_upserts = True
+    _refresh(svc, [_raw_for(rows[0])])
+    _refresh(svc, [])
+    assert svc.supabase.updates == []
+
+
+def test_f2_a_failed_renewal_is_a_warning_never_a_lost_write(labels, caplog):
+    svc = _service()
+    svc.supabase.fail_updates = True
+    assert _refresh(svc, [_raw(1, "Fed holds rates steady")]) == 1
+    assert len(svc.supabase.scope_rows(MARKET_SCOPE)) == 1
+    assert "Market expiry renewal failed" in caplog.text
+
+
+def test_f2_ticker_scopes_get_no_market_renewal_only_their_own_live_one():
+    """A ticker write never runs the Market's renewal or revival. Since review #4 it runs
+    its own: ONE expires_at-only UPDATE of its own scope's LIVE rows at or after its
+    oldest instant (a same-second group lives and dies as one), never shortening one."""
+    svc = _service()
+    raw = _raw(1, "Apple ships a new iPhone", symbol="AAPL")
+    svc._build_and_cache_rows("AAPL", [raw], 50, "AAPL", "t", True)
+    [(payload, filters, _n)] = svc.supabase.updates
+    assert set(payload) == {"expires_at"}
+    ops = {(c, o) for c, o, _ in filters}
+    assert ("ticker", "eq") in ops and ("expires_at", "gte") in ops and ("expires_at", "lt") in ops
+    assert ("published_at", "gte") in ops and ("published_at", "lte") in ops
+    assert all(v != MARKET_SCOPE for c, o, v in filters if c == "ticker")
+    [row] = svc.supabase.scope_rows("AAPL")
+    assert abs(_hours_left(row) - ncs.CACHE_TTL_HOURS) < 0.1
+
+
+def test_f2_a_ticker_history_write_renews_nothing():
+    """A history write renews no OTHER row: its one expiry update is scoped to the ids it
+    wrote and only ever lengthens (`expires_at < E`, review #5) — never a published_at
+    range like the newest-page renewal, never the Market scope."""
+    svc = _service()
+    raw = _raw(1, "Apple ships a new iPhone", symbol="AAPL")
+    expires = datetime.now(timezone.utc) + timedelta(hours=2)
+    svc._build_and_cache_rows("AAPL", [raw], 50, "AAPL", "t", True, expires_at=expires)
+    [(payload, filters, _n)] = svc.supabase.updates
+    assert payload == {"expires_at": expires.isoformat()}
+    assert ("ticker", "eq", "AAPL") in filters
+    assert ("expires_at", "lt", expires.isoformat()) in filters
+    [ids] = [f[2] for f in filters if f[:2] == ("external_id", "in")]
+    assert ids == [ncs.article_external_id(raw, 0)]
+    assert not any(f[0] == "published_at" for f in filters)
+
+
+# F3 ─ the Market feed reaches back past one page
+
+def test_f3_market_rows_outlive_a_weekend_morning_and_ticker_rows_do_not_change(labels):
+    friday_close = datetime(2026, 12, 18, 16, 0, tzinfo=ncs.ET)
+    saturday_morning = datetime(2026, 12, 19, 9, 0, tzinfo=ncs.ET)
+    assert timedelta(hours=ncs.MARKET_CACHE_TTL_HOURS) > saturday_morning - friday_close
+    assert 36 <= ncs.MARKET_CACHE_TTL_HOURS <= 48
+    assert ncs.CACHE_TTL_HOURS == 6
+    svc = _service()
+    _refresh(svc, [_raw(1, "Fed holds rates steady")])
+    [row] = svc.supabase.scope_rows(MARKET_SCOPE)
+    assert abs(_hours_left(row) - ncs.MARKET_CACHE_TTL_HOURS) < 0.1
+
+
+def test_f3_the_deepest_page_survives_a_heavily_hidden_cache():
+    """offset 500 + limit 50 wants 551 stories; at 65% hidden that is ~1575 rows — past
+    the old 1000-row scan guard, inside the new one, and still read in 1000-row reads."""
+    rows = []
+    for i in range(1700):
+        rows.append(_company(i) if i % 20 < 13 else _market(i))
+    svc = _service(rows)
+    svc.supabase.max_rows = 1000                # a clamped read must never look like the end
+    page, has_more = svc._get_cached_market_page(50, 500)
+    market_ids = [r["id"] for r in rows if "Fed watch" in r["headline"]]
+    assert [r["id"] for r in page] == market_ids[500:550]
+    assert has_more is True
+    assert svc.supabase.reads == ["scan", "scan", "page_rows"], \
+        "1000-row scans (PostgREST clamps a larger range), then ONE read of the page's rows"
+
+
+def test_f3_the_bulk_corpus_still_caps_the_market_bucket():
+    rows = [_market(i, hours_ago=i * 0.1) for i in range(300)] + [
+        _cache_row(i, f"Apple story {i}", scope="AAPL") for i in range(8)]
+    svc = _service(rows)
+    corpus = svc.get_cached_bulk([MARKET_SCOPE, "AAPL"], 25)
+    assert [r["id"] for r in corpus[MARKET_SCOPE]] == [r["id"] for r in rows[:25]]
+    assert len(corpus["AAPL"]) == 8
+
+
+# F4 ─ the cold fetch writes a full page whatever the first caller asked for
+
+def test_f4_a_small_leader_and_a_full_page_joiner_each_get_their_own_page(labels):
+    svc = _service()
+    _stub_raw(svc, [_raw(i, f"Fed watch {i}: yields edge higher") for i in range(50)])
+    svc.gemini = _Model(lambda t: "market", delay=0.05)
+
+    async def _both():
+        small = asyncio.create_task(svc.get_market_news(limit=3, offset=0))
+        await asyncio.sleep(0.01)
+        full = asyncio.create_task(svc.get_market_news(limit=50, offset=0))
+        return await small, await full
+
+    small, full = asyncio.run(_both())
+    assert len(svc.supabase.scope_rows(MARKET_SCOPE)) == 50, "the cache was seeded with 3 rows"
+    assert len(small["articles"]) == 3 and small["has_more"] is True
+    assert len(full["articles"]) == 50
+    assert [a["id"] for a in small["articles"]] == [a["id"] for a in full["articles"][:3]]
+
+
+def test_f4_a_slice_never_says_more_when_the_cache_cannot_be_read_back(labels, caplog):
+    svc = _service()
+    _stub_raw(svc, [_raw(i, f"Fed watch {i}: yields edge higher") for i in range(10)])
+    svc.gemini = _Model(lambda t: "market")
+    # read 1 = page 0 (empty, a miss); 2-3 = the cold read-back; 4-5 = this caller's page.
+    svc.supabase.fail_read_calls = {2, 3, 4, 5}
+    env = asyncio.run(svc.get_market_news(limit=3, offset=0))
+    assert len(env["articles"]) == 3 and env["has_more"] is False
+    assert "serving a slice of the shared page" in caplog.text
+
+
+def test_f4_a_slice_never_inherits_the_shared_pages_has_more(labels):
+    """The shared page says more (a refresh landed rows while the model worked), but THIS
+    caller's own page cannot be read: its slice must not invite a page it cannot back."""
+    svc = _service()
+    _stub_raw(svc, [_raw(i, f"Fed watch {i}: yields edge higher") for i in range(50)])
+
+    def _a_refresh_lands(_titles):
+        if len(svc.supabase.scope_rows(MARKET_SCOPE)) < 60:
+            svc.supabase.rows.extend(_market(1000 + i) for i in range(10))
+
+    svc.gemini = _Model(lambda t: "market", on_call=_a_refresh_lands)
+    # read 1 = page 0 (a miss); 2 = the cold read-back (succeeds, has_more true);
+    # 3-4 = this caller's own limit-3 page.
+    svc.supabase.fail_read_calls = {3, 4}
+    env = asyncio.run(svc.get_market_news(limit=3, offset=0))
+    assert len(env["articles"]) == 3 and env["has_more"] is False
+
+
+def test_f4_the_read_only_page_is_cut_per_caller_without_paging(labels):
+    svc = _service([_market(0)])
+    svc.supabase.fail_reads = 10 ** 6
+    _stub_raw(svc, [_raw(i, f"Fed watch {i}: yields edge higher") for i in range(10)])
+    env = asyncio.run(svc.get_market_news(limit=3, offset=0))
+    assert len(env["articles"]) == 3 and env["has_more"] is False
+    assert svc.supabase.upserts == []
+
+
+def test_f4_a_failed_cold_fetch_reaches_every_caller_as_a_failure(labels):
+    svc = _service()
+
+    async def _boom(limit, from_date=None):
+        raise RuntimeError("fmp 502")
+
+    svc._fetch_market_raw = _boom
+    env = asyncio.run(svc.get_market_news(limit=3, offset=0))
+    assert env["articles"] == [] and env.get("fetch_failed") is True
+
+
+# F5 ─ a renewal never rewrites what the verdict and the order key were built from
+
+def test_f5_a_refetched_row_keeps_its_stored_headline_and_publish_time(labels):
+    rows = [_market(i) for i in range(6)]
+    svc = _service(rows)
+    before = {r["id"]: (r["headline"], r["published_at"]) for r in rows}
+    moved = dict(_raw_for(rows[2]), title="Acme Robotics recalls its delivery robots",
+                 publishedDate=(NOW - timedelta(days=3)).isoformat())
+    _refresh(svc, [_raw_for(rows[0]), moved])
+    after = {r["id"]: (r["headline"], r["published_at"])
+             for r in svc.supabase.scope_rows(MARKET_SCOPE)}
+    assert after == before
+    assert _hours_left(svc.supabase.scope_rows(MARKET_SCOPE)[2]) > 30, "still renewed"
+
+
+def test_f5_the_pre_pass_failure_path_merges_stored_values_too(labels):
+    rows = [_market(i) for i in range(3)]
+    svc = _service(rows)
+    svc.supabase.fail_prepass = 2
+    renamed = dict(_raw_for(rows[1]), title="Acme Robotics names a new finance chief")
+    _refresh(svc, [renamed, _raw(9, "A brand new story")])
+    held = {r["external_id"]: r for r in svc.supabase.scope_rows(MARKET_SCOPE)}
+    assert held[rows[1]["external_id"]]["headline"] == rows[1]["headline"]
+    assert "https://g/9" not in held, "R5-1: a new row is never merged without its verdict"
+
+
+def test_f5_a_blank_stored_headline_never_reaches_the_not_null_column():
+    svc = _service()
+    raw = _raw(1, "Fed holds rates steady")
+    existing = {"https://g/1": {"headline": None, "published_at": None}}
+    svc._build_and_cache_rows(MARKET_SCOPE, [raw], 50, None, "t", True, {}, existing)
+    [(merge, _kw)] = [u for u in svc.supabase.upserts if not u[1].get("ignore_duplicates")]
+    assert merge[0]["headline"] == "Fed holds rates steady"
+    # An empty stored order key is not a stamp (review 2026-12-21): FMP's sane one dates
+    # the row — written back as None it stayed undated, hidden on iOS, for good. Leaving
+    # the NULLS-LAST tail for its place by date only shifts later rows right (a repeat).
+    assert _instant(merge[0]["published_at"]) == _instant(raw["publishedDate"]), \
+        "a stored None kept the row undated over FMP's sane stamp"
+
+
+def test_f5_ticker_scopes_still_write_what_fmp_sent():
+    svc = _service()
+    raw = _raw(1, "Apple ships a new iPhone", symbol="AAPL")
+    existing = {"https://g/1": {"headline": "old", "published_at": None}}
+    svc._build_and_cache_rows("AAPL", [raw], 50, "AAPL", "t", True, {}, existing)
+    [(merge, _kw)] = [u for u in svc.supabase.upserts if not u[1].get("ignore_duplicates")]
+    assert merge[0]["headline"] == "Apple ships a new iPhone"
+    assert merge[0]["published_at"] is not None
+
+
+# F6 ─ overlapping enrichments bill each row once; the first stored answer wins
+
+def _aapl_rows(n):
+    return [_cache_row(i, f"Apple headline {i}", scope="AAPL") for i in range(1, n + 1)]
+
+
+def test_f6_an_overlapping_scroll_window_does_not_bill_a_row_twice(labels):
+    rows = _aapl_rows(20)
+    svc = _service(rows)
+    model = _Model(lambda t: None, delay=0.05)
+    svc.gemini = model
+
+    async def _both():
+        window = asyncio.create_task(svc.enrich_articles("AAPL", [r["id"] for r in rows]))
+        await asyncio.sleep(0.01)
+        tap = asyncio.create_task(svc.enrich_articles("AAPL", [rows[2]["id"]]))
+        return await window, await tap
+
+    window, tap = asyncio.run(_both())
+    sent = [t for call in model.calls for t in call]
+    assert sent.count("Apple headline 3") == 1, "row 3 was billed twice"
+    assert [a["id"] for a in tap] == [rows[2]["id"]] and tap[0]["ai_processed"]
+    assert len(window) == 20
+    assert svc._enrich_row_inflight() == {}
+
+
+def test_f6_a_late_writer_serves_the_stored_summary_and_overwrites_nothing(labels):
+    rows = _aapl_rows(1)
+    svc = _service(rows)
+
+    def _someone_else_wrote_first(_titles):
+        stored = svc.supabase.scope_rows("AAPL")[0]
+        stored.update(ai_processed=True, summary_bullets=json.dumps(["Winner.", "Wins."]),
+                      sentiment="bullish")
+
+    svc.gemini = _Model(lambda t: None, on_call=_someone_else_wrote_first)
+    [served] = asyncio.run(svc.enrich_articles("AAPL", [rows[0]["id"]]))
+    assert served["summary_bullets"] == ["Winner.", "Wins."]
+    assert served["sentiment"] == "bullish"
+    stored = svc.supabase.scope_rows("AAPL")[0]
+    assert json.loads(stored["summary_bullets"]) == ["Winner.", "Wins."]
+
+
+def test_f6_a_null_ai_processed_row_is_still_writable(labels):
+    rows = _aapl_rows(1)
+    rows[0]["ai_processed"] = None
+    svc = _service(rows)
+    svc.gemini = _Model(lambda t: None)
+    [served] = asyncio.run(svc.enrich_articles("AAPL", [rows[0]["id"]]))
+    assert served["ai_processed"] is True
+    assert svc.supabase.scope_rows("AAPL")[0]["ai_processed"] is True
+
+
+# F7 ─ an article the model cannot summarise is not re-billed on every pass
+
+def _corpus(svc, scope="AAPL"):
+    return [dict(r) for r in svc.supabase.scope_rows(scope)]
+
+
+def test_f7_a_refused_article_is_not_resent_on_the_next_pass(labels):
+    rows = _aapl_rows(2)
+    svc = _service(rows)
+    poison = rows[1]["headline"]
+    model = _Model(lambda t: None, refuse_for=lambda titles: poison in titles)
+    svc.gemini = model
+    assert asyncio.run(svc.enrich_window("AAPL", _corpus(svc), cap=25)) == 1
+    calls = len(model.calls)
+    assert asyncio.run(svc.enrich_window("AAPL", _corpus(svc), cap=25)) == 0
+    assert len(model.calls) == calls, "the refused article was sent again"
+    # A person's tap no longer asks either (review round 4): it is answered bare.
+    [served] = asyncio.run(svc.enrich_articles("AAPL", [rows[1]["id"]]))
+    assert len(model.calls) == calls, "a tap re-billed a struck article"
+    assert served["id"] == rows[1]["id"] and served["ai_processed"] is False
+
+
+def test_f7_a_stuck_only_scope_is_neither_admitted_nor_charged(labels):
+    from app.services.updates_insight_sweeper import InsightSweeper
+
+    rows = _aapl_rows(2)
+    svc = _service(rows)
+    poison = rows[1]["headline"]
+    svc.gemini = _Model(lambda t: None, refuse_for=lambda titles: poison in titles)
+    asyncio.run(svc.enrich_window("AAPL", _corpus(svc), cap=25))
+    sweeper = object.__new__(InsightSweeper)
+    sweeper.news, sweeper._enrich_day, sweeper._enrich_count = svc, None, 0
+    model = _Model(lambda t: None)
+    svc.gemini = model
+    enriched, deferred = asyncio.run(
+        sweeper._enrich_windows({"AAPL": _corpus(svc)}, ["AAPL"], NOW))
+    assert (enriched, deferred) == (0, 0)
+    assert sweeper._enrich_count == 0, "a stuck-only scope spent the daily budget"
+    assert model.calls == []
+
+
+def test_f7_transient_failures_are_never_remembered(labels):
+    rows = _aapl_rows(3)
+    svc = _service(rows)
+    svc.gemini = _Model(lambda t: None, fail=True)
+    asyncio.run(svc.enrich_window("AAPL", _corpus(svc), cap=25))
+    assert svc._enrichable_ids(_corpus(svc), 25, scope="AAPL") == [r["id"] for r in rows]
+
+
+def test_f7_empty_bullets_strike_once_per_pass_and_only_beside_a_summarised_sibling(labels):
+    rows = _aapl_rows(3)
+    svc = _service(rows)
+    blank = rows[0]["headline"]
+    model = _Model(lambda t: None, empty_for=lambda t: t == blank)
+    svc.gemini = model
+    asyncio.run(svc.enrich_window("AAPL", _corpus(svc), cap=25))     # strike 1 of 2
+    assert svc._enrichable_ids(_corpus(svc), 25, scope="AAPL") == [rows[0]["id"]]
+    asyncio.run(svc.enrich_window("AAPL", _corpus(svc), cap=25))     # alone: strike 2
+    assert svc._enrichable_ids(_corpus(svc), 25, scope="AAPL") == []
+    # Every article blank in one answer says nothing about any one of them.
+    other = _service(_aapl_rows(3))
+    other.gemini = _Model(lambda t: None, empty_for=lambda t: True)
+    for _ in range(3):
+        asyncio.run(other.enrich_window("AAPL", _corpus(other), cap=25))
+    assert len(other._enrichable_ids(_corpus(other), 25, scope="AAPL")) == 3
+
+
+def test_f7_a_success_clears_the_memory_and_the_backoff_ends(labels, monkeypatch):
+    rows = _aapl_rows(2)
+    svc = _service(rows)
+    poison = rows[1]["headline"]
+    refusing = {"on": True}
+    svc.gemini = _Model(lambda t: None,
+                        refuse_for=lambda titles: refusing["on"] and poison in titles)
+    asyncio.run(svc.enrich_window("AAPL", _corpus(svc), cap=25))
+    assert svc._enrichable_ids(_corpus(svc), 25, scope="AAPL") == []
+    monkeypatch.setattr(ncs, "_UNENRICHABLE_BACKOFF_SECONDS", 0.0)
+    assert svc._enrichable_ids(_corpus(svc), 25, scope="AAPL") == [rows[1]["id"]]
+    refusing["on"] = False
+    asyncio.run(svc.enrich_articles("AAPL", [rows[1]["id"]]))
+    assert ("AAPL", rows[1]["id"]) not in svc._unenrichable_memo()
+
+
+def test_f7_a_cache_full_of_stuck_rows_costs_nothing_and_the_memory_is_bounded(labels, monkeypatch):
+    monkeypatch.setattr(ncs, "_UNENRICHABLE_MAX_KEYS", 5)
+    rows = _aapl_rows(8)
+    svc = _service(rows)
+    svc.gemini = _Model(lambda t: None, refuse_for=lambda titles: True)
+    for r in rows:                         # each refused alone (a tap per row)
+        asyncio.run(svc.enrich_articles("AAPL", [r["id"]]))
+    memo = svc._unenrichable_memo()
+    assert len(memo) == 5
+    assert set(memo) == {("AAPL", r["id"]) for r in rows[3:]}, "the oldest strikes go first"
+    stuck = [dict(r) for r in rows[3:]]
+    model = _Model(lambda t: None)
+    svc.gemini = model
+    assert asyncio.run(svc.enrich_window("AAPL", stuck, cap=25)) == 0
+    assert model.calls == []
+
+
+# F7b ─ review round 4 (r4-ios-detail-unenrichable-row-rebilled-every-run): a TAP reads
+# the memo too. The app sends a row it could not get summarised alone on every run, and
+# retries an answer that summarised nothing once (3 s later) — each send was a paid call.
+
+def _client_run(svc, scope, ids):
+    """One run of the app's enrich loop (`NewsFeedPager` + `attemptEnrichment`): send the
+    ids; an answer that summarised none of them is asked once more."""
+    answer = asyncio.run(svc.enrich_articles(scope, ids))
+    if not any(a.get("ai_processed") for a in answer):
+        answer = asyncio.run(svc.enrich_articles(scope, ids))
+    return answer
+
+
+@pytest.mark.parametrize("scope", ["AAPL", MARKET_SCOPE])
+def test_f7b_a_lone_unsummarisable_row_costs_two_calls_over_two_runs(labels, caplog, scope):
+    rows = [_cache_row(i, f"Acme Robotics {i} files its annual report", scope=scope)
+            for i in (1, 2)]
+    svc = _service(rows)
+    blank = rows[0]["headline"]
+    model = _Model(_by_keyword if scope == MARKET_SCOPE else (lambda t: None),
+                   empty_for=lambda t: t == blank)
+    svc.gemini = model
+    lone = [rows[0]["id"]]
+    for _ in range(2):                    # the route's own casing; the key is upper-cased
+        answer = _client_run(svc, scope.lower(), lone)
+        assert [a["id"] for a in answer] == lone and answer[0]["ai_processed"] is False
+    assert len(model.calls) == 2, f"a struck row was billed again: {model.calls}"
+    assert "answered bare, no model call" in caplog.text
+    assert scope in caplog.text and rows[0]["id"] in caplog.text
+    # It returns before the model layer, not through an empty batch ("returned empty").
+    assert "returned empty" not in caplog.text
+
+    # Its sibling is still summarised; the struck row rides along bare, never sent.
+    answer = asyncio.run(svc.enrich_articles(scope, [rows[0]["id"], rows[1]["id"]]))
+    assert len(model.calls) == 3 and model.calls[-1] == [rows[1]["headline"]]
+    by_id = {a["id"]: a for a in answer}
+    assert set(by_id) == {rows[0]["id"], rows[1]["id"]}
+    assert by_id[rows[1]["id"]]["ai_processed"] is True
+    assert by_id[rows[0]["id"]]["ai_processed"] is False
+    assert by_id[rows[0]["id"]]["summary_bullets"] == []
+
+
+def test_f7b_a_held_row_neither_strikes_again_nor_restarts_its_backoff(labels, monkeypatch):
+    rows = _aapl_rows(1)
+    svc = _service(rows)
+    model = _Model(lambda t: None, refuse_for=lambda titles: True)
+    svc.gemini = model
+    asyncio.run(svc.enrich_articles("AAPL", [rows[0]["id"]]))       # refused alone: struck
+    calls = len(model.calls)
+    key = ("AAPL", rows[0]["id"])
+    entry = svc._unenrichable_memo()[key]
+    for _ in range(3):
+        asyncio.run(svc.enrich_articles("AAPL", [rows[0]["id"]]))
+    assert len(model.calls) == calls
+    assert svc._unenrichable_memo()[key] == entry, "a skipped tap touched the memo"
+    # The backoff still ends on the LAST REAL strike's clock: the tap asks again.
+    monkeypatch.setattr(ncs, "_UNENRICHABLE_BACKOFF_SECONDS", 0.0)
+    asyncio.run(svc.enrich_articles("AAPL", [rows[0]["id"]]))
+    assert len(model.calls) > calls
+
+
+def test_f7b_the_hold_is_keyed_by_the_routes_own_scope(labels):
+    """The key is the `ticker` each route passes (a crypto route's FMP symbol, a
+    commodity's cache key, the Market's key), upper-cased — a strike under another
+    scope never holds a row here."""
+    rows = [_cache_row(i, f"Bitcoin miners {i} expand", scope="BTCUSD") for i in (1, 2)]
+    svc = _service(rows)
+    model = _Model(lambda t: None)
+    svc.gemini = model
+    memo = svc._unenrichable_memo()
+    memo[("BTC", rows[0]["id"])] = (5, time.monotonic())             # another scope
+    memo[("BTCUSD", rows[1]["id"])] = (ncs._UNENRICHABLE_AFTER_FAILURES, time.monotonic())
+    [first] = asyncio.run(svc.enrich_articles("btcusd", [rows[0]["id"]]))
+    assert first["ai_processed"] is True and len(model.calls) == 1
+    [second] = asyncio.run(svc.enrich_articles("btcusd", [rows[1]["id"]]))
+    assert second["ai_processed"] is False and len(model.calls) == 1
+    assert svc._enrichable_ids(_corpus(svc, "BTCUSD"), 25, scope="btcusd") == []
+    # One strike short of the bar still asks.
+    memo[("BTCUSD", rows[1]["id"])] = (ncs._UNENRICHABLE_AFTER_FAILURES - 1, time.monotonic())
+    [third] = asyncio.run(svc.enrich_articles("BTCUSD", [rows[1]["id"]]))
+    assert third["ai_processed"] is True and len(model.calls) == 2
+
+
+def test_f7b_a_tap_after_an_outage_still_asks(labels):
+    """A transient failure never strikes, so it can never hold a row back from a tap."""
+    rows = _aapl_rows(1)
+    svc = _service(rows)
+    svc.gemini = _Model(lambda t: None, fail=True)
+    for _ in range(2):
+        _client_run(svc, "AAPL", [rows[0]["id"]])
+    assert ("AAPL", rows[0]["id"]) not in svc._unenrichable_memo()
+    model = _Model(lambda t: None)
+    svc.gemini = model
+    [served] = asyncio.run(svc.enrich_articles("AAPL", [rows[0]["id"]]))
+    assert served["ai_processed"] is True and len(model.calls) == 1
+
+
+# ── 16. Review 2026-12-21, round 2 — the Market writer's edge cases ─────────────────────
+#
+#   MI-1 a future-dated row never expired and headed page 0 for good
+#   MI-2 one failed existing-row lookup turned the F5 write-back off
+#   MI-3 a copy's cached twin expiring between the copy check and the write lost the story
+#   MI-4 the same headline a day later (a recurring column) was taken for a copy
+#   market-deep-page-rescan-cost: every deep page re-read whole rows from the newest one
+
+def _live_headlines(svc):
+    now = datetime.now(timezone.utc).isoformat()
+    return [r["headline"] for r in svc.supabase.scope_rows(MARKET_SCOPE)
+            if r["expires_at"] >= now]
+
+
+def _row(svc, row_id):
+    return next(r for r in svc.supabase.rows if r["id"] == row_id)
+
+
+def _instant(value):
+    return datetime.fromisoformat(value) if value is not None else None
+
+
+# MI-1 ─ a future publish time is written undated, and never renewed or kept
+
+def test_mi1_a_future_publish_time_is_written_undated_never_clamped_to_now(labels, caplog):
+    svc = _service()
+    ahead = dict(_raw(7, "Fed holds rates steady as inflation cools"),
+                 publishedDate="2099-01-01T09:00:00+00:00")
+    soon = dict(_raw(8, "Oil slides as OPEC weighs output hike"),           # inside the skew
+                publishedDate=(NOW + timedelta(hours=1)).isoformat())
+    _refresh(svc, [ahead, soon, _raw(1, "Treasury yields edge higher")])
+    held = {r["external_id"]: r for r in svc.supabase.scope_rows(MARKET_SCOPE)}
+    assert held[ahead["url"]]["published_at"] is None, "a future stamp was kept (or clamped)"
+    assert _instant(held[soon["url"]]["published_at"]) == NOW + timedelta(hours=1), \
+        "a stamp inside the skew is a real one"
+    assert "written as undated" in caplog.text
+    svc._invalidate_market_page_memo("test")
+    env = asyncio.run(svc.get_market_news(limit=50, offset=0))
+    assert [a["headline"] for a in env["articles"]] == [
+        soon["title"], "Treasury yields edge higher", ahead["title"]], \
+        "the bad stamp must sort last, not head the feed"
+
+
+def test_mi1_a_stored_future_row_is_never_renewed_and_a_corrected_date_replaces_it(labels):
+    """The reviewers' reproduction: a row stored with a 2099 stamp (before this fix) was
+    renewed by every Market write and kept its stamp over FMP's correction."""
+    soon_lapse = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+    legacy = _cache_row(500, "Fed holds rates steady as inflation cools", verdict="market")
+    legacy["published_at"] = "2099-01-01T14:00:00+00:00"
+    legacy["expires_at"] = soon_lapse
+    inside = _market(501, hours_ago=-1)          # 1 h ahead: inside the skew, still renewed
+    inside["expires_at"] = soon_lapse
+    svc = _service([legacy, inside])
+    for k in range(3):                           # writes that do not fetch it
+        _refresh(svc, [_raw(10 + k, f"Treasury yields edge higher {k}")])
+    assert _hours_left(_row(svc, legacy["id"])) < 1, "a future-dated row was renewed"
+    assert _hours_left(_row(svc, inside["id"])) > 30, "the upper bound cut a real row"
+
+    corrected = (NOW - timedelta(hours=1)).isoformat()
+    _refresh(svc, [dict(_raw_for(legacy), publishedDate=corrected)])
+    stored = _row(svc, legacy["id"])
+    assert _instant(stored["published_at"]) == _instant(corrected), \
+        "FMP's corrected date must replace a stored future one"
+    assert stored["headline"] == legacy["headline"]
+    assert _hours_left(stored) > 30
+    svc._invalidate_market_page_memo("test")
+    env = asyncio.run(svc.get_market_news(limit=50, offset=0))
+    assert env["articles"][0]["id"] != legacy["id"]
+
+
+def test_mi1_a_sane_stored_date_still_wins_over_a_future_refetch(labels):
+    """Must-keep twin: F5 still holds — a held row FMP now dates in the future keeps its
+    stored stamp (only a stored FUTURE stamp loses)."""
+    rows = [_market(i) for i in range(3)]
+    svc = _service(rows)
+    _refresh(svc, [dict(_raw_for(rows[1]), publishedDate="2099-06-01T00:00:00+00:00")])
+    assert _row(svc, rows[1]["id"])["published_at"] == rows[1]["published_at"]
+
+
+def test_mi1_a_row_first_fetched_ahead_is_dated_by_the_first_sane_refetch(labels):
+    """Review 2026-12-21: the None MI-1 writes for a stamp > 2 h ahead was written back by
+    every later merge (a stored value wins), so the story stayed undated — hidden on iOS,
+    which drops a row with no publish time — for as long as FMP kept listing it, even
+    once FMP's stamp was sane. A None is not a stamp: the first sane one dates the row."""
+    svc = _service()
+    url = "https://wire.example/embargo"
+    first = dict(_raw(1, "Fed holds rates steady as inflation cools"), url=url,
+                 publishedDate=(NOW + timedelta(hours=3)).isoformat())
+    _refresh(svc, [first, _raw(2, "Treasury yields edge higher")])
+    [held] = [r for r in svc.supabase.scope_rows(MARKET_SCOPE) if r["external_id"] == url]
+    assert held["published_at"] is None, "precondition: MI-1 wrote the future stamp undated"
+
+    sane = (NOW - timedelta(minutes=30)).isoformat()
+    later = dict(first, publishedDate=sane)
+    _refresh(svc, [_raw(2, "Treasury yields edge higher"), later,
+                   _raw(60, "Oil slides as OPEC weighs output hike")])
+    stored = _row(svc, held["id"])
+    assert _instant(stored["published_at"]) == _instant(sane), \
+        "a stored None kept the story undated over FMP's sane stamp"
+    assert stored["headline"] == first["title"] and _hours_left(stored) > 30
+    svc._invalidate_market_page_memo("test")
+    env = asyncio.run(svc.get_market_news(limit=50, offset=0))
+    assert [a["headline"] for a in env["articles"]] == [
+        "Treasury yields edge higher", first["title"], "Oil slides as OPEC weighs output hike",
+    ], "the dated story must take its place by date, not the undated tail"
+
+
+def test_mi1_a_row_fmp_still_sends_undated_or_ahead_stays_undated(labels):
+    """Must-keep twin: only a SANE fetched stamp replaces a stored None — a refetch that is
+    still undated, or still more than 2 h ahead, leaves it None (sorted last, never
+    renewed), and a sane stored stamp still wins over any refetch."""
+    svc = _service()
+    url = "https://wire.example/embargo"
+    first = dict(_raw(1, "Fed holds rates steady as inflation cools"), url=url,
+                 publishedDate=(NOW + timedelta(hours=3)).isoformat())
+    _refresh(svc, [first, _raw(2, "Treasury yields edge higher")])
+    [held] = [r for r in svc.supabase.scope_rows(MARKET_SCOPE) if r["external_id"] == url]
+    for stamp in (None, "", (NOW + timedelta(hours=5)).isoformat(), "2099-01-01T00:00:00Z"):
+        _refresh(svc, [dict(first, publishedDate=stamp)])
+        assert _row(svc, held["id"])["published_at"] is None, stamp
+    svc._invalidate_market_page_memo("test")
+    env = asyncio.run(svc.get_market_news(limit=50, offset=0))
+    assert [a["headline"] for a in env["articles"]][-1] == first["title"]
+
+
+def test_mi1_the_future_skew_is_the_one_the_other_news_readers_use():
+    from app.services import news_insight_service, news_sentiment_trend_service
+
+    hours = NewsCacheService._MARKET_FUTURE_SKEW_HOURS
+    assert hours == news_insight_service._FUTURE_SKEW_HOURS
+    assert timedelta(hours=hours) == news_sentiment_trend_service._FUTURE_SKEW
+
+
+# MI-2 ─ a failed existing-row lookup never rewrites a held row
+
+def test_mi2_a_failed_lookup_leaves_stored_headlines_and_publish_times_unchanged(labels, caplog):
+    rows = [_market(i) for i in range(6)]
+    rows[4]["expires_at"] = (NOW + timedelta(minutes=2)).isoformat()     # ageing, not fetched
+    svc = _service(rows, fail_lookup=True)
+    before = {r["id"]: (r["headline"], r["published_at"]) for r in rows}
+    moved = dict(_raw_for(rows[2]), title="Acme Robotics recalls its delivery robots",
+                 publishedDate=(NOW - timedelta(days=3)).isoformat())
+    _refresh(svc, [_raw_for(rows[0]), moved, _raw(99, "A brand new story")])
+
+    held = {r["id"]: r for r in svc.supabase.scope_rows(MARKET_SCOPE)}
+    assert {k: (held[k]["headline"], held[k]["published_at"]) for k in before} == before, \
+        "a held row was re-titled or re-dated"
+    assert [p for p, kw in svc.supabase.upserts if not kw.get("ignore_duplicates")] == [], \
+        "with existence unknown nothing may be merged"
+    [new] = [r for r in held.values() if r["external_id"] == "https://g/99"]
+    assert new["ai_model"] == f"{MODEL}|scope=market", "the pre-pass still creates new rows"
+    assert _hours_left(held[rows[4]["id"]]) > 30, "live existing rows are still renewed"
+    assert "merge skipped" in caplog.text
+
+
+def test_mi2_one_lookup_blip_is_retried_and_the_stored_values_still_win(labels, monkeypatch):
+    import httpx
+
+    import app.utils.supabase_errors as supabase_errors
+
+    monkeypatch.setattr(supabase_errors.time, "sleep", lambda *_a: None)
+    rows = [_market(i) for i in range(3)]
+    svc = _service(rows)
+    svc.supabase.lookup_errors = [httpx.RemoteProtocolError("Server disconnected")]
+    model = _Model(lambda t: "market")
+    renamed = dict(_raw_for(rows[1]), title="Acme Robotics names a new finance chief")
+    _refresh(svc, [renamed], model)
+    assert svc.supabase.reads.count("lookup") == 2, "the blip was not retried"
+    assert model.calls == [], "the retried lookup knew the row: nothing to judge"
+    assert _row(svc, rows[1]["id"])["headline"] == rows[1]["headline"]
+    assert [p for p, kw in svc.supabase.upserts if not kw.get("ignore_duplicates")], \
+        "a lookup that recovered merges as usual"
+
+
+def test_mi2_a_cold_fetch_whose_lookup_fails_still_serves_page_zero(labels):
+    raws = [_raw(i, "Aramco plant fire" if i == 2 else f"Stocks take {i}") for i in range(6)]
+    shown = [f"Stocks take {i}" for i in (0, 1, 3, 4, 5)]
+    svc = _service(fail_lookup=True)
+    _stub_raw(svc, raws)
+    svc.gemini = _Model(_by_keyword)
+    env = asyncio.run(svc.get_market_news(limit=50, offset=0))
+    assert len(svc.supabase.scope_rows(MARKET_SCOPE)) == 6, "the pre-pass created every row"
+    assert [a["headline"] for a in env["articles"]] == shown
+    assert not any(a["id"].startswith("temp_") for a in env["articles"]), "read back"
+
+    # ...and when the read-back fails too: the write's own rows, never an empty tab.
+    svc = _service(fail_lookup=True)
+    _stub_raw(svc, raws)
+    svc.gemini = _Model(_by_keyword)
+    svc.supabase.fail_read_calls = {2, 3}     # read 1 = page 0 (empty); 2-3 = the read-back
+    env = asyncio.run(svc.get_market_news(limit=50, offset=0))
+    assert [a["headline"] for a in env["articles"]] == shown
+    assert env["has_more"] is False
+
+
+def _revival_updates(svc):
+    return [u for u in svc.supabase.updates
+            if any(c == "external_id" for c, _, _ in u[1])]
+
+
+def test_mi2_a_cold_fetch_over_expired_rows_whose_lookup_fails_revives_them(labels):
+    """Review 2026-12-21: the cold path runs only once every Market row has expired, and
+    those rows are still in the table. With the lookup failed the merge is skipped, the
+    pre-pass is ON CONFLICT DO NOTHING and the renewal matches live rows only — so every
+    fetched story that already had a row stayed expired and page 0 served only the 10
+    never-seen ones (of 50). The skipped merge's rows are re-stamped by expiry only:
+    stored headline and publish time untouched (why MI-2 skips the merge), never a row
+    dated past the skew (MI-1) or before the renewal's bound."""
+    old = [_market(i) for i in range(40)]
+    gone = (NOW - timedelta(minutes=5)).isoformat()
+    for r in old:                                     # the whole cache lapsed (idle night)
+        r["expires_at"] = gone
+    legacy = _cache_row(700, "Stocks rally into the close", verdict="market")
+    legacy["published_at"], legacy["expires_at"] = "2099-01-01T14:00:00+00:00", gone
+    # FMP now dates this one 3 min ago; its STORED stamp is 10 h old — older than every
+    # fetched stamp, so reviving it would make it outlive newer rows the renewal skips.
+    stale = _cache_row(701, "Dollar firms against the yen", verdict="market", hours_ago=10)
+    stale["expires_at"] = gone
+    svc = _service(old + [legacy, stale], fail_lookup=True)
+    before = {r["id"]: (r["headline"], r["published_at"]) for r in old}
+    moved = dict(_raw_for(old[3]), title="Acme Robotics recalls its delivery robots",
+                 publishedDate=(NOW - timedelta(minutes=45)).isoformat())
+    raws = ([_raw_for(r) for r in old[:3]] + [moved] + [_raw_for(r) for r in old[4:]]
+            + [_raw_for(legacy), dict(_raw_for(stale),
+                                      publishedDate=(NOW - timedelta(minutes=3)).isoformat())]
+            + [_raw(100 + i, f"Oil slides {i}") for i in range(8)])
+    _stub_raw(svc, raws)
+    svc.gemini = _Model(lambda t: "market")
+
+    env = asyncio.run(svc.get_market_news(limit=50, offset=0))
+
+    served = {a["id"] for a in env["articles"]}
+    assert {r["id"] for r in old} <= served, \
+        f"{len({r['id'] for r in old} - served)} cached stories stayed expired"
+    assert len(env["articles"]) == 48 and not any(a["id"].startswith("temp_")
+                                                  for a in env["articles"])
+    held = {r["id"]: r for r in svc.supabase.scope_rows(MARKET_SCOPE)}
+    assert {k: (held[k]["headline"], held[k]["published_at"]) for k in before} == before, \
+        "the revival rewrote a stored headline or publish time"
+    assert held[legacy["id"]]["expires_at"] == gone, "a future-dated row was revived (MI-1)"
+    assert held[stale["id"]]["expires_at"] == gone, \
+        "a row dated before the renewal's bound was revived"
+    assert [kw for _, kw in svc.supabase.upserts if not kw.get("ignore_duplicates")] == [], \
+        "with existence unknown nothing may be merged"
+
+
+def test_mi2_the_revival_runs_only_when_the_merge_is_skipped_and_never_raises(labels, caplog):
+    """Must-keep twins: a write whose lookup worked re-stamps through its merge and sends
+    no revival UPDATE; a revival that fails is a WARNING, never a lost write."""
+    rows = [_market(i) for i in range(12)]
+    for r in rows:
+        r["expires_at"] = (NOW - timedelta(minutes=5)).isoformat()
+    svc = _service([dict(r) for r in rows])
+    _stub_raw(svc, [_raw_for(r) for r in rows])
+    svc.gemini = _Model(lambda t: "market")
+    env = asyncio.run(svc.get_market_news(limit=50, offset=0))
+    assert len(env["articles"]) == 12 and _revival_updates(svc) == []
+
+    svc = _service([dict(r) for r in rows], fail_lookup=True)
+    _stub_raw(svc, [_raw_for(r) for r in rows] + [_raw(100, "Oil slides")])
+    svc.gemini = _Model(lambda t: "market")
+    svc.supabase.fail_updates = True
+    env = asyncio.run(svc.get_market_news(limit=50, offset=0))
+    assert [a["headline"] for a in env["articles"]] == ["Oil slides"], \
+        "the pre-pass's new row is still served"
+    assert "reviving" in caplog.text and "by expiry failed" in caplog.text
+
+    # A refresh whose lookup fails: the revival never SHORTENS a fetched row's life.
+    longer = _market(1)
+    longer["expires_at"] = kept_until = (NOW + timedelta(hours=60)).isoformat()
+    expired = _market(2)
+    expired["expires_at"] = (NOW - timedelta(minutes=5)).isoformat()
+    svc = _service([longer, expired], fail_lookup=True)
+    _refresh(svc, [_raw_for(longer), _raw_for(expired), _raw(3, "Oil slides")])
+    assert _row(svc, longer["id"])["expires_at"] == kept_until, "the revival shortened a row"
+    assert _hours_left(_row(svc, expired["id"])) > 30, "a fetched expired row stayed expired"
+    assert _revival_updates(svc), "anti-vacuity: no revival ran"
+
+
+# MI-3 ─ a cached twin stands in for a copy only if it outlives the write
+
+def test_mi3_a_copy_whose_cached_twin_lapses_during_the_write_is_written(labels, caplog):
+    twin = _market(300, hours_ago=3)
+    twin["headline"] = "Fed holds rates steady"
+    twin["expires_at"] = (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat()
+    svc = _service([twin])
+
+    def _lapse(_titles):                       # the twin expires while the model works
+        _row(svc, twin["id"])["expires_at"] = (
+            datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+
+    copy = dict(_raw(1, "Fed holds rates steady"), url="https://wire.example/fed")
+    _refresh(svc, [copy, _raw(2, "Oil slides as OPEC weighs output")],
+             _Model(lambda t: "market", on_call=_lapse))
+    assert "Fed holds rates steady" in _live_headlines(svc), "the story vanished"
+    assert "cannot stand in" in caplog.text
+
+
+def test_mi3_the_classify_budget_of_the_calling_path_decides(labels):
+    """335 s left: past the cold path's 10 s + 300 s margin, not the refresh's 60 s + 300 s.
+    With no budget given the larger one applies (the default is the refresh's)."""
+    twin = _market(300, hours_ago=3)
+    twin["headline"] = "Fed holds rates steady"
+    twin["expires_at"] = (datetime.now(timezone.utc) + timedelta(seconds=335)).isoformat()
+    svc = _service([twin])
+    copy = dict(_raw(1, "Fed holds rates steady"), url="https://wire.example/fed")
+    kept, renew_from = asyncio.run(svc._drop_cached_market_copies(
+        [copy], 50, classify_budget_seconds=svc._MARKET_CLASSIFY_BUDGET_COLD_SECONDS))
+    assert kept == [] and _instant(renew_from) == _instant(twin["published_at"])
+    kept, renew_from = asyncio.run(svc._drop_cached_market_copies([copy], 50))
+    assert kept == [copy] and renew_from is None
+
+
+# MI-4 ─ only a NEAR-simultaneous same-headline row is a copy
+
+def test_mi4_a_recurring_headline_a_day_later_is_a_new_story_not_a_copy(labels):
+    yesterday = _cache_row(900, "Stock Market Today", verdict="market", hours_ago=20)
+    yesterday["external_id"] = yesterday["article_url"] = "https://site/2026-12-20/smt"
+    yesterday["expires_at"] = kept_until = (NOW + timedelta(hours=3)).isoformat()
+    svc = _service([yesterday])
+    today = dict(_raw(1, "Stock Market Today"), url="https://site/2026-12-21/smt")
+    model = _Model(lambda t: "market")
+    _refresh(svc, [today, _raw(2, "Treasury yields edge higher")], model)
+    assert "https://site/2026-12-21/smt" in {
+        r["external_id"] for r in svc.supabase.scope_rows(MARKET_SCOPE)}, \
+        "today's edition was dropped as a copy of yesterday's"
+    assert model.calls == [["Stock Market Today", "Treasury yields edge higher"]]
+    assert _row(svc, yesterday["id"])["expires_at"] == kept_until, \
+        "yesterday's row was renewed in today's place"
+
+
+def test_mi4_the_same_headline_an_hour_apart_is_still_a_copy(labels):
+    """Must-drop twin of the recurring-column case."""
+    first = _cache_row(901, "Stock Market Today", verdict="market", hours_ago=1)
+    first["external_id"] = first["article_url"] = "https://site/a/smt"
+    first["expires_at"] = (NOW + timedelta(hours=1)).isoformat()
+    svc = _service([first])
+    model = _Model(lambda t: "market")
+    _refresh(svc, [dict(_raw(1, "Stock Market Today"), url="https://wire.example/smt")], model)
+    assert [r["id"] for r in svc.supabase.scope_rows(MARKET_SCOPE)] == [first["id"]]
+    assert model.calls == []
+    assert _hours_left(_row(svc, first["id"])) > 30, "the cached copy was not renewed"
+
+
+def test_mi4_an_undated_row_on_either_side_is_never_a_copy(labels):
+    cached = _cache_row(902, "Fed holds rates steady", verdict="market", hours_ago=2)
+    cached["external_id"] = cached["article_url"] = "https://site/fed"
+    svc = _service([cached])
+    _refresh(svc, [dict(_raw(1, "Fed holds rates steady"), url="https://wire.example/fed",
+                        publishedDate=None)])
+    assert "https://wire.example/fed" in {
+        r["external_id"] for r in svc.supabase.scope_rows(MARKET_SCOPE)}
+
+    # An undated CACHED row: the lookup's `published_at >= since` already leaves it out
+    # whenever an incoming row is dated, so the rule is pinned on the matcher itself.
+    svc = _service()
+    title = "Oil slides as OPEC weighs output"
+    svc._cached_market_copies = lambda since: {
+        ncs._norm_market_title(title): [("https://site/oil", None, FAR)]}
+    incoming = dict(_raw(1, title), url="https://wire.example/oil")
+    kept, renew_from = asyncio.run(svc._drop_cached_market_copies([incoming], 50))
+    assert kept == [incoming] and renew_from is None
+
+
+def test_mi4_only_the_cached_copy_that_matched_is_renewed(labels):
+    old = _cache_row(904, "Fed holds rates steady", verdict="market", hours_ago=20)
+    recent = _cache_row(905, "Fed holds rates steady", verdict="market", hours_ago=1)
+    old["external_id"], recent["external_id"] = "https://site/old", "https://site/recent"
+    old["expires_at"] = recent["expires_at"] = kept_until = (NOW + timedelta(hours=2)).isoformat()
+    svc = _service([old, recent])
+    _refresh(svc, [dict(_raw(1, "Fed holds rates steady"), url="https://wire.example/fed")])
+    assert "https://wire.example/fed" not in {
+        r["external_id"] for r in svc.supabase.scope_rows(MARKET_SCOPE)}
+    assert _hours_left(_row(svc, recent["id"])) > 30
+    assert _row(svc, old["id"])["expires_at"] == kept_until, \
+        "renew_from reached back to a same-headline row that was not a copy"
+
+
+# market-deep-page-rescan-cost ─ narrow scan, then only the page's rows read whole
+
+@pytest.mark.parametrize("row", [
+    _market(1), _company(2), _unjudged(3),
+    _cache_row(4, "Tesla (NASDAQ: TSLA) sinks after a recall"),     # the headline rule
+    _cache_row(5, ""),                                               # no title
+], ids=["market", "company", "unjudged", "headline-rule", "untitled"])
+def test_the_scan_projection_carries_everything_the_verdict_reads(row):
+    narrow = {k: row.get(k) for k in _SCAN_COLS}
+    assert classify_market_story(narrow) == classify_market_story(row)
+    assert not set(_SCAN_COLS) & {"summary", "summary_bullets", "related_tickers"}, \
+        "the scan must not carry the article body"
+
+
+def test_a_deep_page_scans_narrow_rows_and_reads_only_its_own_rows_whole():
+    rows = [(_company(i) if i % 4 == 0 else _market(i)) for i in range(300)]
+    svc = _service(rows)
+    visible = [r["id"] for r in rows if "Fed watch" in r["headline"]]
+    env = asyncio.run(svc.get_market_news(limit=50, offset=100))
+    assert [a["id"] for a in env["articles"]] == visible[100:150]
+    assert env["has_more"] is True
+    assert svc.supabase.reads == ["scan", "page_rows"]
+    assert svc.supabase.page_row_ids == [visible[100:150]], "rows outside the page read whole"
+    assert all(a["summary"] == "body" for a in env["articles"]), "served projected rows"
+    assert svc.supabase.scan_orders == [[
+        ("published_at", {"desc": True, "nullsfirst": False}), ("id", {"desc": True})]]
+
+
+def test_a_page_row_expiring_between_the_two_reads_is_dropped_never_padded(caplog):
+    rows = [_market(i) for i in range(120)]
+    svc = _service(list(reversed(rows)))       # the table's own order is not the feed's
+
+    def _lapse_60(db):
+        next(r for r in db.rows if r["id"] == rows[60]["id"])["expires_at"] = (
+            NOW - timedelta(minutes=1)).isoformat()
+
+    svc.supabase.before_page_rows = _lapse_60
+    page, has_more = svc._get_cached_market_page(50, 50)
+    assert [r["id"] for r in page] == [r["id"] for r in rows[50:100] if r is not rows[60]], \
+        "a row expiring mid-read must be dropped (in scan order), never padded"
+    assert has_more is True, "has_more is the scan's answer"
+    assert "dropped, not padded" in caplog.text
+
+    # The realistic case — the TAIL expiring (expiry is monotone in publish order).
+    svc = _service(rows)
+
+    def _lapse_tail(db):
+        for r in db.rows:
+            if r["id"] in {x["id"] for x in rows[115:]}:
+                r["expires_at"] = (NOW - timedelta(minutes=1)).isoformat()
+
+    svc.supabase.before_page_rows = _lapse_tail
+    page, has_more = svc._get_cached_market_page(50, 100)
+    assert [r["id"] for r in page] == [r["id"] for r in rows[100:115]]
+    assert has_more is False
+
+
+def test_a_failed_page_row_read_is_unreadable_never_an_empty_cache(labels):
+    rows = [_market(i) for i in range(30)]
+    svc = _service(rows)
+    svc.supabase.fail_page_rows = 1
+    with pytest.raises(ncs._MarketCacheUnreadable):
+        svc._get_cached_market_page(10, 0)
+
+    svc.supabase.fail_page_rows = 1                     # one blip: the page is read again
+    env = asyncio.run(svc.get_market_news(limit=10, offset=0))
+    assert [a["id"] for a in env["articles"]] == [r["id"] for r in rows[:10]]
+
+    svc._invalidate_market_page_memo("test")
+    svc.supabase.fail_page_rows = 10 ** 6
+
+    async def _cold(limit):
+        raise AssertionError("a failed row read took the cold write path")
+
+    svc._fetch_market_news = _cold
+    _stub_raw(svc, [_raw(0, "Fed holds rates")])
+    env = asyncio.run(svc.get_market_news(limit=10, offset=0))
+    assert [a["headline"] for a in env["articles"]] == ["Fed holds rates"], "read-only page"
+    assert env["has_more"] is False and svc.supabase.upserts == []
+    # A deep page is a typed retry, never an empty "end of the feed" (review 2026-12-21).
+    with pytest.raises(ncs.NewsPageUnavailable):
+        asyncio.run(svc.get_market_news(limit=10, offset=10))
+    assert svc.supabase.upserts == []

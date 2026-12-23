@@ -703,13 +703,44 @@ class NewsInsightService:
                 shown.append(r)
             if len(bullets) == 3:
                 break
+        # Tells iOS to poll shortly, because the sweeper will replace this
+        # with a real AI card within one cycle — which is only TRUE while a
+        # pass that covers THIS scope is running. The full pass is gated on
+        # `is_market_active()` (updates_insight_sweeper.run_insight_sweeper_loop),
+        # so overnight and at weekends an EQUITY's promise cannot be kept: no
+        # cycle is coming until the next session opens. Asserting it anyway
+        # made iOS render a bare "Catching up…" for up to ~60 hours and fire
+        # two futile re-polls on every feed load. A COIN is different: the
+        # crypto-only off-hours pass sweeps it every 30 minutes around the
+        # clock, so for a coin the promise holds at any hour. Same reasoning
+        # as `is_stale` below: both flags are statements about the SWEEPER,
+        # not about the card. Computed BEFORE the bullets: the pad line below
+        # makes the same promise in words and must agree with this flag.
+        refreshing = (
+            (is_market_active() if market_active is None else bool(market_active))
+            or is_crypto_scope(scope)
+        )
         # The card contract requires >= 2 bullets. With a single article, add an
         # honest provenance line rather than padding with invented commentary.
+        # It counts the DE-DUPLICATED stories shown (two syndications of one
+        # headline are one story on screen, and the card cites one source), and
+        # it says a summary is coming only while a sweep that covers this scope
+        # is SCHEDULED — `refreshing`: market hours, or any hour for a coin. It
+        # follows the sweeper's clock only and cannot tell whether that sweep will
+        # WRITE a card: a window of peer wraps alone answers `no_corpus` (no card
+        # while it lasts), yet a live jumper with no FMP story of its own can still
+        # get a web-only card and a real story can land the same day. The endpoint
+        # does not know the jump band, so it does not guess (review F3, 2026-12-21:
+        # a wrong "no" would strip the promise from a jumper whose card IS coming);
+        # the cost of a wrong "yes" is iOS's two bounded re-polls (10 s, 45 s).
         if len(bullets) < MIN_BULLETS:
+            count_words = (
+                "story" if len(shown) == 1 else f"{len(shown)} stories"
+            )
             bullets.append(
-                f"Showing the latest {len(usable)} "
-                f"{'story' if len(usable) == 1 else 'stories'}; "
-                "the AI summary is still being prepared."
+                f"Showing the latest {count_words}; the AI summary is still being prepared."
+                if refreshing
+                else f"Showing the latest {count_words}."
             )
 
         votes = [
@@ -730,25 +761,13 @@ class NewsInsightService:
             # the Pydantic default fill this in put an AI-styled label on text no
             # model wrote — the exact fabrication this screen was rebuilt to remove.
             "badge": "Latest headlines",
-            "article_count": len(usable),
+            # The stories actually shown (de-duplicated), matching `sources` below —
+            # not the raw window, which counts each syndicated copy of a headline.
+            "article_count": len(shown),
             "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "is_stale": False,
-            # Tells iOS to poll shortly, because the sweeper will replace this
-            # with a real AI card within one cycle — which is only TRUE while a
-            # pass that covers THIS scope is running. The full pass is gated on
-            # `is_market_active()` (updates_insight_sweeper.run_insight_sweeper_loop),
-            # so overnight and at weekends an EQUITY's promise cannot be kept: no
-            # cycle is coming until the next session opens. Asserting it anyway
-            # made iOS render a bare "Catching up…" for up to ~60 hours and fire
-            # two futile re-polls on every feed load. A COIN is different: the
-            # crypto-only off-hours pass sweeps it every 30 minutes around the
-            # clock, so for a coin the promise holds at any hour. Same reasoning
-            # as `is_stale` above: both flags are statements about the SWEEPER,
-            # not about the card.
-            "refreshing": (
-                (is_market_active() if market_active is None else bool(market_active))
-                or is_crypto_scope(scope)
-            ),
+            # See `refreshing` above (computed before the bullets so the pad line agrees).
+            "refreshing": refreshing,
             "ai_generated": False,
             "trigger_reason": None,
             # Exactly the stories these headlines come from, in the same order — the
@@ -5220,6 +5239,64 @@ def drop_filler_articles(
             dropped, len(rows), scope or "unscoped window", len(kept),
         )
     return kept
+
+
+# ── The company name each scope's card corpus was windowed with ───────────────
+#
+# `select_recent_corpus` has two callers that MUST agree (its docstring): the sweeper,
+# which windows each scope's corpus with the watchlist's company name
+# (`InsightSweeper._company_names`), and the Updates endpoint, which recomputes the
+# badge window over the same rows. The name test in `article_is_about` is an OR, so an
+# endpoint that windowed WITHOUT the name saw a subject set that could only be SMALLER:
+# its window widened ("48h" over a card written from the last 24 h), or came back empty
+# and left the schema's default badge on a 24h card. A per-request watchlist read on the
+# hot feed path is not an option, so the sweeper records the names it used here and the
+# endpoint reads them — no I/O. Process-local: the sweeper runs in the web process
+# (`main.py` lifespan), and after a restart the map is empty until the first sweep,
+# which is exactly today's no-name behaviour. Off-hours that first sweep is the crypto
+# pass, which seeds the equities' names once (`InsightSweeper._seed_equity_subject_names`),
+# so the gap is minutes, not until the next session. Bounded like the other process memos.
+_SUBJECT_NAMES: Dict[str, str] = {}
+_SUBJECT_NAMES_MAX_ENTRIES = 1024
+
+
+def remember_subject_names(
+    scopes: Sequence[str], names: Any, *, complete: bool,
+) -> None:
+    """Record the company names the sweeper windowed ``scopes`` with. Never raises.
+
+    A scope with a name is (re-)stored, most recent last. A scope the read gave NO name
+    is forgotten only when the read was ``complete`` — its corpus really was windowed by
+    symbol + tag order alone; a FAILED read keeps the last names it knew, because the
+    cards still on screen were written with them. The market scope has no name."""
+    try:
+        got = names if isinstance(names, dict) else {}
+        for raw in scopes or ():
+            scope = str(raw or "").strip().upper()
+            if not scope or scope == _MARKET_SCOPE:
+                continue
+            name = got.get(scope)
+            name = name.strip() if isinstance(name, str) else ""
+            if name:
+                _SUBJECT_NAMES.pop(scope, None)          # re-insert: order is recency
+                _SUBJECT_NAMES[scope] = name
+            elif complete:
+                _SUBJECT_NAMES.pop(scope, None)
+        excess = len(_SUBJECT_NAMES) - _SUBJECT_NAMES_MAX_ENTRIES
+        for stale in list(_SUBJECT_NAMES)[: max(0, excess)]:
+            _SUBJECT_NAMES.pop(stale, None)
+    except Exception as e:                               # a memo must never fail a sweep
+        logger.warning(
+            "Subject-name memo update failed (%s: %s) — the Updates badge falls back to "
+            "symbol + tag order for the affected scopes", type(e).__name__, e,
+        )
+
+
+def subject_name_for(scope: Optional[str]) -> Optional[str]:
+    """The company name the sweeper last windowed ``scope``'s corpus with, or None."""
+    if not scope:
+        return None
+    return _SUBJECT_NAMES.get(str(scope).strip().upper())
 
 
 def select_recent_corpus(

@@ -1659,6 +1659,115 @@ empty page is never kept (empty is the cold path's question). Concurrent misses 
 through a dedicated in-flight future; a joiner whose leader went away takes over, and a joiner waits at most 3 s in all on reads other requests lead
 before reading on its own. A hit logs `Market news memory HIT`.
 
+**The Market feed's rows keep their place (2026-12-21).** The Market pager counts stories a client
+already holds, so a Market row must never move, vanish early or reappear mid-list:
+- Market rows live `MARKET_CACHE_TTL_HOURS` (36 h; tickers keep 6 h), and every Market write
+  renews every live Market row published at or after the oldest row it wrote with ONE
+  `expires_at`-only UPDATE that only ever lengthens a row's life, so no row expires before an older
+  one. A row dated more than 2 h ahead is stored undated and never renewed.
+- A merge writes the row's STORED headline and `published_at` back (the scope verdict's inputs
+  and the order key are fixed at insert). When the existing-row lookup fails even after its retry,
+  the merge is skipped: new rows are still created and live rows renewed.
+- A syndicated copy of a story already cached (same normalised title, published within 6 h of
+  it, its twin still live past the write) is dropped before it is judged, and the twin is renewed.
+- Each Market page scans a narrow projection (`id, headline, ai_model, published_at`), picks the
+  page's stories, then reads only those whole rows; a row that expired between the two reads is
+  dropped, never padded.
+- Paid enrichment is deduplicated per article across concurrent requests, its write is
+  conditional on the row not being summarised yet, and the sweeper's batches do not re-send an
+  article the model refused on its own for 6 h.
+
+**Deep news pages reach into FMP's history (2026-12-21).** A ticker's `ticker_news_cache` rows
+used to be only FMP's newest page: the cold fetch and the sweeper refresh both took the newest
+50, the refresh kept only the last 96 h of them alive, and `offset > 0` never asked FMP. A thin
+ticker (JOBY) therefore showed a handful of stories and could never load more. Now:
+- One routing table, `news_cache_service.news_source`, decides every scope's feed (a stock or
+  fund verbatim, a coin's crypto feed, a commodity's proxy stocks, an index's constituents in
+  `INDEX_NEWS_TICKERS`, or no feed at all — never FMP's stock-news call with no symbols, which is
+  AAPL's news). The refresh asks for the cold fetch's exact page, whatever its age (the Market
+  blend keeps its own window).
+- A deep page the cache cannot fill asks FMP for older stories with `to=<the oldest cached
+  row's New York date>` (100 rows a call, at most `_HISTORY_MAX_CALLS` = 3 per request, rounds
+  repeating inside that one budget until the page fills). It reads that date's listing page by
+  page and remembers where it stopped per scope (a cursor, 6 h, bounded), so a busy day is never
+  re-read and never skipped (past 20 pages it steps a day back). It writes rows older than the
+  oldest cached row, and rows AT that instant not cached yet (FMP stamps batches to the same
+  second), create-only, with the EARLIEST expiry among the fresh rows, so history never outlives
+  the newest page (if the fresh rows expire during the request — before FMP answers, or before
+  or after the write — it refills or answers `NEWS_UNAVAILABLE`, never a fresh 6 h for history
+  and never "the end" for rows nobody can read). A same-second row that comes back from an
+  expired row first has its `cached_at` moved to 1 ms after the held rows of that second, so it
+  sorts after them. Concurrent deep requests share one reach-back. A short FMP page is remembered
+  as the end of the history for 6 h per process (bounded); an outage never is. Whether a page is
+  the last is judged by what the cache shows (the end memo against the page's oldest row), never
+  by the reach-back's word alone.
+- No row expires before an older one (the offsets assume it). Every newest-page write of a ticker
+  or index (cold fetch, sweeper refresh, refill) and the sentiment card's write
+  (`SentimentService._renew_news_group`) also give their expiry to every LIVE row published at or
+  after their oldest instant, so a same-second group FMP cut lives and dies as one. Never an
+  expired row they did not fetch (revived mid-list it would land at a place a reader had counted
+  past), never shortened, `expires_at` only; a history write renews nothing (step 5 below
+  only repairs the order a concurrent writer left). A history write shortens nothing either: it re-reads the live bounds just before it writes (the sentiment card
+  may have renewed the page and created rows below the anchor while FMP answered) and takes the
+  earliest live expiry E; if the anchor itself lapsed meanwhile (an older expiry tier went first)
+  it writes nothing and answers `NEWS_UNAVAILABLE`, so the retry re-anchors and revives it
+  (review #6). It then writes in an order that no failure part-way leaves a hole: a create-only
+  pre-pass makes the new rows already EXPIRED (required, retried once — a merge would create
+  them with the column's 6 h default); the merge carries no expiry; a lengthen-only `UPDATE`
+  (`expires_at < E`), chunked NEWEST rows first, brings the batch to E (a failed chunk leaves only
+  a newest prefix live, and is `NEWS_UNAVAILABLE`, never "written"); a last create-only pass
+  re-creates at E any row deleted after the merge; and an order pass gives every LIVE row from the
+  batch's oldest story up the latest life M of any live row dated at or before its newest one,
+  where theirs is shorter — a concurrent live-only renewal (the sentiment card's) could not see
+  the hidden rows, so one of them could otherwise expire before an older neighbour
+  (best-effort, lengthen-only, live-only). The 2-hourly expired-row cleanup never runs beside a
+  history write: a process-local gate (`_HistoryWriteGate`, one web process) makes it wait for
+  writers in flight (and skip its cycle after 60 s, logged as a skip, never as a success), and
+  new writers queue behind it — a cleanup between the pre-pass and the merge let the merge
+  re-create the hidden rows with the column's 6 h default. The gated cleanup is the only thing
+  that deletes the table: its SQL twin `cleanup_expired_news_cache()` is called by no code or
+  migration and pg_cron is not installed (pinned by `test_only_the_gated_cleanup_deletes_cached_news`,
+  which scans every deployable and migration and fails on a delete whose table it cannot trace;
+  scheduling that function would reopen the gap) (2026-12-21, reviews #5-#10).
+- The ticker / index pagers serve dated rows only, page 0 (cache hit or cold answer) and deep
+  pages alike, ordered `published_at` DESC, then first-cached first (`cached_at` is set on a row's
+  first write and moved only by the same-second re-list above; `id` is a random uuid), so a client's offsets never shift when history is
+  added: an undated row would sort last and move, a same-second row could land ahead of one
+  already served.
+- Every failure on a deep page is typed: an FMP outage (the refill of an expired cache included)
+  → the FMP codes, an unreadable cache page (read twice), a write that stored nothing, or a page
+  the budget could not reach → `NEWS_UNAVAILABLE` (503, retry; the retry resumes where the last
+  request stopped). A deep page is never empty with `has_more` true: both apps read an empty
+  page as the end. An empty page is only ever "no older stories".
+- The five detail news routes (`GET /{symbol}/news` in `app/api/v1/endpoints/stocks.py`, `etfs.py`,
+  `crypto.py`, `indices.py`, `commodities.py`) take `offset` (0–500) and answer `offset` / `has_more`, like
+  the Updates feed; a commodity reads its pair key (`GCUSD`), the Updates timeline's key. `has_more`
+  is true only while the next offset (this offset + the rows served) is still one a route accepts
+  (≤ 500), and never on an empty page. Their deep pages and the Updates feed's share one
+  per-account `NewsHistoryRateLimit` bucket (60/min), spent only when `offset > 0`.
+- Enrichment never re-bills a story the model refused: once the memo holds its strikes, a tap is
+  answered with the bare row and no model call for the back-off (6 h), on every surface. The six
+  `…/news/enrich` routes spend their own per-account `NewsEnrichRateLimit` bucket (60/min), never
+  the shared `StandardRateLimit` one, so a client re-sending a held row 429s its own enrichment,
+  never a report or a watchlist add. On the five detail routers every enrich request — one its
+  own bucket refuses included — also spends the router's `MarketRateLimit` ceiling (300/min),
+  which the detail feed shares; only the Updates enrich is wholly separate (review #7). The
+  Updates timeline's window gives a sent row a strike for each answered pass that brought no
+  summary for it (carried back bare, or left out because the row is gone), whatever the rest of
+  the batch got; every first strike sits the row out for 60 s (`windowEnrichCooldownSeconds`,
+  longer than the server's 30 s model quota circuit, so one outage burst cannot strike a row
+  twice — even when the answer carried rows the server had summarised earlier, review #8);
+  after two strikes it skips the row for 5 minutes (`windowEnrichDeclineSeconds`), then asks
+  again. A tap always asks. The detail
+  News tabs' pager strikes only from answers that summarised another row, and declines a row
+  after two such strikes from separate runs until a first page replaces the feed (a pull to
+  refresh); a run whose batch failed still takes the rows a reveal showed while it was out
+  (reviews #6 and #7).
+- Expired rows are deleted by the 2-hourly news pre-warmer loop, except a row with a paid AI summary, kept up to 14 days
+  after publication so a reach-back does not pay for it again.
+Cost: about one FMP call per 100 older stories a user scrolls to, at most three per request,
+and at most 60 deep pages a minute per account (≈ 180 FMP calls worst case).
+
 Both memos are coherent only within one process; the web service runs exactly one uvicorn worker
 (`tests/test_deploy_command_parity.py`, and the "No Redis" row of §10).
 
@@ -2864,7 +2973,8 @@ level — no `success`, no `data` wrapper, no `meta` block:
   `TICKER_NOT_FOUND`), never a number. This is CLAUDE.md invariant #3, and it is mirrored by the iOS
   `AppError` layer — run `/list-error-codes` to check parity.
 - **Pagination** — flat sibling fields on the response model, never a nested block — but there is no
-  single shape: news uses `page` / `per_page` / `has_more`, the Updates feed `offset` / `has_more`, and
+  single shape: news uses `page` / `per_page` / `has_more`, the Updates feed and the detail news
+  routes `offset` / `has_more`, and
   credit history and notifications keyset-paginate with `next_cursor`. There is no `total_items` /
   `total_pages` / `has_next` / `has_prev` anywhere.
 
@@ -7304,7 +7414,7 @@ What follows is the set with no other home.
 | FMP's DCF is replaced by the Caydex Fair Value Estimate | Built 2026-09-25 behind two fail-closed switches, `DCF_SHADOW` (compute and record, show nobody) and `DCF_ENABLED` (publish to every client; off again = kill switch at serve time): `app/services/dcf_fair_value_service.py`, a 2-stage FCFE model frozen in `documents/research/dcf-methodology-v2.md` (model `dcf-v2` since 2026-10-23; `documents/research/dcf-methodology-v1.md` stays frozen as the record of the `dcf-v1` history rows), with migration 178's cache and append-only history tables. Model v2 values a company whose revenue drop has recovered, blends in the last 3 fiscal years when the five trailing ratios disagree, widens the growth band to +40 %/yr with the extrapolated tail capped at 30 %/yr, and re-bases consensus net income to today's diluted share count (large caps valued 46 → 49 of 95; the research brief's §9.11). When FRED cannot supply the 5-year Treasury average, the newest one stored in the dcf_fair_value_history table stands in if its source date is at most 7 days old (only while either switch is on; `rf_source = "history_fallback"`), so one FRED failure no longer blanks every estimate as on 2026-10-21. With the switch on, FMP's `discounted-cash-flow` is not fetched: the valuation snapshot carries `caydex_estimate`, attached at serve time and never frozen into its 24 h row (never the `dcf` slot shipped builds label as FMP's), the report collector derives fair value, persona margin of safety and `fair_value_estimate` from it, and the report's `wall_street_consensus` block carries it as published. A TRANSIENT input outage (`DcfInputsUnavailableError` not marked `permanent`) records `caydex_dcf:<reason>` on the collection's `degraded_sections`, so that report is delivered without the estimate but never shared-cached; a permanent refusal is logged only (§7.1, the Insider-rows paragraph). The snapshot also carries the serve-time flag `caydex_estimate_unavailable` (only for a transient unavailability; never in its 24 h row or a degraded list), and iOS then says "temporarily unavailable" instead of drawing no row. One value per (ticker, date, model version) for every caller. On iOS both surfaces show it RANGE FIRST (`CaydexFairValueRow`) over a price chart whose right-edge pole is the range, Low / Estimate / High (`CaydexFairValueRangeChart`): the Analysis tab's Valuation card, and the report section renamed "Valuation & Institutions" (2026-09-26), which no longer draws any analyst UI — heading, Buy/Hold/Sell, targets, Momentum. The section's AI insight is shown (app, PDF, chat grounding) only beside the estimate it was written with (`dcf_report_gate.wall_street_insight_is_for_this_card`), so analyst-era and FMP-DCF-era insights stay hidden; the PDF's section 09 and hero match (no analyst target anywhere). The Overview tab's Price snapshot card carried a compact estimate row (`CaydexFairValueCompactRow`, shown on the collapsed card too) added 2026-10-23, removed 2026-10-25 by the owner; the app's report keeps "Valuation & Institutions" as its last deep-dive module, collapsed (moved first and expanded on 2026-10-23, then reverted the same day by the owner). The collection cache (`ticker_data_cache`) registers `caydex_dcf` and treats a row built under the other DCF setting as a miss — and, while `DCF_ENABLED`, a row whose estimate came from another `MODEL_VERSION`, so a version bump makes cached report COLLECTIONS a miss. The FREE report caches are deliberately NOT invalidated by a bump (a miss there charges the next opener 20 credits): a shared report keeps the old model's estimate until the next weekday 6 pm ET close. The PAID deep door's cross-user reuse (`research_service._lookup_shared_cache`) does skip a report whose estimate came from another model (`dcf_report_gate.report_dcf_model_is_current`, owner 2026-10-25): that buyer pays 20 credits on a reuse hit too, so a miss costs them the same and gives them today's model. | Live since 2026-09-26 (both switches on; the TestFlight shadow watch was skipped). Model `dcf-v2` built 2026-10-23 (no migration); its go-live steps are in `documents/OWNER_TASKS.md` §2.1. Kill switch: `DCF_ENABLED=false` drops the block and a Caydex-built report's insight on every stored-report read path and in new PDFs; PDF files already rendered are not withdrawn. The PDF hero's Undervalued/Overvalued verdict was replaced by a neutral price-vs-fair-value gap on 2026-09-25 regardless of the switch. **Plan gate (owner, 2026-10-25: "lock caydex fair value estimate for free accounts, it should show for Pro and Max only"):** `GET /stocks/{ticker}/overview` resolves the caller's tier (`get_watchlist_identity`) and serves a locked plan a per-request COPY of the Price snapshot with `caydex_estimate` and `caydex_estimate_unavailable` withheld and `caydex_estimate_locked=true` + `caydex_estimate_tier_required="pro"` ONLY when the card holds a real estimate (`status == "ok"`; owner, 2026-10-25: "Lock only real estimates (Recommended)"): a refusal ("Not modelled" + its reason), the "temporarily unavailable" flag and an estimate-less card reach a free account unchanged, so upgrading always reveals a number (`valuation_snapshot_service.gate_caydex_estimate`; floor `entitlements.CAYDEX_FAIR_VALUE_UNLOCKED_TIERS` = the signals frozenset, fail closed); the 120 s overview instance and `snapshot_cache` never carry the lock. Only while `DCF_ENABLED` (FMP's `dcf` row is not gated). The estimate is still computed once per (ticker, date, model) for everyone; AI research reports (free to open from the shared cache, otherwise 20 credits) and Ask Cay AI are NOT gated and carry the estimate on every tier (owner, 2026-10-25: "Leave reports as is (Recommended)" — a free account can read it in a shared cached report; known and accepted); the paywall row is `plan_features.KEY_CAYDEX_FAIR_VALUE`. |
 | "At least 3" behind Trending searches is de-duplicated picks, not proven people | The counters store no identity by design, so the server cannot count distinct people. An account counts once per ticker per 7 ET days (device + in-memory de-dup, keyed on the security class), but the server's memory resets on every deploy: a client that bypasses the app's own de-dup, or a second device, can count again after a restart, and colluding accounts can reach the floor. The first minute after a deploy is also served without the active-listing directory (grammar rules only), cached as degraded. "Most added" is exact (distinct accounts over `watchlist_items`, onboarding's first 24 h and admins excluded). | The user chose anonymous counters over per-user rows (2026-09-26). Mitigations: sign-in, a 30/min pick limit, a 50/day per-account cap, active-listing validation, the floor inside SQL, and the server-side `blocked` list in `backend/data/search_trending_popular.json`. |
 | `monitorResearch(reportId:)` is dead | `TaskPollingManager` exposes it; nothing calls it | Recovery is the 5 s reports-list poll (§5.4). Delete or wire. |
-| The Tracking feed and the watchlist had no per-account bound | One scripted free account could star 2,000 tickers (a profile call each) and poll `GET /tracking/assets` — one insider call per ticker per build, plus a chart call every 2 min — for ~4,000–6,000 FMP requests a minute from one identity, surfacing `FMP_RATE_LIMITED` on every other user's screens (F15-3, 2026-09-17). Now: `WATCHLIST_MAX_ITEMS` on BOTH insert paths (`POST /watchlist` and `POST /tracking/holdings`), `TRACKING_FEED_MAX_TICKERS` on the per-ticker sparkline/insider passes (every row still renders), a per-user `_feed_inflight` future so two clients of one account share one build, a 16-wide semaphore on the per-ticker gathers (under the feed's time budget, one 16-wide gate per shared-read pool, §7.1), a 10-min tier-1 insider cache, and `StandardRateLimit` on `GET /tracking/assets` / `POST /watchlist`. The five market-data routers carry `MarketRateLimit` (300/min per account, token-keyed, no DB read) and the ~5-call-on-miss stock handlers `MarketFanoutRateLimit` (60/min) — S04-3. | Cost is metered per REQUEST, not per cache miss; a per-user token bucket consumed only on a Tier-1/Tier-2 miss would be tighter and is the next step if abuse appears. |
+| The Tracking feed and the watchlist had no per-account bound | One scripted free account could star 2,000 tickers (a profile call each) and poll `GET /tracking/assets` — one insider call per ticker per build, plus a chart call every 2 min — for ~4,000–6,000 FMP requests a minute from one identity, surfacing `FMP_RATE_LIMITED` on every other user's screens (F15-3, 2026-09-17). Now: `WATCHLIST_MAX_ITEMS` on BOTH insert paths (`POST /watchlist` and `POST /tracking/holdings`), `TRACKING_FEED_MAX_TICKERS` on the per-ticker sparkline/insider passes (every row still renders), a per-user `_feed_inflight` future so two clients of one account share one build, a 16-wide semaphore on the per-ticker gathers (under the feed's time budget, one 16-wide gate per shared-read pool, §7.1), a 10-min tier-1 insider cache, and `StandardRateLimit` on `GET /tracking/assets` / `POST /watchlist`. The five market-data routers carry `MarketRateLimit` (300/min per account, token-keyed, no DB read) and the ~5-call-on-miss stock handlers `MarketFanoutRateLimit` (60/min) — S04-3. A DEEP news page (`offset > 0` on the five detail `GET /{symbol}/news` routes and `GET /updates/feed`) also spends `NewsHistoryRateLimit` (60/min per account, one shared bucket; page 0 never pays): it can cost 3 FMP history calls (2026-12-21, review #4). The six news-enrich routes spend their own `NewsEnrichRateLimit` (60/min per account), never `StandardRateLimit` (review #5). | Cost is metered per REQUEST, not per cache miss; a per-user token bucket consumed only on a Tier-1/Tier-2 miss would be tighter and is the next step if abuse appears. |
 | Tracking's earnings alerts missed today's and tomorrow's earnings in season | `GET /tracking/assets` built its earnings alerts from one market-wide 15-day `earnings-calendar` read. FMP cuts that endpoint at 4,000 rows without saying so and keeps the NEWEST dates; on 2026-10-22 the 10-23..11-06 answer held only Nov 4–6, so no near-dated alert showed (Sentry PYTHON-FASTAPI-4S, daily from 10-13). | Fixed 2026-10-22: one call per ET day, memoised 30 min for today and tomorrow and 6 h for later days (§7.1); `tests/test_tracking_earnings_calendar_cache.py` pins it with a fake that cuts a multi-day answer the way FMP does. The same day the earnings push (`earnings_sender`) moved to one call per day too: its yesterday..tomorrow request passes the cap on peak days (~4,500 rows Oct 28–30 and Nov 4–6, 2026) and lost yesterday's late results (`tests/test_earnings_sender_per_day_calendar.py`). The last multi-day read, the Home briefing fallback (8 days, shows 2 rows), went with the legacy `GET /home/feed` route on 2026-11-05: the app stopped calling that route on 2026-08-19. |
 | The push audience cap ran BEFORE the preference filter | `followers_of_whale` / `watchers_of` took the 500 lowest user ids and dropped the rest before anyone read a toggle, so on a whale with 600 followers of whom 40 had `whale_13f` ON, the opted-in follower whose id sorted 501st never received any 13F alert, on every filing (F17-7). The selectors now page the whole audience; `_notify_users_inner` filters on toggle + master first and caps the SURVIVORS at 500 with a rotating (hash of user id + event key) cut, so no fixed tail is starved. | Only the preference read runs on the full list; counts / devices / unread stay capped. |
 | GoTrue verbs ran ON the single worker's loop by design | Until 2026-09-17 every sign-in / sign-up / OTP / admin password write in `app/api/v1/endpoints/auth.py` was a synchronous httpx round trip on the event loop (`_BLOCKING_BY_DESIGN` in `test_crud_paths_off_the_event_loop.py`), because supabase-py's auth-state listener rewrites the process-wide client's shared `Authorization` header on every sign-in and the loop's serialisation was what kept two sign-ins from interleaving. A handful of addresses sending wrong passwords (a server-side bcrypt each, ~0.4–0.9 s) stalled every chat stream, report poll and credit read in the process. `database.run_gotrue` now keeps the serialisation (one `asyncio.Lock` per loop, service_role re-asserted INSIDE it right before the verb) and runs the verb in a worker thread, so a login flood queues LOGINS, not the app; sign-in secrets and tokens are length-bounded at the schema (`SIGN_IN_SECRET_MAX_LENGTH`, `TOKEN_MAX_LENGTH`) so a multi-megabyte "password" is a 422 with no upstream call. | The per-request GoTrue client the SDK's constructor allows would remove the lock too; deferred because the memoized singleton is what `test_auth_client_is_memoized` pins against per-request sockets. `users.py`'s `auth.admin.delete_user` is the one verb still on the loop. |

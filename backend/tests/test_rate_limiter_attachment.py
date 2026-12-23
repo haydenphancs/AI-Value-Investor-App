@@ -40,10 +40,11 @@ from fastapi.params import Depends as DependsParam
 
 import app.dependencies as deps
 from app.api.v1.endpoints import (
-    chat, commodities, crypto, etfs, indices, search, stocks, ticker_report, tracking, users,
-    watchlist, widget,
+    chat, commodities, crypto, etfs, indices, search, stocks, ticker_report, tracking, updates,
+    users, watchlist, widget,
 )
 from app.core.security import rate_limiter
+from app.schemas.news import MAX_NEWS_OFFSET
 from app.dependencies import (
     GUEST_USER_ID,
     AnalyticsRateLimit,
@@ -63,6 +64,9 @@ from app.dependencies import (
     WidgetRateLimitChecker,
     MarketFanoutRateLimit,
     MarketRateLimit,
+    NewsEnrichRateLimit,
+    NewsHistoryRateLimit,
+    NewsHistoryRateLimitChecker,
     UserIdRateLimitChecker,
 )
 
@@ -118,6 +122,28 @@ GUARDED_ROUTES = [
     # how far one account can push "Trending searches" (with the service's de-dup and cap).
     (search, "get_search_trending", "router", SearchTrendingRateLimit),
     (search, "record_search_pick", "router", SearchPickRateLimit),
+    # r4-contract-1: a DEEP news page (offset > 0) on a cold scope reaches back into FMP's
+    # history — up to 3 FMP calls per request, and a loop over distinct tickers defeats the
+    # per-scope dedup. Under the 300/min market ceiling alone that was ~900 FMP calls/min
+    # from one account. Its own bucket, spent only when offset > 0 (page 0 never pays).
+    (stocks, "get_stock_news", "router", NewsHistoryRateLimit),
+    (etfs, "get_etf_news", "router", NewsHistoryRateLimit),
+    (crypto, "get_crypto_news", "router", NewsHistoryRateLimit),
+    (indices, "get_index_news", "router", NewsHistoryRateLimit),
+    (commodities, "get_commodity_news", "router", NewsHistoryRateLimit),
+    # The Updates timeline's deep page reaches back the same way for a ticker scope; it
+    # shares the bucket, so paging both surfaces never doubles the ceiling.
+    (updates, "get_updates_feed", "router", NewsHistoryRateLimit),
+    # r5-contract-enrich-1: the six news-enrich routes have their OWN bucket. A row the
+    # server holds as unsummarisable is answered bare at once; an app build that re-sends
+    # it on every scroll pass spent the shared StandardRateLimit window, so the account's
+    # next feed read / pull-to-refresh / report request was a 429.
+    (stocks, "enrich_stock_news", "router", NewsEnrichRateLimit),
+    (etfs, "enrich_etf_news", "router", NewsEnrichRateLimit),
+    (crypto, "enrich_crypto_news", "router", NewsEnrichRateLimit),
+    (indices, "enrich_index_news", "router", NewsEnrichRateLimit),
+    (commodities, "enrich_commodity_news", "router", NewsEnrichRateLimit),
+    (updates, "enrich_updates_news", "router", NewsEnrichRateLimit),
 ]
 
 #: Every market-data router carries the per-account ceiling at ROUTER level, so a new route
@@ -523,3 +549,277 @@ def test_the_fanout_bound_is_tighter_than_the_ceiling_and_both_come_from_setting
     # A TickerDetailView open fires ~12-15 stocks routes in parallel; iOS intercepts a 429,
     # so the ceiling must sit far above a human's browsing rate.
     assert settings.MARKET_RATE_LIMIT_PER_MINUTE >= 200
+
+
+# ── r4-contract-1: the deep-news-page bound ─────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_the_news_history_limiter_spends_only_on_a_deep_page():
+    """Drives the very instance the five `/news` routes carry. Page 0 (every detail screen's
+    first read) never touches the bucket; a deep page is refused past the cap, per account,
+    and the bucket is its OWN (the fan-out routes a detail open fires keep theirs)."""
+    checker = NewsHistoryRateLimit.dependency
+    assert isinstance(checker, NewsHistoryRateLimitChecker)
+    assert checker.bucket == "news_history" and checker.window_seconds == 60
+    cap = checker.max_requests
+    assert 0 < cap <= 60, f"{cap} deep pages/min x 3 FMP calls is past the fan-out budget"
+    assert await _drive(lambda: checker(user_id="acct", offset=0), cap + 5) == ["ok"] * (cap + 5)
+    seen = await _drive(lambda: checker(user_id="acct", offset=50), cap + 1)
+    assert seen[:cap] == ["ok"] * cap and seen[cap] == (429, "60"), seen
+    assert await _drive(lambda: checker(user_id="acct", offset=MAX_NEWS_OFFSET), 1) == [(429, "60")]
+    assert await _drive(lambda: checker(user_id="acct", offset=0), 1) == ["ok"]
+    assert await _drive(lambda: checker(user_id="other", offset=450), 1) == ["ok"]
+    assert await _drive(lambda: MarketFanoutRateLimit.dependency(user_id="acct"), 1) == ["ok"]
+
+
+def _news_route(module, handler):
+    fn = getattr(module, handler)
+    [route] = [r for r in module.router.routes if getattr(r, "endpoint", None) is fn]
+    return route
+
+
+def _offset_bounds(params):
+    [offset] = [q for q in params if q.name == "offset"]
+    meta = {type(m).__name__: m for m in offset.field_info.metadata}
+    return offset.field_info.default, meta["Ge"].ge, meta["Le"].le
+
+
+_NEWS_ROUTES = [row for row in GUARDED_ROUTES if row[3] is NewsHistoryRateLimit]
+
+
+@pytest.mark.parametrize("module,handler,router_attr,expected", _NEWS_ROUTES,
+                         ids=[f"{m.__name__.rsplit('.', 1)[-1]}.{h}" for m, h, _r, _l in _NEWS_ROUTES])
+def test_the_limiter_reads_the_routes_own_offset_with_exactly_its_bounds(
+    module, handler, router_attr, expected,
+):
+    """FastAPI reads `offset` for the handler AND for the limiter. Bounds that differed would
+    let a request pass one check and fail the other with a different 422 — or spend a deep
+    token on a request the handler then refuses."""
+    route = _news_route(module, handler)
+    [sub] = [d for d in route.dependant.dependencies if d.call is expected.dependency]
+    assert _offset_bounds(sub.query_params) == _offset_bounds(route.dependant.query_params) \
+        == (0, 0, MAX_NEWS_OFFSET)
+
+
+class _NewsStub:
+    """The two service reads the five routes make; one bare row per page."""
+
+    _ROW = {
+        "id": "6f1c9d64-0000-4000-8000-000000000001", "headline": "Story", "summary": "",
+        "summary_bullets": [], "sentiment": None, "sentiment_confidence": None,
+        "source_name": "Wire", "source_logo_url": None,
+        "published_at": "2026-12-21T14:00:00+00:00", "thumbnail_url": None,
+        "article_url": "https://n/1", "related_tickers": [], "ai_processed": False,
+    }
+
+    def _page(self, key, offset):
+        return {"articles": [dict(self._ROW)], "ticker": key, "cached": True,
+                "cache_age_seconds": 5, "offset": offset, "has_more": True}
+
+    async def get_ticker_news(self, ticker, limit=50, is_crypto=False, offset=0):
+        return self._page(ticker, offset)
+
+    async def get_index_news(self, symbol, limit=50, news_tickers="", offset=0):
+        return self._page(symbol, offset)
+
+
+@pytest.mark.parametrize("module,path", [
+    (stocks, "/JOBY/news"), (etfs, "/SPY/news"), (crypto, "/BTC/news"),
+    (indices, "/^GSPC/news"), (commodities, "/GC/news"),
+], ids=["stocks", "etfs", "crypto", "indices", "commodities"])
+def test_through_the_router_page_zero_is_free_and_a_deep_page_is_capped(monkeypatch, module, path):
+    """The real router, the real dependency graph (only the token and the service stubbed):
+    an out-of-range offset is a 422 that spends nothing, page 0 never counts, and the deep
+    page past the cap is a 429."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import app.services.news_cache_service as ncs
+
+    monkeypatch.setattr(ncs, "get_news_cache_service", lambda: _NewsStub())
+    monkeypatch.setattr(NewsHistoryRateLimit.dependency, "max_requests", 2)
+    api = FastAPI()
+    api.include_router(module.router)
+    api.dependency_overrides[deps.get_current_user_id] = lambda: "acct"
+    client = TestClient(api)
+
+    assert [client.get(path, params={"offset": MAX_NEWS_OFFSET + 1}).status_code
+            for _ in range(3)] == [422, 422, 422]
+    assert [client.get(path, params={"offset": 0}).status_code for _ in range(4)] == [200] * 4
+    assert [client.get(path).status_code for _ in range(2)] == [200] * 2
+    assert [client.get(path, params={"offset": 50}).status_code for _ in range(3)] == [200, 200, 429]
+    assert client.get(path, params={"offset": 0}).status_code == 200
+
+
+
+
+def test_the_updates_feed_shares_the_news_history_bucket(monkeypatch):
+    """Review #4 follow-up: the Updates timeline's deep page spends the SAME token as the
+    detail News tabs; page 0 never does, and an out-of-range offset is a 422 for nothing.
+    The limiter runs before the handler body, so the body is not exercised (any answer but
+    429 means the limiter let it through)."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import app.api.v1.endpoints.updates as updates_endpoint
+
+    def _refuse():
+        raise RuntimeError("handler body not under test")
+
+    monkeypatch.setattr(updates_endpoint, "get_news_cache_service", _refuse)
+    monkeypatch.setattr(NewsHistoryRateLimit.dependency, "max_requests", 2)
+    monkeypatch.setattr(StandardRateLimit.dependency, "max_requests", 1000)
+    api = FastAPI()
+    api.include_router(updates_endpoint.router, prefix="/updates")
+    api.include_router(stocks.router, prefix="/stocks")
+    api.dependency_overrides[deps.get_current_user_id] = lambda: "acct"
+    client = TestClient(api, raise_server_exceptions=False)
+
+    def feed(offset=None):
+        params = {"scope": "JOBY"} if offset is None else {"scope": "JOBY", "offset": offset}
+        return client.get("/updates/feed", params=params).status_code
+
+    assert feed(MAX_NEWS_OFFSET + 1) == 422
+    assert all(feed() != 429 for _ in range(4)) and all(feed(0) != 429 for _ in range(2))
+    assert feed(30) != 429                                         # token 1 of 2
+    import app.services.news_cache_service as ncs
+    monkeypatch.setattr(ncs, "get_news_cache_service", lambda: _NewsStub())
+    assert client.get("/stocks/JOBY/news", params={"offset": 50}).status_code == 200  # token 2
+    assert feed(60) == 429                                          # the shared bucket is spent
+    assert feed(0) != 429
+
+
+
+def test_enrich_re_sends_never_spend_the_feeds_bucket(monkeypatch):
+    """Review #5 (r5-contract-enrich-1): 60 enrich POSTs for a held row (each answered bare
+    at once, no model call) used to spend the account's shared StandardRateLimit window, so
+    the next GET /updates/feed was a 429. Enrich now spends only its own bucket: past its
+    cap it 429s ITSELF, and the feed still answers."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import app.api.v1.endpoints.updates as updates_endpoint
+
+    def _refuse():
+        raise RuntimeError("handler body not under test")
+
+    monkeypatch.setattr(updates_endpoint, "get_news_cache_service", _refuse)
+    monkeypatch.setattr(NewsEnrichRateLimit.dependency, "max_requests", 3)
+    monkeypatch.setattr(StandardRateLimit.dependency, "max_requests", 2)
+    api = FastAPI()
+    api.include_router(updates_endpoint.router, prefix="/updates")
+    api.dependency_overrides[deps.get_current_user_id] = lambda: "acct"
+    api.dependency_overrides[deps.get_optional_user_id] = lambda: "acct"
+    client = TestClient(api, raise_server_exceptions=False)
+
+    def enrich():
+        return client.post("/updates/news/enrich",
+                           json={"scope": "__MARKET__", "article_ids": ["row-1"]}).status_code
+
+    assert [enrich() != 429 for _ in range(3)] == [True] * 3
+    assert enrich() == 429, "enrich is still capped — by its own bucket"
+    assert client.get("/updates/feed", params={"scope": "__MARKET__"}).status_code != 429
+    assert client.get("/updates/feed", params={"scope": "__MARKET__"}).status_code != 429
+    assert client.get("/updates/feed", params={"scope": "__MARKET__"}).status_code == 429, (
+        "the feed's own window is untouched by enrich and still capped"
+    )
+
+
+_ENRICH_ROUTES = [
+    (module, handler) for module, handler, _, expected in GUARDED_ROUTES
+    if expected is NewsEnrichRateLimit
+]
+
+
+def _walk(routes, endpoint):
+    """Every dependency callable of the ONE route in `routes` whose endpoint is `endpoint`,
+    flattened the way FastAPI resolves them (sub-dependencies included)."""
+    from fastapi.routing import APIRoute
+
+    found = [r for r in routes if isinstance(r, APIRoute) and r.endpoint is endpoint]
+    assert len(found) == 1, f"{getattr(endpoint, '__name__', endpoint)} is mounted {len(found)} time(s)"
+    calls, todo = [], list(found[0].dependant.dependencies)
+    while todo:
+        dep = todo.pop()
+        calls.append(dep.call)
+        todo.extend(dep.dependencies)
+    return calls
+
+
+def _flat_calls(module, handler):
+    """Every dependency callable the route runs AS MOUNTED IN THE APP — the handler's own
+    parameters, the decorator's and the module router's `dependencies=[...]` (which
+    `_limiter_instances_on` cannot see), and anything `include_router(..., dependencies=...)`
+    in api.py or `FastAPI(dependencies=...)` in main.py adds. Review #8: walking the module
+    router's own route missed the last two — FastAPI merges them only into the NEW route the
+    parent builds."""
+    from app.main import app
+
+    return _walk(app.routes, getattr(module, handler))
+
+
+@pytest.mark.parametrize("module,handler", _ENRICH_ROUTES,
+                         ids=[f"{m.__name__.rsplit('.', 1)[-1]}.{h}" for m, h in _ENRICH_ROUTES])
+def test_enrich_routes_never_spend_the_shared_standard_bucket(module, handler):
+    """Review #6 (r6-contract-enrich-2): the presence check above passes with
+    `StandardRateLimit` added BESIDE `NewsEnrichRateLimit` — exactly the round-5 regression
+    (a held row's re-sends drained the account's shared window the feed, report generation
+    and watchlist adds use). All six enrich routes, every attachment point."""
+    calls = _flat_calls(module, handler)
+    assert any(c is NewsEnrichRateLimit.dependency for c in calls), (
+        f"{module.__name__}.{handler} no longer runs NewsEnrichRateLimit"
+    )
+    assert not any(c is StandardRateLimit.dependency for c in calls), (
+        f"{module.__name__}.{handler} spends the shared StandardRateLimit bucket — a held row's "
+        f"re-sends 429 the account's feed, reports and watchlist adds"
+    )
+
+
+def test_the_enrich_route_walk_sees_every_attachment_point():
+    """Anti-vacuity for the walk: a limiter attached through a decorator's, a router's, an
+    `include_router(...)`'s or the app's `dependencies=[...]` is found on the mounted route."""
+    from fastapi import APIRouter, FastAPI
+
+    async def handler(_r: None = NewsEnrichRateLimit):
+        return None
+
+    child = APIRouter(dependencies=[StandardRateLimit])
+    child.add_api_route("/x", handler, methods=["POST"], dependencies=[MarketRateLimit])
+    parent = APIRouter()
+    parent.include_router(child, prefix="/c", dependencies=[MarketFanoutRateLimit])
+    app = FastAPI(dependencies=[NewsHistoryRateLimit])
+    app.include_router(parent, prefix="/api")
+    calls = _walk(app.routes, handler)
+    for limiter in (StandardRateLimit, MarketRateLimit, NewsEnrichRateLimit,
+                    MarketFanoutRateLimit, NewsHistoryRateLimit):
+        assert any(c is limiter.dependency for c in calls), limiter
+    # …and the real walk reads the app's mounted routes, not a module router's copy.
+    assert "app.routes" in inspect.getsource(_flat_calls)
+
+
+def test_the_enrich_routes_are_resolved_in_the_running_app():
+    """The six handlers are each mounted exactly once in the app (the walk's `len == 1`), and
+    the app adds no app-wide dependency of its own today."""
+    from app.main import app
+
+    assert not app.router.dependencies, "FastAPI(dependencies=...) now runs on every route"
+    for module, handler in _ENRICH_ROUTES:
+        _flat_calls(module, handler)
+
+
+@pytest.mark.parametrize("module,handler", _ENRICH_ROUTES,
+                         ids=[f"{m.__name__.rsplit('.', 1)[-1]}.{h}" for m, h in _ENRICH_ROUTES])
+def test_enrich_routes_spend_exactly_their_own_bucket_and_the_market_ceiling(module, handler):
+    """Review #7: the "never StandardRateLimit" pin passed with ANY other shared bucket added.
+    Exactly: `NewsEnrichRateLimit` on all six, plus — on the five market-data routers only —
+    the router's `MarketRateLimit` ceiling (auth.md §1a: never shorten that router call; a
+    refused enrich still spends a market token, which the design doc says)."""
+    carried = [c for c in _flat_calls(module, handler) if isinstance(c, _LIMITER_CLASSES)]
+    expected = [NewsEnrichRateLimit.dependency]
+    if module is not updates:
+        expected.append(MarketRateLimit.dependency)
+    assert sorted(map(id, carried)) == sorted(map(id, expected)), (
+        f"{module.__name__}.{handler} spends {[type(c).__name__ for c in carried]} — enrich "
+        f"re-sends must spend only their own bucket (and the market router's ceiling)"
+    )

@@ -848,6 +848,10 @@ _IDENTITY_CLEARS = (
     "filterTabs = []", "selectedTab = nil", "tabsAreLive = false", "groupName = nil", "lockedTickerCount = 0",
     "tierRequiredForMoreTickers = nil", "snapshotSavedAt = nil", "seededEpoch = nil", "snapshotInsightID = nil",
     "hasShownFeed = false", "error = nil", "isLoading = true",
+    # 2026-12-21 (paging fixes): the scroll pass's detached window enrichment and page run, the
+    # hidden-row attempts and the footer's failure / pause belong to the previous identity too.
+    "windowEnrichTask?.cancel()", "pagingTask?.cancel()", "hiddenEnrichAttempts.removeAll()",
+    "resetPagingProgress()",
 )
 
 

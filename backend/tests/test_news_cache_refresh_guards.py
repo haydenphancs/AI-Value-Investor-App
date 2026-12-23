@@ -111,6 +111,12 @@ def test_refresh_lookback_covers_the_cold_fetch_span():
     `_get_cached` filters on expires_at and `get_ticker_news` short-circuits on
     any non-empty result, the full multi-day fetch never ran again — the Ticker
     Detail News tab collapsed from ~50 articles to the handful published today.
+
+    Since 2026-12-21 the window applies to the MARKET blend only: a ticker scope's refresh
+    takes the cold fetch's exact page with no date window at all (96 h still expired a thin
+    ticker's older rows — the JOBY report). That behaviour is pinned by
+    `test_news_history_paging.py::test_refresh_never_windows_a_ticker_scope_by_date` and
+    `::test_the_thin_ticker_keeps_its_older_rows_across_refreshes`.
     """
     assert REFRESH_LOOKBACK_HOURS >= 72, "must span a cold fetch (~3-4 days)"
     assert REFRESH_LOOKBACK_HOURS > CACHE_TTL_HOURS

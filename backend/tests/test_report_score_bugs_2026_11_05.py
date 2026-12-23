@@ -1142,9 +1142,12 @@ def test_the_pdf_marks_a_value_built_on_a_close():
          "price_estimated": True},
         {"name": "B", "change_in_millions": 0.003, "price_at_transaction": 500.0},
     ]
+    # The app's Price column (2026-12-21; the PDF's shares × price Value column is gone). A close
+    # standing in for the filing's price is never passed off as it: the shareable PDF prints
+    # "—" there (licence, owner call #55); the filing's own price prints as filed.
     recent = _pdf_context(rows)["insider"]["recent"]
-    assert recent[0]["value_label"].startswith("~$")
-    assert recent[1]["value_label"].startswith("$")
+    assert recent[0]["price_label"] == "—"
+    assert recent[1]["price_label"] == "$500.00"
 
 
 def test_the_pdf_shows_a_dash_for_the_no_rate_placeholder():

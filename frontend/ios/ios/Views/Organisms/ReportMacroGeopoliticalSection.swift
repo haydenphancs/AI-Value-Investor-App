@@ -41,16 +41,49 @@ struct ReportMacroGeopoliticalSection: View {
     private var threatLevelSection: some View {
         // Just the DEFCON bar — the old AI headline was redundant now that
         // the individual risk factors are listed below it.
-        ReportThreatLevelBar(level: data.overallThreatLevel)
-            .padding(AppSpacing.md)
-            .background(
-                RoundedRectangle(cornerRadius: AppCornerRadius.medium)
-                    .cardFill(AppColors.cardBackgroundNested)   // nested in a card: step the surface up in dark
-                    .overlay(
-                        RoundedRectangle(cornerRadius: AppCornerRadius.medium)
-                            .stroke(data.overallThreatLevel.color.opacity(0.2), lineWidth: 1)
-                    )
-            )
+        // A level nobody measured (no economic indicator could be read) arrives as "low",
+        // because the wire has no "unknown" value: never draw it as a confident LOW
+        // (2026-12-21; the PDF and the chat leave it out on the same rule). The brief
+        // below says why.
+        Group {
+            if data.levelMeasured {
+                ReportThreatLevelBar(level: data.overallThreatLevel)
+            } else {
+                unmeasuredLevelRow
+            }
+        }
+        .padding(AppSpacing.md)
+        .background(
+            RoundedRectangle(cornerRadius: AppCornerRadius.medium)
+                .cardFill(AppColors.cardBackgroundNested)   // nested in a card: step the surface up in dark
+                .overlay(
+                    RoundedRectangle(cornerRadius: AppCornerRadius.medium)
+                        .stroke(threatLevelEdge, lineWidth: 1)
+                )
+        )
+    }
+
+    /// The level's hue only for a measured level; an unmeasured one keeps a neutral edge
+    /// (a green "low" edge would say LOW without the bar).
+    private var threatLevelEdge: Color {
+        data.levelMeasured ? data.overallThreatLevel.color.opacity(0.2) : AppColors.border
+    }
+
+    /// Muted stand-in for the DEFCON bar: the same "THREAT LEVEL" label, no level, no hue.
+    private var unmeasuredLevelRow: some View {
+        HStack(spacing: AppSpacing.xs) {
+            Text("THREAT LEVEL")
+                .font(AppTypography.captionEmphasis)
+                .foregroundColor(AppColors.textMuted)
+                .tracking(1.5)
+
+            Text("· Not measured")
+                .font(AppTypography.caption)
+                .foregroundColor(AppColors.textMuted)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Threat level not measured")
     }
 
     // MARK: - Risk Factors
@@ -143,6 +176,22 @@ struct ReportMacroGeopoliticalSection: View {
     ScrollView {
         ReportMacroGeopoliticalSection(
             data: TickerReportData.sampleOracle.macroData
+        )
+        .padding()
+    }
+    .background(AppColors.cardBackground)
+}
+
+#Preview("Level not measured") {
+    ScrollView {
+        ReportMacroGeopoliticalSection(
+            data: ReportMacroData(
+                overallThreatLevel: .low,
+                headline: "Macro data unavailable — economic indicators could not be read, so no macro assessment was made.",
+                riskFactors: [],
+                intelligenceBrief: "Economic indicators could not be read at compute time, so this report contains no macro assessment. Treat the macro backdrop as unknown rather than benign.",
+                lastUpdated: "Updated Dec 21, 2026"
+            )
         )
         .padding()
     }

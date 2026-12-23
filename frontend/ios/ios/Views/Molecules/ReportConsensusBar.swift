@@ -131,13 +131,24 @@ struct ReportConsensusBar: View {
 
     /// True when there's real institutional (13F) data to chart — gates the
     /// Institutions section independently of the AI insight.
+    ///
+    /// ONE predicate, the PDF's too (2026-12-21): any smart-money row with activity, OR (no
+    /// usable smart money AND any legacy row with buy > 0 or sell > 0). Whenever the report
+    /// has a price series the collector writes twelve ZERO legacy rows, also when the holders
+    /// read failed or no quarter had a 13F row, so "the legacy arrays are non-empty" drew an
+    /// empty ±1M axis and "No recent institutional trading activity." could never show.
     private var hasInstitutionalData: Bool {
-        if let sm = consensus.hedgeFundSmartMoney,
-           sm.flowData.contains(where: { $0.hasActivity }) {
-            return true
-        }
-        return !consensus.hedgeFundPriceData.isEmpty
-            && !consensus.hedgeFundFlowData.isEmpty
+        smartMoneyHasActivity || legacyFlowHasActivity
+    }
+
+    private var smartMoneyHasActivity: Bool {
+        consensus.hedgeFundSmartMoney?.flowData.contains(where: { $0.hasActivity }) ?? false
+    }
+
+    /// Legacy rows are built with `hasActivity` defaulted to true, so activity is read from
+    /// the volumes themselves.
+    private var legacyFlowHasActivity: Bool {
+        consensus.hedgeFundFlowData.contains(where: { $0.buyVolume > 0 || $0.sellVolume > 0 })
     }
 
     private var hedgeFundsSection: some View {
@@ -190,7 +201,7 @@ struct ReportConsensusBar: View {
                     .padding(.top, -AppSpacing.xxs)
             }
             .animation(.spring(response: 0.3, dampingFraction: 0.7), value: selectedFlowIndex)
-        } else if !consensus.hedgeFundPriceData.isEmpty && !consensus.hedgeFundFlowData.isEmpty {
+        } else if legacyFlowHasActivity {
             // Legacy monthly fallback (pre-`hedge_fund_smart_money` reports).
             // Net derives from buy−sell here (no counts), so the bar still works.
             VStack(alignment: .leading, spacing: AppSpacing.sm) {

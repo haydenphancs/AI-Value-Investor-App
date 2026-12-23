@@ -955,6 +955,9 @@ struct ReportCapitalAllocation {
     /// "$0" white when it didn't — a plain spend figure, distinct from the
     /// net-dilution verdict (which lives on Share Count).
     var newestBuybackText: String {
+        // No quarter at all: nothing was measured, so "—", never a measured "$0" (the PDF's
+        // Buybacks cell prints the same dash, 2026-12-21).
+        guard !dataPoints.isEmpty else { return "—" }
         // No cash-flow filing on record for the newest quarter: its 0.0 is a placeholder,
         // not "bought back nothing". Defensive — the server trims an unmeasured newest
         // quarter today, so this fires only if that ever changes.
@@ -1979,6 +1982,20 @@ struct ReportMacroData {
     let riskFactors: [MacroRiskFactor]
     let intelligenceBrief: String   // AI summary paragraph
     let lastUpdated: String         // "Updated Feb 8, 2026"
+
+    /// How the collector opens the headline when no economic indicator could be read —
+    /// `MACRO_UNAVAILABLE_PREFIX` in `backend/app/utils/macro_threat.py`, pinned equal by
+    /// `backend/tests/test_ios_macro_unmeasured_level.py`.
+    static let unavailableHeadlinePrefix = "Macro data unavailable"
+
+    /// False when nobody measured the threat level (2026-12-21). `overall_threat_level` is a
+    /// required string with no "unknown" value, so such a report carries "low", and the card
+    /// must not draw it as a measured LOW. Same rule as the backend's `macro_level_unmeasured`
+    /// (the PDF and the chat leave the level out on it): no risk factor AND the collector's own
+    /// "unavailable" headline.
+    var levelMeasured: Bool {
+        !(riskFactors.isEmpty && headline.hasPrefix(Self.unavailableHeadlinePrefix))
+    }
 }
 
 // MARK: - Deep Dive Module

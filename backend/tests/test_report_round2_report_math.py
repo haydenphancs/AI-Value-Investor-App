@@ -309,7 +309,7 @@ def test_the_pdf_prints_a_dash_for_an_unmeasured_share_count():
 
     block = _build_capital_allocation_block(_one_reported_count_soc())
     html = render_html(build_context({"insider_data": {"capital_allocation": block}}))
-    seg = html[html.index("Share Δ"):][:200]
+    seg = html[html.index("Share Count"):][:200]          # the app's label (2026-12-21)
     assert "—" in seg and "+0.0%" not in seg
 
 
@@ -388,19 +388,20 @@ def _growth_legend(levels, sector):
     html = render_html(build_context(
         {"growth_chart": {"revenue_annual": pts, "peer_group_levels": levels}}
     ))
-    i = html.index("YoY %")
-    return html[i:i + 200]
+    # The app's legend words (`GrowthChartSheet`, 2026-12-21): "Value", "YoY", "<peer> Average".
+    i = html.index('<div class="chart-legend"><span class="sw" style="background:#1E40AF"></span>Value')
+    return html[i:i + 400]
 
 
 def test_pdf_growth_legend_says_industry_for_an_industry_line():
     legend = _growth_legend({"revenue_annual": "industry"}, 6.0)
-    assert "Industry avg" in legend and "Sector avg" not in legend
+    assert "Industry Average" in legend and "Sector Average" not in legend
 
 
 def test_pdf_growth_legend_says_sector_for_a_sector_line():
-    assert "Sector avg" in _growth_legend({"revenue_annual": "sector"}, 6.0)
+    assert "Sector Average" in _growth_legend({"revenue_annual": "sector"}, 6.0)
 
 
 def test_pdf_growth_legend_hides_the_peer_entry_with_no_peer_values():
     legend = _growth_legend({}, None)
-    assert "avg" not in legend.split("</div>")[0]
+    assert "Average" not in legend.split("</div>")[0]

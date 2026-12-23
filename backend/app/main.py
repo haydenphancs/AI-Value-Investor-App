@@ -3186,7 +3186,11 @@ async def health_pdf():
     try:
         import io
 
-        import weasyprint
+        from app.utils.weasyprint_loader import load_weasyprint
+
+        # Through the loader: a bare import here (every deploy's healthcheck) left Pillow
+        # accepting truncated images for the life of the web process (2026-12-22).
+        weasyprint = load_weasyprint()
 
         buf = io.BytesIO()
         weasyprint.HTML(string="<p>ok</p>").write_pdf(buf)

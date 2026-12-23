@@ -19,7 +19,8 @@ from app.services.pdf_report_service import (
 
 def _weasyprint_available() -> bool:
     try:
-        import weasyprint  # noqa: F401
+        from app.utils.weasyprint_loader import load_weasyprint
+        load_weasyprint()  # never a bare import: it flips Pillow's truncated-image flag
         return True
     except Exception:
         return False
@@ -32,10 +33,13 @@ def _sample() -> dict:
         "exchange": "NYSE",
         "agent": "buffett",
         "quality_score": 72,
+        # The production shape (the collector stores each vital as a dict, never a flat 0-100
+        # number). The PDF no longer reads it: the old "Quantitative Scorecard" is gone.
         "_scoring_inputs": {
-            "valuation": 47, "financial_health": 58, "revenue": 76, "forecast": 70,
-            "moat": 84, "wall_street": 81, "insider": 52, "capital_allocation": 66,
-            "macro": 63,
+            "valuation": {"score": 4.7}, "financial_health": {"score": 5.8},
+            "revenue": {"score": 7.6}, "forecast": {"score": 7.0}, "moat": {"score": 8.4},
+            "wall_street": {"score": 8.1}, "insider": {"score": 5.2},
+            "capital_allocation": {"score": 6.6}, "macro": {"score": 6.3},
         },
         "core_thesis": {"bull_case": ["Cloud backlog"], "bear_case": ["Leverage"]},
         "executive_summary_text": "Fair-quality compounder.",
@@ -80,7 +84,7 @@ def test_build_context_handles_empty_input():
     """Worst case: an empty dict must not crash and must degrade gracefully."""
     ctx = build_context({}, None)
     assert ctx["symbol"] == "—"
-    assert ctx["vitals"] == []
+    assert "vitals" not in ctx                      # no Quantitative Scorecard (2026-12-21)
     assert ctx["margin_of_safety_pct"] is None
     assert "<svg" in ctx["charts"]["gauge"]  # gauge renders even at score 0
 
@@ -102,14 +106,13 @@ def test_build_context_full_sample():
     ctx = build_context(_sample(), fair_value_estimate=196.0)
     assert ctx["quality_score"] == 72
     assert ctx["persona_name"] == "Quality Agent"
-    # The model value the report was built with — never its analyst target (205, 2026-09-26).
-    assert ctx["fair_value"] == 196.0
-    assert ctx["margin_of_safety_pct"] > 0  # 196 vs 172.4
-    # Neutral gap wording, never a verdict (hard rule 4 — dcf-methodology-v2.md §5).
-    assert ctx["valuation_word"] == "Price 12% below the model value"
-    # Eight: the "Wall Street" row (analyst conviction) left with the analyst half.
-    assert len(ctx["vitals"]) == 8
-    assert "Wall Street" not in [v["label"] for v in ctx["vitals"]]
+    # No published Caydex estimate on the sample: the hero shows none. A bare
+    # `fair_value_estimate` (196) is never shown (2026-12-21: the app shows none either), and
+    # never the analyst target (205, 2026-09-26).
+    assert ctx["fair_value"] is None
+    assert ctx["margin_of_safety_pct"] is None
+    assert ctx["valuation_word"] == "—"
+    assert "vitals" not in ctx
     assert ctx["bull_case"] and ctx["bear_case"]
 
 
@@ -139,7 +142,7 @@ def test_the_hero_never_shows_an_analyst_target():
     consensus") and printed "Analyst target $X" under the price. Analyst targets are unlicensed
     and removed from every surface; a target under "Fair Value" is the placement rule inverted."""
     ctx = build_context(_sample(), fair_value_estimate=196.0)     # the sample HAS a $205 target
-    assert ctx["fair_value"] == 196.0
+    assert ctx["fair_value"] is None        # no published estimate → no value, never the target
     assert "target_price" not in ctx
     html = render_html(ctx)
     for gone in ("Per Wall Street consensus", "Analyst target", "$205"):
@@ -151,35 +154,32 @@ def test_a_fair_value_equal_to_the_price_is_no_estimate():
     """Rows persisted between the FMP rebuild and 2026-09-12 carry a FABRICATED
     `fair_value_estimate` equal to the frozen current price (the collector wrote
     `round(current_price, 2)` whenever the DCF was missing). Those rows are immutable, so
-    the hero must render "—" with an empty basis rather than "Fairly Valued +0.0%"."""
+    the hero must render "—" with an empty basis rather than "Fairly Valued +0.0%".
+
+    2026-12-21: no bare `fair_value_estimate` reaches the hero at all (the app shows none), so
+    the fabricated one, a genuinely different one and one with no price all read "—"."""
     sample = _sample()
     sample["wall_street_consensus"]["target_price"] = None
     price = sample["price_action"]["current_price"]
-    ctx = build_context(sample, fair_value_estimate=price)
-    assert ctx["fair_value"] is None
-    assert ctx["valuation_word"] == "—"
-    assert ctx["fair_value_basis"] == ""
-    assert ctx["margin_of_safety_pct"] is None
-    # Half a cent either side is still "equal" (the persisted value was round(price, 2)).
-    ctx_close = build_context(sample, fair_value_estimate=price + 0.004)
-    assert ctx_close["fair_value"] is None
-    # A genuinely different estimate is still used.
-    ctx2 = build_context(sample, fair_value_estimate=price * 1.2)
-    assert ctx2["fair_value"] == price * 1.2
-    assert ctx2["valuation_word"] == "Price 17% below the model value"
-    # No price at all → the estimate stands (nothing to compare against).
+    for fve in (price, price + 0.004, price * 1.2):
+        ctx = build_context(sample, fair_value_estimate=fve)
+        assert ctx["fair_value"] is None
+        assert ctx["valuation_word"] == "—"
+        assert ctx["fair_value_basis"] == ""
+        assert ctx["margin_of_safety_pct"] is None
+        assert "model value" not in render_html(ctx)
     sample2 = _sample()
     sample2["wall_street_consensus"]["target_price"] = None
     sample2["price_action"]["current_price"] = None
-    assert build_context(sample2, fair_value_estimate=150.0)["fair_value"] == 150.0
+    assert build_context(sample2, fair_value_estimate=150.0)["fair_value"] is None
 
 
 def test_render_html_embeds_data_and_charts():
     html = render_html(build_context(_sample(), 196.0))
     assert "Oracle Corporation" in html
     assert "Quality Agent" in html
-    assert "Quantitative Scorecard" in html
-    assert "Factors to Watch" in html
+    assert "Quantitative Scorecard" not in html     # deleted 2026-12-21: the app draws none
+    assert "Critical Factors to Watch" in html
     assert "Sources &amp; References" in html
     assert "federalreserve.gov" in html  # full source URL in references
     assert "<svg" in html  # charts embedded inline
@@ -241,7 +241,9 @@ def test_unknown_guidance_renders_as_a_dash_not_a_stance():
     assert _guidance_for_pdf("unknown") == ""
     assert _guidance_for_pdf(None) == ""
     assert _guidance_for_pdf("") == ""
-    assert _guidance_for_pdf("MAINTAINED") == ""     # not a wire value; never guess
+    # The app lower-cases before it reads the stance (`mapGuidance`, 2026-12-21 parity).
+    assert _guidance_for_pdf("MAINTAINED") == "maintained"
+    assert _guidance_for_pdf("raised ") == "" and _guidance_for_pdf(True) == ""
     for read in ("raised", "maintained", "lowered"):
         assert _guidance_for_pdf(read) == read
     sample = _sample()
@@ -256,7 +258,7 @@ def test_unknown_guidance_renders_as_a_dash_not_a_stance():
 # The analyst half (ratings distribution, price targets, momentum) is unlicensed FMP data and is
 # gone. The section leads with the Caydex Fair Value Estimate RANGE, the point estimate as its
 # middle mark, the neutral gap, and the "not a price target" line; then the 13F flow and the
-# insight. Strings mirror the iOS card (title, "Estimate range", the nil and refused states).
+# insight. Strings mirror the iOS card (title, "Range:", the nil and refused states).
 
 _EST_NONE = "No Caydex Fair Value Estimate is available for this report."
 _EST_NOTICE = "DCF model estimate · not a price target · not a recommendation"
@@ -314,9 +316,12 @@ def test_section_09_is_valuation_and_institutions_with_no_analyst_block(dcf_on):
 
 def test_section_09_leads_with_the_range_then_the_estimate_then_the_gap(dcf_on):
     sec = _section_09(render_html(build_context(_estimate_report())))
-    assert "Caydex Fair Value Estimate" in sec and "Estimate range" in sec
+    # The app's row copy (2026-12-21): "Caydex Fair Value Estimate – DCF Model", "Range:".
+    assert "Caydex Fair Value Estimate – DCF Model" in sec and "Range:" in sec
+    assert "Estimate range" not in sec
     order = [sec.index("$120.00 – $180.00"), sec.index("Estimate $150.00"),
-             sec.index("Price 13% below the estimate"), sec.index(_EST_NOTICE)]
+             sec.index('Price <span style="color:#0F7A3D">13% below</span> the estimate'),
+             sec.index(_EST_NOTICE)]
     assert order == sorted(order), order
     assert "as of 2026-09-25" in sec
     assert _EST_NONE not in sec and "Not modelled" not in sec
@@ -340,7 +345,7 @@ def test_section_09_refused_state_says_not_modelled_with_the_reason(dcf_on):
     sec = _section_09(render_html(build_context(_estimate_report(
         status="refused", fair_value=150.0, refusal_reason=reason))))
     assert "Not modelled" in sec and reason in sec
-    assert "$150.00" not in sec and "Estimate range" not in sec and _EST_NONE not in sec
+    assert "$150.00" not in sec and "Range:" not in sec and _EST_NONE not in sec
 
 
 def test_section_09_nil_state_for_an_old_report_and_with_the_switch_off(monkeypatch):
@@ -358,7 +363,7 @@ def test_section_09_nil_state_for_an_old_report_and_with_the_switch_off(monkeypa
     html = render_html(ctx)
     sec = _section_09(html)
     assert _EST_NONE in sec
-    assert "$120.00" not in sec and "$150.00" not in sec and "Estimate range" not in sec
+    assert "$120.00" not in sec and "$150.00" not in sec and "Range:" not in sec
     assert "$150" not in html and "model value" not in html
 
 
@@ -382,7 +387,8 @@ def test_a_malformed_estimate_degrades_to_the_nil_state_in_both_places(dcf_on, e
 
 def test_section_09_keeps_the_institutional_flow_chart(dcf_on):
     sec = _section_09(render_html(build_context(_estimate_report())))
-    assert "Institutional (13F) Net Flow" in sec and "<svg" in sec
+    # The app's title and legend (2026-12-21): one NET bar per period, never gross buy/sell.
+    assert ">Institutions</div>" in sec and "<svg" in sec and "Net Buying" in sec
 
 
 def test_an_unavailable_insider_section_says_so_in_the_pdf():
@@ -396,9 +402,12 @@ def test_an_unavailable_insider_section_says_so_in_the_pdf():
     ctx = build_context(report, 196.0)
     assert ctx["insider"]["unavailable"] is True
     html = render_html(ctx)
-    assert "Insider trading data couldn&#39;t be loaded" in html or \
-        "Insider trading data couldn't be loaded" in html
+    # The app's sentence (2026-12-21), once: the timeframe hint (which then carries the
+    # backend's message for old app builds) is hidden, as in the app.
+    assert html.count("Insider data couldn't be loaded for this report.") == 1 or \
+        html.count("Insider data couldn&#39;t be loaded for this report.") == 1
     assert "No insider-flow data." not in html
+    assert "No open-market insider buys or sells" not in html
     measured = build_context(_sample(), 196.0)
     assert measured["insider"]["unavailable"] is False
 
@@ -445,7 +454,8 @@ def _moat_html(md) -> str:
 def test_pdf_market_strip_shows_the_measured_year_never_a_projection():
     md = dict(_AD_MEASURED)
     section = _moat_html(md)
-    assert "Market size (2024)" in section and "$343B" in section
+    # The app's header (`tamHeaderLabel`): no stored label → the scope-prefixed one.
+    assert "US - Market Size (TAM) (2024)" in section and "$343B" in section
     assert "Avg/yr 2017–24" in section and "+0.9%" in section
     for gone in ("2026", "2031", "2029", "projected", "5Y CAGR", "CAGR", "TAM (", "$359B",
                  "Company target", "base figure"):
@@ -469,13 +479,13 @@ def test_a_legacy_measured_row_reads_its_own_year():
     assert (out["basis"], out["measured_year"], out["target_year"], out["growth_window"]) == \
         ("measured", 2024, None, "")
     section = _moat_html(md)
-    assert "Market size (2024)" in section and "<div class=\"k\">Avg/yr</div>" in section
+    assert "US - Market Size (TAM) (2024)" in section and "<div class=\"k\">Avg/yr</div>" in section
     assert "2029" not in section and "$359B" not in section and "By revenue" not in section
 
 
 def test_pdf_company_quote_shows_only_its_stated_target():
     section = _moat_html(_COMPANY_QUOTE)
-    assert "Market size (2025)" in section and "$50B" in section
+    assert "Market Size (TAM) (2025)" in section and "$50B" in section   # no scope stored
     assert "Company target (2030)" in section and "$120B" in section
     assert f"“{_QUOTE}” — Earnings call quote" in section
     assert "(US)" not in section, "an earnings-call pair is not a US measurement"
@@ -504,7 +514,9 @@ def test_a_legacy_quote_keeps_only_the_years_its_quote_states():
     assert out["is_company_quote"] and out["measured_year"] is None   # "2026" is not stated
     assert out["target_year"] == 2030
     section = _moat_html(md)
-    assert "Market size</div>" in section and "Company target (2030)" in section
+    # The app's header takes the stored scope even on a quote (`tamHeaderLabel`'s code; its
+    # doc comment says otherwise — the CODE is what the app shows).
+    assert "US - Market Size (TAM)</div>" in section and "Company target (2030)" in section
     assert "(US)" not in section and "2026" not in section
 
 
@@ -517,27 +529,45 @@ def test_a_legacy_global_row_has_no_source_and_no_year():
           "tam_source_label": "WSTS / SIA / McKinsey 2025"}
     assert _tam_basis(md) == "unknown"
     section = _moat_html(md)
-    assert "Market size</div>" in section and "$702B" in section
+    assert "Global - Market Size (TAM)</div>" in section and "$702B" in section
     for gone in ("Source:", "WSTS", "2025", "2030", "GLOBAL", "$955B"):
         assert gone not in section, gone
 
 
-@pytest.mark.parametrize("conc", ["unknown", "Unknown", "", None, 7])
+@pytest.mark.parametrize("conc", ["unknown", "Unknown", "", None, 7, " oligopoly", "cartel"])
 def test_pdf_unknown_concentration_is_a_dash(conc):
+    """iOS `MarketConcentration` (2026-12-21 parity): the four structures, case-insensitive and
+    untrimmed; anything else is "—" under the app's "Concentration" label."""
     section = _moat_html({**_AD_MEASURED, "concentration": conc})
-    assert ">—</div>" in section.split("Structure", 1)[1][:200]
+    assert ">—</div>" in section.split("Concentration", 1)[1][:200]
     assert "unknown" not in section.lower() and "By revenue" not in section
+    assert "cartel" not in section.lower() and "Oligopoly" not in section
+
+
+@pytest.mark.parametrize("conc, want", [
+    ("oligopoly", "Oligopoly"), ("OLIGOPOLY", "Oligopoly"), ("Monopoly", "Monopoly"),
+    ("duopoly", "Duopoly"), ("fragmented", "Fragmented"),
+])
+def test_pdf_concentration_reads_as_the_app_titles_it(conc, want):
+    section = _moat_html({**_AD_MEASURED, "concentration": conc})
+    assert f">{want}</div>" in section.split("Concentration", 1)[1][:200]
 
 
 @pytest.mark.parametrize("md", [None, "", "garbage", [], 42, {}])
 def test_a_malformed_market_block_renders_no_strip(md):
-    assert "Market size" not in _moat_html(md)
+    assert "Market Size" not in _moat_html(md) and "Avg/yr" not in _moat_html(md)
 
 
 @pytest.mark.parametrize("tam", [0, 0.0, -5.0, float("nan"), float("inf"), None, "big", True])
-def test_no_positive_finite_size_renders_no_strip(tam):
+def test_no_positive_finite_size_keeps_the_row_with_a_dash(tam):
+    """The app's row stays when its market size is unknown (2026-12-21 parity): Avg/yr and
+    Concentration as measured, the size cell "—", and no source line for a size not shown."""
     section = _moat_html({**_AD_MEASURED, "current_tam": tam})
-    assert "Market size" not in section and "nan" not in section.lower()
+    assert "nan" not in section.lower() and "inf" not in section.lower()
+    size_cell = section.split("Market Size (TAM)", 1)[1][:120]
+    assert "—</div>" in size_cell and "$" not in size_cell
+    assert "+0.9%" in section and "Fragmented" in section and "By revenue" in section
+    assert "Source:" not in section and "Company target" not in section
 
 
 @pytest.mark.parametrize("v,want", [
@@ -568,9 +598,10 @@ def test_growth_pct_never_a_negative_zero(v, want):
     assert got == want and (got is None or _math.copysign(1.0, got) == _math.copysign(1.0, want))
 
 
-def test_a_flat_rate_renders_plus_zero_never_minus_zero():
+def test_a_flat_rate_renders_zero_never_minus_zero():
+    """iOS `formattedGrowth`: a rate that rounds to 0 reads "0.0%", no sign (2026-12-21 parity)."""
     section = _moat_html({**_AD_MEASURED, "cagr_5yr": -0.04})
-    assert "+0.0%" in section and "-0.0%" not in section
+    assert ">0.0%<" in section and "-0.0%" not in section and "+0.0%" not in section
     assert "—" in _moat_html({**_AD_MEASURED, "cagr_5yr": float("nan")}).split("Avg/yr", 1)[1][:80]
 
 
@@ -578,7 +609,7 @@ def test_a_flat_rate_renders_plus_zero_never_minus_zero():
 def test_a_bad_tam_year_falls_back_to_the_stored_year(change):
     """Never "(2569)": a Buddhist-calendar or junk year is not a year."""
     section = _moat_html({**_AD_MEASURED, **change})
-    assert "Market size (2024)" in section and "2569" not in section
+    assert "US - Market Size (TAM) (2024)" in section and "2569" not in section
 
 
 def test_a_size_that_rounds_to_a_thousand_billions_reads_in_trillions():
@@ -629,7 +660,7 @@ def test_pdf_market_strip_shows_the_projection_with_its_sources():
     assert "Projection: BLS Employment Projections 2025–35, industry output, +4.3%/yr" in section
     assert _SCOPE in section
     assert "Avg/yr 2017–24" in section and "+0.9%" in section       # measured growth stays
-    for gone in ("CAGR", "5Y", "$359B", "2029", "(US)", "Market size ("):
+    for gone in ("CAGR", "5Y", "$359B", "2029", "(US)", "Market Size (TAM) ("):
         assert gone not in section, gone
 
 
@@ -734,7 +765,8 @@ def test_pdf_a_damaged_global_row_never_prints_half_a_world_row(over):
     assert "(2031e)" not in section and "Global estimate" not in section and "+12.5%" not in section
     # Review 2026-10-24: never the world's header or scope line over the US Census value.
     assert "Global chip market" not in section and "Worldwide" not in section
-    assert "Market size (2024)" in section and "$116B" in section and "(US)" in section
+    # A broken global row takes the scope header (`isBrokenGlobalRow`), never its own label.
+    assert "US - Market Size (TAM) (2024)" in section and "$116B" in section and "(US)" in section
 
 
 def test_pdf_a_us_projection_is_not_marked_global():

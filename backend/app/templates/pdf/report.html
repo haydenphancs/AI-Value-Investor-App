@@ -48,10 +48,21 @@
   .stats { width: 100%; border-collapse: collapse; }
   .stats td { width: 33.33%; padding: 4px 10px; vertical-align: top; }
   .stats td + td { border-left: 1px solid var(--grid); }
-  .stat .k { color: var(--muted); font-size: 9px; text-transform: uppercase; letter-spacing: .6px; font-weight: 700; }
+  /* One line per key, in DejaVu Sans too (the production image's only font): at .6px spacing
+     "PRICE VS THE ESTIMATE" wrapped there and dropped its value below its neighbours'. */
+  .stat .k { color: var(--muted); font-size: 9px; text-transform: uppercase; letter-spacing: .3px; font-weight: 700; white-space: nowrap; }
   .stat .v { font-size: 22px; font-weight: 800; margin-top: 3px; letter-spacing: -.5px; }
   .stat .note { font-size: 10px; font-weight: 700; margin-top: 2px; }
   .stat .range { font-size: 9px; color: var(--muted); margin-top: 4px; }
+  /* The estimate cell (the app's `CaydexFairValueRow`): wider, as the range is its headline; the
+     range at the app's 14pt data size, a bound never broken inside itself (a long range wraps at
+     its dash only); "Estimate $X" in the app's accentCyan (light hex). */
+  .stats td.fv { width: 40%; }
+  .stats td.fv ~ td { width: 30%; }
+  .stat .fv-range { font-size: 14px; font-weight: 800; margin-top: 4px; color: var(--ink); }
+  .stat .fv-range .rl { font-size: 10px; font-weight: 400; color: #5F6875; }
+  .stat .nw { white-space: nowrap; }
+  .stat .fv-est { font-size: 11px; font-weight: 700; color: #0E7490; margin-top: 2px; }
 
   /* ── Section bar ── */
   .section-bar { background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 700;
@@ -60,9 +71,6 @@
   .section-bar .hint { float: right; font-weight: 500; opacity: .85; letter-spacing: .5px; }
 
   /* ── Scorecard / generic bars ── */
-  .vitals { width: 100%; border-collapse: collapse; }
-  .vitals > td { width: 50%; vertical-align: top; }
-  .vitals .col-l { padding-right: 22px; }
   .barrow { margin-bottom: 8px; }
   .barrow .lbl { float: left; font-size: 11px; font-weight: 600; color: #334155; }
   .barrow .val { float: right; font-size: 11px; font-weight: 800; }
@@ -70,6 +78,12 @@
   .barrow .fill { height: 100%; border-radius: 4px; }
   .caption-note { font-size: 9px; color: var(--muted); margin-top: 2px; }
   .growth-chip { font-size: 9px; font-weight: 700; margin-left: 6px; }
+  /* Revenue Engine header + role badge, and the moat rating pill (the app's cards). */
+  .engine-total { font-size: 11px; margin-bottom: 7px; }
+  .engine-total b { font-size: 15px; font-weight: 800; }
+  .role { font-size: 8px; font-weight: 800; text-transform: uppercase; letter-spacing: .4px; margin-right: 5px; }
+  .moat-rating { margin: 8px 0 4px; font-size: 10px; break-after: avoid; page-break-after: avoid; }
+  .moat-rating .pill { font-size: 10px; }
 
   /* ── Exec summary / insight callouts ── */
   .summary { margin-top: 12px; border-left: 3px solid var(--accent); background: #F8FAFC; padding: 10px 14px; border-radius: 0 6px 6px 0; }
@@ -89,12 +103,13 @@
   .thesis .col-r { padding-left: 14px; }
   .thesis-head { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .6px;
                  padding-bottom: 5px; margin-bottom: 8px; border-bottom: 2px solid; }
-  .bull .thesis-head { color: #1E40AF; border-color: #1E40AF; }
-  .bear .thesis-head { color: #B91C1C; border-color: #B91C1C; }
+  /* The app's thesis inks (ReportCoreThesisCard): bullish = gain #0F7A3D, bearish = loss #CC1F1F. */
+  .bull .thesis-head { color: #0F7A3D; border-color: #0F7A3D; }
+  .bear .thesis-head { color: #CC1F1F; border-color: #CC1F1F; }
   .thesis ul { list-style: none; }
   .thesis li { font-size: 10.5px; line-height: 1.45; color: #334155; border-left: 3px solid; padding: 1px 0 1px 9px; margin-bottom: 7px; }
-  .bull li { border-color: #1E40AF; }
-  .bear li { border-color: #B91C1C; }
+  .bull li { border-color: #0F7A3D; }
+  .bear li { border-color: #CC1F1F; }
 
   /* ── Charts ── */
   .chart-block { margin-top: 4px; }
@@ -106,6 +121,8 @@
   .two-col .col-l { padding-right: 16px; }
   .two-col .col-r { padding-left: 16px; border-left: 1px solid var(--grid); }
   .sub-h { font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: .8px; color: #334155; margin-bottom: 7px; }
+  .sub-h.has-sub { margin-bottom: 1px; }
+  .sub-sub { font-size: 9px; color: var(--muted); margin-bottom: 6px; }
   .chart-legend { font-size: 9px; color: var(--muted); margin-top: 3px; text-align:center; }
   .chart-legend .sw { display:inline-block; width:9px; height:9px; border-radius:2px; vertical-align:middle; margin:0 4px 0 10px; }
 
@@ -124,6 +141,8 @@
   table.kv th.r, table.kv td.r { text-align: right; }
   table.kv td { padding: 5px 8px; border-bottom: 1px solid #EEF2F6; }
   table.kv tr:last-child td { border-bottom: none; }
+  /* A forecast value's analyst line (the app's popup: caption type, textMuted). */
+  table.kv .analysts { font-size: 8.5px; color: #5F6875; margin-top: 1px; }
   table.kv .name { font-weight: 700; color: var(--ink); }
   table.kv .muted { color: var(--muted); }
 
@@ -163,7 +182,6 @@
   .sources .src-pub { font-weight: 700; color: var(--ink); }
   .sources a { color: #2563EB; text-decoration: none; word-break: break-all; }
 
-  .lead { font-size: 10.5px; color: #334155; line-height: 1.5; margin-top: 4px; }
   .no-data { color: var(--muted); font-size: 10px; font-style: italic; padding: 8px 0; }
   /* Full disclaimer block. The @page footer carries a one-line notice on every
      page; this is the complete text, required because the exported PDF is
@@ -180,11 +198,22 @@
 
 {# ── Macros ─────────────────────────────────────────────────────────────── #}
 {% macro sev_color(s) %}{% if s in ['high','severe','critical'] %}#DC2626{% elif s in ['medium','elevated'] %}#D97706{% else %}#2563EB{% endif %}{% endmacro %}
-{% macro stars(n) %}{% for i in range(5) %}{{ '★' if i < (n or 0) else '☆' }}{% endfor %}{% endmacro %}
-{% macro trend(t) %}{% if t == 'up' %}<span style="color:#2563EB">▲</span>{% elif t == 'down' %}<span style="color:#DC2626">▼</span>{% else %}<span style="color:#94A3B8">·</span>{% endif %}{% endmacro %}
-{% macro money(v, d=2) %}{% if v is not none %}${{ ("{:,.%df}"|format(d)).format(v) }}{% else %}—{% endif %}{% endmacro %}
-{% macro pct(v, signed=True) %}{% if v is not none %}{{ ("%+.1f" if signed else "%.1f")|format(v|round(1) + 0.0) }}%{% else %}—{% endif %}{% endmacro %}
-{% macro tam_money(v) %}{% if v is not none %}{% if v >= 999.5 %}${{ "%.1f"|format(v/1000) }}T{% else %}${{ "%.0f"|format(v) }}B{% endif %}{% else %}—{% endif %}{% endmacro %}
+{# Critical Factors' accent, as the app's `CriticalSeverity` (alertOrange / caution / primaryBlue): severities are already mapped as iOS maps them (high / medium / low). The red sev_color stays the macro risk cards'. #}
+{% macro fsev_color(s) %}{% if s == 'high' %}#C2410C{% elif s == 'medium' %}#9A6100{% else %}#2563EB{% endif %}{% endmacro %}
+{# A finite number, never a bool: None, Undefined, a string, NaN and ±inf print the dash (or no stars), never a crash or "nan%". #}
+{% macro stars(n) %}{% set k = n if (n is number and n is not boolean and (n - n) == 0) else 0 %}{% for i in range(5) %}{{ '★' if i < k else '☆' }}{% endfor %}{% endmacro %}
+{# The app's metric icon (`DeepDiveMetric.MetricTrend`): up / down arrows, a muted minus for flat, and NOTHING for a missing or unknown trend (it used to print a stray "·"). #}
+{% macro trend(t) %}{% if t == 'up' %}<span style="color:#0F7A3D">▲</span>{% elif t == 'down' %}<span style="color:#CC1F1F">▼</span>{% elif t == 'flat' %}<svg class="trend-flat" width="7" height="7" viewBox="0 0 7 7" role="img" aria-label="flat" style="vertical-align:middle"><rect y="2.75" width="7" height="1.5" fill="#64748B"/></svg>{% endif %}{% endmacro %}{# flat = a drawn bar (the app's `minus` symbol is an image), never a text dash: "– 48.5%" would copy and read as a negative figure #}
+{# The app's gain / loss / neutral ink (bullish / bearish / textSecondary; light hexes as pdf_charts' YoY labels). #}
+{% macro tone_color(t) %}{% if t == 'up' %}#0F7A3D{% elif t == 'down' %}#CC1F1F{% else %}#64748B{% endif %}{% endmacro %}
+{% macro money(v, d=2) %}{% if v is number and v is not boolean and (v - v) == 0 %}${{ ("{:,.%df}"|format(d)).format(v) }}{% else %}—{% endif %}{% endmacro %}
+{# The app's gap line words (`CaydexFairValueRow.gapLine`, one rule for the cover and section 11): "N% above" in loss red, "N% below" in gain green (`_gap_emphasis`: the same whole-percent rounding the words use), everything else — and "in line" — in the line's own neutral ink. #}
+{% macro gap_words(est) %}{% if est.gap_emphasis %}{{ est.gap_head }}<span style="color:{{ est.gap_emphasis_color }}">{{ est.gap_emphasis }}</span>{{ est.gap_rest }}{% else %}{{ est.gap_word }}{% endif %}{% endmacro %}
+{% macro pct(v, signed=True) %}{% if v is number and v is not boolean and (v - v) == 0 %}{{ ("%+.1f" if signed else "%.1f")|format(v|round(1) + 0.0) }}%{% else %}—{% endif %}{% endmacro %}
+{# Section numbers are COUNTED in document order, never written by hand: a section the PDF leaves out (Hidden Market Signals when the report carries no block, as the app drops it) must not leave a gap ("05" then "07"). #}
+{% macro secno(ns) %}{% set ns.n = ns.n + 1 %}{{ '%02d'|format(ns.n) }}{% endmacro %}
+{% set sec = namespace(n=0) %}
+{# Every market size is pre-formatted in build_context (`_fmt_tam`, the app's `formatTAM`): "$2.5B", never "$2B". #}
 
   <!-- ═══ Topbar ═══ -->
   <div class="topbar">
@@ -193,7 +222,9 @@
       <div class="sub">AI VALUE INVESTOR · DETAILED ANALYSIS</div>
     </div>
     <div class="meta">
-      Report Date <b>{{ live_date or "—" }}</b><br/>
+      {# The app header's date line (`closeDateLabel`): "Previous Close · Dec 18, 2026", else the
+         stored live date; never named the report's date (a report is built on a close). #}
+      <b>{{ close_label or "—" }}</b><br/>
       Analysis by <b>{{ persona_name }}</b><br/>
       Data backed by <b>Financial Modeling Prep</b>
     </div>
@@ -219,43 +250,25 @@
       <td>
         <table class="stats">
           <tr>
-            <td><div class="stat"><div class="k">Fair Value</div><div class="v">{{ money(fair_value) }}</div><div class="range">{{ fair_value_basis }}</div></div></td>
-            <td><div class="stat"><div class="k">Price vs Fair Value</div><div class="v" style="color:{{ valuation_color }}">{{ pct(price_gap_pct) }}</div><div class="note" style="color:{{ valuation_color }}">{{ valuation_word }}</div></div></td>
-            <td><div class="stat"><div class="k">Current Price</div><div class="v">{{ money(current_price) }}</div></div></td>
+            {# Only the published Caydex estimate, its refusal ("Not modelled" + the reason, the app's row), or a dash — framed as the app's row (`CaydexFairValueRow`): its short title as the key (the row title wraps there), the RANGE as the headline (shrunk to one line down to 0.7, as `minimumScaleFactor(0.7)`), "Estimate $X" under it, never a bare figure called "Fair Value". #}
+            <td class="fv"><div class="stat"><div class="k">{{ fair_value_title }}</div>{% if fair_value_state == 'ok' %}<div class="fv-range" style="font-size:{{ fair_value_range_px }}px"><span class="rl">{{ fair_value_range_label }}</span> <span class="nw">{{ fair_value_range_low }}</span> – <span class="nw">{{ fair_value_range_high }}</span></div><div class="fv-est">{{ fair_value_estimate_text }}</div><div class="range">{% for part in fair_value_basis.split(' · ') %}<span class="nw">{{ part }}</span>{% if not loop.last %} · {% endif %}{% endfor %}</div>{% else %}<div class="v">{% if fair_value_state == 'refused' %}Not modelled{% else %}—{% endif %}</div><div class="range">{{ fair_value_basis }}</div>{% endif %}</div></td>
+            {# The app's gap wording ("Price 13% below the estimate"): the big figure stays neutral (the app has no counterpart to colour), the line's "N% above / below" words take the app's loss / gain ink. #}
+            <td><div class="stat"><div class="k">Price vs the estimate</div><div class="v" style="color:{{ valuation_color }}">{{ price_gap_label }}</div><div class="note" style="color:#4B5563">{% if price_gap_pct is not none %}{{ gap_words(wall_street.estimate) }} ({{ price_context }}){% else %}{{ valuation_word }}{% endif %}</div></div></td>
+            {# The price frozen with the report — never "Current": a PDF is read long after it was made. #}
+            <td><div class="stat"><div class="k">Price at Report Time</div><div class="v">{{ money(current_price) }}</div>{% if current_price is not none and price_close_note %}<div class="range">{{ price_close_note }}</div>{% endif %}</div></td>
           </tr>
         </table>
       </td>
     </tr>
   </table>
 
-  <!-- ═══ Quantitative Scorecard ═══ -->
-  {% if vitals %}
-  {% set half = (vitals|length + 1) // 2 %}
-  <div class="section-bar">Quantitative Scorecard<span class="hint">{{ vitals|length }} vitals · 0–100 scale</span></div>
-  <table class="vitals">
-    <td class="col-l">
-      {% for v in vitals[:half] %}
-      <div class="barrow"><span class="lbl">{{ v.label }}</span><span class="val" style="color:{{ v.color }}">{{ v.score }}</span>
-        <div class="track"><div class="fill" style="width:{{ v.score }}%;background:{{ v.color }}"></div></div></div>
-      {% endfor %}
-    </td>
-    <td class="col-r">
-      {% for v in vitals[half:] %}
-      <div class="barrow"><span class="lbl">{{ v.label }}</span><span class="val" style="color:{{ v.color }}">{{ v.score }}</span>
-        <div class="track"><div class="fill" style="width:{{ v.score }}%;background:{{ v.color }}"></div></div></div>
-      {% endfor %}
-    </td>
-  </table>
-  <div class="caption-note">The vitals {{ persona_name }} weighs to compute the headline Quality Score — shown as proof behind the rating.</div>
-  {% endif %}
-
   <!-- ═══ Executive Summary ═══ -->
   {% if exec_summary %}
   <div class="summary"><div class="h">Executive Summary</div><p>{{ exec_summary }}</p></div>
   {% endif %}
 
-  <!-- ═══ Bull vs Bear Thesis ═══ -->
-  <div class="section-bar">Bull vs Bear Thesis</div>
+  <!-- ═══ The Core Thesis ═══ -->
+  <div class="section-bar">The Core Thesis</div>
   {% if bull_case or bear_case %}
   <table class="thesis">
     <td class="col-l bull"><div class="thesis-head">▲ Bull Case</div><ul>{% for p in bull_case %}<li>{{ p }}</li>{% endfor %}</ul></td>
@@ -264,48 +277,59 @@
   {% else %}<div class="no-data">Thesis unavailable.</div>{% endif %}
 
   <!-- ═══ 3. Recent Price Movement ═══ -->
-  <div class="section-bar"><span class="n">01</span>Recent Price Movement<span class="hint">{{ window_label }}</span></div>
+  <div class="section-bar"><span class="n">{{ secno(sec) }}</span>Recent Price Movement{% if window_label %}<span class="hint">{{ window_label }}</span>{% endif %}</div>
   <div class="chart-block">
-    <span class="chart-cap">{{ symbol }} — Close, {{ window_label }}</span>
-    {% if price_change_pct is not none %}<span class="chart-chg" style="color:{{ '#2563EB' if price_change_pct >= 0 else '#DC2626' }}">{{ pct(price_change_pct) }}</span>{% endif %}
+    <span class="chart-cap">{{ symbol }} — Close{% if window_label %}, {{ window_label }}{% endif %}</span>
+    {# The app's move (`PriceActionViewModel.formatPercent`): "%+.1f%%" on the raw value, green / red by its sign — formatted in build_context. #}
+    {% if price_change_label %}<span class="chart-chg" style="color:{{ price_change_color }}">{{ price_change_label }}</span>{% endif %}
     <div class="clear"></div>
     {% if charts.sparkline %}<div class="chart-wrap">{{ charts.sparkline | safe }}</div>{% else %}<div class="no-data">Price history unavailable.</div>{% endif %}
   </div>
-  {% if price.tier %}
+  {# As the app's badge + volatility line: the badge's ONE word — the tier only when the badge
+     names it (never beside a catalyst), else the catalyst — and the band and σ only together
+     (a floored tier has neither). No z-score: the app shows none. #}
+  {% if price.tier or price.catalyst or (price.expected_band_pct is not none and price.sigma_daily_pct is not none) %}
   <table class="strip">
     <tr>
-      <td><div class="k">Volatility</div><div class="v">{{ price.tier }}</div></td>
-      {% if price.expected_band_pct is not none %}<td><div class="k">Normal Range</div><div class="v">±{{ pct(price.expected_band_pct, false) }}</div></td>{% endif %}
-      {% if price.sigma_daily_pct is not none %}<td><div class="k">Daily σ</div><div class="v">{{ pct(price.sigma_daily_pct, false) }}</div></td>{% endif %}
-      {% if price.z_score is not none %}<td><div class="k">Z-Score</div><div class="v">{{ "%.1f"|format(price.z_score) }}</div></td>{% endif %}
-      {% if price.event %}<td><div class="k">Catalyst</div><div class="v" style="font-size:11px">{{ price.event.tag }}</div></td>{% endif %}
+      {% if price.tier %}<td><div class="k">Volatility</div><div class="v">{{ price.tier }}</div></td>{% endif %}
+      {% if price.expected_band_pct is not none and price.sigma_daily_pct is not none %}<td><div class="k">Normal Range</div><div class="v">±{{ pct(price.expected_band_pct, false) }}</div></td>
+      <td><div class="k">Daily <span style="text-transform:none">σ</span></div><div class="v">{{ pct(price.sigma_daily_pct, false) }}</div></td>{% endif %}
+      {% if price.catalyst %}<td><div class="k">Catalyst</div><div class="v" style="font-size:11px">{{ price.catalyst }}</div></td>{% endif %}
     </tr>
   </table>
   {% endif %}
-  {% if price.narrative %}<p class="lead">{{ price.narrative }}</p>{% endif %}
+  {# The app's narrative box is headed "Insight" (ReportPriceMovementSection), as every AI paragraph is. #}
+  {% if price.narrative %}<div class="insight"><b>Insight</b> {{ price.narrative }}</div>{% endif %}
   {% if price.source_refs %}<div class="src">Sources: {% for n in price.source_refs %}<span class="ref">[{{ n }}]</span>{% endfor %}</div>{% endif %}
 
   <!-- ═══ 4. The Revenue Engine ═══ -->
-  <div class="section-bar"><span class="n">02</span>The Revenue Engine{% if revenue_engine.period %}<span class="hint">{{ revenue_engine.period }}</span>{% endif %}</div>
+  <div class="section-bar"><span class="n">{{ secno(sec) }}</span>The Revenue Engine{% if revenue_engine.period %}<span class="hint">{{ revenue_engine.period }}</span>{% endif %}</div>
+  {# As the app's card (ReportRevenueEngineSection): the total, then per segment its role, amount
+     (in the filer's own currency), % of total and growth words; the eliminations line of a gross
+     stack. Every figure is formatted in build_context. #}
   {% if revenue_engine.segments %}
+  {% set role_colors = {'Rising Segment': '#0F7A3D', 'Headwind': '#CC1F1F', 'Core Business': '#2563EB'} %}
+  <div class="engine-total"><span style="color:var(--muted)">{{ revenue_engine.total_label }}</span> <b>{{ revenue_engine.total_revenue_label }}</b></div>
   {% for s in revenue_engine.segments %}
   <div class="barrow">
-    <span class="lbl">{{ s.name }}{% if s.growth is not none %}<span class="growth-chip" style="color:{{ '#2563EB' if s.growth >= 0 else '#DC2626' }}">{{ pct(s.growth) }} YoY</span>{% endif %}</span>
-    <span class="val">{{ "%.0f"|format(s.pct) }}%</span>
-    <div class="track"><div class="fill" style="width:{{ [s.pct, 100]|min }}%;background:var(--accent)"></div></div>
+    <span class="lbl">{% if s.role %}<span class="role" style="color:{{ role_colors.get(s.role, '#64748B') }}">{{ s.role }}</span> {% endif %}{{ s.name }}</span>
+    <span class="val">{{ s.amount_label }}</span>
+    <div class="track"><div class="fill" style="width:{{ s.bar_pct }}%;background:var(--accent)"></div></div>
+    <div class="caption-note">{{ s.pct_label }} of total ·<span style="color:{{ tone_color(s.growth_tone) }}">{{ s.growth_text }}</span></div>
   </div>
   {% endfor %}
-  {% if revenue_engine.eliminations_pct %}
+  {% if revenue_engine.eliminations_label %}
   <div class="barrow">
     <span class="lbl">Intersegment eliminations</span>
-    <span class="val">−{{ "%.0f"|format(revenue_engine.eliminations_pct) }}%</span>
+    <span class="val">{{ revenue_engine.eliminations_label }}</span>
+    <div class="caption-note" style="clear:both">{{ revenue_engine.eliminations_pct_label }} of total · sales between segments, removed in consolidation</div>
   </div>
   {% endif %}
-  {% if revenue_engine.analysis_note %}<p class="lead">{{ revenue_engine.analysis_note }}</p>{% endif %}
-  {% else %}<div class="no-data">Segment breakdown unavailable.</div>{% endif %}
+  {% if revenue_engine.analysis_note %}<div class="insight"><b>Insight</b> {{ revenue_engine.analysis_note }}</div>{% endif %}
+  {% else %}<div class="no-data">Revenue breakdown unavailable. No reliable product or service segment split is reported for this company.</div>{% endif %}
 
   <!-- ═══ 5. Fundamentals & Growth ═══ -->
-  <div class="section-bar"><span class="n">03</span>Fundamentals &amp; Growth</div>
+  <div class="section-bar"><span class="n">{{ secno(sec) }}</span>Fundamentals &amp; Growth</div>
   {% if fundamentals.cards %}
   <table class="metric-grid">
     {% for row in fundamentals.cards | batch(2) %}
@@ -316,9 +340,13 @@
           <span class="stars">{{ stars(card.star_rating) }}</span>
           <div class="mc-title">{{ card.title }}</div>
           {% for m in card.metrics %}
-          <div class="mline">{{ m.label }} {{ trend(m.trend) }}<span class="mv">{{ m.value }}</span></div>
+          {# The app's card row: `displayLabel`, its trend icon (none when unknown), the value; the
+             peer median the label carried sits muted below, as the row's drill-down shows it. #}
+          <div class="mline">{{ m.display_label }}<span class="mv">{{ trend(m.trend_mark) }} {{ m.value }}</span></div>
+          {% if m.peer_note %}<div class="caption-note" style="margin-top:0">{{ m.peer_note }}</div>{% endif %}
           {% endfor %}
-          <div class="mc-foot" style="color:{{ '#1D4ED8' if card.quality_sentiment == 'positive' else '#DC2626' if card.quality_sentiment == 'negative' else '#64748B' }}">{{ card.quality_label }}</div>
+          {# The app's footer ink (`labelColor`: the sentiment, else the star colour), from build_context. #}
+          <div class="mc-foot" style="color:{{ card.foot_color }}">{{ card.quality_label }}</div>
         </div>
       </td>
       {% endfor %}
@@ -328,236 +356,339 @@
   {% endif %}
   {% if fundamentals.overall %}
   <div class="insight">
-    <b>Overall:</b> {{ fundamentals.overall.text }}
-    {% if fundamentals.overall.average_rating %} <span class="pill">Avg {{ "%.1f"|format(fundamentals.overall.average_rating) }}★ · {{ fundamentals.overall.strong_count }} strong / {{ fundamentals.overall.weak_count }} weak</span>{% endif %}
+    <b>Insight</b> {{ fundamentals.overall.text }}
+    {% if fundamentals.overall.pill %} <span class="pill">{{ fundamentals.overall.pill }}</span>{% endif %}
   </div>
   {% endif %}
+  {% set gn = growth_notes or {} %}
   {% if charts.growth %}
+  {# The app's report notes (`GrowthChartSheet`, caption type in textMuted): a lost data leg after
+     the header, over the chart; the currency and peer notes under the legend (`chartNotes`). #}
   <div class="chart-block">
     <div style="font-size:11px;font-weight:700;color:#0F172A;margin-bottom:2px">{{ growth_metric_label }} Growth — Annual</div>
+    {% if gn.lost_data %}<div class="caption-note">{{ gn.lost_data }}</div>{% endif %}
     <div class="chart-wrap">{{ charts.growth | safe }}</div>
-    <div class="chart-legend"><span class="sw" style="background:#1E40AF"></span>{{ growth_metric_label }}<span class="sw" style="background:#F59E0B"></span>YoY %{% if growth_has_peer %}<span class="sw" style="background:#64748B"></span>{{ growth_peer_word }} avg{% endif %}</div>
+    {# The app's legend words (`GrowthChartSheet`): Value, YoY, "<peer> Average" beside a peer line only. #}
+    <div class="chart-legend"><span class="sw" style="background:#1E40AF"></span>Value<span class="sw" style="background:#F59E0B"></span>YoY{% if growth_has_peer %}<span class="sw" style="background:#64748B"></span>{{ growth_peer_word }} Average{% endif %}</div>
+    {% for note in gn.after or [] %}<div class="caption-note">{{ note }}</div>{% endfor %}
+  </div>
+  {% elif gn.lost_data %}
+  {# The frozen chart lost the leg the PDF draws (annual revenue): the app's sheet still opens on
+     another metric with this note, so the PDF says so too instead of dropping the block. No
+     currency or peer note: there are no figures to name. #}
+  <div class="chart-block">
+    <div style="font-size:11px;font-weight:700;color:#0F172A;margin-bottom:2px">{{ growth_metric_label }} Growth — Annual</div>
+    <div class="caption-note">{{ gn.lost_data }}</div>
   </div>
   {% endif %}
 
   <!-- ═══ 6. Future Forecast ═══ -->
-  <div class="section-bar"><span class="n">04</span>Future Forecast{% if forecast.forecast_analyst_count %}<span class="hint">{{ forecast.forecast_analyst_count }} analysts</span>{% endif %}</div>
+  <div class="section-bar"><span class="n">{{ secno(sec) }}</span>Future Forecast{% if forecast.forecast_analyst_count %}<span class="hint">{{ forecast.forecast_analyst_count }} {{ "analyst" if forecast.forecast_analyst_count == 1 else "analysts" }}</span>{% endif %}</div>
   {% if charts.earnings_timeline %}
   <div class="chart-block"><div class="chart-wrap">{{ charts.earnings_timeline | safe }}</div>
-    <div class="chart-legend"><span class="sw" style="background:#1E40AF"></span>Reported actual<span class="sw" style="background:#93C5FD"></span>Analyst forecast</div></div>
+    {# The app's legend (ReportEarningsTimelinePanel / ReportForecastChart): a Revenue bar and the
+       EPS dot, "Adj. EPS" when the timeline's reported years are adjusted. The faded bars mark
+       the forecast years, as in the app. No Price item: the PDF draws no price line (licence). #}
+    <div class="chart-legend"><span class="sw" style="background:#1E40AF"></span>Revenue<span class="sw" style="background:#8F6100;width:7px;height:7px;border-radius:50%"></span>{{ forecast.eps_word or "EPS" }}</div></div>
   {% endif %}
   {% if forecast.fiscal_year_note %}<div class="caption-note" style="text-align:center">{{ forecast.fiscal_year_note }}</div>{% endif %}
   <table class="strip">
     <tr>
       <td><div class="k">Revenue CAGR{% if forecast.cagr is not none and forecast.cagr_span %} ({{ forecast.cagr_span }}){% endif %}</div><div class="v">{{ pct(forecast.cagr) }}</div></td>
       <td><div class="k">EPS CAGR{% if forecast.eps_growth is not none and forecast.eps_growth_span %} ({{ forecast.eps_growth_span }}){% endif %}</div><div class="v">{{ pct(forecast.eps_growth) }}</div></td>
-      <td><div class="k">Guidance</div><div class="v" style="font-size:13px;text-transform:capitalize">{{ forecast.management_guidance or "—" }}</div></td>
-      {% if forecast.beat_summary %}<td><div class="k">Track Record</div><div class="v" style="font-size:13px">{{ forecast.beat_summary }}</div></td>{% endif %}
     </tr>
   </table>
+  {# Every timeline year, as the app's Earnings Timeline columns and popup show them: reported
+     years with their EPS, forecast years "(est)" with their analysts, whole-percent YoY chips. #}
   {% if forecast.projections %}
   <table class="kv">
-    <thead><tr><th>Period</th><th class="r">Revenue</th><th class="r">Rev YoY</th><th class="r">EPS</th><th class="r">EPS YoY</th><th class="r">Analysts</th></tr></thead>
+    {# Each value carries its OWN analyst line under it, as the app's popup columns do (`popupColumn`: "31 Analysts" / "1 Analyst" / "0 Analysts" / "n/a", forecast years only). #}
+    <thead><tr><th>Period</th><th class="r">Revenue</th><th class="r">Rev YoY</th><th class="r">{{ forecast.eps_word or "EPS" }}</th><th class="r">EPS YoY</th></tr></thead>
     <tbody>
     {% for p in forecast.projections %}
       <tr>
         <td class="name">{{ p.period_label or p.period }}{% if p.months %} <span class="muted">· {{ p.months }}</span>{% endif %}{% if p.is_forecast %} <span class="muted">(est)</span>{% endif %}</td>
-        <td class="r">{{ p.revenue_label }}</td>
-        <td class="r">{{ pct(p.revenue_yoy_pct) }}</td>
-        <td class="r">{{ p.eps_label }}</td>
-        <td class="r">{{ pct(p.eps_yoy_pct) }}</td>
-        <td class="r muted">{{ p.eps_analyst_count or p.revenue_analyst_count or "—" }}</td>
+        <td class="r">{{ p.revenue_label }}{% if p.revenue_analysts_label %}<div class="analysts">{{ p.revenue_analysts_label }}</div>{% endif %}</td>
+        <td class="r" style="color:{{ tone_color(p.revenue_yoy_tone) }}">{{ p.revenue_yoy_text }}</td>
+        <td class="r">{{ p.eps_label }}{% if p.eps_analysts_label %}<div class="analysts">{{ p.eps_analysts_label }}</div>{% endif %}</td>
+        <td class="r" style="color:{{ tone_color(p.eps_yoy_tone) }}">{{ p.eps_yoy_text }}</td>
       </tr>
     {% endfor %}
     </tbody>
   </table>
+  {% if forecast.eps_basis_note %}<div class="caption-note">{{ forecast.eps_basis_note }}</div>{% endif %}
   {% endif %}
+  {# The app's Company Guidance block (`guidanceSection`): only over a MEASURED stance — the
+     RAISED / MAINTAINED / LOWERED badge in the stance's ink, then the verbatim quote, unsigned. #}
+  {% if forecast.management_guidance %}
+  <div class="sub-h" style="margin-top:8px">Company Guidance <span class="pill" style="background:#fff;color:{{ forecast.guidance_color }};border-color:{{ forecast.guidance_color }}">{{ forecast.management_guidance|upper }}</span></div>
+  {% if forecast.guidance_quote %}<div class="callout">“{{ forecast.guidance_quote }}”</div>{% endif %}
+  {% endif %}
+  {# The app's EPS Track Record card: the title, "Beat/Miss %" and the beat summary, then the quarters — only beside quarters. #}
   {% if forecast.track_record %}
   <div style="margin-top:7px;font-size:10px">
-    <span class="sub-h" style="display:inline">Earnings Surprises:</span>
-    {% for t in forecast.track_record %}<span style="margin-right:9px">{{ t.period }} <span class="{{ t.result if t.result in ('beat', 'miss', 'met') else ('beat' if t.beat else ('met' if (t.surprise_percent or 0)|abs < 0.05 else 'miss')) }}">{{ pct(t.surprise_percent) }}</span></span>{% endfor %}
+    <span class="sub-h" style="display:inline">EPS Track Record</span> <span class="muted">(Beat/Miss %)</span>{% if forecast.beat_summary %} <span class="pill" style="text-transform:none;letter-spacing:0">{{ forecast.beat_summary }}</span>{% endif %}:
+    {% for t in forecast.track_record %}<span style="margin-right:9px">{{ t.period }} <span class="{{ t.outcome_class }}">{{ t.surprise_text }}</span></span>{% endfor %}
   </div>
   {% endif %}
-  {% if forecast.guidance_quote %}
-  <div class="callout">“{{ forecast.guidance_quote }}”<span class="who">— Management{% if forecast.guidance_speaker %} ({{ forecast.guidance_speaker }}){% endif %}{% if forecast.guidance_period %}, {{ forecast.guidance_period }}{% endif %}</span></div>
-  {% endif %}
-  {% if forecast.insight %}<div class="insight">{{ forecast.insight }}</div>{% endif %}
+  {% if forecast.insight %}<div class="insight"><b>Insight</b> {{ forecast.insight }}</div>{% endif %}
 
   <!-- ═══ 7. Insider & Management ═══ -->
-  <div class="section-bar"><span class="n">05</span>Insider &amp; Management{% if insider.timeframe %}<span class="hint">{{ insider.timeframe }}</span>{% endif %}</div>
+  <div class="section-bar"><span class="n">{{ secno(sec) }}</span>Insider &amp; Management{% if insider.timeframe and not insider.unavailable %}<span class="hint">{{ insider.timeframe }}</span>{% endif %}</div>
   <table class="two-col">
-    <td class="col-l">
-      <div class="sub-h">Insider Buy / Sell Flow</div>
-      {% if insider.unavailable %}<div class="no-data">Insider trading data couldn't be loaded for this report.</div>
-      {% elif charts.insider_flow %}<div class="chart-wrap">{{ charts.insider_flow | safe }}</div>
-      <div class="chart-legend"><span class="sw" style="background:#16A34A"></span>Buys<span class="sw" style="background:#DC2626"></span>Sells</div>{% else %}<div class="no-data">No insider-flow data.</div>{% endif %}
-      {% if insider.transactions %}
-      <table class="kv"><thead><tr><th>Type</th><th class="r">Trades</th><th class="r">Shares</th><th class="r">Value</th></tr></thead><tbody>
-      {% for t in insider.transactions %}<tr><td class="name">{{ t.type }}</td><td class="r">{{ t.count }}</td><td class="r">{{ t.shares }}</td><td class="r">{{ t.value }}</td></tr>{% endfor %}
+    <td class="col-l"{% if not insider.capital_allocation %} style="width:100%;padding-right:0"{% endif %}>
+      {# The app's Insider Activity card: the badge only beside activity; no activity is one
+         sentence, never a "Buys 0 / Sells 0" table; a FAILED fetch says so instead. #}
+      <div class="sub-h">Insider Activity{% if insider.has_activity and not insider.unavailable %} <span class="pill" style="background:#fff;color:{{ insider.sentiment_color }};border-color:{{ insider.sentiment_color }};text-transform:none;letter-spacing:0">{{ insider.sentiment_label }}</span>{% endif %}</div>
+      {% if insider.unavailable %}<div class="no-data">Insider data couldn't be loaded for this report.</div>
+      {% elif not insider.has_activity %}<div class="no-data">No open-market insider buys or sells in the last 12 months.</div>
+      {% else %}
+      {% if insider.summary_rows %}
+      <table class="kv"><thead><tr><th>Type</th><th class="r">Count</th><th class="r">Shares</th><th class="r">Value</th></tr></thead><tbody>
+      {% for t in insider.summary_rows %}<tr><td class="name" style="color:{{ t.type_color }}">{{ t.type }}</td><td class="r">{{ t.count }}</td><td class="r">{{ t.shares }}</td><td class="r">{{ t.value }}</td></tr>{% endfor %}
       </tbody></table>{% endif %}
+      {% if charts.insider_flow %}<div class="chart-wrap" style="margin-top:6px">{{ charts.insider_flow | safe }}</div>
+      <div class="chart-legend"><span class="sw" style="background:#16A34A"></span>Bought<span class="sw" style="background:#DC2626"></span>Sold</div>{% endif %}
+      {% endif %}
     </td>
+    {# The app's Capital Allocation card is drawn only over a block (`if let ca`): none → no card,
+       never an "unavailable" line, and the Insider column takes the row. #}
+    {% if insider.capital_allocation %}
     <td class="col-r">
       <div class="sub-h">Capital Allocation</div>
-      {% if insider.capital_allocation %}
-      {% set ca = insider.capital_allocation %}
+      {# The app's three cells (ReportInsiderSection): Dividend Yield, the newest quarter's
+         buyback spend, and the net share-count change with its verdict beyond ±2%. #}
       <table class="strip" style="margin-top:0">
         <tr>
-          <td><div class="k">Dividend</div><div class="v">{{ pct(insider.yields.dividend, false) }}</div></td>
-          <td><div class="k">Buyback</div><div class="v">{{ pct(insider.yields.buyback, false) }}</div></td>
-          <td><div class="k">Total Yield</div><div class="v">{{ pct(insider.yields.total, false) }}</div></td>
-          {% if insider.share_count_known %}
-          <td><div class="k">Share Δ</div><div class="v" style="color:{{ '#2563EB' if (ca.share_count_change or 0)|round(1) <= 0 else '#DC2626' }}">{{ pct(ca.share_count_change) }}</div></td>
-          {% else %}
-          <td><div class="k">Share Δ</div><div class="v" style="color:#6B7280">—</div></td>
-          {% endif %}
+          {% for cell in insider.ca_cells %}<td><div class="k">{{ cell.label }}</div><div class="v" style="font-size:13px;color:{{ cell.color }}">{{ cell.value }}</div></td>{% endfor %}
         </tr>
       </table>
       {% if charts.capital_returned %}<div class="chart-wrap" style="margin-top:4px">{{ charts.capital_returned | safe }}</div>
       <div class="chart-legend"><span class="sw" style="background:#93C5FD"></span>Dividends<span class="sw" style="background:#16A34A"></span>Buybacks</div>{% endif %}
       {% if charts.shares_trend %}<div class="chart-wrap" style="margin-top:6px">{{ charts.shares_trend | safe }}</div>
       <div class="chart-legend">Shares outstanding</div>{% endif %}
-      {% else %}<div class="no-data">Capital-allocation data unavailable.</div>{% endif %}
     </td>
+    {% endif %}
   </table>
-  {% if insider.recent %}
-  <div class="sub-h" style="margin-top:8px">Recent Insider Transactions</div>
-  <table class="kv"><thead><tr><th>Insider</th><th>Role</th><th>Date</th><th>Type</th><th class="r">Shares</th><th class="r">Value</th></tr></thead><tbody>
-  {% for a in insider.recent[:6] %}<tr><td class="name">{{ a.name }}</td><td class="muted">{{ a.title }}</td><td class="muted">{{ a.date }}</td><td>{{ a.transaction_type }}</td><td class="r">{{ a.shares_label }}</td><td class="r">{{ a.value_label }}</td></tr>{% endfor %}
-  </tbody></table>{% endif %}
+  {# The app's Recent Transactions rows (only beside activity, never under a failed fetch):
+     change, type and the Form 4's own per-share price ("—" where the app shows a market close
+     standing in for it: licence, owner call #55); the rest of the 12-month list is counted,
+     never cut silently. #}
+  {% if insider.recent and insider.has_activity and not insider.unavailable %}
+  <div class="sub-h" style="margin-top:8px">Recent Transactions</div>
+  <table class="kv"><thead><tr><th>Insider</th><th>Role</th><th>Date</th><th>Type</th><th class="r">Shares</th><th class="r">Price</th></tr></thead><tbody>
+  {% for a in insider.recent[:20] %}<tr><td class="name">{{ a.name }}</td><td class="muted">{{ a.title }}</td><td class="muted">{{ a.date_label }}</td><td style="color:{{ a.type_color }}">{{ a.type_label }}</td><td class="r" style="color:{{ a.change_color }};font-weight:700">{{ a.change_label }}</td><td class="r">{{ a.price_label }}</td></tr>{% endfor %}
+  </tbody></table>{% if insider.recent|length > 20 %}<div class="caption-note">+{{ insider.recent|length - 20 }} more insider transactions in the last 12 months</div>{% endif %}{% endif %}
+  {% if management.top_holders or management.officers or management.ownership_insight %}
+  {# The app's Key Management card (`ReportKeyManagementTable`): its title, then each list only
+     when it has people (a missing one is no column, never a "—"), then the insight. #}
+  <div class="sub-h" style="margin-top:10px">Key Management</div>{% endif %}
   {% if management.top_holders or management.officers %}
-  <table class="two-col" style="margin-top:8px">
-    <td class="col-l">
+  {# Both lists as the app draws them: the chip, "pct% / shares" when there is no chip, and
+     the $ value under the shares. #}
+  {% set mgmt_one = not (management.top_holders and management.officers) %}
+  <table class="two-col" style="margin-top:4px">
+    {% if management.top_holders %}
+    <td class="col-l"{% if mgmt_one %} style="width:100%;padding-right:0"{% endif %}>
       <div class="sub-h">Top Holders</div>
       {% if management.top_holders %}<table class="kv"><thead><tr><th>Holder</th><th class="r">Shares</th></tr></thead><tbody>
-      {% for h in management.top_holders[:5] %}<tr><td class="name">{{ h.name }}{% if h.chip_pct %} <span class="pill">{{ "%.0f"|format(h.chip_pct) }}% owner</span>{% endif %}</td><td class="r">{{ h.ownership or h.ownership_value }}</td></tr>{% endfor %}
-      </tbody></table>{% else %}<div class="no-data">—</div>{% endif %}
+      {% for h in management.top_holders[:5] %}<tr><td class="name">{{ h.name }}{% if h.chip_pct %} <span class="pill">{{ "%.0f"|format(h.chip_pct) }}% owner</span>{% endif %}{% if h.title %}<div class="muted" style="font-weight:400">{{ h.title }}</div>{% endif %}</td><td class="r">{{ h.primary_label }}{% if h.value_label %}<div class="muted">{{ h.value_label }}</div>{% endif %}</td></tr>{% endfor %}
+      </tbody></table>{% if management.top_holders|length > 5 %}<div class="caption-note">+{{ management.top_holders|length - 5 }} more top holders</div>{% endif %}{% endif %}
     </td>
-    <td class="col-r">
-      <div class="sub-h">Key Officers</div>
+    {% endif %}
+    {% if management.officers %}
+    <td class="{{ 'col-l' if mgmt_one else 'col-r' }}"{% if mgmt_one %} style="width:100%;padding-right:0"{% endif %}>
+      <div class="sub-h">Officers</div>
       {% if management.officers %}<table class="kv"><thead><tr><th>Officer</th><th>Role</th><th class="r">Owned</th></tr></thead><tbody>
-      {% for o in management.officers[:5] %}<tr><td class="name">{{ o.name }}</td><td class="muted">{{ o.title }}</td><td class="r">{% if o.pct_owned_label %}{{ o.pct_owned_label }} · {% endif %}{{ o.ownership or o.ownership_value }}</td></tr>{% endfor %}
-      </tbody></table>{% else %}<div class="no-data">—</div>{% endif %}
+      {% for o in management.officers[:5] %}<tr><td class="name">{{ o.name }}{% if o.chip_pct %} <span class="pill">{{ "%.0f"|format(o.chip_pct) }}% owner</span>{% endif %}</td><td class="muted">{{ o.title }}</td><td class="r">{{ o.primary_label }}{% if o.value_label %}<div class="muted">{{ o.value_label }}</div>{% endif %}</td></tr>{% endfor %}
+      </tbody></table>{% if management.officers|length > 5 %}<div class="caption-note">+{{ management.officers|length - 5 }} more officers</div>{% endif %}{% endif %}
     </td>
+    {% endif %}
   </table>{% endif %}
-  {% if management.ownership_insight %}<div class="insight">{{ management.ownership_insight }}</div>{% endif %}
+  {% if management.ownership_insight %}<div class="insight"><b>Insight</b> {{ management.ownership_insight }}</div>{% endif %}
 
   <!-- ═══ 8. Hidden Market Signals ═══ -->
-  <div class="section-bar"><span class="n">06</span>Hidden Market Signals</div>
+  {# The app drops this module when the report carries no block (TickerReportView); so does the PDF. #}
+  {% if hidden.present %}
+  <div class="section-bar"><span class="n">{{ secno(sec) }}</span>Hidden Market Signals</div>
   {% if hidden.congress or hidden.short_interest or hidden.congress_unavailable %}
   <table class="two-col">
-    <td class="col-l">
-      <div class="sub-h">Congressional Trading{% if hidden.congress and hidden.congress.period %} · {{ hidden.congress.period }}{% endif %}</div>
+    <td class="col-l"{% if not hidden.short_interest %} style="width:100%;padding-right:0"{% endif %}>
+      {# The app's card header (`congressCard` / `congressEmptyCard`, 2026-12-21
+         parity): "Congressional Trades" over the block's own period when it has trades, else
+         "Last 12 Months". #}
+      <div class="sub-h has-sub">Congressional Trades</div><div class="sub-sub">{% if hidden.congress %}{{ hidden.congress_strip.period }}{% else %}Last 12 Months{% endif %}</div>
       {% if hidden.congress %}{% set c = hidden.congress %}
       <table class="strip" style="margin-top:0">
         <tr>
-          <td><div class="k">Buyers</div><div class="v" style="color:#2563EB">{{ c.num_buyers }}</div></td>
-          <td><div class="k">Sellers</div><div class="v" style="color:#DC2626">{{ c.num_sellers }}</div></td>
-          <td><div class="k">Net</div><div class="v" style="font-size:13px;text-transform:capitalize">{{ c.net_direction }}</div></td>
+          {# Typed in build_context (`_congress_strip`): whole counts or "—", Net as the app's `capitalized` word. #}
+          {% set cs = hidden.congress_strip %}
+          <td><div class="k">{{ cs.buyers_word }}</div><div class="v" style="color:#16A34A">{{ cs.buyers_label }}</div></td>
+          <td><div class="k">{{ cs.sellers_word }}</div><div class="v" style="color:#DC2626">{{ cs.sellers_label }}</div></td>
+          <td><div class="k">Net</div><div class="v" style="font-size:13px;color:{{ cs.net_color }}">{{ cs.net_label }}</div></td>
         </tr>
       </table>
-      {% if c.trades %}<table class="kv"><thead><tr><th>Member</th><th>Date</th><th>Type</th></tr></thead><tbody>
-      {% for tr in c.trades[:14] %}<tr><td class="name">{{ tr.name }}</td><td class="muted">{{ tr.date }}</td><td style="color:{{ '#DC2626' if tr.transaction_type == 'Sale' else '#2563EB' }};font-weight:700">{{ tr.transaction_type }}</td></tr>{% endfor %}
-      </tbody></table>{% if c.trades|length > 14 %}<div class="caption-note">+{{ c.trades|length - 14 }} more congressional trades</div>{% endif %}{% endif %}
-      {% if hidden.congress_unavailable %}<div class="caption-note">Congressional trading data may be incomplete.</div>{% endif %}
+      {# One chamber's feed failed: the counts above may miss trades (the app's note, under the strip). #}
+      {% if hidden.congress_unavailable %}<div class="caption-note">Congressional data may be incomplete.</div>{% endif %}
+      {# The app's congressRow: name, role · date | the signed STOCK Act band (coloured by
+         direction), owner. The app's trade-date close is left out (licence, owner call #55). #}
+      {% if hidden.congress_rows %}<table class="kv"><thead><tr><th>Member</th><th class="r">Amount</th></tr></thead><tbody>
+      {% for tr in hidden.congress_rows[:14] %}<tr><td class="name">{{ tr.name }}<div class="muted" style="font-weight:400">{{ [tr.role, tr.date_label]|select|join(" · ") }}</div></td><td class="r"><span style="color:{{ tr.range_color }};font-weight:700">{{ tr.range_label }}</span>{% if tr.owner %}<div class="muted">{{ tr.owner }}</div>{% endif %}</td></tr>{% endfor %}
+      </tbody></table>{% if hidden.congress_rows|length > 14 %}<div class="caption-note">+{{ hidden.congress_rows|length - 14 }} more congressional trades</div>{% endif %}{% endif %}
       {% elif hidden.congress_unavailable %}<div class="no-data">Congressional trading data couldn't be loaded for this report.</div>
-      {% else %}<div class="no-data">No congressional activity.</div>{% endif %}
+      {% else %}<div class="no-data">No congressional trades in the last 12 months.</div>{% endif %}
     </td>
+    {% if hidden.short_interest %}
     <td class="col-r">
-      <div class="sub-h">Short Interest</div>
-      {% if hidden.short_interest %}{% set si = hidden.short_interest %}
-      <table class="strip" style="margin-top:0">
+      {# The app's Short Selling card, drawn only over a block (`if let si`; none → no card, never
+         an "unavailable" line): a missing figure drops its cell; the 3-month change is a
+         whole percent ("0%" inside ±0.5); fewer than two dated points is no chart. #}
+      <div class="sub-h">Short Selling</div>
+      {% if hidden.short_cells %}<table class="strip" style="margin-top:0">
         <tr>
-          <td><div class="k">% Float</div><div class="v">{{ pct(si.percent_of_float, false) }}</div></td>
-          <td><div class="k">Days to Cover</div><div class="v">{{ "%.1f"|format(si.days_to_cover) if si.days_to_cover is not none else "—" }}</div></td>
-          <td><div class="k">3M Δ</div><div class="v" style="color:{{ '#DC2626' if (si.change_3m or 0)|round(1) > 0 else '#2563EB' }}">{{ pct(si.change_3m) }}</div></td>
+          {% for cell in hidden.short_cells %}<td><div class="k">{{ cell.label }}</div><div class="v" style="color:{{ cell.color }}">{{ cell.value }}</div></td>{% endfor %}
         </tr>
-      </table>
-      {% if charts.short_interest %}<div class="chart-wrap" style="margin-top:4px">{{ charts.short_interest | safe }}</div><div class="chart-legend"><span class="sw" style="background:#D97706"></span>Short interest (shares)</div>{% endif %}
-      {% else %}<div class="no-data">No short-interest data.</div>{% endif %}
+      </table>{% endif %}
+      {% if not hidden.short_trend_ok %}<div class="caption-note">12-month trend data unavailable</div>
+      {% elif charts.short_interest %}<div class="chart-wrap" style="margin-top:4px">{{ charts.short_interest | safe }}</div><div class="chart-legend"><span class="sw" style="background:#1E40AF;width:7px;height:7px;border-radius:50%"></span>{{ chart_legends.short_interest.bars }}{% if chart_legends.short_interest.dtc %}<span class="sw" style="background:#4B5563;width:7px;height:7px;border-radius:50%"></span>Days to cover{% endif %}</div>{% endif %}
     </td>
+    {% endif %}
   </table>
-  {% if hidden.insight %}<div class="insight">{{ hidden.insight }}</div>{% endif %}
-  {% else %}<div class="no-data">No hidden-signal data available for this ticker.</div>{% endif %}
+  {% if hidden.insight %}<div class="insight"><b>Insight</b> {{ hidden.insight }}</div>{% endif %}
+  {% else %}
+  {# No trades, no short selling and no failed read: the app still draws its Congress
+     card, empty (`congressEmptyCard`), then the insight when there is one. #}
+  <div class="sub-h has-sub">Congressional Trades</div><div class="sub-sub">Last 12 Months</div>
+  <div class="no-data">No congressional trades in the last 12 months.</div>
+  {% if hidden.insight %}<div class="insight"><b>Insight</b> {{ hidden.insight }}</div>{% endif %}
+  {% endif %}
+  {% endif %}
 
   <!-- ═══ 9. Industry & Competitive Moat ═══ -->
-  <div class="section-bar"><span class="n">07</span>Industry &amp; Competitive Moat</div>
-  <table class="two-col">
-    <td class="col-l">
-      {% if charts.radar %}<div class="chart-wrap">{{ charts.radar | safe }}</div>
-      <div class="chart-legend"><span class="sw" style="background:#1E40AF"></span>{{ symbol }}{% if not moat.not_measured %}<span class="sw" style="background:#94A3B8"></span>Industry avg{% endif %}</div>{% else %}<div class="no-data">Moat dimensions unavailable.</div>{% endif %}
-    </td>
-    <td class="col-r">
-      <div class="sub-h">Moat Dimensions</div>
-      {% if moat.dimensions %}<table class="kv"><thead><tr><th>Pillar</th><th class="r">{{ symbol }}</th>{% if not moat.not_measured %}<th class="r">Peer</th>{% endif %}</tr></thead><tbody>
-      {% for d in moat.dimensions %}<tr><td class="name">{{ d.name }}</td><td class="r">{{ "%.1f"|format(d.score) }}</td>{% if not moat.not_measured %}<td class="r muted">{{ "%.1f"|format(d.peer_score) }}</td>{% endif %}</tr>{% endfor %}
-      </tbody></table>{% if moat.not_measured %}<div class="no-data">Moat not measured. These are estimates, not scores from filings.</div>{% endif %}{% endif %}
-    </td>
-  </table>
+  <div class="section-bar"><span class="n">{{ secno(sec) }}</span>Industry &amp; Competitive Moat</div>
+  {# The app's card order (ReportMoatCompetitionSection, 2026-12-21 parity): industry + market row,
+     then the rating chip + driver line (over a drawn radar only), the radar and pillars, the
+     durability Insight, the competitors. #}
+  {% set md = moat.market_dynamics %}
+  {% if md and md.present and md.industry_label %}<div style="text-align:center;font-size:11px;font-weight:600;color:#475569;margin-bottom:4px">{{ md.industry_label }}</div>{% endif %}
   {# Owner decisions 2026-10-22: growth over its real span; a measured Census row shows its stored
      projection (current year → +5, from public BLS / CMS / GDP paths) when it has one, else the
      measured value at its own year; the PDF carries the source lines the in-app card omits. A
      company target appears only when its quote states it. A global row (chips, chip equipment,
      advertising, internet content; owner 2026-10-24) is the worldwide market: its own strip, the
      global rate, and its credit as the whole source line. #}
-  {% if moat.market_dynamics and moat.market_dynamics.market_size %}{% set md = moat.market_dynamics %}
+  {# The app's row (2026-12-21 parity): Avg/yr, market size and concentration whenever the report
+     carries a market block — "—" in a cell nobody measured, never a hidden row. No Lifecycle:
+     the app shows none. Every size is the app's `formatTAM` ("$2.5B"). #}
+  {% if md and md.present %}
   <table class="strip">
     <tr>
-      {% if md.proj_size and md.proj_target_size %}
-      <td><div class="k">{{ md.market_label }} ({{ md.proj_year }})</div><div class="v">{{ tam_money(md.proj_size) }}</div></td>
-      <td><div class="k">{{ md.market_label }} ({{ md.proj_target_year }})</div><div class="v">{{ tam_money(md.proj_target_size) }}</div></td>
+      <td><div class="k">Avg/yr{% if md.growth_window %} {{ md.growth_window }}{% endif %}</div><div class="v">{{ md.growth_label }}</div></td>
+      {% if md.market_size and md.proj_size and md.proj_target_size %}
+      <td><div class="k">{{ md.market_label }} ({{ md.proj_year }})</div><div class="v">{{ md.proj_size_label }}</div></td>
+      <td><div class="k">{{ md.market_label }} ({{ md.proj_target_year }})</div><div class="v">{{ md.proj_target_size_label }}</div></td>
+      {% elif md.market_size %}
+      <td><div class="k">{{ md.market_label }}{% if md.measured_year %} ({{ md.measured_year }}){% endif %}</div><div class="v">{{ md.market_size_label }}</div></td>
       {% else %}
-      <td><div class="k">{{ md.market_label }}{% if md.measured_year %} ({{ md.measured_year }}){% endif %}</div><div class="v">{{ tam_money(md.market_size) }}</div></td>
+      <td><div class="k">{{ md.market_label or "Market size" }}</div><div class="v" style="color:var(--muted)">—</div></td>
       {% endif %}
-      {% if md.target_year and md.target_size %}<td><div class="k">Company target ({{ md.target_year }})</div><div class="v">{{ tam_money(md.target_size) }}</div></td>{% endif %}
-      <td><div class="k">Avg/yr{% if md.growth_window %} {{ md.growth_window }}{% endif %}</div><div class="v">{{ pct(md.growth_pct) }}</div></td>
-      <td><div class="k">Structure</div><div class="v" style="font-size:12px;text-transform:capitalize">{{ md.structure }}</div>{% if md.structure_basis %}<div class="caption-note">{{ md.structure_basis }}</div>{% endif %}</td>
-      <td><div class="k">Lifecycle</div><div class="v" style="font-size:12px;text-transform:capitalize">{{ md.lifecycle }}</div></td>
+      {% if md.market_size and md.target_year and md.target_size %}<td><div class="k">Company target ({{ md.target_year }})</div><div class="v">{{ md.target_size_label }}</div></td>{% endif %}
+      <td><div class="k">Concentration</div><div class="v" style="font-size:12px">{{ md.structure }}</div>{% if md.structure_basis %}<div class="caption-note">{{ md.structure_basis }}</div>{% endif %}</td>
     </tr>
   </table>
+  {% if md.market_size %}
   {% if md.is_global %}<div class="src">Source: {{ md.proj_caption }}</div>
-  {% elif md.show_source %}<div class="src">Source: {% if md.proj_size and md.proj_target_size %}Measured {{ tam_money(md.market_size) }}{% if md.measured_year %} ({{ md.measured_year }}){% endif %} — {% endif %}{% if md.source_quote %}“{{ md.source_quote }}” — {% endif %}{{ md.tam_source_label or "Industry estimate" }}{% if md.scope_label %} ({{ md.scope_label }}){% endif %}{% if md.proj_size and md.proj_target_size and md.proj_caption %} · {{ md.proj_caption }}{% endif %}{% if md.growth_source %} · Growth: {{ md.growth_source }}{% endif %}</div>{% endif %}
+  {% elif md.show_source %}<div class="src">Source: {% if md.proj_size and md.proj_target_size %}Measured {{ md.market_size_label }}{% if md.measured_year %} ({{ md.measured_year }}){% endif %} — {% endif %}{% if md.source_quote %}“{{ md.source_quote }}” — {% endif %}{{ md.source_label or "Industry estimate" }}{% if md.scope_label %} ({{ md.scope_label }}){% endif %}{% if md.proj_size and md.proj_target_size and md.proj_caption %} · {{ md.proj_caption }}{% endif %}{% if md.growth_source %} · Growth: {{ md.growth_source }}{% endif %}</div>{% endif %}
   {% if md.scope_note %}<div class="src">{{ md.scope_note }}</div>{% endif %}
   {% endif %}
+  {% endif %}
+  {# The chip, the radar + legend and the pillar table are ONE unbreakable block (~300 px): the
+     chip never ends a page with its radar on the next (WeasyPrint keeps no `break-after: avoid`
+     ahead of a table, measured 2026-12-21). #}
+  <div class="chart-block moat-block">
+  {% if moat.rating %}{% set r = moat.rating %}{% set r_ink = '#7E22CE' if r.tone == 'wide' else '#8F6100' if r.tone == 'narrow' else '#64748B' %}
+  {# The app's chip (alertPurple / accentYellow / textSecondary, light hexes) and its driver line. #}
+  <div class="moat-rating">
+    <span class="pill" style="background:#F1F5F9;color:{{ r_ink }}">{{ r.rating }}</span>
+    {% if r.driver_note %}<span style="color:var(--muted);margin-left:6px">{{ r.driver_note }}</span>
+    {% elif r.driver_prefix %}<span style="color:var(--muted);margin-left:6px">{{ r.driver_prefix }}</span> <b>{{ r.driver_name }}</b> <span style="color:{{ r_ink }}">({{ r.driver_score }})</span>{% endif %}
+  </div>
+  {% endif %}
+  {# The app plots pillars only from three up (`ReportMoatRadarChart.hasPlottableGeometry`); below
+     that it says so and shows no pillar at all — no table of one or two scores either. #}
+  {% set moat_pillars = moat.dimensions and moat.dimensions|length >= 3 %}
+  <table class="two-col">
+    <td class="col-l"{% if not moat_pillars %} style="width:100%;padding-right:0"{% endif %}>
+      {# One unbreakable block: the radar never ends a page with its legend on the next. The
+         swatches are the app's (ReportMoatCompetitionSection): a blue bar for the company, the
+         peer outline's dashed line, and the "Not measured" ring (8pt, 1.5pt textMuted) naming
+         the HOLLOW peer point the radar draws on the 5.0 placeholder — keyed on the drawing
+         itself (`chart_legends.radar_not_measured`), so it never names a point not drawn. #}
+      {% if charts.radar %}<div class="chart-block"><div class="chart-wrap">{{ charts.radar | safe }}</div>
+      {# The app's legend words, verbatim (ReportMoatCompetitionSection `legendItem`): "Company", "Peer Avg", "Not measured". DELIBERATE DIVERGENCE (commit 1943256e, 2026-11-06): a moat with NO measured pillar prints no peer layer and so no "Peer Avg" item, where the app still draws its dashed outline — the PDF prints no peer figure for what is the AI's guess or the 5.0 placeholder. #}
+      <div class="chart-legend"><span class="sw" style="background:#1E40AF;width:12px;height:3px;border-radius:1px"></span>Company{% if not moat.not_measured %}<span class="sw" style="width:12px;height:0;border-radius:0;border-top:1.5px dashed #94A3B8"></span>Peer Avg{% endif %}{% if chart_legends.radar_not_measured %}<span class="sw" style="width:8px;height:8px;border-radius:50%;background:#FFFFFF;border:1.5px solid #5F6875"></span>Not measured{% endif %}</div></div>{% else %}<div class="no-data" style="text-align:center">Moat pillar scores unavailable for this report</div>{% endif %}
+    </td>
+    {% if moat_pillars %}
+    <td class="col-r">
+      <div class="sub-h">Moat Dimensions</div>
+      {% if moat.dimensions %}<table class="kv"><thead><tr><th>Pillar</th><th class="r">{{ symbol }}</th>{% if not moat.not_measured %}<th class="r">Peer</th>{% endif %}</tr></thead><tbody>
+      {% for d in moat.dimensions %}<tr><td class="name">{{ d.name }}</td><td class="r">{{ d.score_label }}</td>{% if not moat.not_measured %}<td class="r muted">{{ d.peer_label }}</td>{% endif %}</tr>{% endfor %}
+      </tbody></table>{% if moat.not_measured %}<div class="no-data">Moat not measured. These are estimates, not scores from filings.</div>{% elif moat.has_placeholder_peer %}<div class="caption-note">— = no peer figure (not measured)</div>{% endif %}{% endif %}
+    </td>
+    {% endif %}
+  </table>
+  </div>
+  {# The app's moat Insight is the durability note; `competitive_insight` is not shown there. #}
+  {% if moat.durability_note %}<div class="insight"><b>Insight</b> {{ moat.durability_note }}</div>{% endif %}
+  {# The app's Competitors block (`peerComparisonSection`): always titled; no rows is its own
+     sentence, never a silently missing block. #}
+  <div class="sub-h" style="margin-top:8px">Competitors</div>
+  {% if not moat.competitors %}<div class="no-data" style="padding-top:0">No competitor data available</div>{% endif %}
   {% if moat.competitors %}
-  <div class="sub-h" style="margin-top:8px">Competitive Landscape</div>
-  {# The order note needs the report's order marker. Only "direct" may say "most direct"; a None
-     marker (every report stored before 2026-10-01) is threat-ordered. No note at all when the
-     render context does not carry the key, so a missing wire-up can never mislabel the order. #}
-  {% if moat.competitor_order is defined %}<div class="caption-note" style="margin:-4px 0 4px">{% if moat.competitor_order == "direct" %}Most direct competitor first · threat score 0–10 (5 = neutral){% else %}Highest threat score first · threat score 0–10 (5 = neutral){% endif %}</div>{% endif %}
+  {# The order note needs the report's order marker (`CompetitorListOrder.caption`, verbatim).
+     Only "direct" may say "most direct"; a None marker (every report stored before 2026-10-01)
+     is threat-ordered. No note at all when the render context does not carry the key, so a
+     missing wire-up can never mislabel the order. #}
+  {% if moat.competitor_order is defined %}<div class="caption-note" style="margin:-4px 0 4px">{% if moat.competitor_order == "direct" %}Most direct first · badge and score = competitive threat (0–10){% else %}Highest threat first · score 0–10{% endif %}</div>{% endif %}
   <table class="kv"><thead><tr><th>Competitor</th><th>Ticker</th><th class="r">Threat (0–10)</th><th class="r">Level</th></tr></thead><tbody>
-  {% for c in moat.competitors[:5] %}<tr><td class="name">{{ c.name }}{% if c.segment %}<div class="caption-note">Competes in: {{ c.segment }}</div>{% endif %}</td><td class="muted">{{ c.ticker }}</td><td class="r">{{ "%.1f"|format(c.competitive_score) }}</td><td class="r" style="text-transform:capitalize">{{ c.threat_level }}</td></tr>{% endfor %}
+  {% for c in moat.competitors[:5] %}<tr><td class="name">{{ c.name }}{% if c.segment %}<div class="caption-note">Competes in: {{ c.segment }}</div>{% endif %}</td><td class="muted">{{ c.ticker }}</td><td class="r">{{ c.score_label }}</td><td class="r" style="color:{{ c.threat_color }}">{{ c.threat_label }}</td></tr>{% endfor %}
   </tbody></table>{% endif %}
-  {% if moat.competitive_insight %}<div class="insight">{{ moat.competitive_insight }}</div>{% endif %}
 
   <!-- ═══ 10. Macro & Geopolitical ═══ -->
-  <div class="section-bar"><span class="n">08</span>Macro-Economic &amp; Geopolitical{% if macro.overall_threat_level %}<span class="hint">Threat: {{ macro.overall_threat_level }}</span>{% endif %}</div>
-  {% if macro.headline %}<p class="lead" style="font-weight:700;color:var(--ink)">{{ macro.headline }}</p>{% endif %}
-  {% if macro.intelligence_brief %}<p class="lead">{{ macro.intelligence_brief }}</p>{% endif %}
-  {# Every factor: the headline counts them (the collector caps the list at 6, as the app shows). #}
+  <div class="section-bar"><span class="n">{{ secno(sec) }}</span>Macro-Economic &amp; Geopolitical{% if macro.overall_threat_level %}<span class="hint">Threat: {{ macro.overall_threat_level }}</span>{% elif macro.level_unmeasured %}<span class="hint">Threat: not measured</span>{% endif %}</div>
+  {# The app's order (ReportMacroGeopoliticalSection): the factors, then the brief as its Insight. No headline, not even for an unmeasured level: the app draws none, and the bar's "Threat: not measured" + the brief say it. #}
+  {# Every factor (the collector caps the list at 6, as the app shows), in the app's order (severity, then impact) and as its card draws it (ReportRiskFactorCard): the severity is a colour only, never a word; the trend word in its colour; the category's name stands in for its icon (known categories only). All typed in build_context (`_macro_rows`). #}
   {% for r in macro.risk_factors %}
-  <div class="risk-card" style="border-left-color:{{ sev_color(r.severity) }}">
-    <span class="rc-meta"><span class="badge" style="background:{{ sev_color(r.severity) }}">{{ r.severity }}</span> <span class="muted" style="text-transform:capitalize">{{ r.trend }}</span></span>
-    <div class="rc-title">{{ r.title }} <span class="muted" style="font-weight:500;text-transform:capitalize">· {{ (r.category or '')|string|replace('_',' ') }}</span></div>
+  <div class="risk-card" style="border-left-color:{{ r.severity_color }}">
+    <span class="rc-meta"><span style="color:{{ r.trend_color }};font-weight:700">{{ r.trend_label }}</span></span>
+    <div class="rc-title">{{ r.title }}{% if r.category_label %} <span class="muted" style="font-weight:500">· {{ r.category_label }}</span>{% endif %}</div>
     <div class="rc-desc">{{ r.description }}</div>
     {% if r.source_refs %}<div class="src">Sources: {% for n in r.source_refs %}<span class="ref">[{{ n }}]</span>{% endfor %}</div>{% endif %}
   </div>
   {% endfor %}
+  {% if macro.intelligence_brief %}<div class="insight"><b>Insight</b> {{ macro.intelligence_brief }}</div>{% endif %}
 
   <!-- ═══ 11. Valuation & Institutions ═══ -->
   {# Formerly the analyst section: ratings, price targets and momentum are unlicensed FMP data
      and are gone. Range first, the point estimate as its middle mark, neutral gap words only
      (documents/research/dcf-methodology-v2.md §5). A Jinja comment, so it never ships. #}
-  <div class="section-bar"><span class="n">09</span>Valuation &amp; Institutions</div>
+  <div class="section-bar"><span class="n">{{ secno(sec) }}</span>Valuation &amp; Institutions</div>
   {% set est = wall_street.estimate %}
-  <div class="sub-h">Caydex Fair Value Estimate</div>
+  {# The app's row copy, verbatim (CaydexFairValue.rowTitle / rowRangeLabel, ReportConsensusBar's
+     "at report time"). The row's title heads a row only: with no estimate the app shows the one
+     sentence (`CaydexFairValue.notInReport`), untitled. #}
+  {% if est.state in ("ok", "refused") %}<div class="sub-h">{{ fair_value_row_title }}</div>{% endif %}
   {% if est.state == "ok" %}
   <table class="strip" style="margin-top:0">
     <tr><td>
-      <div class="k">Estimate range</div>
+      <div class="k" style="text-transform:none">Range:</div>
       <div class="v" style="color:var(--accent)">{{ money(est.range_low) }} – {{ money(est.range_high) }}</div>
-      <div class="est-line">Estimate {{ money(est.fair_value) }}</div>
-      {% if est.gap_word %}<div class="est-line">{{ est.gap_word }}</div>{% endif %}
-      <div class="caption-note">DCF model estimate · not a price target · not a recommendation{% if est.as_of %} · as of {{ est.as_of }}{% endif %}</div>
+      {# The range's middle mark in the app's accentCyan (light hex), as on the cover. #}
+      <div class="est-line" style="color:#0E7490">Estimate {{ money(est.fair_value) }}</div>
+      {# The app's gap line (`CaydexFairValueRow.gapLine`): the "N% above/below" words in the
+         loss / gain ink, the rest in textSecondary. #}
+      {% if est.gap_word %}<div class="est-line" style="color:#4B5563">{{ gap_words(est) }} ({{ price_context }})</div>{% endif %}
+      <div class="caption-note">{{ fair_value_subtitle }}{% if est.as_of %} · as of {{ est.as_of }}{% endif %}</div>
     </td></tr>
   </table>
   {% elif est.state == "refused" %}
@@ -565,42 +696,44 @@
   {% else %}
   <div class="no-data">No Caydex Fair Value Estimate is available for this report.</div>
   {% endif %}
-  {% if charts.institution_flow %}
-  <div class="sub-h" style="margin-top:8px">Institutional (13F) Net Flow</div>
-  <div class="chart-wrap">{{ charts.institution_flow | safe }}</div>
-  <div class="chart-legend"><span class="sw" style="background:#1E40AF"></span>Buying<span class="sw" style="background:#DC2626"></span>Selling</div>
-  {% endif %}
-  {% if wall_street.insight %}<div class="insight">{{ wall_street.insight }}</div>{% endif %}
+  {# The app's Institutions block: always titled; ONE net bar per quarter (13F files only the
+     net) and the net-flow line, or its sentence when no quarter had activity. #}
+  <div class="sub-h" style="margin-top:8px">Institutions</div>
+  {% if institutions.has_data %}
+  {% if charts.institution_flow %}<div class="chart-wrap">{{ charts.institution_flow | safe }}</div>
+  <div class="chart-legend"><span class="sw" style="background:#16A34A"></span>Net Buying<span class="sw" style="background:#DC2626"></span>Net Selling</div>{% endif %}
+  {% if institutions.badge %}<div class="est-line" style="text-align:center">Net Informative Flow: <span style="color:{{ institutions.badge.color }}">{{ institutions.badge.label }}</span></div>{% endif %}
+  {% else %}<div class="no-data">No recent institutional trading activity.</div>{% endif %}
+  {% if wall_street.insight %}<div class="insight"><b>Insight</b> {{ wall_street.insight }}</div>{% endif %}
 
   <!-- ═══ 12. Factors to Watch ═══ -->
-  <div class="section-bar"><span class="n">10</span>Factors to Watch</div>
+  <div class="section-bar"><span class="n">{{ secno(sec) }}</span>Critical Factors to Watch</div>
+  {# As the app's rows (ReportCriticalFactorRow): the severity is a colour only, never a word. #}
   {% if factors %}
   {% for f in factors %}
-  <div class="factor-card" style="border-left-color:{{ sev_color(f.severity) }}">
-    <span class="rc-meta" style="float:right"><span class="badge" style="background:{{ sev_color(f.severity) }}">{{ f.severity }}</span></span>
+  <div class="factor-card" style="border-left-color:{{ fsev_color(f.severity) }}">
     <div class="fc-title">{{ f.title }}</div>
     <div class="fc-desc">{{ f.description }}</div>
     {% if f.watch %}<div class="watch"><b>Watch:</b> {{ f.watch }}</div>{% endif %}
   </div>
   {% endfor %}
-  {% else %}<div class="no-data">No critical factors flagged.</div>{% endif %}
+  {% endif %}{# No factors: the app's section prints no sentence either. #}
 
   <!-- ═══ Sources & References ═══ -->
-  <div class="section-bar">Sources &amp; References{% if sources %}<span class="hint">{{ sources|length }} citations</span>{% endif %}</div>
+  {# Only when the report cites a source: the app has no such section, so an empty one is noise. #}
   {% if sources %}
+  <div class="section-bar">Sources &amp; References<span class="hint">{{ sources|length }} {{ "citation" if sources|length == 1 else "citations" }}</span></div>
   <ol class="sources">
     {% for s in sources %}
     <li><span class="src-pub">{{ s.publisher or s.title or "Source" }}</span>{% if s.title and s.publisher %} — {{ s.title }}{% endif %}<br/><a href="{{ s.uri }}">{{ s.uri }}</a></li>
     {% endfor %}
   </ol>
   <div class="caption-note">Web citations from Cay AI's grounded research. Bracketed markers above (e.g. [1]) reference this list.</div>
-  {% else %}
-  <div class="no-data">No external web sources were cited for this report.</div>
   {% endif %}
 
   <!-- ═══ Disclaimer ═══ -->
   <div class="disclaimer">
-    <div class="dh">Important disclaimer</div>
+    <div class="dh">Disclaimer</div>
     <div class="db">{{ disclaimer }}</div>
   </div>
 

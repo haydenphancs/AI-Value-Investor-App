@@ -38,7 +38,8 @@ _ROWS = [
 
 
 def _landscape(html: str) -> str:
-    start = html.index("Competitive Landscape")
+    # The app's block title (2026-12-21 parity: "Competitors", `peerComparisonSection`).
+    start = html.index("Competitors</div>")
     return html[start:html.index("</table>", start)]
 
 
@@ -69,14 +70,15 @@ def test_an_empty_segment_renders_no_sub_line(empty):
 
 def test_a_direct_list_says_most_direct_first():
     block = _landscape(render_html(_ctx(_ROWS, "direct")))
-    assert "Most direct competitor first" in block
-    assert "Highest threat score first" not in block
+    # `CompetitorListOrder.caption`, verbatim.
+    assert "Most direct first · badge and score = competitive threat (0–10)" in block
+    assert "Highest threat first" not in block
 
 
 @pytest.mark.parametrize("order", ["threat", None, "", "DIRECT", "direct "])
 def test_anything_but_exactly_direct_is_labelled_threat_ordered(order):
     block = _landscape(render_html(_ctx(_ROWS, order)))
-    assert "Highest threat score first" in block
+    assert "Highest threat first · score 0–10" in block
     assert not re.search(r"most direct", block, re.IGNORECASE)
 
 
@@ -87,12 +89,12 @@ def test_the_marker_travels_from_the_report_through_build_context():
     direct = _report(_ROWS)
     direct["moat_competition"]["competitor_order"] = "direct"
     block = _landscape(render_html(build_context(direct, None)))
-    assert "Most direct competitor first" in block
+    assert "Most direct first" in block
 
     legacy = _report(_ROWS)                                 # no marker at all
     assert build_context(legacy, None)["moat"]["competitor_order"] is None
     block = _landscape(render_html(build_context(legacy, None)))
-    assert "Highest threat score first" in block
+    assert "Highest threat first" in block
     assert not re.search(r"most direct", block, re.IGNORECASE)
     assert "MRVL" in block                                  # the table still renders
 
@@ -102,8 +104,15 @@ def test_no_note_at_all_when_a_context_lacks_the_marker_key():
     ctx = _ctx(_ROWS)
     ctx["moat"].pop("competitor_order", None)
     block = _landscape(render_html(ctx))
-    assert "Most direct" not in block and "Highest threat score first" not in block
+    assert "Most direct" not in block and "Highest threat" not in block
 
 
-def test_no_competitors_renders_no_landscape():
-    assert "Competitive Landscape" not in render_html(_ctx([], "direct"))
+def test_no_competitors_renders_the_apps_empty_line():
+    """The app keeps its "Competitors" title over "No competitor data available"
+    (`peerComparisonSection`, 2026-12-21 parity) — never a silently missing block, and no
+    order note over an empty list."""
+    html = render_html(_ctx([], "direct"))
+    block = html[html.index("Competitors</div>"):]
+    block = block[:block.index("<!--")]
+    assert "No competitor data available" in block
+    assert "Most direct" not in block and "<table" not in block

@@ -465,7 +465,9 @@ def test_the_suitability_check_leaves_method_copy_alone(clean: str):
 
 
 def test_pdf_persona_labels_carry_no_surnames():
-    surnames = ("buffett", "wood", "lynch", "ackman", "burry")
+    # "dalio": the Activist method's retired tag (LEGACY_AGENT_TAGS), mapped since 2026-12-21.
+    surnames = ("buffett", "wood", "lynch", "ackman", "burry", "dalio")
+    assert _PERSONA_DISPLAY.get("dalio") == "Activist Agent"
     for lookup, label in _PERSONA_DISPLAY.items():
         low = label.lower()
         assert not any(s in low for s in surnames), (

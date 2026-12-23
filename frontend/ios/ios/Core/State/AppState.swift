@@ -1857,6 +1857,9 @@ final class AppState {
         // `APIClient` no longer caches; this drops whatever an older build left, and the ended
         // session's images with it.
         URLCache.shared.removeAllCachedResponses()
+        // The detailed-analysis PDFs downloaded this session (tmp/report-pdfs): paid AI analysis
+        // and Congress names. Synchronous, best-effort, logs a failure.
+        ReportPDFViewModel.removeCachedReportPDFs()
         // Sign in with Apple's pending name and account link (SOC-04/05) are device-global too —
         // Keychain items with no Caydex user in their key. Left behind, a person's name and Apple
         // user id would stay on this phone after their session ended (auth.md §7).

@@ -630,6 +630,31 @@ def segment_years(ticker: str, seg_raw: Any, income_raw: Any) -> Tuple[SegmentYe
     return tuple(out)
 
 
+def display_revenue_breakdown(resp: RevenueBreakdownResponse) -> RevenueBreakdownResponse:
+    """``resp`` as a READER sees it: segment names without the XBRL member suffix some filers'
+    keys carry ("Wafer [member]" → "Wafer", `app.utils.segment_names`), the report's Revenue
+    Engine rule (2026-12-21), so the Financials tab and the report name a segment alike.
+
+    Emit-time only, and a COPY: the response this service builds, caches (both tiers) and
+    hands to the report collector, report chat and marketing keeps the RAW keys, because the
+    collector matches its prior-year values on them. A cleaned name that would duplicate
+    another row's ("Other [member]" beside the folded "Other") keeps its raw name. Returns
+    ``resp`` itself when no name changes; never mutates it (a Tier-1 hit is a shared object)."""
+    from app.utils.segment_names import display_segment_names
+
+    sources = list(resp.revenue_sources or [])
+    names = [s.name for s in sources]
+    shown = display_segment_names(names)
+    if shown == names:
+        return resp
+    return resp.model_copy(update={
+        "revenue_sources": [
+            s if new == s.name else s.model_copy(update={"name": new})
+            for s, new in zip(sources, shown)
+        ],
+    })
+
+
 def _find_next_earnings_date_simple(ec_records: List[Dict[str, Any]]) -> Optional[str]:
     """Next pending earnings date (yyyy-MM-dd) — includes TODAY's pending report and
     skips a stale reschedule row. Shared rule: ``_earnings_common.next_pending_earnings``."""

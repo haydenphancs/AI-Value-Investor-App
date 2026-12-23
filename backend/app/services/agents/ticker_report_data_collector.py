@@ -7454,11 +7454,19 @@ def _build_revenue_engine(
     eliminations = _finite_positive(intersegment_eliminations)
     gross_reported = _finite_positive(gross_reported_revenue)
 
+    # Display names (2026-12-21): the XBRL member suffix some filers' keys carry ("Wafer
+    # [member]") is cut HERE, at emit, and nowhere upstream — the prior-year values above were
+    # matched on the RAW key, and a cleaned name that would duplicate another row keeps its raw
+    # name (`display_segment_names`). The Stage A / B prompts read these rows, so the AI cites
+    # the clean name too.
+    from app.utils.segment_names import display_segment_names
+
     divisor = 1e6  # always emit in millions
+    names = display_segment_names([s["name"] for s in segments])
     scaled = []
-    for s in segments:
+    for s, name in zip(segments, names):
         scaled.append({
-            "name": s["name"],
+            "name": name,
             "current_revenue": round(s["current_revenue"] / divisor, 2),
             "previous_revenue": round(s["previous_revenue"] / divisor, 2),
             "total_revenue": round(total / divisor, 2),
@@ -12787,16 +12795,23 @@ def _sanitize_stage_a_factors(raw: Any) -> List[Dict[str, Any]]:
     A factor with no title cannot be written or shown, so it is dropped. Stage B writes
     `description` and `watch`, and synthesis usually replaces the list, so a missing one is
     filled, not fatal.
+
+    `severity` is one of "high" / "medium" / "low", lower-cased and trimmed, anything else
+    "medium" — the rule `narrative_prompts._clean_critical_factors` applies to the synthesis.
+    These factors are what is STORED when synthesis yields fewer than two, and the model's
+    "High" passed through raw: iOS lower-cases it (amber), the PDF matched it exactly (blue).
     """
+    valid_severities = ("high", "medium", "low")
     if not isinstance(raw, list):
         return []
     factors: List[Dict[str, Any]] = []
     for factor in raw:
         if not isinstance(factor, dict) or not _stage_a_text(factor.get("title")):
             continue
+        severity = str(factor.get("severity") or "medium").strip().lower()
         factors.append({
             **factor,
-            "severity": _stage_a_text(factor.get("severity")) or "medium",
+            "severity": severity if severity in valid_severities else "medium",
             "description": _stage_a_text(factor.get("description")) or "",
             "watch": _stage_a_text(factor.get("watch")),
         })

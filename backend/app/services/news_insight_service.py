@@ -100,6 +100,7 @@ from app.services.news_cache_service import MARKET_SCOPE as _MARKET_SCOPE, is_cr
 from app.services.news_tone_filters import is_filler_article
 from app.services.ticker_report_cache import current_close_cycle_start
 from app.services.updates_materiality import PROMPT_VERSION, finite
+from app.utils.grounding_links import is_grounding_redirect as _is_grounding_redirect
 from app.utils.market_hours import (
     ET,
     SESSION_AFTERHOURS,
@@ -4824,18 +4825,11 @@ def _corpus_sources(
 _MAX_PUBLISHER_CHARS = 80
 
 
-_GROUNDING_REDIRECT_HOST = "vertexaisearch.cloud.google.com"
-
-
-def _is_grounding_redirect(url: str) -> bool:
-    """Whether `url` is a Google Search grounding redirect link (the only form in which
-    a grounded answer's sources ever reached a card)."""
-    try:
-        from urllib.parse import urlparse
-        host = (urlparse(url).hostname or "").lower()
-    except ValueError:
-        return False
-    return host == _GROUNDING_REDIRECT_HOST or host.endswith("." + _GROUNDING_REDIRECT_HOST)
+# `_is_grounding_redirect` (whether a url is a Google Search grounding redirect link, the only
+# form in which a grounded answer's sources ever reached a card) is the ONE shared test,
+# imported at the top from `app.utils.grounding_links` — the report PDF's citations use the
+# same one. This module's own copy (2026-12-21) missed a scheme-less redirect and a trailing-dot
+# host; both are dropped now.
 
 
 def _sanitize_sources(raw: Any, *, keep_origin: bool = False) -> Optional[List[Dict[str, Any]]]:

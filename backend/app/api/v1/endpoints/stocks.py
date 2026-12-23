@@ -74,7 +74,7 @@ from app.services.profit_power_service import get_profit_power_service
 from app.services.sentiment_service import get_sentiment_service
 from app.services.technical_analysis_service import get_technical_analysis_service
 from app.schemas.revenue_breakdown import RevenueBreakdownResponse
-from app.services.revenue_breakdown_service import get_revenue_breakdown_service
+from app.services.revenue_breakdown_service import display_revenue_breakdown, get_revenue_breakdown_service
 from app.schemas.health_check import HealthCheckResponse
 from app.services.health_check_service import get_health_check_service
 from app.schemas.signal_of_confidence import SignalOfConfidenceResponse
@@ -1431,7 +1431,11 @@ async def get_revenue_breakdown(
     """
     try:
         service = get_revenue_breakdown_service()
-        return await service.get_revenue_breakdown(ticker, allow_stale=_detail_allow_stale())
+        # Segment names as a reader sees them ("Wafer [member]" → "Wafer"), the report's rule;
+        # a copy — the cached response keeps the raw keys the report collector matches on.
+        return display_revenue_breakdown(
+            await service.get_revenue_breakdown(ticker, allow_stale=_detail_allow_stale())
+        )
     except HTTPException:
         raise
     except Exception as e:

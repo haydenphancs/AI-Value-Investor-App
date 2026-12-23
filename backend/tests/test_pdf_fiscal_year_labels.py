@@ -162,10 +162,15 @@ def test_pdf_labels_an_off_calendar_filer_by_fiscal_year():
     ctx = build_context(_report(_planet_timeline()), None)
     fc = ctx["forecast"]
     assert fc["fiscal_year_note"] == "Fiscal years end in January: FY2027 runs Feb 2026 – Jan 2027."
+    # Every timeline year, as the app's Earnings Timeline (2026-12-21 parity): the reported
+    # years too, each with its own months (the first column counts 12 back).
     assert [(p["period_label"], p["months"]) for p in fc["projections"]] == [
+        ("FY2025", "Feb 2024 – Jan 2025"),
+        ("FY2026", "Feb 2025 – Jan 2026"),
         ("FY2027", "Feb 2026 – Jan 2027"),   # its months open after the last ACTUAL year
         ("FY2028", "Feb 2027 – Jan 2028"),
     ]
+    assert [p["is_forecast"] for p in fc["projections"]] == [False, False, True, True]
     svg = ctx["charts"]["earnings_timeline"]
     for label in ("FY2025", "FY2026", "FY2027", "FY2028"):
         assert f">{label}</text>" in svg
@@ -208,7 +213,12 @@ def test_pdf_curated_projections_fallback_is_untouched():
     report = {"symbol": "PL", "revenue_forecast": {"projections": projections}}
     ctx = build_context(report, None)
     assert ctx["forecast"]["fiscal_year_note"] == ""
-    assert ctx["forecast"]["projections"] == projections
+    # Display COPIES (the app's YoY chips and analysts added); every stored key is as it was,
+    # and the stored rows themselves are not touched.
+    shown = ctx["forecast"]["projections"]
+    assert [{k: p[k] for k in row} for p, row in zip(shown, projections)] == projections
+    assert len(shown) == len(projections)
+    assert all("revenue_yoy_text" not in row for row in projections)
     assert "FY" not in ctx["charts"]["earnings_timeline"]
 
 
@@ -222,6 +232,7 @@ def test_pdf_months_open_after_the_previous_column_on_a_year_end_change():
     ]
     ctx = build_context(_report(rows), None)
     assert [(p["period_label"], p["months"]) for p in ctx["forecast"]["projections"]] == [
+        ("FY2023", "Jan 2023 – Dec 2023"),
         ("FY2024", "Jan 2024 – Sep 2024"),
         ("FY2025", "Oct 2024 – Sep 2025"),
     ]
@@ -243,7 +254,8 @@ def test_pdf_skips_malformed_timeline_rows():
     assert ctx["forecast"]["fiscal_year_note"] == (
         "Fiscal years end in January: FY2027 runs Feb 2026 – Jan 2027."
     )
-    assert [p["period_label"] for p in ctx["forecast"]["projections"]] == ["FY2027", "FY2028"]
+    assert [p["period_label"] for p in ctx["forecast"]["projections"]] == [
+        "FY2025", "FY2026", "FY2027", "FY2028"]
 
 
 def test_pdf_one_row_without_a_period_end_turns_the_labels_off():

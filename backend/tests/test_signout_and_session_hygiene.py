@@ -494,6 +494,43 @@ def test_the_ticker_detail_snapshot_is_cleared_at_session_end():
         "TickerDetailSnapshotStore.clearForEndedSession no longer deletes the files")
 
 
+_REPORT_PDF_VM = _IOS / "ViewModels" / "ReportPDFViewModel.swift"
+
+
+def _report_pdf_session_end_problems(app_state: str, view_model: str) -> list[str]:
+    problems = []
+    discard = _block(app_state, _DISCARD)
+    if "LearnIdentityEpoch.bump()" not in discard:
+        return ["not discardDataForEndedSession — re-derive"]
+    if not re.search(r"^\s*ReportPDFViewModel\.removeCachedReportPDFs\(\)\s*$", discard, re.M):
+        problems.append("discardDataForEndedSession no longer deletes the downloaded report PDFs")
+    if re.search(r"\bTask\s*\{[^{}]*removeCachedReportPDFs", discard):
+        problems.append("the report PDF cleanup is deferred into a Task — it must be synchronous")
+    remove = _block(view_model, "nonisolated static func removeCachedReportPDFs() {")
+    if "removeItem(at: rootDirectory" not in remove:
+        problems.append("removeCachedReportPDFs no longer deletes tmp/report-pdfs")
+    if "await" in remove or "Task" in remove:
+        problems.append("removeCachedReportPDFs is deferred — it must be synchronous")
+    return problems
+
+
+def test_the_downloaded_report_pdfs_are_deleted_at_session_end():
+    """(7) The detailed-analysis viewer downloads the report PDF into tmp/report-pdfs (paid AI
+    analysis and Congress names). Those files name no user, so the session end
+    deletes them synchronously, or the next account on this device could open the ended
+    account's report from the share sheet's recent files (auth.md §7; review #72, 2026-12-21)."""
+    app_state, view_model = _code(_APP_STATE), _code(_REPORT_PDF_VM)
+    assert _report_pdf_session_end_problems(app_state, view_model) == []
+    # The guard bites: dropping the call, or moving it into a Task, is caught.
+    call = "ReportPDFViewModel.removeCachedReportPDFs()"
+    assert app_state.count(call) == 1
+    assert _report_pdf_session_end_problems(app_state.replace(call, ""), view_model)
+    assert _report_pdf_session_end_problems(
+        app_state.replace(call, "Task { " + call + " }"), view_model)
+    assert _report_pdf_session_end_problems(
+        app_state, view_model.replace("removeItem(at: rootDirectory", "_ = (rootDirectory"))
+
+
 _TRACKING_SNAPSHOT = _IOS / "Core" / "Repositories" / "TrackingSnapshot.swift"
 
 

@@ -3,8 +3,12 @@
 `overall_threat_level` is a required string on the wire with no "unknown" value, so a report
 built while the economic indicators could not be read carries "low" beside a headline that says
 no assessment was made. The headline is the only stored trace of that state: the collector writes
-it from this prefix, and the PDF and the chat leave the level out when they see it. (Shipped iOS
-builds still draw the level; the headline is their disclosure.)
+it from this prefix, and the PDF and the chat leave the level out when they see it (the PDF's
+section bar says "Threat: not measured"). iOS mirrors this rule in `ReportMacroData.levelMeasured`
+from the next build and shows "THREAT LEVEL · Not measured"; shipped builds still draw LOW with no
+disclosure, because no iOS view renders the headline. The PDF prints no headline either, this
+one included (2026-12-21): the bar's "Threat: not measured" and the stored brief ("unknown
+rather than benign") say it, as the app does. The chat still reads the headline.
 """
 
 from __future__ import annotations

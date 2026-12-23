@@ -14,15 +14,29 @@ struct ReportPDFView: View {
     /// When true (the "Share" action), the share sheet is offered automatically
     /// once the PDF is ready, on top of the in-app viewer.
     let autoShare: Bool
+    /// The report's ticker, company and style word ("GARP"). All optional: they name the
+    /// shared file and caption, and without them both fall back to today's generic ones.
+    let symbol: String?
+    let companyName: String?
+    let styleLabel: String?
 
     @StateObject private var viewModel: ReportPDFViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var sharePayload: SharePayload?
 
-    init(reportId: String, autoShare: Bool = false) {
+    init(reportId: String,
+         autoShare: Bool = false,
+         symbol: String? = nil,
+         companyName: String? = nil,
+         styleLabel: String? = nil) {
         self.reportId = reportId
         self.autoShare = autoShare
-        _viewModel = StateObject(wrappedValue: ReportPDFViewModel(reportId: reportId))
+        self.symbol = symbol
+        self.companyName = companyName
+        self.styleLabel = styleLabel
+        _viewModel = StateObject(wrappedValue: ReportPDFViewModel(reportId: reportId,
+                                                                  symbol: symbol,
+                                                                  styleLabel: styleLabel))
     }
 
     var body: some View {
@@ -48,11 +62,29 @@ struct ReportPDFView: View {
                     // The PDF leads. UIActivityViewController picks the activity from the
                     // first item's type, so "Save to Files" and AirDrop still see a file
                     // rather than a text share.
-                    ShareSheet(items: ShareContent.items("Detailed Analysis",
-                                                         attaching: [payload.url]))
+                    ShareSheet(items: ShareContent.items(shareBody, attaching: [payload.url]))
                 }
         }
         .task { await viewModel.load() }
+        // The share sheet is a child of this sheet, so it has closed (and handed the file
+        // over) by now: the downloaded PDF goes with the viewer.
+        .onDisappear { viewModel.discardDownloadedPDF() }
+    }
+
+    /// "Taiwan Semiconductor (TSM) · Detailed Analysis". Names the company only, never a
+    /// price, change or percent (ShareContent's licence rule); the generic caption when the
+    /// caller passed neither.
+    private var shareBody: String {
+        let ticker = (symbol ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let company = (companyName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = "Detailed Analysis"
+        if ticker.isEmpty {
+            return company.isEmpty ? title : "\(company) · \(title)"
+        }
+        if company.isEmpty || company.caseInsensitiveCompare(ticker) == .orderedSame {
+            return "\(ticker) · \(title)"
+        }
+        return "\(company) (\(ticker)) · \(title)"
     }
 
     @ViewBuilder
@@ -76,7 +108,7 @@ struct ReportPDFView: View {
                     }
                 }
 
-        case .error(let message):
+        case .error(let message, let canRetry):
             VStack(spacing: 14) {
                 Image(systemName: "doc.questionmark")
                     .font(.largeTitle)
@@ -85,10 +117,14 @@ struct ReportPDFView: View {
                     .font(.subheadline)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(AppColors.textSecondary)
-                Button("Retry") {
-                    Task { await viewModel.load() }
+                // Only when a second request can succeed. A deleted report or an ended
+                // session answers the same every time; Done in the toolbar is the way out.
+                if canRetry {
+                    Button("Retry") {
+                        viewModel.retry()
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
-                .buttonStyle(.borderedProminent)
             }
             .padding(32)
             .frame(maxWidth: .infinity, maxHeight: .infinity)

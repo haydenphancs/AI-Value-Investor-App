@@ -483,7 +483,9 @@ struct GrowthChartView: View {
                 Text(dataPoint.yoyChangePercent.map { fmtYoY($0) } ?? "—")
                     .font(.system(size: yoyFontSize, weight: .semibold))
                     .foregroundColor(
-                        dataPoint.yoyChangePercent.map { $0 >= 0 ? AppColors.bullish : AppColors.bearish }
+                        // The colour follows the PRINTED value: -0.04 prints "0.0%", so it is
+                        // no decline and must not be red (shownYoY normalises -0.0 to +0.0).
+                        dataPoint.yoyChangePercent.map { shownYoY($0) >= 0 ? AppColors.bullish : AppColors.bearish }
                             ?? AppColors.textMuted
                     )
                     .lineLimit(1)
@@ -534,7 +536,16 @@ struct GrowthChartView: View {
     /// sign-flip YoY can be in the thousands of %; "-4325%" reads cleaner than
     /// "-4325.0%" and never gets truncated).
     private func fmtYoY(_ v: Double) -> String {
-        abs(v) >= 100 ? String(format: "%.0f%%", v) : String(format: "%.1f%%", v)
+        let format = abs(v) >= 100 ? "%.0f" : "%.1f"
+        return String(format: format + "%%", shownYoY(v))
+    }
+
+    /// The YoY value AS PRINTED: rounded to the displayed precision, then + 0.0 (the PDF chart's
+    /// rule, 2026-12-21). -0.04 rounds to -0.0, which printed "-0.0%"; -0.0 + 0.0 is +0.0, so it
+    /// reads "0.0%". The label's colour reads its sign from this too, never from the raw value.
+    private func shownYoY(_ v: Double) -> Double {
+        let format = abs(v) >= 100 ? "%.0f" : "%.1f"
+        return (Double(String(format: format, v)) ?? v) + 0.0
     }
 
     private func formatLargeNumber(_ number: Double) -> String {

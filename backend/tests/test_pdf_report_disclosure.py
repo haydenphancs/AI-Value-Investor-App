@@ -6,10 +6,10 @@ that both of them depend on:
 1. The full disclaimer must render in the document body. The ``@page`` footer
    carries a one-line notice, but the PDF leaves the app via the share sheet with
    every verdict on it, so the complete text has to travel with it.
-2. The "Fair Value" hero card must state which basis it actually used: the published
-   Caydex estimate (with its range), or on an older report the model value it was built
-   with. It never shows an analyst price target (unlicensed; removed 2026-09-26), and it
-   never attributes our own number to third parties.
+2. The "Fair Value" hero card shows only the published Caydex estimate (with its range),
+   its refusal, or nothing (2026-12-21: the bare `fair_value_estimate` "DCF model value"
+   fallback is gone, as the app shows none). It never shows an analyst price target
+   (unlicensed; removed 2026-09-26), and it never attributes our own number to third parties.
 3. ``_num`` must treat NaN/Inf as ABSENT. A non-finite value renders as "$nan" and
    silently defeats the margin-of-safety comparisons (NaN is truthy, and both
    ``nan >= 1`` and ``nan <= -1`` are False, so it would land on "Fairly Valued").
@@ -57,7 +57,7 @@ def test_disclaimer_default_text_renders_in_body():
     ctx = build_context(_data())
     assert ctx["disclaimer"], "context must always carry a disclaimer"
     html = render_html(ctx)
-    assert "Important disclaimer" in html
+    assert '<div class="dh">Disclaimer</div>' in html      # the app's heading (2026-12-21)
     assert "not investment advice" in html.lower()
 
 
@@ -72,21 +72,23 @@ def test_disclaimer_uses_report_supplied_text_when_present():
 
 def test_an_analyst_target_never_reaches_the_hero():
     ctx = build_context(_data(ws_target=150.0), fair_value_estimate=120.0)
-    assert ctx["fair_value"] == 120.0, "the analyst target is ignored"
-    assert ctx["fair_value_basis"] == "DCF model value · not a price target"
+    assert ctx["fair_value"] is None, "the analyst target is ignored (and the bare estimate)"
+    assert ctx["fair_value_basis"] == ""
     html = render_html(ctx)
     assert _WALL_STREET_LABEL not in html and "Analyst target" not in html
+    assert "$150" not in html and "$120" not in html
 
 
-def test_basis_labels_a_bare_estimate_as_a_model_value():
-    """The regression this test exists for: falling back to a DCF while the card still
-    claimed Wall Street consensus. A bare `fair_value_estimate` (no Caydex block) is FMP's
-    model — it used to be labelled "Caydex estimate", which misattributed it too."""
+def test_a_bare_estimate_never_reaches_the_hero():
+    """A bare `fair_value_estimate` (no Caydex block) is FMP's model on an older report; it was
+    labelled "Caydex estimate" (misattributed), then "DCF model value". The app shows it nowhere,
+    so since 2026-12-21 the PDF does not either: no value, no basis, no gap."""
     ctx = build_context(_data(ws_target=None), fair_value_estimate=120.0)
-    assert ctx["fair_value"] == 120.0
-    assert ctx["fair_value_basis"] == "DCF model value · not a price target"
-    assert "Caydex" not in ctx["fair_value_basis"]
+    assert ctx["fair_value"] is None
+    assert ctx["fair_value_basis"] == ""
+    assert ctx["valuation_word"] == "—"
     html = render_html(ctx)
+    assert "model value" not in html and "$120" not in html
     assert _WALL_STREET_LABEL not in html, (
         "our own estimate must never be attributed to Wall Street consensus"
     )
@@ -102,16 +104,16 @@ def test_basis_is_empty_when_no_value_available_at_all():
 def test_zero_analyst_target_is_not_treated_as_a_target():
     """A $0 price target is nonsense data, not a valuation — fall through."""
     ctx = build_context(_data(ws_target=0.0), fair_value_estimate=120.0)
-    assert ctx["fair_value"] == 120.0
-    assert "not a price target" in ctx["fair_value_basis"]
+    assert ctx["fair_value"] is None
+    assert ctx["fair_value_basis"] == ""
 
 
 # ── 3. Non-finite guards ──────────────────────────────────────────────────────
 
 def test_nan_analyst_target_falls_back_instead_of_rendering_nan():
     ctx = build_context(_data(ws_target=float("nan")), fair_value_estimate=120.0)
-    assert ctx["fair_value"] == 120.0
-    assert "not a price target" in ctx["fair_value_basis"]
+    assert ctx["fair_value"] is None
+    assert ctx["fair_value_basis"] == ""
     _assert_no_nonfinite(render_html(ctx))
 
 
@@ -156,20 +158,28 @@ def test_num_coercion_edge_cases():
     assert _num({}) is None
 
 
-def test_valuation_word_boundaries():
-    """The gap is PRICE vs fair value, in neutral words, with a ±0.5 % "in line" band. It was
-    Undervalued / Overvalued / Fairly Valued at ±1 % until 2026-09-25 (hard rule 4)."""
-    def word(fv, price):
-        return build_context(_data(current_price=price), fair_value_estimate=fv)["valuation_word"]
+def test_valuation_word_boundaries(monkeypatch):
+    """The gap is PRICE vs the published estimate, in neutral words; "in line" when the whole
+    percent is 0, the app's `Int(abs(gap).rounded())` (half away from zero). It was Undervalued
+    / Overvalued / Fairly Valued at ±1 % until 2026-09-25 (hard rule 4)."""
+    from app.services import pdf_report_service as pdf
+    monkeypatch.setattr(pdf.settings, "DCF_ENABLED", True)
 
-    assert word(150.0, 100.0) == "Price 33% below the model value"
-    assert word(50.0, 100.0) == "Price 100% above the model value"
-    assert word(100.4, 100.0) == "Price in line with the model value"   # inside the band
-    assert word(99.7, 100.0) == "Price in line with the model value"
-    assert word(101.5, 100.0) == "Price 1% below the model value"       # outside it
-    assert word(98.5, 100.0) == "Price 2% above the model value"
-    # An estimate equal to the price to the cent is the old fabricated one: no gap at all.
-    assert word(100.0, 100.0) == "—"
+    def word(fv, price):
+        d = _with_caydex(fair_value=fv, range_low=fv * 0.8, range_high=fv * 1.2)
+        d["price_action"]["current_price"] = price
+        return build_context(d)["valuation_word"]
+
+    assert word(150.0, 100.0) == "Price 33% below the estimate"
+    assert word(50.0, 100.0) == "Price 100% above the estimate"
+    assert word(100.4, 100.0) == "Price in line with the estimate"   # rounds to 0
+    assert word(99.7, 100.0) == "Price in line with the estimate"
+    assert word(101.5, 100.0) == "Price 1% below the estimate"       # rounds to 1
+    assert word(98.5, 100.0) == "Price 2% above the estimate"
+    assert word(100.0, 112.5) == "Price 13% above the estimate"      # 12.5 → 13, never 12
+    # A PUBLISHED estimate equal to the price is a real gap of zero (only the bare column's
+    # copy of the price was fabricated, and that never reaches the hero now).
+    assert word(100.0, 100.0) == "Price in line with the estimate"
 
 
 def test_zero_current_price_does_not_divide_by_zero():
@@ -181,7 +191,7 @@ def test_zero_current_price_does_not_divide_by_zero():
 def test_render_survives_a_completely_empty_report():
     """Worst case: nothing but an empty dict. Must render, not raise."""
     html = render_html(build_context({}))
-    assert "Important disclaimer" in html
+    assert '<div class="dh">Disclaimer</div>' in html
     assert math.isfinite(1.0)  # sanity
 
 
@@ -202,10 +212,16 @@ def test_the_caydex_estimate_is_labelled_with_its_range(monkeypatch):
     monkeypatch.setattr(pdf.settings, "DCF_ENABLED", True)
     ctx = build_context(_with_caydex(), fair_value_estimate=150.0)
     assert ctx["fair_value"] == 150.0
-    assert ctx["fair_value_basis"].startswith("Caydex Fair Value Estimate")
+    # 2026-12-22 (wave 2d): the cover cell is keyed by the app's row title, the range is its
+    # headline, and the basis line keeps the disclosure.
     assert "not a price target" in ctx["fair_value_basis"]
     assert "not a recommendation" in ctx["fair_value_basis"]
-    assert "$120–$180" in ctx["fair_value_basis"]
+    # The app's row copy (2026-12-21): "– DCF Model", "Range:", cents and a spaced en dash.
+    assert ctx["fair_value_title"] == "Caydex Fair Value Estimate"
+    assert ctx["fair_value_row_title"] == "Caydex Fair Value Estimate – DCF Model"
+    assert ctx["fair_value_basis"].startswith("DCF model")
+    assert ctx["fair_value_range_label"] == "Range:"
+    assert ctx["fair_value_range_text"] == "$120.00 – $180.00"
     assert ctx["valuation_word"].endswith("the estimate")
 
 
@@ -238,7 +254,9 @@ def test_no_verdict_words_on_any_basis(monkeypatch):
         html = render_html(ctx).lower()
         for word in ("undervalued", "overvalued", "fairly valued", "margin of safety"):
             assert word not in html, word
-        assert ctx["valuation_word"].startswith("Price ")
+    assert cases[0]["valuation_word"].startswith("Price ")
+    # A bare estimate is no longer shown (2026-12-21): no gap words at all.
+    assert cases[1]["valuation_word"] == "—" and cases[2]["valuation_word"] == "—"
 
 
 # ── 5. Section 09 "Valuation & Institutions": which insight may travel ────────
@@ -348,7 +366,8 @@ def test_section_09_is_verdict_word_free_in_every_state(monkeypatch):
         sec = _section_09(render_html(build_context(report)))
         hit = _VERDICT_WORDS.search(sec)
         assert hit is None, (name, hit and hit.group(0))
-        if "Estimate range" in sec:
+        if "Range:" in sec:
             assert "DCF model estimate · not a price target · not a recommendation" in sec, name
     above = _section_09(render_html(build_context(cases["ok-above"])))
-    assert "Price 25% above the estimate" in above
+    # "25% above" in the loss ink inside the neutral line, as the app's `gapLine` colours it.
+    assert 'Price <span style="color:#CC1F1F">25% above</span> the estimate' in above

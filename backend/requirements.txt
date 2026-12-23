@@ -68,6 +68,12 @@ ta>=0.11.0
 # would ship an engine no one can validate before it reaches users.
 # `GET /health/pdf` now performs an actual one-line render (not just an import), so a
 # mismatched pair fails the Railway deploy gate rather than the first user's report.
+# 2026-12-21: with Homebrew's pango/cairo installed it DOES render on a Mac — set
+# DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib directly on the python command (macOS strips
+# DYLD_* through env/timeout); the render tests then run instead of skipping. Keep the venv
+# at this pin either way. The same path exposes Homebrew's fribidi, which turns on Pillow's raqm
+# engine: the marketing layout tests' raqm variants (pinned to the Docker image) then run too,
+# and five of them fail on a Mac (2026-12-22) — expected there, not a regression.
 weasyprint==62.3
 pydyf==0.10.0
 jinja2>=3.1.4

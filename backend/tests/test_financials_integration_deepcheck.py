@@ -323,5 +323,6 @@ def test_pdf_revenue_engine_shows_eliminations_and_caps_bar_width():
         },
     )
     assert "Intersegment eliminations" in html
-    assert "−33%" in html
+    # The app's line (2026-12-21 parity): "-$17.7B" and "-33% of total", ASCII minus as iOS prints.
+    assert "-33% of total" in html and "-$17.7B" in html
     assert "width:100" in html  # a >100% share never draws past its track

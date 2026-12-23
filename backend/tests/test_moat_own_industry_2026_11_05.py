@@ -601,7 +601,7 @@ def test_the_pdf_says_so_and_prints_no_peer_figure(monkeypatch):
     assert "stroke-dasharray" not in build_context(report, None)["charts"]["radar"]
     html = _pdf(report)
     assert "Moat not measured" in html
-    assert "Industry avg" not in html
+    assert "Industry avg" not in html and "Peer Avg" not in html
     assert ">6.0<" not in html, "the AI's peer guess is not a peer figure"
     assert ">8.8<" in html, "the estimates stay, the owner's 2026-10-28 call"
 
@@ -611,18 +611,32 @@ def test_the_pdf_of_a_measured_moat_is_as_it_was(monkeypatch):
     assert "stroke-dasharray" in build_context(report, None)["charts"]["radar"]
     html = _pdf(report)
     assert "Moat not measured" not in html
-    assert "Industry avg" in html and ">Peer<" in html
+    # The app's legend word (2026-12-21 parity): "Peer Avg" (2026-12-22, the app's exact word), never "Industry avg" — the peer set
+    # may be a sector or the 5.0 placeholder.
+    assert "Peer Avg" in html and ">Peer<" in html and "Industry avg" not in html
 
 
-@pytest.mark.parametrize("source", [None, "grounded"])
-def test_the_pdf_of_a_report_from_before_the_tags_is_as_it_was(source):
+def test_the_pdf_of_a_report_from_before_the_tags_is_as_it_was():
     report = {"symbol": "OLD", "moat_competition": {"dimensions": [
-        {"name": name, "score": 6.0, "peer_score": 5.0, "source": source}
+        {"name": name, "score": 6.0, "peer_score": 5.0, "source": None}
         for name in M.PILLAR_ORDER
     ]}}
     context = build_context(report, None)
     assert context["moat"]["not_measured"] is False
-    assert "Industry avg" in render_html(context)
+    assert "Peer Avg" in render_html(context)
+
+
+def test_the_pdf_of_a_retired_grounded_moat_is_not_measured():
+    """iOS `MoatDimension.isMeasured` (2026-12-21 parity): only no tag or "deterministic" is
+    measured, so the retired "grounded" tier reads "Moat Not Measured" in the app — and here."""
+    report = {"symbol": "OLD", "moat_competition": {"dimensions": [
+        {"name": name, "score": 6.0, "peer_score": 5.0, "source": "grounded"}
+        for name in M.PILLAR_ORDER
+    ]}}
+    context = build_context(report, None)
+    assert context["moat"]["not_measured"] is True
+    html = render_html(context)
+    assert "Moat not measured" in html and "Moat Not Measured" in html and "Peer Avg" not in html
 
 
 def test_an_estimate_never_reads_flat_for_a_financial_company(monkeypatch):

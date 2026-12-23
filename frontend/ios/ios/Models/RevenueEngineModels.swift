@@ -95,9 +95,9 @@ struct RevenueSegment: Identifiable {
     /// Examples: "Hyper-growth (+80% YoY)", "Stable (+2% YoY)", "Declining (-15% YoY)"
     var formattedGrowth: String {
         guard hasPriorAnchor else { return "No prior-year figure" }
-        let percentage = growth * 100
-        let sign = growth >= 0 ? "+" : ""
-        let percentString = String(format: "%@%.1f%%", sign, percentage)
+        // The tier words below read the UNROUNDED rate, so no threshold moves; only the
+        // printed figure is rounded.
+        let percentString = Self.signedOneDecimalPercent(growth * 100)
 
         if growth >= 0.40 {
             return "Hyper-growth (\(percentString) YoY)"
@@ -112,6 +112,18 @@ struct RevenueSegment: Identifiable {
         } else {
             return "Sharp decline (\(percentString) YoY)"
         }
+    }
+
+    /// "+2.3%" / "-15.0%", the sign taken from the PRINTED value: the PDF's rule
+    /// (`report.html`'s pct macro, round(1) + 0.0 then "%+.1f"). A -0.04% decline rounds to
+    /// zero and reads "+0.0%", never "-0.0%" (which read as a decline, and disagreed with the
+    /// PDF). "%.1f" rounds correctly, half to even on an exact tie like Python's round, so the
+    /// digits match the PDF's; a half-away-from-zero `(x * 10).rounded() / 10` would not
+    /// (0.35 prints "0.4" there, "0.3" in the PDF).
+    static func signedOneDecimalPercent(_ percent: Double) -> String {
+        // Round to the displayed precision, then add 0.0: -0.0 + 0.0 is +0.0.
+        let shown: Double = (Double(String(format: "%.1f", percent)) ?? percent) + 0.0
+        return String(format: "%+.1f%%", shown)
     }
 
     /// Growth trend color

@@ -100,9 +100,14 @@ struct TickerReportView: View {
         .globalAudioOverlay(token: compactToken, forceCompact: true)
         .aiChatCover(isPresented: $showAIChat, viewModel: chatViewModel)
         .sheet(item: $viewModel.pdfSheet) { mode in
+            // Ticker, company and style name the shared file ("Caydex TSM GARP Analysis.pdf") and
+            // its caption; a report not loaded yet falls back to the plain name.
             ReportPDFView(
                 reportId: viewModel.pdfReportId ?? "",
-                autoShare: mode == .share
+                autoShare: mode == .share,
+                symbol: viewModel.reportData?.symbol,
+                companyName: viewModel.reportData?.companyName,
+                styleLabel: viewModel.reportData?.agent.shortName
             )
         }
         // On the root, not on the error view: the refresh banner opens it too, and the error

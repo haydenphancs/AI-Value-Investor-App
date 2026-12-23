@@ -86,7 +86,10 @@ def test_the_insider_flow_axis_reads_shares_not_millions():
 def test_an_empty_or_malformed_insider_flow_draws_no_chart(rows):
     ctx = build_context(_flow(*rows))
     assert ctx["charts"]["insider_flow"] == ""
-    assert "No insider-flow data." in render_html(ctx)
+    # No activity anywhere: the app's empty state (2026-12-21), never a filler under a table.
+    html = render_html(ctx)
+    assert "No open-market insider buys or sells in the last 12 months." in html
+    assert "No insider-flow data." not in html
 
 
 def test_one_bad_flow_row_costs_only_itself():
@@ -103,26 +106,32 @@ def _money_report(currency: Any) -> dict:
         "growth_chart": {"revenue_annual": [
             {"period": "2023", "value": 2.16e12}, {"period": "2024", "value": 2.89e12},
             {"period": "2025", "value": 3.809e12}]},
+        # Two quarters: the app draws the capital chart only over a trend (`hasTrend`). The
+        # block carries NO currency of its own here (what a stored report holds): its amounts
+        # take the engine's code (tests/test_pdf_wave2c_final_2026_12_21.py pins the block's own).
         "insider_data": {"capital_allocation": {"data_points": [
+            {"period": "Q4 '25", "dividend_amount": 100000.0, "buyback_amount": 0.0},
             {"period": "Q1 '26", "dividend_amount": 129700.0, "buyback_amount": 0.0}]}},
     }
 
 
 def test_a_foreign_filers_charts_carry_its_currency():
     charts = build_context(_money_report("TWD"))["charts"]
-    assert _axis(charts["growth"]) == ["TWD 4.3T", "TWD 0"]
-    assert _axis(charts["capital_returned"]) == ["TWD 0", "TWD 64.8B", "TWD 129.7B"]
+    # The app's `yTicks` (2026-12-22): top snapped toward zero, the thirds, the baseline.
+    assert _axis(charts["growth"]) == ["TWD 4.3T", "TWD 2.9T", "TWD 1.5T", "TWD 0"]
+    # Top = the tallest quarter × 1.15 (`maxBarValue`), each tick in `SignalOfConfidenceFormat`.
+    assert _axis(charts["capital_returned"]) == ["TWD 0", "TWD 75B", "TWD 149B"]
     assert "$" not in charts["growth"] + charts["capital_returned"]
     # Right-aligned at x: the widest label (7 px font, ~3.9 px a character) must stay in view.
     xs = [float(x) for x in re.findall(r'<text x="([\d.]+)" [^>]*text-anchor="end"',
                                        charts["capital_returned"])]
-    assert min(xs) >= len("TWD 129.7B") * 3.9
+    assert min(xs) >= len("TWD 149B") * 3.9
 
 
 @pytest.mark.parametrize("currency", ["USD", None, "", "dollars", 7, float("nan")])
 def test_dollars_and_an_unknown_currency_keep_the_dollar_sign(currency):
     charts = build_context(_money_report(currency))["charts"]
-    assert _axis(charts["growth"]) == ["$4.3T", "$0"]
+    assert _axis(charts["growth"]) == ["$4.3T", "$2.9T", "$1.5T", "$0"]
     assert 'x="30"' in charts["capital_returned"]          # the old padding, 34 - 4
 
 
@@ -248,8 +257,10 @@ async def test_a_threat_level_nobody_measured_is_not_printed(monkeypatch, macro,
     block = await _chat_block(monkeypatch, _small_report(macro_data=macro))
     assert ("overall_threat_level" in block) is shown
     if not shown:
-        assert "Macro data unavailable" in html and "Macro data unavailable" in block
-        assert "unknown rather than benign" in html
+        # The chat keeps the disclosure headline; the PDF prints none (2026-12-21: the app draws
+        # no headline) and says it with "Threat: not measured" and the brief instead.
+        assert "Macro data unavailable" not in html and "Macro data unavailable" in block
+        assert "Threat: not measured" in html and "unknown rather than benign" in html
     assert macro == before
 
 
@@ -262,7 +273,12 @@ def test_an_unreadable_macro_block_is_not_called_unmeasured(bad):
 def test_a_malformed_macro_factor_never_costs_the_pdf():
     html = render_html(build_context({"macro_data": {"risk_factors": [
         None, "x", {"title": "No category", "category": None}, {"title": "Fine", "category": "a_b"}]}}))
-    assert html.count('class="risk-card"') == 2 and "a b" in html
+    # A category the app does not know prints no name (2026-12-21: the old "a b" was the raw key
+    # with "_" replaced, a label the app never shows); the card itself still prints.
+    assert html.count('class="risk-card"') == 2 and "Fine" in html
+    # (the old `"a b" in html` matched the CSS rule ".topbar .meta b", so it proved nothing)
+    fine = html[html.index('Fine'):]
+    assert re.match(r"Fine</div>", fine)
 
 
 # ── data that could not be read says so ──────────────────────────────────────
@@ -272,12 +288,15 @@ _CONGRESS = {"num_buyers": 3, "num_sellers": 1, "net_direction": "buy", "period"
 _EMPTY_CONGRESS = {"num_buyers": 0, "num_sellers": 0, "net_direction": "balanced", "trades": []}
 _SHORT = {"percent_of_float": 2.0, "days_to_cover": 1.5, "change_3m": None, "history": []}
 _NOT_LOADED = "Congressional trading data couldn't be loaded for this report."
-_PARTIAL = "Congressional trading data may be incomplete."
+# The app's words (ReportHiddenMarketSignalsSection, 2026-12-21 parity).
+_PARTIAL = "Congressional data may be incomplete."
+_PARTIAL_CHAT = "Congressional trading data may be incomplete."
+_NO_TRADES = "No congressional trades in the last 12 months."
 
 
 @pytest.mark.parametrize("hidden, said, unsaid", [
     ({"congress": None, "short_interest": _SHORT, "congress_unavailable": True},
-     _NOT_LOADED, "No congressional activity."),
+     _NOT_LOADED, _NO_TRADES),
     ({"congress": None, "short_interest": None, "congress_unavailable": True},
      _NOT_LOADED, "No hidden-signal data"),
     ({"congress": _EMPTY_CONGRESS, "short_interest": _SHORT, "congress_unavailable": True},
@@ -285,11 +304,14 @@ _PARTIAL = "Congressional trading data may be incomplete."
     ({"congress": _CONGRESS, "short_interest": _SHORT, "congress_unavailable": True},
      _PARTIAL, _NOT_LOADED),
     ({"congress": _CONGRESS, "short_interest": _SHORT}, "Member", _PARTIAL),
-    ({"congress": None, "short_interest": _SHORT}, "No congressional activity.", _NOT_LOADED),
+    ({"congress": None, "short_interest": _SHORT}, _NO_TRADES, _NOT_LOADED),
     ({"congress": None, "short_interest": _SHORT, "congress_unavailable": None},
-     "No congressional activity.", _NOT_LOADED),
+     _NO_TRADES, _NOT_LOADED),
     ({"congress": None, "short_interest": _SHORT, "congress_unavailable": False},
-     "No congressional activity.", _NOT_LOADED),
+     _NO_TRADES, _NOT_LOADED),
+    # Counts with no trade row: the app's EMPTY card, never a strip of buyers over nothing.
+    ({"congress": _EMPTY_CONGRESS | {"num_buyers": 2}, "short_interest": _SHORT},
+     _NO_TRADES, "Buyers"),
 ])
 def test_the_pdf_never_prints_a_failed_congress_feed_as_no_trades(hidden, said, unsaid):
     html = render_html(build_context({"hidden_market_signals": hidden}))
@@ -302,16 +324,20 @@ def _cap(**extra) -> dict:
 
 
 def test_unknown_yields_print_a_dash_in_the_pdf():
+    # The app's strip (2026-12-21): Dividend Yield is its one yield cell ("None" for a measured
+    # zero); Buybacks is the newest quarter's SPEND, not a yield ("—" with no quarter, as the
+    # app prints it from 2026-12-21 — nothing was measured); Share Count is the measured change.
     def strip(cap):
         html = render_html(build_context({"insider_data": {"capital_allocation": cap}}))
-        return re.findall(r'<div class="k">(?:Dividend|Buyback|Total Yield)</div>'
-                          r'<div class="v">([^<]*)</div>', html), html
+        return dict(re.findall(r'<div class="k">(Dividend Yield|Buybacks[^<]*|Share Count)</div>'
+                               r'<div class="v"[^>]*>([^<]*)</div>', html)), html
 
+    # No flag and no points (a stored pre-flag report): the share count is still measured
+    # (`isShareCountChangeMeasured(nil)`), so only the yields read "—".
     cells, html = strip(_cap(yields_known=False))
-    assert cells == ["—"] * 3
-    assert "-0.4%" in html                                   # the share count is still measured
+    assert cells == {"Dividend Yield": "—", "Buybacks": "—", "Share Count": "-0.4%"}
     for cap in (_cap(), _cap(yields_known=None), _cap(yields_known=True)):
-        assert strip(cap)[0] == ["0.0%"] * 3
+        assert strip(cap)[0]["Dividend Yield"] == "None"
 
 
 # ── report chat ──────────────────────────────────────────────────────────────
@@ -399,7 +425,8 @@ async def test_chat_is_told_when_the_congress_feed_failed(monkeypatch):
     assert block.index(_NOT_LOADED) < block.index("Short sellers are calm.")
     block = await _chat_block(monkeypatch, _small_report(hidden_market_signals={
         "congress": _CONGRESS, "congress_unavailable": True}))
-    assert _PARTIAL in block and "num_buyers: 3" in block and _NOT_LOADED not in block
+    # The CHAT grounding's own sentence (chat_context_resolver), not the PDF's card wording.
+    assert _PARTIAL_CHAT in block and "num_buyers: 3" in block and _NOT_LOADED not in block
     for flag in (None, False):
         block = await _chat_block(monkeypatch, _small_report(hidden_market_signals={
             "congress": _CONGRESS, "congress_unavailable": flag}))
@@ -721,4 +748,4 @@ def test_every_degraded_part_at_once_still_renders():
               "macro_data": {"risk_factors": [{"title": "T"}]}}
     report["insider_data"]["capital_allocation"]["yields_known"] = False
     html = render_html(build_context(report))
-    assert _NOT_LOADED in html and ">89</text>" in html and "TWD 129.7B" in html
+    assert _NOT_LOADED in html and ">89</text>" in html and "TWD 149B" in html

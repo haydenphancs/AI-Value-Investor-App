@@ -41,9 +41,13 @@ struct GroundedContextChip: View {
                 .font(.system(size: 10, weight: .semibold))
             Text(labelText)
                 .font(AppTypography.captionEmphasis)
-                // The mode label runs ~240-275pt at the default size, so give it a second line
-                // at large text sizes rather than truncate the speaker or the ticker away.
-                .lineLimit(groundingUnavailable || activeModeLabel != nil ? 2 : 1)
+                // Wrap rather than cut the subject away, whatever the label. The long ones (the
+                // mode label, "Grounded on Market · Nasdaq Composite", a long book title, the
+                // softened notice) run past a narrow screen at the larger text sizes: at the
+                // 1.4× cap the market one is 343 pt against 320 pt on a 375-pt iPhone with
+                // Display Zoom, a book title 459 pt (measured 2026-12-22). Two lines hold every
+                // label measured there; the third is room, never a cut.
+                .lineLimit(3)
                 .multilineTextAlignment(.center)
         }
         .foregroundColor(groundingUnavailable ? AppColors.textSecondary : AppColors.primaryBlue)
@@ -101,6 +105,9 @@ struct GroundedContextChip: View {
         // The softened notice still wins over the mode.
         GroundedContextChip(contextType: .tickerReport, referenceLabel: "AAPL", groundingArrived: false, agentModeLabel: "Growth Hunter Agent")
         GroundedContextChip(contextType: .stock, referenceLabel: "TSLA")
+        // A market by its name, never its code (AIChatScreen asks MarketSubjectName).
+        GroundedContextChip(contextType: .index, referenceLabel: "Nasdaq Composite")
+        GroundedContextChip(contextType: .commodity, referenceLabel: "Crude Oil")
         GroundedContextChip(contextType: .moneyMovesArticle)
         GroundedContextChip(contextType: .book, referenceLabel: "The Intelligent Investor")
         GroundedContextChip(contextType: .book)

@@ -54,7 +54,12 @@ struct MarqueeChipRow: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var tileWidth: CGFloat = 0
+    /// The tallest chip's height. A chip is `rowHeight` tall until its question wraps.
+    @State private var tileHeight: CGFloat = 0
     @State private var viewportWidth: CGFloat = 0
+    /// The width the chips wrap at: `viewportWidth`, taken up one update after it is measured
+    /// (the `.task(id: viewportWidth)` in `body` says why never in the same update).
+    @State private var wrapWidth: CGFloat = 0
     /// The ONLY positional state. Drift and drag both resolve into this one number.
     @State private var base: CGFloat = 0
     @State private var anchor: Date = .now
@@ -124,9 +129,14 @@ struct MarqueeChipRow: View {
     /// that a stuck row visibly heals itself.
     private static let cancelledGestureTimeout: Duration = .seconds(3)
 
-    /// Apple's minimum comfortable target. The pill itself stays its designed height; this
-    /// is the row's, so the extra is hit area rather than a bigger chip.
+    /// Apple's minimum comfortable target, and the row's least height. The pill itself stays
+    /// its designed height; the extra is hit area rather than a bigger chip. Only a question
+    /// that wraps (wider than the row) makes the row taller: it grows to that chip.
     static let rowHeight: CGFloat = 44
+
+    /// The widest a chip may be: the row's own MEASURED width, so a question wider than the row
+    /// wraps there instead of running past the edge. nil until measured, never the proposal.
+    private var chipMaxWidth: CGFloat? { wrapWidth > 0 ? wrapWidth : nil }
 
     private var unit: CGFloat { tileWidth + spacing }
 
@@ -166,8 +176,12 @@ struct MarqueeChipRow: View {
         // widened the whole enclosing VStack, which pushed AIChatScreen's ✕ off the right
         // edge of the screen and centred the empty-state greeting somewhere off-canvas.
         // Both looked like unrelated missing views. Verified on the simulator.
+        //
+        // The HEIGHT comes from the tiles, through a preference like the widths: a wrapped
+        // question makes its chip taller than `rowHeight`, and the row grows to it rather than
+        // clip its lines. One-line chips keep exactly `rowHeight`.
         return Color.clear
-            .frame(height: Self.rowHeight)
+            .frame(height: max(Self.rowHeight, tileHeight))
             .frame(maxWidth: .infinity)
             .overlay(alignment: .leading) {
                 TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: isPaused)) { context in
@@ -193,6 +207,24 @@ struct MarqueeChipRow: View {
                 base = 0
                 anchor = .now
             }
+        }
+        // The tile's height does not depend on the row's height (the tiles are laid out at
+        // their own size), so this converges in one pass too.
+        .onPreferenceChange(MarqueeTileHeightKey.self) { height in
+            if abs(height - tileHeight) > 0.5 { tileHeight = height }
+        }
+        // ⚠️ The chips wrap at a newly measured width one update LATER, never in the update
+        // that measured it. A tile's size follows that width, and SwiftUI delivers a bound
+        // preference's change at most ONCE per frame: a second change in the same frame is
+        // dropped for good ("Bound preference MarqueeTileHeightKey tried to update multiple
+        // times per frame", SwiftUI's own log, Simulator 2026-12-22). The row is first laid
+        // out narrower than it ends up (252 pt, then 358 on a 390-pt iPhone), so with the
+        // width applied at once the chips wrapped and unwrapped in one frame, the unwrap was
+        // dropped, and the row stayed a line too tall with its loop unit short of the real
+        // tile (it jumped mid-drag). Applied from a task, each width is laid out in a frame of
+        // its own, so its one change is delivered.
+        .task(id: viewportWidth) { [width = viewportWidth] in
+            wrapWidth = width
         }
         .contentShape(Rectangle())
         .simultaneousGesture(pan)
@@ -241,9 +273,9 @@ struct MarqueeChipRow: View {
                     .accessibilityHidden(tile != 0)
                     .background(
                         GeometryReader { proxy in
-                            Color.clear.preference(
-                                key: MarqueeTileWidthKey.self, value: proxy.size.width
-                            )
+                            Color.clear
+                                .preference(key: MarqueeTileWidthKey.self, value: proxy.size.width)
+                                .preference(key: MarqueeTileHeightKey.self, value: proxy.size.height)
                         }
                     )
             }
@@ -257,7 +289,7 @@ struct MarqueeChipRow: View {
             // ids inside one ForEach collapse to a single element — which is exactly why
             // the row this replaced could not simply be wrapped.
             ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in
-                CaydexAISuggestionChip(text: chip) {
+                CaydexAISuggestionChip(text: chip, maxWidth: chipMaxWidth) {
                     // The swipe/tap split. See `didDrag` — a marquee chip cannot rely on
                     // the Button cancelling itself, because the chip moves with the finger.
                     guard !didDrag else { return }
@@ -405,6 +437,14 @@ struct MarqueeChipRow: View {
 
 // All tiles are the same width, so `max` is exact rather than a heuristic.
 private struct MarqueeTileWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+// All tiles are the same height too; the tallest chip in a tile sets it.
+private struct MarqueeTileHeightKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())

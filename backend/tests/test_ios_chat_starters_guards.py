@@ -235,10 +235,11 @@ def test_the_backdrop_is_decorative_and_adaptive():
 def test_the_chip_reaches_the_minimum_tap_target_in_the_right_order():
     block = _decl_block(_code(_CHAT_BAR), "struct CaydexAISuggestionChip")
     assert "hitTargetHeight: CGFloat = 44" in block, "44pt is Apple's HIG minimum, not a knob"
+    grow = block.index(".frame(minHeight: Self.hitTargetHeight)")
     last_padding = block.rindex(".padding(")
     shape = block.index(".contentShape(")
-    assert last_padding < shape, (
-        "contentShape must come AFTER the padding that grows the target; applied before, it "
+    assert last_padding < grow < shape, (
+        "contentShape must come AFTER the frame that grows the target; applied before, it "
         "shrinks the hit area straight back to the glyphs"
     )
     assert ".hitSlop(" not in block, (
@@ -247,12 +248,21 @@ def test_the_chip_reaches_the_minimum_tap_target_in_the_right_order():
     )
 
 
-def test_the_chip_stays_on_one_line_at_its_intrinsic_width():
-    """Not cosmetic: a wrapping chip makes the tile width depend on available width, and
-    then the marquee's loop unit never settles."""
+def test_the_chip_width_never_follows_the_space_offered():
+    """Not cosmetic: a chip whose width followed the width OFFERED to it makes the tile width
+    depend on the available width, and then the marquee's loop unit never settles. So the chip
+    is one line at its own width, or, when that is wider than its row, wrapped at the row's
+    MEASURED width (`ChipTextLayout`, 2026-12-22: a one-line chip wider than the row ran past its
+    edge, never readable whole), taken up one update after it is measured (see
+    test_ios_market_subject_name.py). Both are a function of the text and the row alone."""
     block = _decl_block(_code(_CHAT_BAR), "struct CaydexAISuggestionChip")
-    assert ".lineLimit(1)" in block
-    assert ".fixedSize(horizontal: true, vertical: false)" in block
+    assert block.count("ChipTextLayout(maxWidth: textMaxWidth) {") == 1
+    layout = _decl_block(_code(_CHAT_BAR), "private struct ChipTextLayout: Layout")
+    assert "text.sizeThatFits(.unspecified).width > maxWidth else { return .unspecified }" in layout
+    assert "return ProposedViewSize(width: maxWidth, height: nil)" in layout
+    row = _code(_MARQUEE)
+    assert row.count("CaydexAISuggestionChip(text: chip, maxWidth: chipMaxWidth)") == 1
+    assert "private var chipMaxWidth: CGFloat? { wrapWidth > 0 ? wrapWidth : nil }" in row
 
 
 # ── who drifts ───────────────────────────────────────────────────────────────

@@ -90,12 +90,53 @@ for code in ["GCUSD", "SIUSD", "CLUSD", "NGUSD", "PLUSD", "PAUSD", "HGUSD", "ZUS
     check("nocode|commodity|\(code)", leaked ? "LEAK: \(words)" : "clean", "clean")
 }
 
+// ── the grounding pill: "Grounded on Market · S&P 500", never "· ^GSPC" ────────────────────
+check("label|index_gspc", MarketSubjectName.indexLabel("^GSPC"), "S&P 500")
+check("label|index_ixic", MarketSubjectName.indexLabel("^IXIC"), "Nasdaq Composite")
+// The Dow is "Dow Jones" on the pill, the name its questions use.
+check("label|index_dji", MarketSubjectName.indexLabel("^dji"), "Dow Jones")
+check("label|index_padded", MarketSubjectName.indexLabel(" ^GSPC\n"), "S&P 500")
+check("label|index_unknown", MarketSubjectName.indexLabel("^RUT"), nil)
+check("label|index_fund", MarketSubjectName.indexLabel("SPY"), nil)
+check("label|index_empty", MarketSubjectName.indexLabel(""), nil)
+check("label|commodity_pair", MarketSubjectName.commodityLabel("GCUSD"), "Gold")
+check("label|commodity_root", MarketSubjectName.commodityLabel("gc"), "Gold")
+check("label|commodity_two_words", MarketSubjectName.commodityLabel("CLUSD"), "Crude Oil")
+check("label|commodity_gas_root", MarketSubjectName.commodityLabel("NG"), "Natural Gas")
+check("label|commodity_unknown", MarketSubjectName.commodityLabel("KCUSD"), nil)
+check("label|commodity_coin", MarketSubjectName.commodityLabel("BTCUSD"), nil)
+check("label|commodity_empty", MarketSubjectName.commodityLabel(""), nil)
+// An Updates feed: an index by its code, a commodity by its PAIR only. A bare root is a listed
+// stock as often as not: "CL" is Colgate-Palmolive, "PL" Planet Labs.
+check("feed|index", MarketSubjectName.feedLabel("^IXIC"), "Nasdaq Composite")
+check("feed|index_dji", MarketSubjectName.feedLabel("^DJI"), "Dow Jones")
+check("feed|commodity_pair", MarketSubjectName.feedLabel("GCUSD"), "Gold")
+check("feed|commodity_pair_padded", MarketSubjectName.feedLabel(" hgusd "), "Copper")
+check("feed|colgate", MarketSubjectName.feedLabel("CL"), nil)
+check("feed|planet_labs", MarketSubjectName.feedLabel("PL"), nil)
+check("feed|stock", MarketSubjectName.feedLabel("AAPL"), nil)
+check("feed|coin_pair", MarketSubjectName.feedLabel("BTCUSD"), nil)
+check("feed|bare_usd", MarketSubjectName.feedLabel("USD"), nil)
+check("feed|market_key", MarketSubjectName.feedLabel("__MARKET__"), nil)
+check("feed|unknown_index", MarketSubjectName.feedLabel("^RUT"), nil)
+check("feed|empty", MarketSubjectName.feedLabel(""), nil)
+// No label ever carries a code, whatever arrives.
+for code in ["^GSPC", "^IXIC", "^DJI", "^RUT", "GCUSD", "SIUSD", "CLUSD", "NGUSD", "PLUSD", "PAUSD", "HGUSD",
+             "KCUSD", "BTCUSD"] {
+    let labels = [MarketSubjectName.indexLabel(code), MarketSubjectName.commodityLabel(code),
+                  MarketSubjectName.feedLabel(code)].compactMap { $0?.uppercased() }
+    let bare = code.hasPrefix("^") ? String(code.dropFirst()) : code
+    let leaked = labels.first { $0.contains("^") || $0.contains("USD") || $0.contains(bare) }
+    check("nocode|label|\(code)", leaked.map { "LEAK: \($0)" } ?? "clean", "clean")
+}
+
 print("DONE|\(failures)")
 """
 
-#: Every check the harness above runs: 12 index + 18 commodity + 10 subject + 7 + 11 no-code.
-#: Exact, not a floor: a harness that stopped early, or a case deleted, must fail here.
-_CHECKS = 58
+#: Every check the harness above runs: 12 index + 18 commodity + 10 subject + 7 + 11 no-code, then
+#: the pill's 14 label + 12 feed + 13 no-code. Exact, not a floor: a harness that stopped early, or
+#: a case deleted, must fail here.
+_CHECKS = 97
 
 
 def _run_swift() -> str:
@@ -137,5 +178,6 @@ def test_the_harness_actually_asserted_something(swift_output: str):
     assert len(set(oks)) == _CHECKS, "two checks share a name: one of them proves nothing"
     for required in ("index|gspc", "index|untracked", "commodity|gold_pair", "commodity|usd_inside",
                      "subject|index_dji", "subject|index_unknown", "nocode|index|^GSPC",
-                     "nocode|commodity|GCUSD"):
+                     "nocode|commodity|GCUSD", "label|index_dji", "label|commodity_two_words",
+                     "feed|colgate", "nocode|label|^GSPC"):
         assert required in oks, f"the {required} case did not run"

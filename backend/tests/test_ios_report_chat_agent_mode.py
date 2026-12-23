@@ -620,7 +620,10 @@ def test_the_chip_names_the_mode_only_after_the_softened_branch():
     branch = _decl_block(label[mode_at:], "if contextType == .tickerReport")
     assert '"Cay AI · \\(mode) · \\(ref) report"' in branch
     assert '"Cay AI · \\(mode)"' in branch
-    assert re.search(r"\.lineLimit\(groundingUnavailable \|\| activeModeLabel != nil \? 2 : 1\)", chip)
+    # The mode label (~240-275 pt at the default size) wraps rather than lose the speaker or the
+    # ticker at large text sizes. Every label wraps since 2026-12-22 (a market name overran a
+    # Display Zoom screen too), and none is ever held to one line.
+    assert re.findall(r"\.lineLimit\([^)]*\)", chip) == [".lineLimit(3)"], re.findall(r"\.lineLimit\([^)]*\)", chip)
     body = _decl_block(chip, "var body: some View")
     a11y = body.find(".accessibilityElement(children: .ignore)")
     assert -1 < a11y < body.find(".accessibilityLabel(labelText"), (

@@ -156,44 +156,85 @@ struct CaydexAIChatBar: View {
 // MARK: - Suggestion Chip
 struct CaydexAISuggestionChip: View {
     let text: String
+    /// The widest the pill may be: the width of the row it sits in (`MarqueeChipRow` passes its
+    /// MEASURED viewport, never the width offered to the chip). A question that fits keeps its
+    /// one line; a wider one wraps at this width, so it is read whole. nil = no limit.
+    var maxWidth: CGFloat? = nil
     var onTap: (() -> Void)?
 
-    /// What the pill DRAWS: 11pt caption + 8pt padding top and bottom.
-    fileprivate static let visualHeight: CGFloat = 27
     /// What it can be HIT on. Apple's HIG minimum, not a tunable.
     fileprivate static let hitTargetHeight: CGFloat = 44
+
+    /// The widest the TEXT may be: the pill's limit less its own padding. nil while the row is
+    /// unmeasured (0) or too narrow to hold any text.
+    private var textMaxWidth: CGFloat? {
+        guard let maxWidth else { return nil }
+        let width = maxWidth - 2 * AppSpacing.md
+        return width > 0 ? width : nil
+    }
 
     var body: some View {
         Button(action: {
             onTap?()
         }) {
-            Text(text)
-                .font(AppTypography.caption)
-                .foregroundColor(AppColors.textSecondary)
-                // Both REQUIRED by the marquee, not cosmetic: without them a long question
-                // wraps, so the tile's width becomes a function of the width available to
-                // it, and the loop unit never settles.
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, AppSpacing.md)
-                .padding(.vertical, AppSpacing.sm)
-                .background(
-                    RoundedRectangle(cornerRadius: AppCornerRadius.pill)
-                        .cardFill()
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: AppCornerRadius.pill)
-                        .stroke(AppColors.cardBackgroundLight, lineWidth: 1)
-                )
-                // The pill stays its designed ~27pt — this is HIT AREA only, bringing the
-                // target to Apple's 44pt minimum. Padding first, `contentShape` after:
-                // `.hitSlop()` is a documented no-op on a Button label (its negative
-                // padding hands the frame straight back), and a contentShape applied
-                // BEFORE the padding would shrink back to the glyphs.
-                .padding(.vertical, (Self.hitTargetHeight - Self.visualHeight) / 2)
-                .contentShape(Rectangle())
+            // One line at the question's own width, which never depends on the width offered:
+            // the marquee needs that, or its loop unit never settles. A question wider than its
+            // row wraps AT the row (`ChipTextLayout`), never cut at the row's edge: with Display
+            // Zoom on a 375-pt iPhone the row is 288 pt, and at default size 62 of 410 shipped
+            // questions were wider than that, up to 342 pt (measured 2026-12-22). That width is
+            // still the text's and the row's alone, so the loop unit settles all the same.
+            ChipTextLayout(maxWidth: textMaxWidth) {
+                Text(text)
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.textSecondary)
+            }
+            .padding(.horizontal, AppSpacing.md)
+            .padding(.vertical, AppSpacing.sm)
+            .background(
+                RoundedRectangle(cornerRadius: AppCornerRadius.pill)
+                    .cardFill()
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: AppCornerRadius.pill)
+                    .stroke(AppColors.cardBackgroundLight, lineWidth: 1)
+            )
+            // Room for the stroke, which draws half outside the pill: a wrapped pill sets the
+            // row's height (`MarqueeChipRow`), and the row clips at its edge.
+            .padding(.vertical, AppSpacing.xxs)
+            // HIT AREA only, bringing the target to Apple's 44pt minimum: a one-line pill keeps
+            // its designed size, centred where the old fixed padding put it; a wrapped one is
+            // already taller. Frame first, `contentShape` after: `.hitSlop()` is a documented
+            // no-op on a Button label (its negative padding hands the frame straight back), and
+            // a contentShape applied BEFORE the frame would shrink back to the glyphs.
+            .frame(minHeight: Self.hitTargetHeight)
+            .contentShape(Rectangle())
         }
         .buttonStyle(PlainButtonStyle())
+    }
+}
+
+/// Lays out ONE text at its one-line width, or, when that is wider than `maxWidth`, wrapped at
+/// `maxWidth`. Either way the width is a function of the text and `maxWidth` only, never of
+/// the width proposed: the chip row lays its chips out at their own size (`fixedSize`), and a
+/// width that followed the proposal would never settle there.
+private struct ChipTextLayout: Layout {
+    let maxWidth: CGFloat?
+
+    /// The one proposal the text is measured AND placed with, so the lines it is drawn with are
+    /// the lines it was measured with.
+    private func textProposal(_ text: LayoutSubview) -> ProposedViewSize {
+        guard let maxWidth, text.sizeThatFits(.unspecified).width > maxWidth else { return .unspecified }
+        return ProposedViewSize(width: maxWidth, height: nil)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let text = subviews.first else { return .zero }
+        return text.sizeThatFits(textProposal(text))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let text = subviews.first else { return }
+        text.place(at: bounds.origin, anchor: .topLeading, proposal: textProposal(text))
     }
 }
 

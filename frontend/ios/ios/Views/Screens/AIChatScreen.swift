@@ -295,6 +295,10 @@ struct AIChatScreen: View {
                     groundingArrived: viewModel.contextGrounded,
                     agentModeLabel: reportAgentMode?.chatModeLabel
                 )
+                // A label too long for one line wraps inside this margin rather than running
+                // its capsule into the screen's edges. 8 pt, not the screen's 16: a label that
+                // fits one line today (a long book title, 353 pt on a 375-pt iPhone) keeps it.
+                .padding(.horizontal, AppSpacing.sm)
                 .padding(.top, AppSpacing.sm)
                 .padding(.bottom, AppSpacing.xs)
             }
@@ -431,20 +435,31 @@ struct AIChatScreen: View {
     }
 
     /// A user-friendly reference for the grounding chip (a ticker for asset/report
-    /// contexts; hidden for slug/order-based contexts, which aren't readable).
+    /// contexts, a market's name for index/commodity ones; hidden for slug/order-based
+    /// contexts, which aren't readable).
     private var groundingReferenceLabel: String? {
         guard let ref = viewModel.currentReferenceId, !ref.isEmpty else { return nil }
+        // First segment KEEPING empty parts (like the backend's split): "|peter_lynch"
+        // has no ticker, and must not show "PETER_LYNCH" in the ticker's place.
+        let symbol = ref.split(separator: "|", omittingEmptySubsequences: false)
+            .first.map(String.init) ?? ""
         switch viewModel.currentContextType {
-        case .tickerReport, .stock, .etf, .crypto, .index, .commodity:
-            // First segment KEEPING empty parts (like the backend's split): "|peter_lynch"
-            // has no ticker, and must not show "PETER_LYNCH" in the ticker's place.
-            return ref.split(separator: "|", omittingEmptySubsequences: false)
-                .first.map(String.init)?.uppercased()
+        case .tickerReport, .stock, .etf, .crypto:
+            return symbol.uppercased()
+        case .index:
+            // The market's name, never its data code: "Grounded on Market · ^GSPC" (2026-12-22).
+            // The chat stays grounded on the code (`currentReferenceId`). An index the name map
+            // does not know shows no name: "Grounded on Market".
+            return MarketSubjectName.indexLabel(symbol)
+        case .commodity:
+            return MarketSubjectName.commodityLabel(symbol)
         case .updatesScope:
             // The market feed's reserved key is not something to show a person, and the
-            // "|ETF" class hint is not part of the name.
+            // "|ETF" class hint is not part of the name. An index or commodity feed is named
+            // like the detail chats ("S&P 500", "Gold"); any other feed keeps its ticker.
             let scope = ref.split(separator: "|").first.map(String.init) ?? ref
-            return scope == UpdatesScope.market ? "Market" : scope.uppercased()
+            if scope == UpdatesScope.market { return "Market" }
+            return MarketSubjectName.feedLabel(scope) ?? scope.uppercased()
         case .book:
             // Resolve the curriculum order to a title. NEVER fall back to the raw order —
             // "Grounded on 2" is noise, not a reference.

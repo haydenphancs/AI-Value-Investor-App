@@ -2,7 +2,7 @@
 //  MarketSubjectName.swift
 //  ios
 //
-//  What a Cay AI question calls an index or a commodity.
+//  What a Cay AI question, and the chat's grounding pill, call an index or a commodity.
 //
 //  The detail screens' question chips are templates ("What does {symbol} actually
 //  measure?") that `ChatStartersStore.detailStarters` fills in. On an index or a commodity
@@ -71,5 +71,43 @@ enum MarketSubjectName {
     /// What a commodity screen's questions call the commodity: "gold", else "this commodity".
     static func commodityQuestionSubject(_ symbol: String) -> String {
         commodity(symbol) ?? "this commodity"
+    }
+
+    // ── the chat's grounding pill ("Grounded on Market · S&P 500") ───────────────────────────
+    //
+    // The pill at the top of the chat named the market by its code too: "Grounded on Market ·
+    // ^GSPC" (2026-12-22). It names it the way a label does: the question's name without its
+    // "the", a commodity in capitals ("Crude Oil"). A symbol these maps do not know gives nil,
+    // and the pill then names no market rather than show the code.
+
+    /// What the pill calls an index: "S&P 500", "Nasdaq Composite", "Dow Jones" (the name its
+    /// questions use). nil for any other symbol.
+    static func indexLabel(_ symbol: String) -> String? {
+        guard index(symbol) != nil else { return nil }
+        let subject = indexQuestionSubject(symbol)
+        return subject.hasPrefix("the ") ? String(subject.dropFirst(4)) : subject
+    }
+
+    /// What the pill calls a commodity, from its pair or its root: "Gold", "Crude Oil". nil for
+    /// anything else.
+    static func commodityLabel(_ symbol: String) -> String? {
+        commodity(symbol).map { (name: String) -> String in
+            name.split(separator: " ")
+                .map { (word: Substring) -> String in word.prefix(1).uppercased() + word.dropFirst() }
+                .joined(separator: " ")
+        }
+    }
+
+    /// What the pill calls an Updates feed that is a market: an index by its code ("^GSPC" →
+    /// "S&P 500"), a commodity by its PAIR only ("GCUSD" → "Gold"). The pill sees the feed's
+    /// code and not its asset class, and a bare root is often a listed stock: "CL" is
+    /// Colgate-Palmolive, never "Crude Oil". The pairs are commodities to the server too, whatever
+    /// a coin might be called (`asset_class._COMMODITY_SYMBOLS` wins over the crypto suffix).
+    /// nil for anything else: the pill keeps the feed's ticker.
+    static func feedLabel(_ scope: String) -> String? {
+        if let name = indexLabel(scope) { return name }
+        let code = scope.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard code.count > 3, code.hasSuffix("USD") else { return nil }
+        return commodityLabel(code)
     }
 }

@@ -23,6 +23,9 @@ test_ios_market_subject_name_exec.py, which needs a build slot):
 3. Every question a market screen offers, filled with each real subject, reads right: its one
    `{symbol}` mid-sentence with no article before it on an index ("the S&P 500" brings its
    own), short enough for a chip, and one Cay AI answers.
+4. The chat's grounding pill names the market through the same helper ("Grounded on Market ·
+   S&P 500", never "· ^GSPC"), and a chip wider than its row (Display Zoom, Bold Text, larger
+   text) wraps at the row's width instead of running past its edge.
 The trade-intent gate's half ("…Industrial Average down?" is not "average down") is in
 test_chat_intent.py.
 
@@ -46,6 +49,7 @@ _INDEX_VM = _IOS / "ViewModels" / "IndexDetailViewModel.swift"
 _COMMODITY_VM = _IOS / "ViewModels" / "CommodityDetailViewModel.swift"
 _CHAT_MODELS = _IOS / "Models" / "ChatModels.swift"
 _UPDATES_VIEW = _IOS / "Views" / "Screens" / "UpdatesView.swift"
+_CHAT_SCREEN = _IOS / "Views" / "Screens" / "AIChatScreen.swift"
 _CHAT_BAR = _IOS / "Views" / "Molecules" / "CaydexAIChatBar.swift"
 _MARQUEE = _IOS / "Views" / "Molecules" / "MarqueeChipRow.swift"
 _THEME = _IOS / "Theme" / "AppTheme.swift"
@@ -66,11 +70,13 @@ _MAX_CHIP_CHARS = 70
 #: A FILLED market chip must also fit, whole, on the chip row of the NARROWEST iPhone the app
 #: runs on, at the default text size. iOS 18 runs on no iPhone narrower than 375 pt (SE 2nd and
 #: 3rd generation, 12 and 13 mini), and the row is the screen less `AppSpacing.lg` each side.
-#: Display Zoom and the larger text sizes draw wider chips; such a row still pans (or drifts),
-#: and a tap fills the bar with the whole question. The Swift these numbers come from is pinned
-#: by `test_the_chip_width_check_is_the_apps_geometry`; the full Dow name must still trip it
-#: (`test_the_chip_width_limit_catches_the_dow_overflow`). Characters are not the measure: a
-#: 60-character question can be 300 pt or 356 pt.
+#: Display Zoom (a 375-pt iPhone draws 320 pt: a 288-pt row), Bold Text and the larger text sizes
+#: draw wider chips than the row: there a chip WRAPS at the row's width and the row grows to it
+#: (`test_a_chip_wider_than_its_row_wraps_there_and_the_row_grows`), so the question is read
+#: whole. One line at the default size is still the rule pinned here. The Swift these numbers
+#: come from is pinned by `test_the_chip_width_check_is_the_apps_geometry`; the full Dow name
+#: must still trip it (`test_the_chip_width_limit_catches_the_dow_overflow`). Characters are not
+#: the measure: a 60-character question can be 300 pt or 356 pt.
 _ROW_WIDTH = 375 - 2 * 16
 #: The pill's own padding: `AppSpacing.md` each side.
 _CHIP_PADDING = 2 * 12
@@ -311,6 +317,34 @@ def test_the_updates_chips_name_the_feed_the_same_way():
     assert declared == ["ChatModels.swift"], declared
 
 
+def test_the_grounding_pill_names_the_market_too():
+    """The pill at the top of the chat still read "Grounded on Market · ^GSPC" after the questions
+    stopped saying the code (2026-12-22). It asks the same helper now: "Grounded on Market · S&P
+    500", "Grounded on Commodity · Gold", and an Updates index or commodity feed by its name. The
+    chat stays grounded on the code (`currentReferenceId`); only the label changed."""
+    label = _squash(_decl_block(_code_tight(_CHAT_SCREEN), "private var groundingReferenceLabel: String?"))
+    assert 'letsymbol=ref.split(separator:"|",omittingEmptySubsequences:false).first.map(String.init)??""' in label
+    assert "case.tickerReport,.stock,.etf,.crypto:returnsymbol.uppercased()case.index:" in label, label[:300]
+    assert "case.index:returnMarketSubjectName.indexLabel(symbol)case.commodity:" in label
+    assert "case.commodity:returnMarketSubjectName.commodityLabel(symbol)case.updatesScope:" in label
+    assert ('ifscope==UpdatesScope.market{return"Market"}'
+            "returnMarketSubjectName.feedLabel(scope)??scope.uppercased()case.book:") in label
+    assert label.count("uppercased()") == 2, "a third spelling of the reference for the pill"
+
+    helper = _code_tight(_HELPER)
+    # The pill names an index the way its questions do ("Dow Jones"), without their "the".
+    assert _squash(_decl_block(helper, "static func indexLabel(")) == (
+        "{guardindex(symbol)!=nilelse{returnnil}letsubject=indexQuestionSubject(symbol)"
+        'returnsubject.hasPrefix("the")?String(subject.dropFirst(4)):subject}')
+    commodity = _squash(_decl_block(helper, "static func commodityLabel("))
+    assert commodity.startswith("{commodity(symbol).map{") and "word.prefix(1).uppercased()+word.dropFirst()" in commodity
+    # A feed is named only from an unambiguous code: an index's, or a commodity PAIR ("CL" is a stock).
+    assert _squash(_decl_block(helper, "static func feedLabel(")) == (
+        "{ifletname=indexLabel(scope){returnname}"
+        "letcode=scope.trimmingCharacters(in:.whitespacesAndNewlines).uppercased()"
+        'guardcode.count>3,code.hasSuffix("USD")else{returnnil}returncommodityLabel(code)}')
+
+
 def _chip_width(text: str) -> float:
     """The drawn width of a chip holding `text`, in points: its glyphs plus its padding."""
     missing = sorted({c for c in text if c not in _CAPTION_ADVANCE})
@@ -353,14 +387,23 @@ def test_the_chip_width_check_is_the_apps_geometry():
     # Every modifier on the pill's text that can change its width, in order. Colour, fill and
     # stroke may change freely; a second font, `.bold()`, `.tracking`, `.kerning`, `.fontWidth`
     # or any other padding widens every pill past the measured table.
-    mods, end = _chain(chip, chip.index("Text(text)") + len("Text(text)"))
-    shaped = [(n, a) for n, a in mods if n not in ("foregroundColor", "foregroundStyle", "background",
-                                                    "overlay", "contentShape")]
-    assert shaped == [("font", "AppTypography.caption"), ("lineLimit", "1"),
-                      ("fixedSize", "horizontal:true,vertical:false"), ("padding", ".horizontal,AppSpacing.md"),
-                      ("padding", ".vertical,AppSpacing.sm"),
-                      ("padding", ".vertical,(Self.hitTargetHeight-Self.visualHeight)/2")], shaped
+    text_mods, text_end = _chain(chip, chip.index("Text(text)") + len("Text(text)"))
+    assert [(n, a) for n, a in text_mods if n not in ("foregroundColor", "foregroundStyle")] == [
+        ("font", "AppTypography.caption")], text_mods
+    # The text is the wrap layout's one child (its one-line width, or the row's: see
+    # `test_a_chip_wider_than_its_row_wraps_there_and_the_row_grows`), and the pill is that plus
+    # its padding.
+    layout = chip.index("ChipTextLayout(maxWidth:textMaxWidth){Text(text)")
+    assert chip.count("ChipTextLayout(") == 1 and chip[text_end] == "}", chip[layout:text_end + 40]
+    mods, end = _chain(chip, text_end + 1)
+    shaped = [(n, a) for n, a in mods if n not in ("background", "overlay", "contentShape")]
+    assert shaped == [("padding", ".horizontal,AppSpacing.md"), ("padding", ".vertical,AppSpacing.sm"),
+                      ("padding", ".vertical,AppSpacing.xxs"),
+                      ("frame", "minHeight:Self.hitTargetHeight")], shaped
     assert chip[end] == "}" and _chain(chip, end + 1)[0] == [("buttonStyle", "PlainButtonStyle()")], chip[end:end + 60]
+    # The text's limit is the pill's less exactly that horizontal padding: a wrapped pill is the
+    # row's width, never wider.
+    assert "letwidth=maxWidth-2*AppSpacing.md" in chip and "returnwidth>0?width:nil" in chip
 
     bar = _squash(_code_tight(_CHAT_BAR))
     assert bar.count("MarqueeChipRow(") == 1
@@ -368,7 +411,7 @@ def test_the_chip_width_check_is_the_apps_geometry():
             ".padding(.horizontal,AppSpacing.lg)}") in bar, "the row's inset is AppSpacing.lg"
     body = bar[bar.index("varbody:someView{"):]
     assert body.startswith("varbody:someView{VStack(spacing:AppSpacing.sm){"), body[:80]
-    assert "CaydexAISuggestionChip(text:chip)" in _squash(_code_tight(_MARQUEE))
+    assert "CaydexAISuggestionChip(text:chip,maxWidth:chipMaxWidth)" in _squash(_code_tight(_MARQUEE))
 
     theme = _squash(_code_tight(_THEME))
     spacing = _squash(_decl_block(_code_tight(_THEME), "struct AppSpacing"))
@@ -636,11 +679,13 @@ def _placement_problems(code: str, at: int, depth: int = 0) -> list:
 
 
 #: Every call on the marquee row's views, reviewed: none takes width from its viewport or restyles
-#: the chips' text. `offset` drifts the chips and `fixedSize` lays them out at their own width.
+#: the chips' text. `offset` drifts the chips and `fixedSize` lays them out at their own width;
+#: `task` hands the measured width to the chips one update later (pinned below).
 _MARQUEE_REVIEWED = frozenset({
     "accessibilityElement", "accessibilityHidden", "accessibilityLabel", "accessibilityScrollAction",
     "background", "clipped", "contentShape", "enumerated", "fixedSize", "frame", "offset", "onAppear",
     "onChange", "onDisappear", "onPreferenceChange", "overlay", "preference", "simultaneousGesture",
+    "task",
 })
 
 
@@ -700,7 +745,7 @@ def test_nothing_narrows_the_chip_row():
     # The row itself: one viewport the screen's full width, nothing inset inside it, and the chips
     # laid out with nothing around them.
     marquee = _squash(_code_tight(_MARQUEE))
-    assert ("returnColor.clear.frame(height:Self.rowHeight).frame(maxWidth:.infinity)"
+    assert ("returnColor.clear.frame(height:max(Self.rowHeight,tileHeight)).frame(maxWidth:.infinity)"
             ".overlay(alignment:.leading){") in marquee, "the row's viewport is the full width"
     assert marquee.count(".frame(") == 2, "a second frame can narrow the row"
     for inset in (".padding(", ".safeAreaPadding(", ".contentMargins(", ".containerRelativeFrame(", ".scenePadding("):
@@ -708,9 +753,68 @@ def test_nothing_narrows_the_chip_row():
     calls = _view_calls(marquee)
     assert {"frame", "offset", "accessibilityHidden"} <= set(calls), "the marquee scan has drifted"
     assert set(calls) <= _MARQUEE_REVIEWED, sorted(set(calls) - _MARQUEE_REVIEWED)
-    at = marquee.index("CaydexAISuggestionChip(text:chip)") + len("CaydexAISuggestionChip")
+    at = marquee.index("CaydexAISuggestionChip(text:chip,maxWidth:chipMaxWidth)") + len("CaydexAISuggestionChip")
     tap = _close(marquee, at) + 1
     assert marquee[tap] == "{" and marquee[_close(marquee, tap) + 1] == "}", "the chip carries a modifier in the row"
+
+
+def test_a_chip_wider_than_its_row_wraps_there_and_the_row_grows():
+    """Display Zoom on a 375-pt iPhone leaves a 288-pt row, and at the default text size 62 of the
+    410 shipped questions (filled) are wider than that, up to 342 pt; at the 1.4× cap 89 are wider
+    than a 390-pt iPhone's 358-pt row, up to 450 pt; Bold Text adds ~4% (measured 2026-12-22 from
+    the system font). Before, such a chip stayed on one line and ran past the row's edge, so no drag
+    could ever show the whole question. Now its text wraps AT the row's measured width and the row
+    grows to the tallest chip, so every question is read whole. The width stays the text's and
+    the row's alone, never the proposal's: the marquee's loop unit needs that to settle."""
+    bar = _squash(_code_tight(_CHAT_BAR))
+    layout = _decl_block(_code_tight(_CHAT_BAR), "private struct ChipTextLayout: Layout")
+    squashed = _squash(layout)
+    # Measured at its one-line width; proposed the limit only when wider than it.
+    assert ("guardletmaxWidth,text.sizeThatFits(.unspecified).width>maxWidthelse{return.unspecified}"
+            "returnProposedViewSize(width:maxWidth,height:nil)") in squashed, squashed
+    # Sized and placed with that one proposal, and never with the parent's.
+    assert "returntext.sizeThatFits(textProposal(text))" in squashed
+    assert "text.place(at:bounds.origin,anchor:.topLeading,proposal:textProposal(text))" in squashed
+    rest = squashed.replace("proposal:ProposedViewSize", "").replace("proposal:textProposal(text)", "")
+    assert squashed.count("proposal:ProposedViewSize") == 2 and "proposal" not in rest, (
+        "the layout read the size its parent proposed")
+    # The text is never cut to a line count: wrapped, it shows every line.
+    chip = _squash(_decl_block(_code_tight(_CHAT_BAR), "struct CaydexAISuggestionChip"))
+    assert ".lineLimit(" not in chip and ".truncationMode(" not in chip and ".minimumScaleFactor(" not in chip
+    assert "varmaxWidth:CGFloat?=nil" in chip
+    # The row hands each chip its own MEASURED width, and its height follows the tallest tile.
+    marquee = _squash(_code_tight(_MARQUEE))
+    assert "privatevarchipMaxWidth:CGFloat?{wrapWidth>0?wrapWidth:nil}" in marquee
+    assert marquee.count("CaydexAISuggestionChip(text:chip,maxWidth:chipMaxWidth)") == 1
+    assert "Color.clear.frame(height:max(Self.rowHeight,tileHeight))" in marquee, "a wrapped chip is clipped"
+    assert ".preference(key:MarqueeTileHeightKey.self,value:proxy.size.height)" in marquee
+    assert ".onPreferenceChange(MarqueeTileHeightKey.self){heightinifabs(height-tileHeight)>0.5{tileHeight=height}}" in marquee
+    assert marquee.count("tileHeight=") == 1, "the tile's height is written from its measure alone"
+    assert bar.count("ChipTextLayout(") == 1
+
+
+def test_the_chips_wrap_one_update_after_the_row_is_measured():
+    """Found 2026-12-22 on the Simulator (Caydex B, Default text size): the row is first laid out
+    narrower than it ends up (252 pt, then 358 on a 390-pt iPhone). With the wrap width written
+    straight from the measure, the chips wrapped and unwrapped in ONE frame, and SwiftUI drops a
+    bound preference's second change in a frame for good — its own log said "Bound preference
+    MarqueeTileHeightKey tried to update multiple times per frame" (and MarqueeTileWidthKey). The
+    unwrap was never delivered: the row stayed a line too tall (86 px round 82-px chips) and the
+    loop unit stayed the wrapped tile's, so the row jumped back mid-drag. So the chips read a
+    second width, `wrapWidth`, which ONLY a task keyed on the measure writes: each new width is
+    then laid out in a frame of its own, and its one change is delivered."""
+    marquee = _squash(_code_tight(_MARQUEE))
+    assert "@StateprivatevarwrapWidth:CGFloat=0" in marquee
+    # The chips wrap at it, never at the measure itself.
+    assert "privatevarchipMaxWidth:CGFloat?{wrapWidth>0?wrapWidth:nil}" in marquee
+    getter = marquee.split("privatevarchipMaxWidth:CGFloat?{", 1)[1].split("}", 1)[0]
+    assert "viewportWidth" not in getter, "the chips wrap in the frame that measured the row"
+    # Written by exactly one thing: a task restarted by each new measure, holding that measure.
+    assert ".task(id:viewportWidth){[width=viewportWidth]inwrapWidth=width}" in marquee
+    assert marquee.count("wrapWidth=") == 1, "the wrap width is written outside its task"
+    # The measure itself is still written by its handler alone, as on main.
+    assert ".onPreferenceChange(MarqueeViewportWidthKey.self){widthinifabs(width-viewportWidth)>0.5{viewportWidth=width}}" in marquee
+    assert marquee.count("viewportWidth=") == 1
 
 
 def test_these_scans_are_not_vacuous():

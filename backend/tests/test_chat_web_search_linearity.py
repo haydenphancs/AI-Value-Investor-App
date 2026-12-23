@@ -65,7 +65,8 @@ _UNITS = ("a.", "9.", "9,", "1 ", "$1.", "shares ", "rose ", "a ", "-", "%", " "
 _NEW_PATTERNS = {
     ci: ("_WEB_EXPLICIT_RE", "_WEB_NEWS_RE", "_MARKET_DATA_RE",
          # 2026-12-22
-         "_SECOND_PERSON_RE", "_CLAUSE_END_RE", "_SELL_OFF_NOUN_MASK_RE"),
+         "_SECOND_PERSON_RE", "_CLAUSE_END_RE", "_SELL_OFF_NOUN_MASK_RE", "_INDUSTRIAL_AVERAGE_RE",
+         "_FACT_MASK_RE", "_ASKED_MORE_RE"),
     cws: ("_CONSENT_DIGITS_RE", "_SENTENCE_SPLIT_RE", "_FIG_RE", "_MARKET_SUBJECT_RE",
           "_MOVE_VERB_RE", "_MOVE_CLAUSE_RE", "_FUNDAMENTAL_RE", "_MCAP_RE", "_PRICE_MARKER_RE",
           "_VOL_INDEX_RE", "_Q_MARKET_RE", "_Q_TICKER_PRICE_RE",
@@ -155,7 +156,13 @@ _OPENERS = ("a couple", "a couple of", "what's the latest", "what's new with", "
             "a generational", "dca", "stay", "take", "lock in", "x's", "?", "where will nvda", "will it", "which",
             "what if", "how much", "what should i do with my", "is it time for me",
             # 2026-12-22: "good price to buy" and 4,000 spaces cost 31 ms (a lookahead's two adjacent runs)
-            "good price to buy", "right point to buy", "best spot to buy", "is $150 a good price to buy")
+            "good price to buy", "right point to buy", "best spot to buy", "is $150 a good price to buy",
+            # the second pass's rules (2026-12-22)
+            "that's", "what's a buy", "which are the best buys", "or a", "or a time to pick up", "buy back",
+            "add back", "get back in", "explain:", "premium or", "bargain or", "value trap or", "worth holding",
+            "is worth holding", "worry that hedge funds", "was nvda", ",", ", buy", "buy the rumor on",
+            "whether you would", "industrial", "was nvda a better buy", "worry that funds own",
+            "can i see what hedge funds own")
 _RUNS = (" ", "\n", ". ", ", ", "? ", "\t", "\r\n", " \n")
 
 
@@ -189,7 +196,7 @@ def test_the_opener_check_is_not_vacuous():
 
 
 @pytest.mark.parametrize("fn", [ci.web_ask_kind, ci.is_market_data_question, ci.web_fallback_topic,
-                                ci.answer_ask_kind, ci.is_trade_intent,
+                                ci.answer_ask_kind, ci.is_trade_intent.__wrapped__,
                                 cws._scrub_market_figures, cws._is_market_data_query,
                                 cws.sanitize_web_query])
 @pytest.mark.parametrize("unit", ["search the web ", "a.", "rose 1% ", "price ", ". " , "x" * 7 + " ",
@@ -253,7 +260,9 @@ def test_after_definitions_masks_only_a_head():
 
 
 def test_the_gate_costs_about_what_a_plain_message_costs():
-    """`is_trade_intent` on each slow input, against its twin (that draft: 2.5 to 11 times)."""
+    """`is_trade_intent` on each slow input, against its twin (that draft: 2.5 to 11 times). Uncached: the
+    cache would time a dictionary lookup."""
+    gate = ci.is_trade_intent.__wrapped__
     d4, x4 = "explain. " * 4, "xplain. " * 4 + "...."
     prose = "the company makes chips " * 200
     pairs = (
@@ -267,5 +276,5 @@ def test_the_gate_costs_about_what_a_plain_message_costs():
     )
     for attack, twin in pairs:
         assert len(attack) <= _N and len(twin) <= _N
-        assert _cheap_against(lambda: ci.is_trade_intent(attack), lambda: ci.is_trade_intent(twin), 3.0, 0.002), \
+        assert _cheap_against(lambda: gate(attack), lambda: gate(twin), 3.0, 0.002), \
             repr(attack[:24])

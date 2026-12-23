@@ -899,6 +899,15 @@ async def test_a_commodity_named_by_its_word_or_root_reads_the_commodity_on_its_
     call, note = await ask(crude, "GOLD")
     assert call[0] == "GOLD", call
     assert "not as gold. To read gold's news, call get_ticker_news with GCUSD;" in note, note
+    # A pair's "/" or "." never hides gold's own word for its pair (2026-12-22, second pass): "XAU/USD"
+    # and "XAU.USD" are "XAUUSD", read as gold on its own screen and on another commodity's, as
+    # "XAU-USD" already was. Before, the first was refused and the second went to the crypto feed.
+    for arg in ("XAU/USD", "XAU.USD", "xau/usd", "XAU-USD"):
+        call, note = await ask(gold, arg)
+        assert call == ("GCUSD", False), (arg, call)
+        assert "XAUUSD was read as gold because this is the gold screen" in note, (arg, note)
+        call, note = await ask(crude, arg)
+        assert call == ("GCUSD", False) and "XAUUSD was read as gold." in note, (arg, call, note)
     # Only a root + "USD" is a commodity's pair (2026-12-22): "C.L" and "G.C" are no pair, so they keep
     # their own read, never "CL" (Colgate's listing) or gold's pair with no note.
     for handlers in (gold, crude):
@@ -942,13 +951,25 @@ async def test_a_commodity_named_by_its_word_or_root_reads_the_commodity_on_its_
         (dict(screen_symbol="AAPL", screen_asset_type="STOCK"), "SILVER", "SILVER"),
         (dict(screen_symbol="^GSPC", screen_asset_type="INDEX"), "GOLD", "GOLD"),
         ({}, "GOLD", "GOLD"),
-        # A commodity's pair written with a separator is read as the pair only on a commodity screen.
-        (dict(screen_symbol="AAPL", screen_asset_type="STOCK"), "GC-USD", "GC-USD"),
-        (dict(screen_symbol="^GSPC", screen_asset_type="INDEX"), "GC-USD", "GC-USD"),
-        ({}, "GC-USD", "GC-USD"),
     ):
         call, note = await ask(build_chat_tool_handlers(svc, **kw), arg)
         assert call[0] == want and note == "", (kw, arg, call, note)
+    # A commodity's pair written with a separator is that commodity's pair on EVERY screen
+    # (2026-12-22, second pass): off the commodity screens "GC-USD" was fetched as written, and the
+    # news reader, deriving the class from it, read the crypto feed. The pair it reads now is a
+    # commodity to that reader; a coin's and a company's dashed codes keep their own read.
+    for kw in (dict(screen_symbol="AAPL", screen_asset_type="STOCK"),
+               dict(screen_symbol="^GSPC", screen_asset_type="INDEX"),
+               dict(screen_symbol="BTCUSD", screen_asset_type="CRYPTO"), {}):
+        handlers = build_chat_tool_handlers(svc, **kw)
+        for arg, pair in (("GC-USD", "GCUSD"), ("gc.usd", "GCUSD"), ("GC/USD", "GCUSD"),
+                          ("si usd", "SIUSD"), ("CL_USD", "CLUSD")):
+            call, note = await ask(handlers, arg)
+            assert call == (pair, None) and note == "", (kw, arg, call, note)
+            assert detect_asset_class(call[0], include_bare_coins=True) == "commodity", (kw, arg)
+        for arg in ("BTC-USD", "BRK-B", "KC-USD"):
+            call, _ = await ask(handlers, arg)
+            assert call[0] == arg, (kw, arg, call)
     # A stock screen still refuses a spaced name (only a commodity screen reads one).
     count = len(seen)
     out = await build_chat_tool_handlers(svc, screen_symbol="AAPL", screen_asset_type="STOCK")[
@@ -979,6 +1000,9 @@ def test_every_commodity_alias_table_entry_names_the_apps_commodity():
     key = chat_tools._commodity_alias_key
     assert key({"ticker": " natural-gas "}) == "NATURALGAS" and key({"symbol": "Crude_Oil"}) == "CRUDEOIL"
     assert key({"ticker": "natural gas usd"}) == "NATURALGASUSD"
+    # A pair's separator before "USD" is dropped, and only there: "C.L" stays "C.L".
+    assert key({"ticker": "XAU/USD"}) == key({"ticker": "xau.usd"}) == key({"ticker": "XAU-USD"}) == "XAUUSD"
+    assert key({"ticker": "C.L"}) == "C.L" and key({"ticker": "G.C"}) == "G.C"
     # Normalized first: a full-width or zero-width spelling is the same word.
     assert key({"ticker": "\uff47\uff4f\uff4c\uff44"}) == key({"ticker": "go\u200bld"}) == "GOLD"
     assert key({"ticker": None}) == key({}) == key(None) == key({"ticker": 7}) == ""

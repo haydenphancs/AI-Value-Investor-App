@@ -114,28 +114,65 @@ def _squash(text: str) -> str:
     return re.sub(r"\s+", "", text)
 
 
+#: A string literal's opening: its `#`s (a raw string) and one quote or three (a multi-line one).
+_STRING_OPEN = re.compile(r'(#*)("""|")')
+
+
 def _strip_trailing_comments(text: str) -> str:
-    """Each line less its trailing `// …` comment, cut outside string literals only: `Text("a // b")`
-    keeps its string and "https://x" is never a comment (2026-12-22: the regex this replaced cut a
-    string holding "//" anywhere but after a colon)."""
-    out = []
-    for line in text.split("\n"):
-        in_str, i, cut = False, 0, len(line)
-        while i < len(line):
-            c = line[i]
-            if in_str:
-                if c == "\\":
-                    i += 1
-                elif c == '"':
-                    in_str = False
-            elif c == '"':
-                in_str = True
-            elif line.startswith("//", i):
-                cut = i
-                break
+    """Each line less its trailing `// …` comment, cut outside string literals only.
+
+    A small Swift lexer, not a quote toggle. A string's delimiter is its quotes and its `#`s:
+    `#"…"#` is raw, so a backslash is plain text there and only `"#` ends it. `\\(…)` (`\\#(…)` in
+    a raw string) opens code inside a string, and that code may hold strings of its own. A
+    `\"\"\"` string runs across lines. So `Text("a // b")`, "https://x", `"\\(f("a // b"))"` and
+    `#"say "hi // there"#` keep their text, and a comment after `#"\\"#` is still cut (2026-12-22:
+    the quote toggle this replaced cut the first nested string and the raw one, and kept that
+    comment; the regex before it cut any string holding "//" anywhere but after a colon)."""
+    out, i, n = [], 0, len(text)
+    # Innermost first: ("str", pounds, multi-line) or ("code", open parentheses).
+    stack: list = []
+    while i < n:
+        top = stack[-1] if stack else None
+        if top is None or top[0] == "code":
+            if text.startswith("//", i):
+                end = text.find("\n", i)
+                i = n if end < 0 else end
+                continue
+            opened = _STRING_OPEN.match(text, i) if text[i] in '#"' else None
+            if opened:
+                out.append(opened.group(0))
+                i = opened.end()
+                stack.append(("str", len(opened.group(1)), opened.group(2) == '"""'))
+                continue
+            if top is not None and text[i] == "(":
+                stack[-1] = ("code", top[1] + 1)
+            elif top is not None and text[i] == ")":
+                if top[1] == 0:
+                    stack.pop()      # the interpolation ends: back inside its string
+                else:
+                    stack[-1] = ("code", top[1] - 1)
+            out.append(text[i])
             i += 1
-        out.append(line[:cut])
-    return "\n".join(out)
+            continue
+        _, pounds, multi = top
+        close = ('"""' if multi else '"') + "#" * pounds
+        escape = "\\" + "#" * pounds
+        if text.startswith(close, i):
+            out.append(close)
+            i += len(close)
+            stack.pop()
+        elif text.startswith(escape, i) and i + len(escape) < n:
+            after = i + len(escape)
+            out.append(text[i:after + 1])
+            i = after + 1
+            if text[after] == "(":
+                stack.append(("code", 0))
+        else:
+            if text[i] == "\n" and not multi:
+                stack.pop()          # an unclosed one-line string ends with its line
+            out.append(text[i])
+            i += 1
+    return "".join(out)
 
 
 def _code_tight(path: Path) -> str:
@@ -829,6 +866,20 @@ def test_these_scans_are_not_vacuous():
     assert _strip_trailing_comments(snippet) == 'let u = "https://x/y" \nlet v = 1 ', "the strip ate a URL or kept a comment"
     in_string = 'Text("a // b").padding(.horizontal, 8) // why\nText("x\\"//y") // z'
     assert _strip_trailing_comments(in_string) == 'Text("a // b").padding(.horizontal, 8) \nText("x\\"//y") '
+    # A string inside an interpolation, a raw string, a multi-line string (2026-12-22, second pass):
+    # each keeps its "//", and the comment after it is still cut.
+    for code, kept in (
+        (r'Text("\(f("a // b"))").padding(8) // c', r'Text("\(f("a // b"))").padding(8) '),
+        (r'Text("\(f("\(g("// x"))"))") // c', r'Text("\(f("\(g("// x"))"))") '),
+        (r'let r = #"say "hi // there"# // c', r'let r = #"say "hi // there"# '),
+        (r'let r = #"a \#(f("x // y")) b"# // c', r'let r = #"a \#(f("x // y")) b"# '),
+        (r'let r = #"\"# // c', r'let r = #"\"# '),
+        (r'let r = ##"a "# // b"## // c', r'let r = ##"a "# // b"## '),
+        ('let m = """\nhttps://x // y\n"""\nlet v = 1 // two', 'let m = """\nhttps://x // y\n"""\nlet v = 1 '),
+        ('#if DEBUG // dev\n.padding(8) // c', '#if DEBUG \n.padding(8) '),
+        ('Text("open // a\nlet v = 1 // two', 'Text("open // a\nlet v = 1 '),
+    ):
+        assert _strip_trailing_comments(code) == kept, (code, _strip_trailing_comments(code))
     # Every `#if` form is read through (2026-12-22), and a chain never stops unread at one.
     for directive in ("#ifDEBUG", "#if!DEBUG", "#ifos(iOS)", "#if(DEBUG)", "#if!(DEBUG)", "#if!(os(iOS)&&DEBUG)",
                       "#ifcanImport(UIKit)||DEBUG"):
@@ -895,10 +946,74 @@ def test_every_index_and_commodity_template_has_its_subject_mid_sentence(path):
     assert doubled == [], doubled
 
 
+def test_the_producers_chip_names_the_commodity_plainly(monkeypatch):
+    """Filled with the commodity's name, "Who are the biggest producers behind {symbol}?" read "…behind
+    gold?" (2026-12-22, second pass). Both catalogues ask "…producers of {symbol}?", and a stored row
+    still holding the old wording (the pool is seeded by hand) is served in the new one."""
+    from types import SimpleNamespace
+
+    from app.services import chat_starters_service as cs
+
+    for path in _CATALOGUES:
+        commodity = json.loads(path.read_text(encoding="utf-8"))["detail"]["commodity"]
+        assert "Who are the biggest producers of {symbol}?" in commodity, path.name
+        assert [t for t in commodity if "producers behind" in t] == [], path.name
+    rows = [{"text": t, "scope": "commodity"} for t in (
+        "Who are the biggest producers behind {symbol}?", "  who are the biggest PRODUCERS behind {symbol}? ",
+        "Who are the biggest producers of {symbol}?", "How cyclical is {symbol}?")]
+    query = SimpleNamespace(execute=lambda: SimpleNamespace(data=rows))
+    for name in ("select", "eq", "limit"):
+        setattr(query, name, lambda *a, **k: query)
+    monkeypatch.setattr(cs, "get_supabase", lambda: SimpleNamespace(table=lambda name: query))
+    pools = cs.ChatStartersService.__new__(cs.ChatStartersService)._read_pool_rows()
+    assert sorted(pools["commodity"]) == ["How cyclical is {symbol}?", "Who are the biggest producers of {symbol}?"]
+
+
+def _theme_categories() -> set:
+    """Every `trending_themes.category` a migration seeded or renamed a theme to: the names the live
+    "What's driving {name} …?" chip fills in. A category typed in Studio is not here."""
+    names: set = set()
+    for path in sorted((_REPO / "backend" / "database" / "migrations").glob("*.sql")):
+        sql = path.read_text(encoding="utf-8")
+        for rows in re.findall(r"INSERT\s+INTO\s+public\.trending_themes\s*\(\s*slug\s*,\s*category\b[^)]*\)"
+                               r"\s*VALUES(.*?);", sql, re.S | re.I):
+            names |= set(re.findall(r"\(\s*'[^']*'\s*,\s*'([^']+)'", rows))
+        names |= set(re.findall(r"UPDATE\s+public\.trending_themes\s+SET\s+category\s*=\s*'([^']+)'", sql, re.I))
+    return names
+
+
+def _server_chips() -> list:
+    """The chips the server writes from the live tape (`chat_starters_service`), filled with every
+    sector and theme name and the widest of each other part: the session word, a six-letter ticker
+    of the widest glyph and a four-digit move. The two fixed ones too."""
+    from app.integrations.fmp import FMPClient
+    from app.services import chat_starters_service as cs
+
+    whens = ["today"] + [f"on {day}" for day in ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")]
+    themes = _theme_categories()
+    assert len(themes) >= 8 and {"Critical Minerals", "AI & Semiconductors"} <= themes, sorted(themes)
+    sectors = list(FMPClient._SECTOR_ETFS)
+    assert len(sectors) == 11 and "Communication Services" in sectors, sectors
+    symbol, pct = "WWWWWW", "1000%"
+    chips = list(cs._FIXED_TAPE_TEXTS)
+    for when in whens:
+        chips += [cs._HOT_SECTOR_TEMPLATE.format(name=n, direction=d, when=when)
+                  for n in sectors for d in ("leading", "lagging")]
+        chips += [cs._HOT_TOPIC_TEMPLATE.format(name=n, when=when) for n in sorted(themes)]
+        chips += [t.format(symbol=symbol, pct=pct, when=when) for _, t in cs._HOT_TICKER_TEMPLATES]
+    chips.append(cs._TRENDING_TEMPLATE.format(symbol=symbol))
+    assert len(chips) >= 2 + 8 * (22 + 8 + 2) + 1, len(chips)
+    # Each is a chip the server can write: its tape reading knows every one of them.
+    assert [q for q in chips if not cs.is_tape_bound(q)] == [], "a template here has drifted"
+    return chips
+
+
 def test_the_rows_other_chips_fit_it_too():
-    """The same row shows the Updates Market tab's four questions and the general starters (`global`),
-    which have no subject to fill. Each must fit it too: before 2026-12-22 the width check read only the
-    index, commodity and named-feed chips, so a 380-pt chip in either set passed."""
+    """The same row shows the Updates Market tab's four questions, the general starters (`global`),
+    which have no subject to fill, and the server's live chips. Each must fit it too: before 2026-12-22
+    the width check read only the index, commodity and named-feed chips, so a 380-pt chip in any of
+    these passed; the server's own chips were never measured until the second pass (its widest,
+    "Why is Communication Services lagging on Wed?", is 282.9 of the row's 343 pt)."""
     block = _decl_block(_code_tight(_CHAT_MODELS), "static func forUpdates(")
     market = re.findall(r'"((?:[^"\\\n]|\\.)*)"', block[block.index("} else {"):])
     assert len(market) == 4 and "What's driving the market today?" in market, market
@@ -908,6 +1023,7 @@ def test_the_rows_other_chips_fit_it_too():
         assert isinstance(pool, list) and len(pool) >= 50, (path.name, type(pool))
         chips += [str(q) for q in pool]
     assert [q for q in chips if "{" in q or "\\(" in q] == [], "a template here would show its placeholder"
+    chips += _server_chips()
     assert [q for q in chips if len(q) > _MAX_CHIP_CHARS] == []
     wide = {q: round(_chip_width(q), 1) for q in chips if _chip_width(q) > _ROW_WIDTH}
     assert wide == {}, f"wider than the chip row on a 375-pt iPhone: {wide}"

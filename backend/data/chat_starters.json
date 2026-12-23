@@ -183,7 +183,7 @@
     ],
     "commodity": [
       "What drives the price of {symbol}?",
-      "Who are the biggest producers behind {symbol}?",
+      "Who are the biggest producers of {symbol}?",
       "How cyclical is {symbol}?",
       "What is the demand picture for {symbol}?",
       "How does the dollar affect {symbol}?",

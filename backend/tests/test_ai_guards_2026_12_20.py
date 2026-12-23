@@ -562,7 +562,7 @@ _UNITS = ["I'm a ", "i am an ai ", "as a ai model ", "I was made ", "trained by 
 @pytest.mark.parametrize("unit", _UNITS)
 def test_every_guard_is_linear_on_hostile_input(unit):
     text = (unit * 8000)[:8000]
-    for fn in (enforce_answer, is_trade_intent, web_ask_kind, is_answerable_chip, cs.validate_message,
+    for fn in (enforce_answer, is_trade_intent.__wrapped__, web_ask_kind, is_answerable_chip, cs.validate_message,
                cs.strip_trailing_disclaimer, cws._scrub_market_figures, cws.sanitize_web_query):
         started = time.thread_time()
         fn(text)

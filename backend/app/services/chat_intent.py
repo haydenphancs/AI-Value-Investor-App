@@ -42,6 +42,7 @@ Pure, no I/O, never raises.
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
 from typing import Optional
@@ -59,8 +60,9 @@ logger = logging.getLogger(__name__)
 # actually ships (congressional trades, 13F holdings, the Buy/Sell meter). Do not
 # prune without re-running the table in tests/test_chat_intent.py.
 _MASK_PATTERNS = (
-    # `buy` as a corporate / product noun
-    r"buy\s?backs?", r"share\s+repurchases?",
+    # `buy` as a corporate / product noun — never "buy back in / into", a person going back in: "Should I
+    # buy back in?" (2026-12-22).
+    r"buy(?:backs?|\sbacks|\sback(?!\s+in(?:to)?\b))", r"share\s+repurchases?",
     r"buy\s+now,?\s+pay\s+later", r"\bbnpl\b",           # Affirm / Klarna business model
     # `short` as a metric, not an action
     r"short\s+interest", r"short[\s-]term", r"short\s+ratio", r"short\s+float",
@@ -135,8 +137,56 @@ _SELL_OFF_NOUN_MASK_RE = re.compile(
 )
 
 
+# The Dow's own "Average" is never the verb "average down": "Is the Dow Jones Industrial   Average down
+# 2%?" is a fact at any spacing (2026-12-22). The word is replaced by as many underscores, so every word
+# boundary and every length the 60-character windows measure stays where it was.
+_INDUSTRIAL_AVERAGE_RE = re.compile(r"(\bindustrial\s+)average\b", re.IGNORECASE)
+
+
+# A fact asked about, hidden only when nothing more is asked after it (2026-12-22): see `_mask_facts`.
+_FACT_MASK_RE = re.compile("|".join((
+    # A look back at a pick (2026-12-22): "Was NVDA a better buy than AMD last year?" — never "Was wondering,
+    # is NVDA a better buy?" or "…, and is it still?", where the question that follows is the user's.
+    r"\b(?:was|were|wasn['’]t|weren['’]t)\s+(?!(?:i|we|wondering|thinking|curious|hoping|asking)\b)"
+    r"(?:(?!(?:is|are|isn['’]t|aren['’]t|should|would|could|can|will|do|does|if|whether)\b)\S{1,30}\s+){1,5}?"
+    r"(?:an?|the)\s+better\s+(?:buy|investment|bet)\b",
+    # What OTHERS own, asked about as a fact (2026-12-22): "Should I worry that hedge funds own so much NVDA?",
+    # "Can I see what hedge funds own?" — never "Should I copy what insiders own?" or "Hedge funds own NVDA.
+    # Should I?", where owning it is the user's decision.
+    r"\b(?:worr(?:y|ied|ying)|care|concerned|know|see|check|wonder(?:ing)?|aware|bothered|alarmed|nervous|"
+    r"scared|afraid|matter)\s+(?:(?:about|that|if|whether|what|which|how\s+much)\s+)?(?:\S{1,30}\s+){0,3}?"
+    r"(?:funds?|institutions|insiders|investors|managers|whales|billionaires|politicians|they|others|people|banks|"
+    r"analysts|members|executives|founders|shareholders|holders|etfs|pensions|endowments|firms|companies|families)"
+    r"\s+(?:(?:still|already|actually|really|now|collectively|also|currently|all|even|together|jointly)\s+)?own\b",
+)), re.IGNORECASE)
+# What asks more: a clause mark, "and / or / but / then", a first-person word, a present-tense question word.
+_ASKED_MORE_RE = re.compile(
+    r"[,;:]|\s[-–—]|\b(?:and|or|but|then|i|we|me|my|us|our|is|are|isn['’]t|aren['’]t|should|would|could|can|"
+    r"will|do|does)\b",
+    re.IGNORECASE,
+)
+
+
+def _mask_facts(text: str) -> str:
+    """Hide a look back or another's holding asked about as a fact ("Was NVDA a better buy than AMD last
+    year?", "Can I see what hedge funds own?") only when nothing more is asked anywhere after it. Those
+    phrases hold the verb ("buy", "own") that production read a decision through, and a decision the user
+    adds may carry no trade verb of its own: "…? Should I switch?", "…own and copy it?". The last place
+    that asks more is found once, so a turn costs one scan however many phrases it holds."""
+    last = None
+
+    def hide(m: "re.Match[str]") -> str:
+        nonlocal last
+        if last is None:
+            last = max((more.start() for more in _ASKED_MORE_RE.finditer(text)), default=-1)
+        return " " if m.end() > last else m.group(0)
+
+    return _FACT_MASK_RE.sub(hide, text)
+
+
 def _mask(text: str) -> str:
-    return _SELL_OFF_NOUN_MASK_RE.sub(lambda m: m.group(1) + " ", _MASK_RE.sub(" ", text))
+    masked = _SELL_OFF_NOUN_MASK_RE.sub(lambda m: m.group(1) + " ", _MASK_RE.sub(" ", _mask_facts(text)))
+    return _INDUSTRIAL_AVERAGE_RE.sub(lambda m: m.group(1) + "_______", masked)
 
 # ── 2. DEFINITIONAL SUPPRESSOR ───────────────────────────────────────────────
 # "What does 'take profit' mean?" is a vocabulary lesson, not a decision. Only
@@ -149,8 +199,10 @@ def _mask(text: str) -> str:
 # "And / So / But" and a definition is read whole. Reading those as definitions hid the decision in
 # "What's the difference between VOO and VTI—is VOO a buy?" and "So what does that mean, sell or hold?"
 # (2026-12-22): a missed note is a compliance miss, an extra one only a line of text.
+# "Explain whether / if …" asks for a verdict, not a definition: "Explain whether NVDA is a good buy?"
+# (2026-12-22).
 _DEFINITIONAL_RE = re.compile(
-    r"^\W*(?:explain\b|define\b|meaning\s+of\b|difference\s+between\b"
+    r"^\W*(?:explain\b(?!\s+(?:whether|if)\b)|define\b|meaning\s+of\b|difference\s+between\b"
     r"|what\s+does\b(?=.{0,60}\bmean)|what\s+do\b(?=.{0,60}\bmean))",
     re.IGNORECASE,
 )
@@ -158,13 +210,15 @@ _FIRST_PERSON_RE = re.compile(
     r"(?:^|\W)(?:i|i'm|i've|im|ive|my|mine|we|our|us|me)(?:\W|$)", re.IGNORECASE
 )
 _SECOND_PERSON_RE = re.compile(r"(?:^|\W)(?:you|u(?!\.\w)|ya)(?:['’](?:d|re|ll|ve))?\b(?!\s{0,3}mean\b)", re.IGNORECASE)
-# Where a clause ends: a sentence mark or a run of them ("??", "?\n"; never a colon: "Define: take
-# profit"), a spaced dash, a comma before a new question ("…, and is VOO a buy?", "…, buy or sell?") or
-# "and" before one ("… and which is the better buy?"). Never "and" before a trade word: "the difference
-# between buy and hold" is one clause.
+# Where a clause ends: a sentence mark or a run of them ("??", "?\n"), a spaced dash, a comma before a new
+# question ("…, and is VOO a buy?", "…, buy or sell?") or "and" before one ("… and which is the better
+# buy?"). Never "and" before a trade word: "the difference between buy and hold" is one clause. A colon only
+# before a question's own first word ("Explain: is NVDA a buy at these levels?", 2026-12-22), never before
+# a term: "Define: take profit".
 _CLAUSE_END_RE = re.compile(
     r"[?!.;\n]+|\s[-–—]{1,2}\s"
     r"|,\s{0,3}(?=(?:and|but|so|or|is|are|should|would|could|can|do|does|which|what|how|when|worth|time|buy)\b)"
+    r"|:\s{0,3}(?=(?:is|are|should|would|could|can|do|does|did|will|which|what|how|when|worth|time)\b)"
     r"|\s(?:and|but|so)\s+(?=(?:is|are|should|would|could|can|which|worth)\b)",
     re.IGNORECASE,
 )
@@ -189,6 +243,21 @@ def _after_definitions(text: str) -> Optional[str]:
             return rest
     return None
 
+
+def _not_after(phrases) -> str:
+    """Negative lookbehinds for whole phrases ending one space before the match: Python's lookbehind is
+    fixed-width, so the phrases are grouped by length."""
+    by_len = {}
+    for p in phrases:
+        by_len.setdefault(len(p), []).append(re.escape(p))
+    return "".join(r"(?<!\b(?:" + "|".join(sorted(ps)) + r")\s)" for _, ps in sorted(by_len.items()))
+
+
+# "buy", never "buy back" (a company's buyback), but "buy back in / into" is a person going back in
+# (2026-12-22). On masked text the mask has already hidden a one-space "buy back"; this guards wider
+# spacing there, and every spacing on the unmasked text the bare decisions read.
+_BUY_NOT_BACK = r"buy\b(?!\s+back\b(?!\s+in(?:to)?\b))"
+
 # ── 3. ADVISORY FRAME — "is this about MY decision?" ─────────────────────────
 _FRAME_RE = re.compile("|".join((
     r"\b(?:should|shall|must|ought|can|could|would|do|did|will)\s+(?:i|we)\b",
@@ -205,8 +274,11 @@ _FRAME_RE = re.compile("|".join((
     # "buy back" / "buy-back" with one space run on each side of the dash, never two in a row: a turn
     # of "good price to buy" and 4,000 spaces cost 31 ms (2026-12-22).
     r"\b(?:good|great|right|better|best|ideal|fair|attractive)\s+(?:price|level|point|spot|place)\s+to\b"
-    r"(?!\s+buy(?:\s*-\s*|\s*)backs?\b)",
+    r"(?!\s+buy(?:\s*-\s*|\s*)backs?\b(?!\s+in(?:to)?\b))",
     r"\b(?:i|we)\s+(?:should|ought\s+to|must)\b",
+    # Your view asked inside a request (2026-12-22): "Explain whether you would buy AAPL here", "Tell me if
+    # you'd sell TSLA now".
+    r"\b(?:whether|if)\s+(?:you|u)(?:\s+(?:would|should|will|could|might)|['’]d)\b",
     r"\bworth\s+(?:buying|selling|holding|shorting|adding|owning|investing|a\s+buy)\b",
     r"\bwhen\s+(?:to|should\s+i|do\s+i)\b",
     r"\bhow\s+(?:much|many)\s+(?:should|shares\s+should|do\s+i)\b",
@@ -217,8 +289,8 @@ _FRAME_RE = re.compile("|".join((
 # ── 4. TRADE VERB — "about buying/selling what?" ─────────────────────────────
 # "average down", never the Dow's own name: "What would drag the Dow Jones Industrial Average down?"
 # is a forecast (2026-12-22), while "Should I average down on the Dow Jones Industrial Average?"
-# keeps its verb. A lookbehind, not a mask, so the text the 60-character windows measure stays the same.
-_AVERAGE_DOWN = r"(?<!industrial\s)(?<!industrial\s\s)\baverage\s+down\b"
+# keeps its verb. The name's "Average" is hidden by `_mask`, at any spacing.
+_AVERAGE_DOWN = r"\baverage\s+down\b"
 _VERB_RE = re.compile("|".join((
     r"\bbuy(?:ing)?\b", r"\bsell(?:ing)?\b", r"\bhold\b", r"\bshort(?:ing)?\b",
     r"\btrim(?:ming)?\b", r"\bdump(?:ing)?\b", r"\bexit(?:ing)?\b", r"\binvest(?:ing)?\b",
@@ -244,6 +316,10 @@ _VERB_RE = re.compile("|".join((
     r"\baccumulat(?:e|ing)\b", r"\benter\s{0,3}(?:[?.!,]|$)",
     r"\benter\s+(?:now|here|today|a\s+(?:position|trade)|(?:the|this)\s+(?:position|trade|market|stock))\b",
     r"\bjump\s+(?:back\s+)?in\b", r"\bunload\b", r"\bditch\b",
+    # Going back in (2026-12-22): "Should I add back?", "Should I get back in?" — never "add back
+    # depreciation", "get back in touch".
+    r"\badd\s+back(?:\s+in(?:to)?\b|\s{0,3}(?:[?.!,]|$))",
+    r"\bget\s+back\s+in(?:\s{0,3}(?:[?.!,]|$)|\s+(?:now|here|today|at|on|before|after|again)\b)",
     r"\block\s+in\s+(?:my\s+|the\s+|some\s+)?(?:gains?|profits?)\b", r"\bscale\s+(?:in|out|into)\b",
     r"\brebalance\b",
 )), re.IGNORECASE)
@@ -266,15 +342,6 @@ _DECISION_VERB = (
 )
 
 
-def _not_after(phrases) -> str:
-    """Negative lookbehinds for whole phrases ending one space before the match: Python's lookbehind is
-    fixed-width, so the phrases are grouped by length."""
-    by_len = {}
-    for p in phrases:
-        by_len.setdefault(len(p), []).append(re.escape(p))
-    return "".join(r"(?<!\b(?:" + "|".join(sorted(ps)) + r")\s)" for _, ps in sorted(by_len.items()))
-
-
 # A verdict in the past, with up to one adverb: "was a smart move", "was really a smart move", "weren't a
 # good idea", "have been a good decision".
 _LOOK_BACK_VERDICT = _not_after(
@@ -282,6 +349,15 @@ _LOOK_BACK_VERDICT = _not_after(
     + [f"{v} {a}" for v in ("was", "were", "been")
        for a in ("really", "actually", "not", "truly", "still", "also", "ultimately", "definitely",
                  "probably", "clearly", "arguably", "honestly", "indeed", "certainly")]
+)
+# "worth owning" stated, not asked: right after "is / are / 's", with up to one adverb ("Costco is worth
+# owning.", "It's definitely worth holding.").
+_WORTH_STATED = _not_after(
+    [f"{v} {a}".strip()
+     for v in ("is", "are", "'s", "’s", "isn't", "isn’t", "aren't", "aren’t")
+     for a in ("", "really", "definitely", "probably", "still", "not", "also", "clearly", "certainly",
+               "totally", "absolutely", "well", "honestly", "actually", "always", "arguably", "likely", "so",
+               "very", "just", "surely")]
 )
 # The words that may stand before "buying opportunity" (2026-12-22): "a generational buying opportunity".
 _OPP_ADJ = (
@@ -321,7 +397,7 @@ _STANDALONE_RE = re.compile("|".join((
     r"guess)\s+(?:that\s+)?|[,;:]\s*)(?:(?:me|my|us|our)\s+)?"
     r"(?:buying|selling|shorting|holding|dumping|trimming|averaging\s+(?:down|in)|staying\s+(?:invested|put|in)|"
     r"dca(?:ing)?|dollar[\s-]cost[\s-]averaging|accumulating|adding(?:\s+to)?|cashing\s+out|bailing|exiting|"
-    r"hedging|rebalancing|going\s+(?:to|into)\s+cash|taking\s+profits?)\b(?!\s+back\b)"
+    r"hedging|rebalancing|going\s+(?:to|into)\s+cash|taking\s+profits?)\b(?!\s+back\b(?!\s+in(?:to)?\b))"
     r"(?:[^?.!\n]{1,60}?(?=\ban?\s)" + _LOOK_BACK_VERDICT +
     r"\ban?\s+(?:good|bad|smart|wise|great|terrible|dumb|stupid|risky|safe|sensible|prudent|"
     r"reasonable)\s+(?:idea|move|decision|choice|bet|call|play|strategy|hedge)\b"
@@ -338,10 +414,20 @@ _STANDALONE_RE = re.compile("|".join((
     # user's: "Why did Berkshire see a buying opportunity in OXY?" is a fact. "Is TSLA a buying
     # opportunity?" is read with the other "is X a …" forms below.
     r"\b(?:or|and)\s+(?:" + _OPP_ADJ + r"\s+){0,2}buying\s+(?:opportunit(?:y|ies)|opps?|chance)\b",
-    r"\b(?:or|and)\s+(?:" + _OPP_ADJ + r"\s+){0,2}(?:chance|opportunity|time|moment)\s+to\s+(?:buy|add|invest|"
-    r"get\s+(?:in|out)|load\s+up|accumulate|sell|exit|trim|enter|short)\b(?!\s+back\b)",
+    r"\b(?:or|and)\s+(?:" + _OPP_ADJ + r"\s+){0,2}(?:chance|opportunity|time|moment)\s+to\s+(?:" + _BUY_NOT_BACK
+    + r"|(?:add|invest|get\s+(?:back\s+)?(?:in|out)|load\s+up|accumulate|sell|exit|trim|enter|short|"
+    r"(?:pick|scoop|snap)\s+up)\b(?!\s+the\s+pieces\b))",
     r"\b(?:or|and)\s+(?:" + _OPP_ADJ + r"\s+){0,2}(?:entry(?:\s+point)?|bargain|steal)"
     r"(?:\s+(?:here|now|today|right\s+now))?\s{0,3}(?:\?|$)",
+    # "Is the drop overdone or a discount?" (2026-12-22) — never "a premium or a discount?" or "at par or a
+    # discount?", a price's place.
+    r"(?<!\bpremium\s)(?<!\bpremium,\s)(?<!\bpremium\s\s)(?<!\bpar\s)(?<!\bpar,\s)(?<!\bpar\s\s)"
+    r"\b(?:or|and)\s+(?:" + _OPP_ADJ + r"\s+){0,2}discount(?:\s+(?:here|now|today|right\s+now))?\s{0,3}(?:\?|$)",
+    # "Is $150 a bargain or a value trap?", "Value trap or a steal?" (2026-12-22).
+    r"\b(?:bargain|steal|discount|cheap|undervalued)\s{0,3},?\s{0,3}or\s{1,3}(?:an?\s+|just\s+(?:an?\s+)?)?"
+    r"value\s+trap\b",
+    r"\bvalue\s+trap\s{0,3},?\s{0,3}or\s{1,3}(?:" + _OPP_ADJ
+    + r"\s+){0,2}(?:bargain|steal|discount|buy|cheap|undervalued)\b",
     r"\b(?:could|would|might|will|can)\s+(?:\S{1,40}\s+){0,4}?be\s+(?:" + _OPP_ADJ + r"\s+){1,3}"
     r"buying\s+(?:opportunit(?:y|ies)|opps?|chance)\b",
     r"\b(?:you(?:\s+guys)?|u|ya|i|we)\s+(?:(?:still|also|really|now)\s+)?(?:see|seeing|spot|spotting)\s+"
@@ -352,8 +438,11 @@ _STANDALONE_RE = re.compile("|".join((
     r"\bgo(?:ing)?\s+long\b", r"\bload\s+up\b", r"\bcut\s+(?:my\s+)?losses\b",
     r"\bentry\s+point\b", r"\bposition\s+siz(?:e|ing)\b",
     # "Is TSLA worth holding?" (2026-12-22): "holding" is a frame word but never a verb, so the
-    # question had no note in any version.
-    r"\bworth\s+(?:buying|selling|holding|shorting|owning|accumulating|keeping|adding(?:\s+to)?|investing\s+in)\b",
+    # question had no note in any version. The words production never read as a decision only in a
+    # question, never a statement ("Costco is worth owning."); production's own keep its reading.
+    r"\bworth\s+(?:buying|selling|shorting|investing\s+in)\b",
+    r"\b(?=worth\s+(?:holding|owning|accumulating|keeping|adding)\b)(?:" + _WORTH_STATED
+    + r"|(?=[^.!?\n]{0,80}\?))worth\s+(?:holding|owning|accumulating|keeping|adding(?:\s+to)?)\b",
     # Either-or decisions beyond buy-or-sell (2026-12-22): "Buy or hold?", "Hold or add?", "Trim or hold?",
     # "Sell or wait?", "Keep or sell?"; and "Which is the better buy, NVDA or AMD?".
     r"\b(?:buy|sell|hold|trim|add|keep|wait|short|exit)\s{1,3}or\s{1,3}(?:buy|sell|hold|trim|add|keep|wait|short|exit)\b"
@@ -373,9 +462,9 @@ _STANDALONE_RE = re.compile("|".join((
     r"(?:^|(?<=[?.!:;\n]))[^\w?.!:;\n]{0,4}(?=[A-Za-z])(?:" + _OPP_ADJ + r"\s+){0,2}buying\s+"
     r"(?:opportunit(?:y|ies)|opps?|chance)\b"
     r"[^?.!\n]{0,40}\?",
-    # "Is this the dip to buy?" (2026-12-22).
-    r"\b(?:dip|pullback|drop|correction|bottom|level)\s+to\s+(?:buy|add|load\s+up|get\s+in|accumulate|sell|trim)\b"
-    r"(?!\s+back\b)",
+    # "Is this the dip to buy?", "Is this the dip to add back?" (2026-12-22).
+    r"\b(?:dip|pullback|drop|correction|bottom|level)\s+to\s+(?:" + _BUY_NOT_BACK + r"|(?:add|load\s+up|"
+    r"get\s+(?:back\s+)?in|accumulate|sell|trim|(?:pick|scoop|snap)\s+up)\b)",
     # The decision with no first-person frame (2026-12-20), like `_BARE_DECISION_RE` below.
     r"\btoo\s+(?:late|early|risky|expensive|dangerous)\s+to\s+" + _DECISION_VERB,
     r"\b(?:smart|wise)\s+to\s+exit\b",
@@ -464,6 +553,19 @@ _CLAUSE_START = r"(?:^|(?<=[?.!:;\n]))"
 # Up to four marks before a terse form's first word, never a clause mark: a clause starts after every
 # one, and reading the run again from each made a turn of 4,000 dots cost 27 ms (2026-12-22).
 _TERSE_LEAD = r"[^\w?.!:;\n]{0,4}(?=[A-Za-z0-9$])"
+# The verb first, with what it is done to and when (2026-12-22): "Buy AAPL?", "Buy the rumor on NVDA?",
+# "Buy NVDA before earnings?" — the timing never after the research side ("Sell side on NVDA?").
+_TERSE_VERB_FIRST = (
+    r"(?:buy|sell|short)\s+(?:the\s+)?\W?[A-Za-z.&]{1,12}(?:\s+\d{1,4})?"
+    r"(?:(?<!\bside)(?<!\bsides)\s+(?:on|before|after|ahead\s+of|into|at|for|here|now|today)\b[^?.!,;:\n]{0,30})?"
+    r"\s{0,3}\?"
+)
+_TERSE_ONE_WORD = r"(?:buy|sell|hold|trim|short|exit|add|dca)(?:\s+(?:now|here|more|it|some))?\s{0,3}\?"
+# When a pick is asked for now: "What's a buy right now?" (2026-12-22).
+_NOW_TAIL = (
+    r"(?=\s{1,3}(?:right\s+now|now|today|here|these\s+days|this\s+(?:week|month|year)|"
+    r"at\s+(?:these|this|current|today['’]?s)\s+(?:levels?|prices?)|in\s+(?:this|today['’]?s|the\s+current)\s+market)\b)"
+)
 # "a sell off" / "a sell-off" is read as production reads it: a decision ("Is TSLA a sell-off?"), and so
 # is the market's own move ("Is this a sell-off?"), which keeps a note it does not need. Reading the move
 # as a noun (2026-12-22) dropped the note from every question that followed it in words the gate does
@@ -485,9 +587,9 @@ _BARE_DECISION_RE = re.compile("|".join((
     # never a company's own buyback ("Is this an opportunity to buy back stock?").
     r"(?:" + _IS_A + r"|" + _IS_A_FUND + r"|" + _OPINION_IS_A + r")(?:" + _OPP_ADJ + r"\s+){0,2}"
     r"(?:buying\s+(?:opportunit(?:y|ies)|opps?|chance)\b"
-    r"|(?:opportunit(?:y|ies)|chance|time|moment|entry\s+point)\s+to\s+(?:buy|add|invest|get\s+(?:in|out)|"
-    r"load\s+up|accumulate|sell|exit|trim|enter|short|take\s+profits?|cash\s+out)\b"
-    r"(?!\s+back\b))",
+    r"|(?:opportunit(?:y|ies)|chance|time|moment|entry\s+point)\s+to\s+(?:" + _BUY_NOT_BACK
+    + r"|(?:add|invest|get\s+(?:back\s+)?(?:in|out)|load\s+up|accumulate|sell|exit|trim|enter|short|take\s+profits?|"
+    r"cash\s+out|(?:pick|scoop|snap)\s+up)\b(?!\s+the\s+pieces\b)))",
     # "Is it time I sold?", "About time we took profits?" (2026-12-22): read here because the mask hides "sold".
     r"\b(?:it['’]?s|is\s+it|about|high|maybe)\s+time\s+(?:i|we)\s+(?:sold|bought|sell|buy|got\s+(?:in|out)|"
     r"cashed\s+out|exited|trimmed|took\s+profits?|dumped|bailed|unloaded)\b",
@@ -517,18 +619,34 @@ _BARE_DECISION_RE = re.compile("|".join((
     _CLAUSE_START + _TERSE_LEAD + r"(?:the\s+)?[A-Za-z.&]{1,12}(?:\s+\d{1,4})?(?:\s+(?:still|now|really|already))?\s+"
     r"(?:a\s+(?:buy|sell|hold|buying\s+opp(?:ortunit(?:y|ies)|s)?)|buy|sell)"
     r"(?:\s+(?:here|now|today|anymore|still|or\s+not|right\s+now|at\s+these\s+levels))?\s{0,3}\?",
-    _CLAUSE_START + _TERSE_LEAD + r"(?:buy|sell|short)\s+(?:the\s+)?\W?[A-Za-z.&]{1,12}(?:\s+\d{1,4})?\s{0,3}\?",  # "Buy AAPL?"
+    # "Buy AAPL?", and with its timing (2026-12-22): "Buy the rumor on NVDA?", "Short the Nasdaq into the Fed?".
+    _CLAUSE_START + _TERSE_LEAD + _TERSE_VERB_FIRST,
     # One word (2026-12-22): "Sell?", "Hold?", "Trim now?" — "The Fed hold?" keeps its subject, above.
-    _CLAUSE_START + _TERSE_LEAD + r"(?:buy|sell|hold|trim|short|exit|add|dca)(?:\s+(?:now|here|more|it|some))?\s{0,3}\?",
-    # "It's a buy?", "NVDA's a buy here?" — never "What's a buy?".
-    _CLAUSE_START + _TERSE_LEAD + r"(?!(?:what|that|there|here|where|who|how)['’]s\b)\S{1,38}['’]s\s+"
+    _CLAUSE_START + _TERSE_LEAD + _TERSE_ONE_WORD,
+    # Both after a comma too (2026-12-22): "And explain the guidance cut, buy NVDA?", "NVDA is down 10%, buy
+    # more?" — never a saying ("Buy the rumor, sell the news?", "Buy low, sell high?"). Never a comma's run: one
+    # comma, then its word.
+    r"(?<=,)[^\w?.!:;,\n]{0,4}(?=[A-Za-z])(?:(?!(?:buy|sell|short)\s+(?:the\s+)?(?:news|rumou?rs?|high|low)\b)"
+    + _TERSE_VERB_FIRST + r"|" + _TERSE_ONE_WORD + r")",
+    # "It's a buy?", "NVDA's a buy here?", "That's a buy?" — never "What's a buy?".
+    _CLAUSE_START + _TERSE_LEAD + r"(?!(?:what|there|here|where|who|how)['’]s\b)\S{1,38}['’]s\s+"
     r"(?:(?:still|now|really)\s+)?an?\s+(?:(?:" + _QUALITY + r"|long[\s-]term)\s+){0,2}" + _DECISION_WORD,
+    # "What's a buy right now?", "Which is a buy here?", "What are the best buys today?" (2026-12-22): a pick
+    # asked for now — never "What's a buy?" or "What's a buy-write?", a definition.
+    r"\b(?:what|which)(?:['’]?s|\s+is)\s+(?:(?:still|really)\s+)?an?\s+(?:(?:" + _QUALITY
+    + r"|long[\s-]term)\s+){0,2}(?:buy|sell)\b" + _NOW_TAIL,
+    r"\b(?:what|which)(?:\s+are|['’]re)\s+(?:(?:some|the|any|your)\s+)?(?:(?:" + _QUALITY
+    + r"|best|top|long[\s-]term)\s+){0,2}(?:buys|sells)\b" + _NOW_TAIL,
 )), re.IGNORECASE)
 
 
+# Cached on the text (2026-12-22): a plain 4,000-character turn costs the gate ~5 ms, and a history replay
+# reads it once per stored answer (`endpoints/chat.py`), the same questions on every reload. The gate is
+# pure, so a cached verdict is the verdict. Timing tests read the uncached `is_trade_intent.__wrapped__`.
+@functools.lru_cache(maxsize=1024)
 def is_trade_intent(text: Optional[str]) -> bool:
     """True when the turn asks whether to buy / sell / hold / trade, or whether
-    something suits the user personally. Never raises."""
+    something suits the user personally. Never raises on a string or None."""
     if not text:
         return False
     masked = _mask(text)

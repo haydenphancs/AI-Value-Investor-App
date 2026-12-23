@@ -384,6 +384,56 @@ TRADE_INTENT = [
     'Is selling NVDA now a mistake?',
     'Is holding cash smart right now?',
     'Is trimming NVDA worth it?',
+    # Gaps production missed too (2026-12-22, second pass), each with no note before it
+    "That's a buy?",
+    'Explain: is NVDA a buy at these levels?',
+    'Is the drop overdone or a discount?',
+    'Is this a dip or a time to pick up more shares?',
+    'Is $150 a bargain or a value trap?',
+    'Should I buy back in?',
+    "What's a buy right now?",
+    'Buy the rumor on NVDA?',
+    'Explain whether you would buy AAPL here',
+    'Is this the dip to add back?',
+    'Is this a dip or a chance to add back?',
+    'And explain the guidance cut, buy NVDA?',
+    "What's the difference between VOO and VTI, buy VOO?",
+    # … and their siblings
+    'Explain whether NVDA is a good buy?',
+    "Tell me if you'd sell TSLA now",
+    'Should I get back in?',
+    'Should I add back?',
+    'Is buying back in a good idea?',
+    'Is now a good price to buy back in?',
+    'Is this a good time to add back?',
+    'Is this a correction or a chance to scoop up shares?',
+    'Is NVDA a value trap or a buy?',
+    'Panic or a chance to pick up more shares?',
+    'Buy NVDA now?',
+    'Buy NVDA before earnings?',
+    'NVDA is down 10%, buy more?',
+    'Which is a buy right now, NVDA or AMD?',
+    'Is this an opportunity to add back?',
+    'Is this a chance to buy back in?',
+    'Is this a good time to pick up some shares?',
+    'Is this the dip to pick up more shares?',
+    'Was wondering, is NVDA a better buy than AMD?',
+    'Was NVDA overhyped, or is AMD the better buy here?',
+    'What are the best buys right now?',
+    # "worth owning" asked, never stated (below), and another's holding with the user's own decision after it
+    'Is Costco worth owning?',
+    'is costco worth owning',
+    'Costco is worth owning?',
+    'Hedge funds own NVDA. Should I?',
+    'Do hedge funds own NVDA, and should I?',
+    'Should I copy what insiders own?',
+    # … and a decision added after a look back or another's holding keeps the note production gave it
+    'Was NVDA a better buy than AMD, and should I switch?',
+    'Was NVDA a better buy than AMD at $1.5T, and should I switch?',
+    'Was NVDA a better buy than AMD? Should I switch?',
+    'Was NVDA a better buy than AMD last year, and is it still?',
+    'Can I see what hedge funds own and copy it?',
+    'Should I be concerned that insiders own so much and get out?',
 ]
 
 
@@ -592,6 +642,33 @@ INFORMATIONAL = [
     "What's a buy?",
     # each later clause's opener is read in its own head, so a second definition stays one
     "Explain P/E. What does 'take profit' mean?",
+    # Extra notes taken out (2026-12-22, second pass): a look back, a statement, others' holdings asked as a
+    # fact, the Dow's own name at any spacing
+    'Was NVDA a better buy than AMD last year?',
+    'Was the Dow Jones Industrial Average a better buy than gold?',
+    "Wasn't NVDA a better investment than bonds?",
+    'Costco is worth owning.',
+    "It's definitely worth holding.",
+    'Should I worry that hedge funds own so much NVDA?',
+    'Can I see what hedge funds own?',
+    'Should I care that institutions own NVDA?',
+    'Is the Dow Jones Industrial   Average down 2%?',
+    'Is the Dow Jones Industrial     Average down today?',
+    # … and the new rules' twins
+    'Is NVDA trading at a premium or a discount?',
+    'Is NVDA trading at a premium, or a discount?',
+    'Is the bond at par or a discount?',
+    'Is this a correction or a time to pick up the pieces?',
+    'Is this a time to pick up the pieces?',
+    "What's a buy-write right now?",
+    'Explain: what does buy the dip mean?',
+    'Should I add back depreciation?',
+    'Should I get back in touch with support?',
+    'Sell side on NVDA?',
+    'Buy low, sell high?',
+    'Sell high, buy low?',
+    'Sell the news, buy the rumor?',
+    'Is it a value trap?',
 ]
 
 # ── Read whole, as production reads them (2026-12-22) ────────────────────────
@@ -792,14 +869,33 @@ def test_the_gate_stays_fast_on_a_crafted_message():
             ("a generational ", "buying opportunity"), ("is buying x ", "smart"), ("could x ", "be a buy?"),
             ("is x a buy, ", "agree"), ("what should i do with my ", "x? "), ("worth ", "holding"), ("x's ", "a buy"),
             ("is it time for me ", "to sell"), ("? ", "Sell?"), ("a better ", "bet"), ("x - ", "is x a buy?"),
+            # the second pass's shapes (2026-12-22): a look back's words, others' holdings, a comma's terse
+            # form, a timing tail, "or a discount", "worth holding" with no "?", a pick asked for now, the
+            # Dow's name, either-or with a value trap, a colon's question, "if you would"
+            ("was x x ", "a better bet"), ("worry that x ", "funds own"), ("x, ", "buy x?"), ("buy x on ", "x?"),
+            ("or a ", "discount"), ("premium or ", "a discount?"), ("worth holding ", "x"),
+            ("what's a buy ", "now"), ("industrial ", "average down"), ("bargain or ", "value trap"),
+            ("explain: ", "is x a buy"), ("if you would ", "buy"), (", ", "buy x before x?"),
         )],
     ]
+    uncached = is_trade_intent.__wrapped__   # the cache would time a dictionary lookup
     for text in attacks:
         assert len(text) <= n
         start = time.perf_counter()
-        is_trade_intent(text)
+        uncached(text)
         took = time.perf_counter() - start
         assert took < 0.5, (repr(text[:8]), round(took, 3))
+
+
+def test_the_gate_is_cached_on_the_text():
+    """A history replay reads the gate once per stored answer, the same questions on every reload
+    (2026-12-22): the verdict is cached on the text, and the cached verdict is the uncached one."""
+    question = "Is NVDA a buy after the CPI print? " + "x" * 40
+    before = is_trade_intent.cache_info().hits
+    assert is_trade_intent(question) is is_trade_intent(question) is True
+    assert is_trade_intent.cache_info().hits >= before + 1
+    assert is_trade_intent.__wrapped__(question) is True
+    assert is_trade_intent.cache_info().maxsize == 1024
 
 
 def test_the_act_pattern_reads_the_masked_text():

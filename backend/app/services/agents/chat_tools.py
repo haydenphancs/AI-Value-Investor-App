@@ -1195,6 +1195,10 @@ _COMMODITY_ALIAS_ROOT: Dict[str, str] = {
 _ALIAS_KEY_DROP_RE = re.compile(r"[\s_-]+")
 # A pair's separator: "GC-USD", "GC.USD" and "GC/USD" are the pair "GCUSD".
 _PAIR_SEPARATOR_RE = re.compile(r"[./]+")
+# The same separator in front of "USD" never hides a commodity's word (2026-12-22): "XAU/USD" and
+# "XAU.USD" are "XAUUSD", gold's, as "XAU-USD" already was. Only before "USD": "C.L" and "G.C"
+# are no pair and keep their own read.
+_PAIR_SUFFIX_SEPARATOR_RE = re.compile(r"[./]+(?=USD$)")
 # The longest alias ("NATURALGASUSD"). A longer key is no commodity's word.
 _ALIAS_KEY_MAX = max(len(alias) for alias in _COMMODITY_ALIAS_ROOT)
 
@@ -1216,8 +1220,9 @@ def _symbol_of(raw: str) -> Optional[str]:
 
 def _commodity_alias_key(args: Any) -> str:
     """The model's ticker argument as an alias-table key: normalized, upper case, with spaces,
-    hyphens and underscores dropped ("natural gas" → "NATURALGAS"), so a name `sanitize_symbol`
-    refuses for its space still matches. A symbol-shaped argument is read exactly as
+    hyphens and underscores dropped ("natural gas" → "NATURALGAS"), and a pair's "." or "/" before
+    "USD" ("XAU/USD" → "XAUUSD"), so a name `sanitize_symbol` refuses for its space or slash still
+    matches. A symbol-shaped argument is read exactly as
     `sanitize_symbol` reads it for the fetch, so "GOLD" padded out with spaces is still GOLD, and
     gold on the gold screen, never Barrick (2026-12-22). Any other argument must be at most 64
     characters, and what is left no longer than the longest alias: "gold" padded with spaces and
@@ -1230,10 +1235,10 @@ def _commodity_alias_key(args: Any) -> str:
         return ""
     symbol = _symbol_of(raw)
     if symbol:
-        return _ALIAS_KEY_DROP_RE.sub("", symbol)
+        return _PAIR_SUFFIX_SEPARATOR_RE.sub("", _ALIAS_KEY_DROP_RE.sub("", symbol))
     if len(raw) > 64:
         return ""
-    key = _ALIAS_KEY_DROP_RE.sub("", normalize_text(raw)).upper()
+    key = _PAIR_SUFFIX_SEPARATOR_RE.sub("", _ALIAS_KEY_DROP_RE.sub("", normalize_text(raw)).upper())
     return key if len(key) <= _ALIAS_KEY_MAX else ""
 
 
@@ -1299,12 +1304,11 @@ def build_chat_tool_handlers(
         return (screen if own else f"{root}USD"), _COMMODITY_SCREEN_ALIASES[root][0], own, key
 
     def _commodity_pair(args: Any) -> str:
-        """"GCUSD" when, on a commodity screen, the argument is a commodity's own pair written with
-        a separator ("GC-USD", "gc usd", "GC_USD", "GC.USD"); else "". The pair is that commodity on
-        every path, so it is read as the pair with no note. Before 2026-12-22 "GC-USD" went to the
-        crypto feed and "GC USD" was refused."""
-        if not on_commodity_screen:
-            return ""
+        """"GCUSD" when the argument is a commodity's own pair written with a separator ("GC-USD",
+        "gc usd", "GC_USD", "GC.USD"); else "". The pair is that commodity on every path, so it is
+        read as the pair with no note, on every screen: off the commodity screens "GC-USD" still
+        went to the crypto feed (2026-12-22, second pass). Before 2026-12-22 "GC-USD" went to the
+        crypto feed and "GC USD" was refused everywhere. Only the closed set of pairs comes out."""
         key = _PAIR_SEPARATOR_RE.sub("", _commodity_alias_key(args))
         # Longer than a root, so `_commodity_root` holds only for a root + "USD".
         return key if len(key) > 3 and _commodity_root(key) else ""

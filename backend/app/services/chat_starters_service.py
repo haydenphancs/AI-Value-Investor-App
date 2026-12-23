@@ -158,6 +158,9 @@ _POOL_MAX_ROWS = 2000
 #: filled per coin on the device: on the Bitcoin screen it read "How does BTC differ from Bitcoin?".
 _REPLACED_TEMPLATES: Dict[str, str] = {
     "how does {symbol} differ from bitcoin?": "What makes {symbol} different from other coins?",
+    # Filled with the commodity's name since 2026-12-22, it read "Who are the biggest producers behind
+    # gold?" (2026-12-22, second pass).
+    "who are the biggest producers behind {symbol}?": "Who are the biggest producers of {symbol}?",
 }
 
 

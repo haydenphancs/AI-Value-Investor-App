@@ -73,6 +73,19 @@ def rows(svc, table):
     return svc.fake.tables[table].rows
 
 
+def fresh_at(post, now, today=DAY):
+    """`run_service.is_fresh` as it answers at `now`. It takes no clock: it reads `datetime.now` from its own module, so
+    that binding is the one pinned. Asked against the real clock, a post of the fixed DAY went stale at 21:00 UTC that day
+    (X's send_by), and the test failed on every run after it."""
+    class _Pinned(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz is None else now.astimezone(tz)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(mrs, "datetime", _Pinned)
+        return mrs.is_fresh(post, today)
+
+
 def story(day=DAY, lane="studio_a", platforms=R.PLATFORMS, item_id="11111111-1111-4111-8111-111111111111", **over):
     posts = []
     for p in platforms:
@@ -201,13 +214,18 @@ async def test_each_platform_is_released_at_its_own_time_once(svc):
     posts = rows(svc, mrs.POSTS)
     assert sorted(p["platform"] for p in posts) == sorted(R.PLATFORMS) and len(rows(svc, mrs.RUNS)) == 1
     item, run = rows(svc, S.ITEMS)[0], rows(svc, mrs.RUNS)[0]
-    assert item["status"] == "done" and set(item["released"]) == set(R.PLATFORMS) and item["run_id"] == run["id"]
+    # A list, not a set: a platform marked released a second time (X again at NIGHT) would hide inside a set.
+    assert item["status"] == "done" and sorted(item["released"]) == sorted(R.PLATFORMS) and item["run_id"] == run["id"]
     assert (run["status"], run["lane"], run["content_class"]) == ("media_ready", "studio_a", "F")
     for p in posts:
         assert p["metadata"]["dry_run"] is False and p["approved_by"] == S.APPROVED_BY
         assert p["metadata"]["made_with_ai"] is True
-        assert p["metadata"]["send_by"] == (R.at_utc(DAY, R.DEFAULT_TIME_ET[p["platform"]]) + R.LATE_LIMIT).isoformat()
-        assert mrs.post_lane(p) == "studio_a" and mrs.post_run_date(p) == DAY and mrs.is_fresh(p, DAY)
+        at = R.at_utc(DAY, R.DEFAULT_TIME_ET[p["platform"]])
+        assert p["metadata"]["send_by"] == (at + R.LATE_LIMIT).isoformat()
+        assert mrs.post_lane(p) == "studio_a" and mrs.post_run_date(p) == DAY
+        # Still sendable at its own time, closed the minute its late limit runs out, whatever the real clock says.
+        assert fresh_at(p, at) and fresh_at(p, at + R.LATE_LIMIT)
+        assert not fresh_at(p, at + R.LATE_LIMIT + timedelta(minutes=1))
         late = p["platform"] == "threads"           # due at noon, first looked at 19:05 (LinkedIn: 13:00, just over 6 h)
         assert p["status"] == ("skipped" if late or p["platform"] == "linkedin" else "approved"), p["platform"]
 

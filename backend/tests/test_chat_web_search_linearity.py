@@ -60,14 +60,18 @@ _UNITS = ("a.", "9.", "9,", "1 ", "$1.", "shares ", "rose ", "a ", "-", "%", " "
           "where's ", "how much is ", "12345 ", "per dollar ",
           # the final review's shapes (2026-10-09)
           "ETH/USD 1 ", "1 ETH = ", "AAPL: $", "costs $", "AAPL close ", "usd jpy ", "settled at ",
-          "ethereum ", "shiba inu ", "how did the ", "what did ", "usd5 ")
+          "ethereum ", "shiba inu ", "how did the ", "what did ", "usd5 ",
+          # the review of 2026-12-23: a clause after a spaced dash
+          " - ", " -- ")
 
 _NEW_PATTERNS = {
     ci: ("_WEB_EXPLICIT_RE", "_WEB_NEWS_RE", "_MARKET_DATA_RE",
          # 2026-12-22
-         "_SECOND_PERSON_RE", "_CLAUSE_END_RE", "_SELL_OFF_NOUN_MASK_RE", "_INDUSTRIAL_AVERAGE_RE",
+         "_SECOND_PERSON_RE", "_CLAUSE_END_RE", "_SELL_OFF_NOUN_MASK_RE",
          "_FACT_MASK_RE", "_LOOK_BACK_LEAD_RE", "_LOOKUP_LEAD_RE", "_CLOSED_PERIOD_RE", "_FACT_CLAUSE_MARK_RE",
-         "_FACT_NAME_RE", "_FACT_LOOKUP_OBJECT_RE", "_COLON_CLAUSE_END_RE"),
+         "_FACT_NAME_RE", "_FACT_LOOKUP_OBJECT_RE", "_COLON_CLAUSE_END_RE",
+         # 2026-12-23
+         "_BUY_BACK_IN_RE", "_MASK_BUY_BACK_RE", "_FACT_JOINER_RE"),
     cws: ("_CONSENT_DIGITS_RE", "_SENTENCE_SPLIT_RE", "_FIG_RE", "_MARKET_SUBJECT_RE",
           "_MOVE_VERB_RE", "_MOVE_CLAUSE_RE", "_FUNDAMENTAL_RE", "_MCAP_RE", "_PRICE_MARKER_RE",
           "_VOL_INDEX_RE", "_Q_MARKET_RE", "_Q_TICKER_PRICE_RE",
@@ -166,7 +170,10 @@ _OPENERS = ("a couple", "a couple of", "what's the latest", "what's new with", "
             "can i see what hedge funds own",
             # the pure-fact whitelist (2026-12-22): its lead-ins, its tail and its closed periods
             "so, was", "hmm... was", "i was wondering, was", "was nvda a better buy than", "than amd", "than",
-            "in", "back in", "over the last", "from 2015 to", "can i see which funds own", "looking back,")
+            "in", "back in", "over the last", "from 2015 to", "can i see which funds own", "looking back,",
+            # the review of 2026-12-23: production's "buy back in", a spaced dash, the pieces, the periods
+            "buy back in", "buy back into", "quick one -", "quick one --", "pick up the", "over the", "back in the",
+            "nvda.copy")
 _RUNS = (" ", "\n", ". ", ", ", "? ", "\t", "\r\n", " \n")
 
 
@@ -206,7 +213,8 @@ def test_the_opener_check_is_not_vacuous():
 @pytest.mark.parametrize("unit", ["search the web ", "a.", "rose 1% ", "price ", ". " , "x" * 7 + " ",
                                   "a couple ", "is this a sell off or ", "what's the difference between x, and ",
                                   "x? ", "buy or ", "is buying x ", "than amd ", "was x a better buy than ",
-                                  "in 2020 ", "so, ", "can i see which funds own "])
+                                  "in 2020 ", "so, ", "can i see which funds own ", "buy back in ",
+                                  "quick one - "])
 def test_every_public_scan_is_fast_on_a_hostile_4000_char_message(fn, unit):
     payload = (unit * 4000)[:4000]
     started = time.perf_counter()
@@ -283,6 +291,11 @@ def test_the_gate_costs_about_what_a_plain_message_costs():
         (_pad("Was NVDA a better buy", " than AMD in 2020"), _pad("Wax NVDA a bexter bux", " thax AMD xn 2020")),
         (_pad("So, was NVDA a better buy than AMD", " last year"), _pad("So, wax NVDA a bexter bux thax AMD", " laxt yeax")),
         (_pad("Can I see which funds own", " NVDA"), _pad("Can I sxe which funds xwn", " NVDA")),
+        # production's "buy back in" is read a second time when the first reading finds nothing (2026-12-23), and
+        # a spaced dash starts a clause
+        (_pad("Funds buy back in", " later"), _pad("Funds bux back xn", " later")),
+        (_pad("Explain buybacks. Funds buy back in", " later"), _pad("Explain buybacks. Funds bux back xn", " later")),
+        ((" - " * _N)[:_N], (" + " * _N)[:_N]), ((" -- x" * _N)[:_N], (" ++ x" * _N)[:_N]),
     )
     for attack, twin in pairs:
         assert len(attack) <= _N and len(twin) <= _N

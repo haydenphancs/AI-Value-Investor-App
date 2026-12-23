@@ -507,6 +507,9 @@ _CURATED_TABLES = {
     # 2026-11-27 (later): 216 applied and re-dumped. §3.6 and §9.1 name the Holdings widget
     # grant table.
     "widget_holdings_grants",
+    # 2026-12-22: 222 and 223 applied and re-dumped. "Competitor selection" names the report's
+    # competitor map cache (223); §12.34 names the weekend review's story table (222).
+    "competitor_map_cache", "marketing_studio_items",
 }
 
 

@@ -5837,7 +5837,9 @@ def test_the_run_lanes_and_the_lane_echo():
 
 def test_once_210_is_in_the_snapshot_its_lane_checks_and_claim_key_hold_there_too():
     """Forward guard for the re-dump after the owner applies 210: once the snapshot carries the lane, its CHECKs list
-    exactly RUN_LANES and marketing_runs holds NO run_date-only unique key (the DO block's drop really happened).
+    exactly the code's lanes and marketing_runs holds NO run_date-only unique key (the DO block's drop really
+    happened). marketing_scripts' CHECK is RUN_LANES; marketing_runs' is LEDGER_LANES, because 222 (applied and
+    re-dumped 2026-12-22) widened that one CHECK with the two studio lanes, whose runs have no script row.
     Until then the snapshot is 208's and this checks the pre-210 state is what 210 expects to find."""
     snapshot = (_MIGRATIONS_D1.parent / "schema_snapshot.sql").read_text()
     runs_body = _re_d1.search(r"CREATE TABLE public\.marketing_runs \((.*?)\n\);", snapshot, _re_d1.S).group(1)
@@ -5846,9 +5848,9 @@ def test_once_210_is_in_the_snapshot_its_lane_checks_and_claim_key_hold_there_to
         assert _re_d1.search(r"ALTER TABLE ONLY public\.marketing_runs\s+ADD CONSTRAINT \w+ UNIQUE \(run_date\);",
                              snapshot)
         return
-    for table in ("marketing_runs", "marketing_scripts"):
+    for table, lanes in (("marketing_runs", schemas.LEDGER_LANES), ("marketing_scripts", schemas.RUN_LANES)):
         m = _re_d1.search(rf"CONSTRAINT {table}_lane_valid CHECK \(\(lane = ANY \(ARRAY\[([^\]]*)\]", snapshot)
-        assert m and set(_re_d1.findall(r"'([a-z_]+)'::text", m.group(1))) == set(schemas.RUN_LANES), table
+        assert m and set(_re_d1.findall(r"'([a-z_]+)'::text", m.group(1))) == set(lanes), table
     # The claim key leads with (run_date, lane): 210's own, or 215's UNIQUE (run_date, lane, replacement) once the
     # re-dump carries it (tests/test_marketing_replacement_sql.py pins which one, and that never both).
     assert _re_d1.search(r"ONLY public\.marketing_runs\s+ADD CONSTRAINT \w+ UNIQUE \(run_date, lane(?:, replacement)?\);",

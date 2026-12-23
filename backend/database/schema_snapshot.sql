@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict h40ZhxuHFvEoqdaw5zggzSbLWV7WeuFQnqtn9rEXeDvT9AW1wqvPh3o8P0wnDpr
+\restrict mwiPu6piUJbdrfbQO4rCEFgRNkFPrK78qHsafvMzm81RSjZqLMHPYkS7iTFlPN1
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 18.4
@@ -1263,6 +1263,97 @@ BEGIN
     );
 END;
 $$;
+
+
+--
+-- Name: add_sandbox_pack_credits(text, uuid, text, integer, text, text, integer, uuid, timestamp with time zone); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.add_sandbox_pack_credits(p_transaction_id text, p_user_id uuid, p_product_id text, p_credits integer, p_environment text DEFAULT 'Production'::text, p_original_transaction_id text DEFAULT NULL::text, p_price_cents integer DEFAULT NULL::integer, p_app_account_token uuid DEFAULT NULL::uuid, p_purchased_at timestamp with time zone DEFAULT NULL::timestamp with time zone) RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    SET row_security TO 'off'
+    AS $$
+DECLARE
+    _GUEST        CONSTANT UUID := '00000000-0000-4000-8000-00000000dead';
+    -- add_purchased_credits' own normalisation of the dedup key's environment.
+    v_env         TEXT := COALESCE(NULLIF(p_environment, ''), 'Production');
+    v_now_et      TIMESTAMP;
+    v_month_start TIMESTAMPTZ;
+    v_next_reset  TIMESTAMPTZ;
+    v_used        INTEGER;
+BEGIN
+    -- Not a valid Sandbox grant: add_purchased_credits decides, unchanged. Its guards (guest,
+    -- missing transaction id, non-positive credits) and its NOT NULL product column answer
+    -- exactly as they do for a direct call.
+    IF v_env <> 'Sandbox'
+       OR p_user_id IS NULL OR p_user_id = _GUEST
+       OR p_transaction_id IS NULL OR p_transaction_id = ''
+       OR p_product_id IS NULL
+       OR p_credits IS NULL OR p_credits <= 0 THEN
+        RETURN public.add_purchased_credits(
+            p_transaction_id, p_user_id, p_product_id, p_credits, p_environment,
+            p_original_transaction_id, p_price_cents, p_app_account_token, p_purchased_at
+        );
+    END IF;
+
+    -- One Sandbox grant of this pack for this account at a time, held to commit.
+    PERFORM pg_advisory_xact_lock(
+        hashtextextended('sandbox_pack_cap:' || p_user_id::text || ':' || p_product_id, 0)
+    );
+
+    -- A transaction already recorded keeps add_purchased_credits' answer: 'replay' for its
+    -- owner (nothing granted, success, so the client finishes it), 'conflict' for anyone else.
+    IF EXISTS (
+        SELECT 1
+          FROM public.credit_purchases
+         WHERE environment = 'Sandbox'
+           AND transaction_id = p_transaction_id
+    ) THEN
+        RETURN public.add_purchased_credits(
+            p_transaction_id, p_user_id, p_product_id, p_credits, p_environment,
+            p_original_transaction_id, p_price_cents, p_app_account_token, p_purchased_at
+        );
+    END IF;
+
+    -- The current ET calendar month, the same idiom as ensure_credit_period.
+    v_now_et      := (now() AT TIME ZONE 'America/New_York');
+    v_month_start := date_trunc('month', v_now_et) AT TIME ZONE 'America/New_York';
+    v_next_reset  := (date_trunc('month', v_now_et) + INTERVAL '1 month')
+                         AT TIME ZONE 'America/New_York';
+
+    -- Revoked rows and refund tombstones count: see the header.
+    SELECT count(*) INTO v_used
+      FROM public.credit_purchases
+     WHERE user_id = p_user_id
+       AND environment = 'Sandbox'
+       AND product_id = p_product_id
+       AND created_at >= v_month_start;
+
+    IF v_used >= 1 THEN
+        -- Refused, and nothing is written: no credit_purchases row, no balance change, no
+        -- ledger line. Terminal for this transaction (the backend answers 409
+        -- SANDBOX_PURCHASE_LIMIT and the client finishes it).
+        RETURN jsonb_build_object(
+            'outcome',    'sandbox_limit',
+            'product_id', p_product_id,
+            'resets_at',  v_next_reset
+        );
+    END IF;
+
+    RETURN public.add_purchased_credits(
+        p_transaction_id, p_user_id, p_product_id, p_credits, p_environment,
+        p_original_transaction_id, p_price_cents, p_app_account_token, p_purchased_at
+    );
+END;
+$$;
+
+
+--
+-- Name: FUNCTION add_sandbox_pack_credits(p_transaction_id text, p_user_id uuid, p_product_id text, p_credits integer, p_environment text, p_original_transaction_id text, p_price_cents integer, p_app_account_token uuid, p_purchased_at timestamp with time zone); Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON FUNCTION public.add_sandbox_pack_credits(p_transaction_id text, p_user_id uuid, p_product_id text, p_credits integer, p_environment text, p_original_transaction_id text, p_price_cents integer, p_app_account_token uuid, p_purchased_at timestamp with time zone) IS 'Sandbox credit packs on a Production server (TestFlight / App Review, never charged by Apple): each pack product is granted at most once per account per America/New_York calendar month. Same parameters as add_purchased_credits, which it delegates to for every grant, replay, conflict and invalid input; over the limit it answers outcome ''sandbox_limit'' and writes nothing. Revoked rows count. Service-role-only (migration 224).';
 
 
 --
@@ -10563,6 +10654,33 @@ COMMENT ON COLUMN public.competitor_intel_cache.competitor_details IS 'Per-compe
 
 
 --
+-- Name: competitor_map_cache; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.competitor_map_cache (
+    ticker text NOT NULL,
+    status text NOT NULL,
+    competitors jsonb DEFAULT '[]'::jsonb NOT NULL,
+    filing_form text,
+    filing_accession text,
+    filing_date text,
+    focal_name text,
+    model_version text NOT NULL,
+    computed_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    CONSTRAINT competitor_map_cache_competitors_is_array CHECK ((jsonb_typeof(competitors) = 'array'::text)),
+    CONSTRAINT competitor_map_cache_status_valid CHECK ((status = ANY (ARRAY['ok'::text, 'empty'::text])))
+);
+
+
+--
+-- Name: TABLE competitor_map_cache; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.competitor_map_cache IS 'Who competes with a company, most direct first, for the report''s competitor list (migration 223): the rivals its latest annual report names (basis filing), plus rivals from the model''s own knowledge when fewer than three check out (basis knowledge), each checked against the ticker''s FMP profile. Written and read only by app/services/competitor_map_service.py; rebuilt every 90 days.';
+
+
+--
 -- Name: corporate_action_cache; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -11908,7 +12026,7 @@ CREATE TABLE public.marketing_runs (
     replacement smallint DEFAULT 0 NOT NULL,
     replaces_run_id uuid,
     CONSTRAINT marketing_runs_content_class_check CHECK ((content_class = ANY (ARRAY['A'::text, 'C'::text, 'F'::text]))),
-    CONSTRAINT marketing_runs_lane_valid CHECK ((lane = ANY (ARRAY['main'::text, 'spotlight'::text]))),
+    CONSTRAINT marketing_runs_lane_valid CHECK ((lane = ANY (ARRAY['main'::text, 'spotlight'::text, 'studio_a'::text, 'studio_b'::text]))),
     CONSTRAINT marketing_runs_replacement_valid CHECK (((replacement >= 0) AND (replacement <= 2))),
     CONSTRAINT marketing_runs_replaces_run_id_valid CHECK (((replacement = 0) = (replaces_run_id IS NULL))),
     CONSTRAINT marketing_runs_stage_check CHECK ((stage = ANY (ARRAY['planned'::text, 'selected'::text, 'scripted'::text, 'voiced'::text, 'rendered'::text, 'assets_ready'::text]))),
@@ -11934,7 +12052,7 @@ COMMENT ON COLUMN public.marketing_runs.content_class IS 'Informational mirror o
 -- Name: COLUMN marketing_runs.lane; Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON COLUMN public.marketing_runs.lane IS 'Which daily run this row is (migration 210): main (the afternoon run every day has had since migration 170; the claiming INSERT never sends the column, so it defaults here) or spotlight (the second, morning run on MARKETING_SPOTLIGHT_WEEKDAYS, claimed through its own route). Written once by the claim and never updated.';
+COMMENT ON COLUMN public.marketing_runs.lane IS 'Which run of the day this row is: main or spotlight (claimed by the media worker, migration 210), or studio_a / studio_b (an approved marketing_studio_items row released by the web, migration 222; no worker claims one).';
 
 
 --
@@ -12064,6 +12182,64 @@ COMMENT ON COLUMN public.marketing_scripts.lane IS 'The lane of the run this scr
 --
 
 COMMENT ON COLUMN public.marketing_scripts.replacement IS 'The replacement number of the script''s run, copied by run_service.insert_script (the one writer).';
+
+
+--
+-- Name: marketing_studio_items; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.marketing_studio_items (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    slug text NOT NULL,
+    run_date date NOT NULL,
+    lane text NOT NULL,
+    topic text NOT NULL,
+    title text NOT NULL,
+    subjects text[] DEFAULT '{}'::text[] NOT NULL,
+    sources jsonb DEFAULT '[]'::jsonb NOT NULL,
+    posts jsonb NOT NULL,
+    media jsonb NOT NULL,
+    status text DEFAULT 'scheduled'::text NOT NULL,
+    dry_run boolean DEFAULT false NOT NULL,
+    version integer DEFAULT 1 NOT NULL,
+    released text[] DEFAULT '{}'::text[] NOT NULL,
+    run_id uuid,
+    approved_by text NOT NULL,
+    approved_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_error text,
+    alerted_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT marketing_studio_items_lane_valid CHECK ((lane = ANY (ARRAY['studio_a'::text, 'studio_b'::text]))),
+    CONSTRAINT marketing_studio_items_shape_valid CHECK (((jsonb_typeof(posts) = 'array'::text) AND (jsonb_typeof(media) = 'object'::text) AND (jsonb_typeof(sources) = 'array'::text))),
+    CONSTRAINT marketing_studio_items_status_valid CHECK ((status = ANY (ARRAY['scheduled'::text, 'done'::text, 'cancelled'::text])))
+);
+
+
+--
+-- Name: TABLE marketing_studio_items; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.marketing_studio_items IS 'Marketing stories the owner approved on the laptop review page for one ET day and slot (migration 222). The web releases each platform''s post into marketing_runs / marketing_assets / marketing_posts at its own time (app/services/marketing/studio_service.py); until then nothing of it is in the posting ledger. Every write is a compare-and-swap on version.';
+
+
+--
+-- Name: marketing_studio_state; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.marketing_studio_state (
+    id smallint DEFAULT 1 NOT NULL,
+    seen_at timestamp with time zone DEFAULT now() NOT NULL,
+    details jsonb DEFAULT '{}'::jsonb NOT NULL,
+    CONSTRAINT marketing_studio_state_one_row CHECK ((id = 1))
+);
+
+
+--
+-- Name: TABLE marketing_studio_state; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.marketing_studio_state IS 'One row the web refreshes while MARKETING_STUDIO_ENABLED is on: which platforms it can post to and whether publishing is live, so the laptop page can say if the schedule will really go out (migration 222).';
 
 
 --
@@ -13299,7 +13475,8 @@ CREATE TABLE public.subscriptions (
     last_event_at timestamp with time zone,
     environment text,
     transaction_id text,
-    max_period_end timestamp with time zone
+    max_period_end timestamp with time zone,
+    transaction_reason text
 );
 
 
@@ -13343,6 +13520,13 @@ COMMENT ON COLUMN public.subscriptions.transaction_id IS 'The Apple transactionI
 --
 
 COMMENT ON COLUMN public.subscriptions.max_period_end IS 'The latest current_period_end this row has ever held for its lineage (an overlap upgrade moves current_period_end back; this never moves back; a re-point to another lineage restarts it). Maintained by the trigger subscriptions_max_period_end for every writer. Backfilled from current_period_end for rows that entitled when 198 was applied; ''infinity'' = UNKNOWN (a row revoked or expired before 198, whose end may have been rewound). iap_service lets an out-of-order renewal for a LATER period than a KNOWN mark apply over a revoked or expired row. 198.';
+
+
+--
+-- Name: COLUMN subscriptions.transaction_reason; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.subscriptions.transaction_reason IS 'Apple transactionReason of the transaction this row describes: PURCHASE or RENEWAL; NULL when the payload carried none (or another value) or the row predates migration 225. Read by iap_service._downgrade_hold: a lower-tier RENEWAL charged early keeps the higher tier of the paid period in force until that period ends. Never holds anything when NULL. Migration 225.';
 
 
 --
@@ -15719,6 +15903,14 @@ ALTER TABLE ONLY public.competitor_intel_cache
 
 
 --
+-- Name: competitor_map_cache competitor_map_cache_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.competitor_map_cache
+    ADD CONSTRAINT competitor_map_cache_pkey PRIMARY KEY (ticker);
+
+
+--
 -- Name: corporate_action_cache corporate_action_cache_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -16187,6 +16379,22 @@ ALTER TABLE ONLY public.marketing_runs
 
 ALTER TABLE ONLY public.marketing_scripts
     ADD CONSTRAINT marketing_scripts_pkey PRIMARY KEY (run_id);
+
+
+--
+-- Name: marketing_studio_items marketing_studio_items_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.marketing_studio_items
+    ADD CONSTRAINT marketing_studio_items_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: marketing_studio_state marketing_studio_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.marketing_studio_state
+    ADD CONSTRAINT marketing_studio_state_pkey PRIMARY KEY (id);
 
 
 --
@@ -18203,6 +18411,13 @@ CREATE INDEX idx_marketing_scripts_run_date ON public.marketing_scripts USING bt
 
 
 --
+-- Name: idx_marketing_studio_items_due; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_marketing_studio_items_due ON public.marketing_studio_items USING btree (status, run_date);
+
+
+--
 -- Name: idx_moat_intel_audit_computed_at; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -19043,6 +19258,13 @@ CREATE UNIQUE INDEX uq_index_cache_key ON public.index_cache USING btree (cache_
 
 
 --
+-- Name: uq_marketing_studio_items_slot; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_marketing_studio_items_slot ON public.marketing_studio_items USING btree (run_date, lane) WHERE ((status <> 'cancelled'::text) OR (run_id IS NOT NULL));
+
+
+--
 -- Name: uq_theme_rotation_runs_month_mode; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -19708,6 +19930,14 @@ ALTER TABLE ONLY public.marketing_runs
 
 ALTER TABLE ONLY public.marketing_scripts
     ADD CONSTRAINT marketing_scripts_run_id_fkey FOREIGN KEY (run_id) REFERENCES public.marketing_runs(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: marketing_studio_items marketing_studio_items_run_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.marketing_studio_items
+    ADD CONSTRAINT marketing_studio_items_run_id_fkey FOREIGN KEY (run_id) REFERENCES public.marketing_runs(id) ON DELETE RESTRICT;
 
 
 --
@@ -20414,6 +20644,19 @@ CREATE POLICY competitor_intel_cache_service_write ON public.competitor_intel_ca
 
 
 --
+-- Name: competitor_map_cache; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.competitor_map_cache ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: competitor_map_cache competitor_map_cache_service_all; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY competitor_map_cache_service_all ON public.competitor_map_cache TO service_role USING (true) WITH CHECK (true);
+
+
+--
 -- Name: corporate_action_cache; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
@@ -20940,6 +21183,32 @@ ALTER TABLE public.marketing_scripts ENABLE ROW LEVEL SECURITY;
 --
 
 CREATE POLICY marketing_scripts_service_all ON public.marketing_scripts TO service_role USING (true) WITH CHECK (true);
+
+
+--
+-- Name: marketing_studio_items; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.marketing_studio_items ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: marketing_studio_items marketing_studio_items_service_all; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY marketing_studio_items_service_all ON public.marketing_studio_items TO service_role USING (true) WITH CHECK (true);
+
+
+--
+-- Name: marketing_studio_state; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.marketing_studio_state ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: marketing_studio_state marketing_studio_state_service_all; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY marketing_studio_state_service_all ON public.marketing_studio_state TO service_role USING (true) WITH CHECK (true);
 
 
 --
@@ -22637,6 +22906,14 @@ GRANT ALL ON FUNCTION public.add_purchased_credits(p_transaction_id text, p_user
 
 
 --
+-- Name: FUNCTION add_sandbox_pack_credits(p_transaction_id text, p_user_id uuid, p_product_id text, p_credits integer, p_environment text, p_original_transaction_id text, p_price_cents integer, p_app_account_token uuid, p_purchased_at timestamp with time zone); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.add_sandbox_pack_credits(p_transaction_id text, p_user_id uuid, p_product_id text, p_credits integer, p_environment text, p_original_transaction_id text, p_price_cents integer, p_app_account_token uuid, p_purchased_at timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.add_sandbox_pack_credits(p_transaction_id text, p_user_id uuid, p_product_id text, p_credits integer, p_environment text, p_original_transaction_id text, p_price_cents integer, p_app_account_token uuid, p_purchased_at timestamp with time zone) TO service_role;
+
+
+--
 -- Name: FUNCTION canonical_account_email(p_email text); Type: ACL; Schema: public; Owner: -
 --
 
@@ -23900,6 +24177,13 @@ GRANT ALL ON TABLE public.competitor_intel_cache TO service_role;
 
 
 --
+-- Name: TABLE competitor_map_cache; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.competitor_map_cache TO service_role;
+
+
+--
 -- Name: TABLE corporate_action_cache; Type: ACL; Schema: public; Owner: -
 --
 
@@ -24231,6 +24515,20 @@ GRANT ALL ON TABLE public.marketing_runs TO service_role;
 --
 
 GRANT ALL ON TABLE public.marketing_scripts TO service_role;
+
+
+--
+-- Name: TABLE marketing_studio_items; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.marketing_studio_items TO service_role;
+
+
+--
+-- Name: TABLE marketing_studio_state; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.marketing_studio_state TO service_role;
 
 
 --
@@ -25133,5 +25431,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict h40ZhxuHFvEoqdaw5zggzSbLWV7WeuFQnqtn9rEXeDvT9AW1wqvPh3o8P0wnDpr
+\unrestrict mwiPu6piUJbdrfbQO4rCEFgRNkFPrK78qHsafvMzm81RSjZqLMHPYkS7iTFlPN1
 

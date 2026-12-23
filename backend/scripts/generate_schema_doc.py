@@ -226,12 +226,22 @@ EXPECTED: dict[str, int] = {
     # Refreshed 2026-12-18 (evening) after the owner applied 221. The diff held ONLY its table:
     #   +1 table / +1 public / +1 rls / +1 policy / +1 fk -> portfolio_amount_basis, one
     #                          service_role policy, portfolio_id → portfolios ON DELETE CASCADE.
-    "tables": 167,
-    "public": 126,
-    "fk": 48,
-    "policies": 133,
-    "rls": 126,
-    "functions": 83,
+    # Refreshed 2026-12-22 after the owner applied 224 and 225 and re-dumped (222 and 223 were
+    # applied earlier but not yet in a dump). Every delta accounted for:
+    #   +3 tables / +3 public / +3 rls / +3 policies -> marketing_studio_items and
+    #                          marketing_studio_state (222), competitor_map_cache (223), one
+    #                          service_role policy each
+    #   +1 fk                  -> marketing_studio_items.run_id → marketing_runs ON DELETE RESTRICT
+    #                          (222)
+    #   +1 function            -> add_sandbox_pack_credits (224)
+    #   222 also widened marketing_runs_lane_valid (studio_a, studio_b) and reworded the lane
+    #   comment; 225 adds only subscriptions.transaction_reason: no counted delta.
+    "tables": 170,
+    "public": 129,
+    "fk": 49,
+    "policies": 136,
+    "rls": 129,
+    "functions": 84,
     "enums": 14,
     "views": 1,
 }

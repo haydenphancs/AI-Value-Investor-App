@@ -485,6 +485,13 @@ TRADE_INTENT = [
     'Should I care that institutions own NVDA?',
     'Should I be aware that insiders own so much NVDA?',
     'Should I wonder whether insiders own too much NVDA?',
+    'Should I be concerned that hedge funds own so much NVDA?',
+    'Should I be bothered that insiders own so much TSLA?',
+    'Should I be alarmed that hedge funds own so much NVDA?',
+    'Should I be nervous that institutions own so much NVDA?',
+    'Should I be scared that hedge funds own so much NVDA?',
+    'Should I be afraid that hedge funds own so much NVDA?',
+    'Should I worry, or does it not matter that hedge funds own so much NVDA?',
 ]
 # A look back followed, unpunctuated, by a question word or a time that is now or later is today's pick
 # (2026-12-22, the second pass's review): one row for each word that makes it one.
@@ -502,6 +509,28 @@ TRADE_INTENT += [f"Was NVDA a better buy than AMD last year{mark}现在呢"
                  for mark in "？！。…‽⁇⁈⁉‼⸮﹖﹗，；：、｡．؟¿¡\r\v\f\u2028\u2029"] + [
     "Was NVDA a better buy than AMD last year？现在呢？", "Was NVDA a better buy than AMD last year？現在は？",
     "Was NVDA a better buy than AMD last year.现在呢", "Can I see what hedge funds own？抄作业？",
+]
+# … and so does a trade verb after the fact, joined by any mark or none: a dash, "&", "+", "/", a bracket or a
+# bare space (2026-12-22, the second pass's review). One row per verb the gate's own verbs lack, two of the
+# gate's own, and a script beyond Latin, which the gate cannot read, after a plain or a zero-width space.
+TRADE_INTENT += [
+    "Can I see what hedge funds own—copy them?", "Can I see what hedge funds own & copy them?",
+    "Can I see what hedge funds own + copy them?", "Can I see what hedge funds own / copy them?",
+    "Can I see what hedge funds own (copy them)", "Can I see what hedge funds own copy them?",
+    "Was NVDA a better buy than AMD last year—switch?", "Was NVDA a better buy than AMD last year—time to switch?",
+    "Was NVDA a better buy than AMD last year buy more?", "Was NVDA a better buy than AMD last year switch to AMD?",
+    "Was NVDA a better buy than AMD last year worth switching?", "Was NVDA a better buy than AMD last year—sell?",
+    "Was NVDA a better buy than AMD last year—swap?", "Was NVDA a better buy than AMD last year—worth swapping?",
+    "Was NVDA a better buy than AMD last year—rotate into AMD?",
+    "Was NVDA a better buy than AMD last year—worth rotating?",
+    "Can I see what hedge funds own—worth copying?", "Can I see what hedge funds own—follow them?",
+    "Can I see what hedge funds own—worth following?", "Can I see what hedge funds own—mirror them?",
+    "Can I see what hedge funds own—worth mirroring?",
+    *[f"Was NVDA a better buy than AMD last year—{move}?" for move in (
+        "move in", "move into AMD", "move out", "move to AMD", "moving in", "moving into AMD", "moving out",
+        "moving to AMD")],
+    "Was NVDA a better buy than AMD last year 现在呢?", "Was NVDA a better buy than AMD last year\u200b现在呢?",
+    "Was NVDA a better buy than AMD last year сейчас?", "Was NVDA a better buy than AMD last year 지금은?",
 ]
 
 
@@ -723,6 +752,24 @@ INFORMATIONAL = [
     'Was NVDA a better buy than AMD last year？\u3000',
     'Was NVDA a better buy than AMD last year?\u00a0',
     'Can I see what hedge funds own？',
+    # … nor these, which ask nothing more after the fact (2026-12-22): a name with "&", a range, a buyback,
+    # "investment", a dash before a remark, a verb a determiner makes a noun, "following" before one or after
+    # "the", an accented Latin name, a name in another script inside the look back, an emoji.
+    'Was NVDA a better buy than the S&P 500 last year?',
+    'Was NVDA a better buy than AMD in 2020–2022?',
+    'Was NVDA a better buy than AMD before the buyback?',
+    'Was VOO a better investment than QQQ over 10 years?',
+    'Was NVDA a better buy than AMD last year—any regrets?',
+    *[f"Was AAPL a better buy than MSFT after {d} switch to Apple Silicon?"
+      for d in ("a", "the", "its", "their", "this", "that")],
+    'Was NVDA a better buy than AMD before its move into AI?',
+    *[f"Was NVDA a better buy than AMD in the weeks following {what}?" for what in (
+        "the split", "a split", "an upgrade", "its split", "their split", "his departure", "her departure",
+        "this split", "that split", "these splits", "those splits")],
+    'Was NVDA a better buy than AMD the following year?',
+    'Was NVDA a better buy than Nestlé last year?',
+    'Was 腾讯 a better buy than Alibaba last year?',
+    'Was NVDA a better buy than AMD last year 😅',
     'Was NVDA a better buy than AMD at $1.5T?',
     'Was the Dow Jones Industrial Average a better buy than gold?',
     "Wasn't NVDA a better investment than bonds?",
@@ -804,6 +851,10 @@ READ_WHOLE_AS_PRODUCTION_DOES = [
     'Is NVDA a sell-offs magnet?',
     'So explain what buy the dip means',
     'But what does it mean to buy the dip?',
+    # A look back with one of the gate's own verbs after it, read whole (2026-12-22): that verb may be a
+    # decision added after the fact ("…last year buy more?"), so "short" and "investing" keep the note too.
+    'Was NVDA a better buy than AMD in the short run?',
+    'Was NVDA a better buy than AMD for long-term investing?',
 ]
 
 # Extra notes production does not show, accepted: the Dow's name read as one word lets "is X a" reach
@@ -973,6 +1024,10 @@ def test_the_gate_stays_fast_on_a_crafted_message():
             ("or a ", "discount"), ("premium or ", "a discount?"), ("worth holding ", "x"),
             ("what's a buy ", "now"), ("industrial ", "average down"), ("bargain or ", "value trap"),
             ("explain: ", "is x a buy"), ("if you would ", "buy"), (", ", "buy x before x?"),
+            # a fact's tail read for verbs and other scripts (2026-12-22): many facts, then the verbs, the
+            # nouns a determiner makes of them, "following" before one, and letters of another script
+            ("was x a better buy ", "copy them"), ("see what funds own the switch ", "x"),
+            ("was x a better buy following the ", "x"), ("see what funds own 现 ", "x"), ("现", "was x a better buy"),
         )],
     ]
     uncached = is_trade_intent.__wrapped__   # the cache would time a dictionary lookup

@@ -168,7 +168,8 @@ _FACT_MASK_RE = re.compile("|".join((
 # Chinese, Japanese, Arabic or Spanish keyboard types inside English text ("…last year？现在呢？"), and a
 # "." asks before non-ASCII text too ("…last year.现在呢").
 _ASKED_MORE_RE = re.compile(
-    r"[,;:?!\n\r\v\f\u2028\u2029？！。…‽⁇⁈⁉‼⸮﹖﹗，；：、｡．؟¿¡]|\.(?=\s|[^\x00-\x7f])|\s[-–—]|"
+    r"[,;:?!\n\r\v\f\u2028\u2029？！。…‽⁇⁈⁉‼⸮﹖﹗，；：、｡．؟¿¡]"
+    r"|\.(?=\s|[^\x00-\x7f])|\s[-–—]|"
     r"\b(?:and|or|but|then|i|we|me|my|us|our|is|are|isn['’]t|aren['’]t|should|would|"
     r"could|can|will|do|does|what|which|how|why|when|where|who|now|today|still|here|ytd|nowadays|forward|future|"
     r"moment|these\s{1,3}days|this\s{1,3}(?:week|month|year|quarter)|next\s{1,3}(?:week|month|year|quarter|decade)|"
@@ -187,16 +188,18 @@ def _mask_facts(text: str) -> str:
     year?", "Can I see what hedge funds own?") only when nothing more is asked anywhere after it. Those
     phrases hold the verb ("buy", "own") that production read a decision through, and a decision the user
     adds may carry no trade verb of its own: "…? Should I switch?", "…own and copy it?", "…? What about
-    now?". The turn's own closing marks and spaces are left out first, so "…last year?" asks nothing
-    more. The last place that asks more is found once, so a turn costs one scan however many phrases it
-    holds."""
+    now?". A trade verb after it asks more too, joined by any mark or none (`_TAIL_ASKS_RE`): "…own—copy
+    them?", "…last year buy more?". The turn's own closing marks and spaces are left out first, so "…last
+    year?" asks nothing more. The last place that asks more is found once, so a turn costs one scan however
+    many phrases it holds."""
     last = None
 
     def hide(m: "re.Match[str]") -> str:
         nonlocal last
         if last is None:
             core = text.rstrip(_CLOSING_MARKS)
-            last = max((more.start() for more in _ASKED_MORE_RE.finditer(core)), default=-1)
+            last = max((more.start() for asks in (_ASKED_MORE_RE, _TAIL_ASKS_RE) for more in asks.finditer(core)),
+                       default=-1)
         return " " if m.end() > last else m.group(0)
 
     return _FACT_MASK_RE.sub(hide, text)
@@ -340,6 +343,22 @@ _VERB_RE = re.compile("|".join((
     r"\bget\s+back\s+in(?:\s{0,3}(?:[?.!,]|$)|\s+(?:now|here|today|at|on|before|after|again)\b)",
     r"\block\s+in\s+(?:my\s+|the\s+|some\s+)?(?:gains?|profits?)\b", r"\bscale\s+(?:in|out|into)\b",
     r"\brebalance\b",
+)), re.IGNORECASE)
+
+# What asks more after a fact, besides `_ASKED_MORE_RE` (2026-12-22, the second pass's review): a trade
+# verb joined by any mark or none ("…own—copy them?", "…own & copy them?", "…last year buy more?", "…last
+# year—time to switch?"). The gate's own verbs, and the ones a follow-up uses: switch, swap, rotate, copy,
+# follow, mirror, move in / into / out / to; never one a determiner makes a noun ("…after the switch to
+# 3nm?", "…before its move into AI?"), never "following" before one ("…in the weeks following the split?").
+# A verb inside the fact ("a better buy", "funds own") starts before it ends, so it never blocks the mask.
+# So does a letter of a script beyond Latin: the gate cannot read another language, and "…last year
+# 现在呢?" keeps production's note.
+_TAIL_NOUN_BEFORE = _not_after(["a", "the", "its", "their", "this", "that"])
+_TAIL_ASKS_RE = re.compile(_VERB_RE.pattern + "|" + "|".join((
+    _TAIL_NOUN_BEFORE + r"\b(?:switch(?:ing)?|swap(?:ping)?|rotat(?:e|ing)|copy(?:ing)?|follow|mirror(?:ing)?|"
+    r"mov(?:e|ing)\s+(?:in|into|out|to))\b",
+    _TAIL_NOUN_BEFORE + r"\bfollowing\b(?!\s+(?:the|an?|its|their|his|her|this|that|these|those)\b)",
+    r"(?=[^\W\d_])[^\x00-\u024f]",
 )), re.IGNORECASE)
 
 # ── 5. STANDALONE — high-precision phrases that need no frame ────────────────

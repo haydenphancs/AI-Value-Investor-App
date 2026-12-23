@@ -516,7 +516,7 @@ def _report_pdf_session_end_problems(app_state: str, view_model: str) -> list[st
 
 def test_the_downloaded_report_pdfs_are_deleted_at_session_end():
     """(7) The detailed-analysis viewer downloads the report PDF into tmp/report-pdfs (paid AI
-    analysis and Congress names). Those files name no user, so the session end
+    analysis and, on Pro/Max, Congress names). Those files name no user, so the session end
     deletes them synchronously, or the next account on this device could open the ended
     account's report from the share sheet's recent files (auth.md §7; review #72, 2026-12-21)."""
     app_state, view_model = _code(_APP_STATE), _code(_REPORT_PDF_VM)

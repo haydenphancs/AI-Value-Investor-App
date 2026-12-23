@@ -2453,6 +2453,17 @@ _PLACEHOLDER_SEGMENT_NAMES = frozenset({
 #: Below this share of segment revenue with a prior-year figure, the note describes the mix
 #: only: SNDK's Consumer (14% of revenue, the one measured line) was called "the engine".
 _ENGINE_MIN_MEASURED_SHARE = 0.7
+#: INTERNAL Revenue Engine key (2026-12-22, MERGE-1 follow-up): of the row shown as "Other",
+#: the part (millions) that had a prior-year figure before the revenue the segments leave
+#: unattributed was folded into it (`ticker_report_data_collector._fold_unattributed_remainder`).
+#: The row itself reads "No prior-year figure" (a YoY over the remainder would be a wrong
+#: number), but the gate above counts this part as measured: folding 2% into a filer's 40%
+#: "Other [member]" must not turn a measured mix into "describe the mix only". It rides on its
+#: own collection field (`CollectedTickerData.revenue_engine_other_measured`, never inside the
+#: cached engine, so a build that does not know it never copies it), `assemble_report` puts it
+#: on the report's own engine copy, and `build_narrative_jobs` pops it from there: no stored
+#: report carries it.
+ENGINE_OTHER_MEASURED_KEY = "_other_measured_revenue"
 
 
 def _is_placeholder_segment(name: Any) -> bool:
@@ -2462,12 +2473,16 @@ def _is_placeholder_segment(name: Any) -> bool:
 def _measured_segment_share(rows: List[Dict[str, Any]]) -> float:
     """The share of segment revenue that has a prior-year figure, 0.0 when nothing does. Over
     the segments' own sum, as a gross stack adds to more than reported revenue; "Unallocated"
-    is left out, since it never has a prior year."""
+    is left out, since it never has a prior year. A row with no YoY of its own still counts its
+    `measured` part (a folded "Other", `ENGINE_OTHER_MEASURED_KEY`), never more than the row."""
     counted = [r for r in rows if r["curr"] > 0 and str(r["name"]).strip() != "Unallocated"]
     total = sum(r["curr"] for r in counted)
     if total <= 0:
         return 0.0
-    return sum(r["curr"] for r in counted if r["yoy_pct"] is not None) / total
+    return sum(
+        r["curr"] if r["yoy_pct"] is not None else min(max(r.get("measured", 0.0), 0.0), r["curr"])
+        for r in counted
+    ) / total
 
 
 def _fiscal_year_in(text: Any) -> Optional[int]:
@@ -2499,6 +2514,11 @@ def _revenue_engine_analysis_note_prompt(
     re_section = shell.get("revenue_engine", {}) or {}
     segs = re_section.get("segments", []) or []
     eliminations = re_section.get("intersegment_eliminations")
+    # The measured part of a folded "Other" (internal, `ENGINE_OTHER_MEASURED_KEY`): positive
+    # and finite, else nothing is credited.
+    other_measured = _num_or_none_np(re_section.get(ENGINE_OTHER_MEASURED_KEY))
+    if other_measured is not None and other_measured <= 0:
+        other_measured = None
     # The figures' own currency (the filer's reporting currency): never dressed as dollars. Only
     # a CONFIRMED USD engine prints amounts here (`_ENGINE_NO_AMOUNTS`).
     money = re_section.get("reporting_currency")
@@ -2522,8 +2542,14 @@ def _revenue_engine_analysis_note_prompt(
         enriched.append({
             "name": name, "curr": curr, "prior": prior,
             "yoy_pct": yoy_pct, "yoy_label": yoy_label,
-            "share_pct": share_pct,
+            "share_pct": share_pct, "measured": 0.0,
         })
+    if other_measured is not None:
+        # The fold's target only: the first "Other" with no YoY of its own (rows come largest
+        # first, and the fold folds into the first row shown as "Other").
+        folded = next((s for s in enriched if s["name"] == "Other" and s["yoy_pct"] is None), None)
+        if folded is not None:
+            folded["measured"] = other_measured
 
     closing = (
         "Use the YoY numbers above — don't invent them, don't restate them as a list."
@@ -2565,7 +2591,13 @@ def _revenue_engine_analysis_note_prompt(
             closing = "Do not restate the list above and do not cite a YoY number."
             no_amounts_rule = _ENGINE_NO_AMOUNTS_NO_FIGURES
             focus = "Say in plain words what that means for judging the business."
-        elif _measured_segment_share(enriched) < _ENGINE_MIN_MEASURED_SHARE:
+        elif (
+            _measured_segment_share(enriched) < _ENGINE_MIN_MEASURED_SHARE
+            # Every row reads "YoY n/a" (only a folded Other's credit passed the gate): a frame
+            # rests on figures the prompt SHOWS, so never "steady" with no YoY above it
+            # (2026-12-22, GATE-1).
+            or all(s["yoy_pct"] is None for s in enriched)
+        ):
             frame_hint = (
                 "Most segment revenue has no comparable prior-year figure. Describe the current "
                 f"mix only: {top['name']} carries {top['share_pct']:.0f}% of revenue"
@@ -3822,6 +3854,11 @@ def build_narrative_jobs(
             fallback_value=FALLBACK["revenue_analysis_note"],
             nullable=True,
         ))
+    if isinstance(re_section, dict):
+        # Internal: the gate above has read it (the prompt is built eagerly). Popped from the
+        # REPORT's copy (`assemble_report` copies the collection's engine), so no stored report
+        # carries it and the next persona's report, built from the same collection, still does.
+        re_section.pop(ENGINE_OTHER_MEASURED_KEY, None)
 
     # ── revenue_forecast.insight ─────────────────────────────────────
     rf = shell.get("revenue_forecast")

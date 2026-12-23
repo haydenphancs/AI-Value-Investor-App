@@ -1612,6 +1612,10 @@ _PINNED_FINGERPRINTS = {
     # print with no symbol, with the app's note under the Capital Allocation strip and the growth
     # chart's two-currency caption (tests/test_pdf_currency_mixed_2026_12_22.py).
     3: "edc44d0d6a21498cba3e176c20213afe7fb10ea2c5c2cab6eabfb99321c2b97e",
+    # 4 (2026-12-22, after version 3 went live): `segment_names` shows a cut name that reads
+    # "other" as "Other" (MERGE-1), so a stored report's lone "OTHER [member]" prints "Other",
+    # as the app shows it. Version-3 files re-render on their next open.
+    4: "6bd5141bb4c370c9a50808457472860fb0f5e3c995746f1480672080c17a3875",
 }
 
 _STORE_NAMES = frozenset({

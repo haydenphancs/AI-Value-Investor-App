@@ -255,6 +255,33 @@ def statement_pending_after_report(
     return report_day.strftime("%Y-%m-%d")
 
 
+# ── What a statement-pending stamp is (2026-12-22, OVFIN-1) ──
+#
+# PP-B-4 stamps Profit Power's 24h row TOMORROW while a release's statement is pending: a
+# "look again tomorrow" bound, not a report day. Growth copies that row's
+# `next_earnings_date` (`GrowthService._next_earnings_date_safe`: no calendar call of its
+# own), and on the day the bound comes due it reads as TODAY, which Growth took for a report
+# day. Its growth_cache row, and the Overview Growth card's snapshot row that copies its stamp,
+# were then born stale, so a read rebuilt Growth (~5 FMP calls) once per 5-minute window until
+# something rebuilt Profit Power that day — on up to STATEMENT_PENDING_MAX_DAYS days a quarter.
+# The two cannot be told apart by date: a report-day stamp written the day before the report
+# reads as TODAY too. So Profit Power's row SAYS which it is, under this key of its
+# `response_json` (no schema change; Growth reads it in the select it already makes).
+
+#: The `profit_power_cache.response_json` key Profit Power writes beside a PP-B-4 stamp.
+NEXT_EARNINGS_KIND_KEY = "next_earnings_kind"
+#: Its one value: the row's stamp is PP-B-4's "look again tomorrow" bound, not a report day.
+STATEMENT_PENDING_KIND = "statement_pending"
+
+
+class StatementPendingStamp(str):
+    """A ``next_earnings_date`` that is PP-B-4's "look again tomorrow" bound. A plain ``str``
+    to every reader (compared, stored and serialised as the date itself); only Profit Power's
+    row writer checks the type, to record `STATEMENT_PENDING_KIND` beside the stamp."""
+
+    __slots__ = ()
+
+
 # ── The cache row's report-day stamp, when the calendar itself failed ──
 #
 # Health Check, Profit Power and Signal of Confidence fetch the per-symbol earnings

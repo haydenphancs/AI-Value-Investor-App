@@ -20,7 +20,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.services._earnings_common import (
     CALENDAR_UNKNOWN,
+    NEXT_EARNINGS_KIND_KEY,
+    STATEMENT_PENDING_KIND,
     EarningsStamp,
+    StatementPendingStamp,
     next_earnings_stamp,
     stamp_is_persistable,
     statement_pending_after_report,
@@ -696,7 +699,10 @@ class ProfitPowerService:
                 ticker, version, _PP_PAYLOAD_VERSION,
             )
             return None
-        json_data = {k: v for k, v in json_data.items() if k != _VERSION_KEY}
+        # The stamp's kind (OVFIN-1) describes the row, not the response.
+        json_data = {
+            k: v for k, v in json_data.items() if k not in (_VERSION_KEY, NEXT_EARNINGS_KIND_KEY)
+        }
         json_data["as_of"] = iso_utc(cached_at)
         try:
             return ProfitPowerResponse(**json_data)
@@ -742,13 +748,16 @@ class ProfitPowerService:
                 ticker, ", ".join(result.degraded),
             )
             return
+        payload: Dict[str, Any] = {**result.model_dump(), _VERSION_KEY: _PP_PAYLOAD_VERSION}
+        if isinstance(next_earnings, StatementPendingStamp):
+            # PP-B-4's "look again tomorrow" bound, not a report day (OVFIN-1): Growth reads
+            # this key beside the stamp it copies. Absent = a report day or the next one.
+            payload[NEXT_EARNINGS_KIND_KEY] = STATEMENT_PENDING_KIND
         try:
             self.supabase.table("profit_power_cache").upsert(
                 {
                     "ticker": ticker,
-                    "response_json": {
-                        **result.model_dump(), _VERSION_KEY: _PP_PAYLOAD_VERSION,
-                    },
+                    "response_json": payload,
                     "cached_at": datetime.now(timezone.utc).isoformat(),
                     "next_earnings_date": next_earnings,
                 },
@@ -846,6 +855,9 @@ class ProfitPowerService:
         # stamped TOMORROW (UTC), so it is rebuilt at the next day's first read instead of
         # living 24 h past the statement's arrival with the previous quarter as the newest.
         # At most one more rebuild a day per viewed ticker, for STATEMENT_PENDING_MAX_DAYS.
+        # The stamp is a `StatementPendingStamp`, so the row records that it is this bound and
+        # not a report day (2026-12-22, OVFIN-1): Growth copies the stamp, and on its due day
+        # takes a plain TODAY for a report day (`GrowthService._next_earnings_date_safe`).
         if stamp_is_persistable(next_earnings) and isinstance(ec_raw, list):
             now = datetime.now(timezone.utc)
             report_day = statement_pending_after_report(
@@ -858,7 +870,7 @@ class ProfitPowerService:
                     "24h row is stamped %s (was %s) so it is rebuilt tomorrow",
                     ticker, report_day, tomorrow, next_earnings,
                 )
-                next_earnings = tomorrow
+                next_earnings = StatementPendingStamp(tomorrow)
         ec_raw = []
 
         # Phase 2: get sector from profile

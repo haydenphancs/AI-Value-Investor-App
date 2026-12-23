@@ -635,6 +635,12 @@ class CollectedTickerData:
     key_management_partial: Dict[str, Any] = field(default_factory=dict)
     price_action_partial: Dict[str, Any] = field(default_factory=dict)
     revenue_engine_partial: Dict[str, Any] = field(default_factory=dict)
+    # INTERNAL (2026-12-22, GATE-2): the measured part of a folded "Other", in millions, for the
+    # analysis note's gate (`narrative_prompts.ENGINE_OTHER_MEASURED_KEY`). Kept OUT of the
+    # cached engine: a build that does not know this field skips it on read
+    # (`ticker_data_cache._deserialize`), so only a build whose `build_narrative_jobs` pops the
+    # key ever copies it onto a report (`assemble_report`).
+    revenue_engine_other_measured: Optional[float] = None
     wall_street_consensus_partial: Dict[str, Any] = field(default_factory=dict)
     fundamental_metrics_partial: List[Dict[str, Any]] = field(default_factory=list)
 
@@ -3477,7 +3483,7 @@ class TickerReportDataCollector:
         )
 
         # ── Revenue engine segments ───────────────────────────────────
-        out.revenue_engine_partial = _build_revenue_engine(
+        built_engine = _build_revenue_engine(
             segments_built,
             fiscal_year=engine_inputs["fiscal_year"],
             total_revenue=engine_inputs["total_revenue"],
@@ -3487,6 +3493,12 @@ class TickerReportDataCollector:
                 out.income, engine_inputs["fiscal_year"], out.ticker,
             ),
         )
+        # The fold's measured part rides on its own field, never in the cached engine
+        # (`revenue_engine_other_measured`).
+        from app.services.agents.narrative_prompts import ENGINE_OTHER_MEASURED_KEY
+
+        out.revenue_engine_other_measured = built_engine.pop(ENGINE_OTHER_MEASURED_KEY, None)
+        out.revenue_engine_partial = built_engine
 
         # ── Revenue forecast (projections + CAGR — guidance from AI) ─
         out.revenue_forecast_partial = _build_revenue_forecast_partial(
@@ -3709,6 +3721,11 @@ class TickerReportDataCollector:
 
         # ── Revenue engine: AI provides analysis_note ────────────────
         revenue_engine = dict(out.revenue_engine_partial)
+        if out.revenue_engine_other_measured is not None:
+            # For the analysis note's gate: `build_narrative_jobs` pops it from this copy.
+            from app.services.agents.narrative_prompts import ENGINE_OTHER_MEASURED_KEY
+
+            revenue_engine[ENGINE_OTHER_MEASURED_KEY] = out.revenue_engine_other_measured
         ai_re = ai.get("revenue_engine") or {}
         revenue_engine["analysis_note"] = ai_re.get("analysis_note")
 
@@ -7283,6 +7300,10 @@ def _segment_rows(
 #: The Financials tab folds revenue the segments leave unattributed into "Other" above this share
 #: of reported revenue (`StockRepository.toDisplayModel`'s 0.5% floor: below it is rounding noise).
 _UNATTRIBUTED_FOLD_FLOOR = 0.005
+#: A folded row's own internal key: its figure before the remainder was added, set only when that
+#: figure had a prior year. Never emitted on a row (`_build_revenue_engine` builds fresh dicts):
+#: the emit hands it to the analysis note's gate as `ENGINE_OTHER_MEASURED_KEY`.
+_MEASURED_BEFORE_FOLD = "_measured_before_fold"
 
 
 def _fold_unattributed_remainder(
@@ -7294,15 +7315,37 @@ def _fold_unattributed_remainder(
     remainder to "Other" (or draws an "Other" for it), so its shares add to 100%; the report
     left it out, so the two "Other" figures differed and the report's shares summed short.
     The row that takes the remainder has no comparable prior year (its old figure did not hold
-    it): `previous_revenue` 0, "No prior-year figure", never a growth that is the remainder."""
+    it): `previous_revenue` 0, "No prior-year figure", never a growth that is the remainder.
+
+    It is the row the TAB calls "Other" (2026-12-22, MERGE-1). The route sends DISPLAY names
+    (`display_revenue_breakdown`: "Other [member]" → "Other") and the tab folds into the row
+    whose name it received is exactly "Other" (`$0.name == "Other"`). Matching the raw key
+    alone appended a second "Other" beside a filer's own "Other [member]" / "OtherMember",
+    which then kept its raw XBRL label at emit (the two names collided): one grey "Other" on
+    the tab, "Other [member]" plus "Other" in the report and its PDF."""
     remainder = reported - gross_sum
     if not math.isfinite(remainder) or remainder <= reported * _UNATTRIBUTED_FOLD_FLOOR:
         return rows
-    # The exact name, as the tab matches it (`$0.name == "Other"`): a filer's own "OTHER" row
-    # stays a row of its own on both surfaces.
-    other = next((r for r in rows if r.get("name") == _OTHER_SEGMENT_NAME), None)
+    # The first row whose DISPLAY name is exactly "Other", as the tab matches it. That is the
+    # breakdown's own "Other" when there is one (a filer's "Other [member]" beside it keeps its
+    # raw name, `display_segment_names`' collision rule), else a filer's own "Other [member]" /
+    # "OtherMember", in any case ("OTHER [member]" is shown as "Other" too). Two keys that both
+    # clean to "Other" keep their raw names, so neither is the tab's "Other". A bare "OTHER"
+    # never gets here: the breakdown service renames it "Other" (`_extract_segments`).
+    from app.utils.segment_names import display_segment_names
+
+    shown = display_segment_names([r.get("name") for r in rows])
+    other = next((r for r, name in zip(rows, shown) if name == _OTHER_SEGMENT_NAME), None)
     if other is not None:
-        other["current_revenue"] = float(other["current_revenue"]) + remainder
+        before = float(other["current_revenue"])
+        prior = _num_or_none(other.get("previous_revenue"))
+        if prior is not None and prior > 0:
+            # The part of the row that HAS a prior year (2026-12-22, MERGE-1 follow-up): the
+            # analysis note's gate counts it as measured, so a filer's large "Other [member]"
+            # does not turn a measured mix into "describe the mix only". The row's own figure
+            # still reads "No prior-year figure" below.
+            other[_MEASURED_BEFORE_FOLD] = before
+        other["current_revenue"] = before + remainder
         other["previous_revenue"] = 0.0
     else:
         rows.append({
@@ -7312,7 +7355,8 @@ def _fold_unattributed_remainder(
     rows.sort(key=lambda r: r["current_revenue"], reverse=True)
     logger.info(
         "[report-revenue-engine] %s: FY%s segments leave %.4g of %.4g revenue unattributed — "
-        "folded into \"Other\" as the Financials tab does", ticker, fiscal_year, remainder, reported,
+        "folded into \"Other\" (%r) as the Financials tab does", ticker, fiscal_year, remainder,
+        reported, other["name"] if other is not None else _OTHER_SEGMENT_NAME,
     )
     return rows
 
@@ -7643,7 +7687,10 @@ def _build_revenue_engine(
     divisor = 1e6  # always emit in millions
     names = display_segment_names([s["name"] for s in segments])
     scaled = []
+    other_measured: Optional[float] = None
     for s, name in zip(segments, names):
+        if name == _OTHER_SEGMENT_NAME and s.get(_MEASURED_BEFORE_FOLD) is not None:
+            other_measured = round(s[_MEASURED_BEFORE_FOLD] / divisor, 6)
         scaled.append({
             "name": name,
             # 6 dp = whole dollars (2026-12-21, RPT-FIN-5): at 2 dp a company with under $1M
@@ -7654,7 +7701,7 @@ def _build_revenue_engine(
             "total_revenue": round(total / divisor, 6),
         })
 
-    return {
+    engine: Dict[str, Any] = {
         "segments": scaled,
         "total_revenue": round(total / divisor, 6),
         "revenue_unit": "Millions",
@@ -7668,6 +7715,15 @@ def _build_revenue_engine(
         "reporting_currency": currency,
         "analysis_note": None,  # AI fills
     }
+    if other_measured is not None:
+        # INTERNAL, for the analysis note's gate only: `_build_sections` moves it onto its own
+        # collection field (`revenue_engine_other_measured`), `assemble_report` puts it on the
+        # report's copy and `build_narrative_jobs` pops it from there. Lazy import:
+        # narrative_prompts imports this module's neighbours.
+        from app.services.agents.narrative_prompts import ENGINE_OTHER_MEASURED_KEY
+
+        engine[ENGINE_OTHER_MEASURED_KEY] = other_measured
+    return engine
 
 
 def _int_or_none(v: Any) -> Optional[int]:

@@ -2634,7 +2634,7 @@ def render_pdf_bytes(html: str) -> bytes:
 #: every file stored before the 2026-12-22 deploy of these keys, and a guest's file relocated at
 #: a claim (`users._relocate_claimed_report_pdfs`, whose render version is unknown). No DCF state
 #: in the key: a `DCF_ENABLED` flip alone re-renders nothing.
-PDF_RENDER_VERSION = 3
+PDF_RENDER_VERSION = 4
 
 
 def stored_pdf_path(user_id: str, report_id: str) -> str:

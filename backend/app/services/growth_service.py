@@ -38,6 +38,8 @@ from app.utils.inflight import fail_shared_future
 from app.integrations.fmp import get_fmp_client
 from app.services._earnings_common import (
     CALENDAR_UNKNOWN,
+    NEXT_EARNINGS_KIND_KEY,
+    STATEMENT_PENDING_KIND,
     EarningsStamp,
     stamp_is_persistable,
 )
@@ -127,6 +129,13 @@ _CACHE_TTL = 300  # 5 minutes
 #     code (one of the two) over every bar.
 _GROWTH_PAYLOAD_VERSION = 11
 _VERSION_KEY = "payload_version"
+
+# profit_power_cache's stamp and what it is (`_next_earnings_date_safe`): the kind rides in the
+# same select as a JSON path (PostgREST ``alias:column->>key``, as the DCF history read does),
+# so telling a report day from PP-B-4's "look again tomorrow" bound costs no added read.
+_PP_STAMP_COLUMNS = (
+    f"next_earnings_date, {NEXT_EARNINGS_KIND_KEY}:response_json->>{NEXT_EARNINGS_KIND_KEY}"
+)
 
 
 def _cache_get(key: str) -> Optional[Any]:
@@ -1204,18 +1213,43 @@ class GrowthService:
         growth row carrying it would be born stale — the Supabase tier would
         never hit and every 5-minute window would re-run the 5-call FMP
         fan-out for as long as the stale date stayed in profit_power_cache.
+
+        TODAY is a report day only when profit_power wrote it as one (2026-12-22,
+        OVFIN-1). While a release's statement is pending, profit_power stamps its
+        row TOMORROW (PP-B-4, "look again tomorrow") and records that kind
+        (`NEXT_EARNINGS_KIND_KEY`). Read on the day it comes due, before Profit
+        Power is rebuilt that day, it is TODAY: copied as such, this row and the
+        Overview Growth card's snapshot row were born stale and rebuilt once per
+        5-minute window until something rebuilt Profit Power (on up to 14 days a
+        quarter). Such a stamp carries over to TOMORROW instead: Growth looks
+        again tomorrow, as Profit Power does while the statement is pending. A
+        plain TODAY keeps the report-day refresh above. A row without the kind
+        (written before this, or any other stamp) reads as before.
         """
         try:
             row = (
                 self.supabase.table("profit_power_cache")
-                .select("next_earnings_date")
+                .select(_PP_STAMP_COLUMNS)
                 .eq("ticker", ticker)
                 .limit(1)
                 .execute()
             )
             if row.data:
-                candidate = row.data[0].get("next_earnings_date")
-                today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                entry = row.data[0]
+                candidate = entry.get("next_earnings_date")
+                now = datetime.now(timezone.utc)
+                today_str = now.strftime("%Y-%m-%d")
+                if (
+                    candidate == today_str
+                    and entry.get(NEXT_EARNINGS_KIND_KEY) == STATEMENT_PENDING_KIND
+                ):
+                    tomorrow = (now + timedelta(days=1)).strftime("%Y-%m-%d")
+                    logger.info(
+                        "Growth %s: profit_power_cache's stamp %s is PP-B-4's look-again "
+                        "bound (a statement still pending), due today — not a report day; "
+                        "this row is stamped %s", ticker, candidate, tomorrow,
+                    )
+                    return tomorrow
                 if candidate and candidate >= today_str:
                     return candidate
                 if candidate:

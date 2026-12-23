@@ -4,10 +4,14 @@ FMP's product segmentation keys are the filer's own labels, and for some filers 
 "Wafer [member]", "Other Products [member]") the XBRL member suffix comes with them. The
 report's Revenue Engine, its PDF and the Financials tab printed that suffix (2026-12-21).
 
-DISPLAY ONLY. The raw key stays the key everywhere a name is MATCHED: the prior-year lookup
+DISPLAY ONLY. The raw key stays the key where a name is MATCHED: the prior-year lookup
 (`ticker_report_data_collector._segment_rows` / `_raw_segment_values`), the breakdown service's
 total-like / catch-all / elimination regexes and its exact "Other" merge, and every cache
-payload. Clean a name only where it is emitted for a reader.
+payload. Clean a name only where it is emitted for a reader. One exception, on purpose
+(2026-12-22, MERGE-1): the report's remainder fold (`_fold_unattributed_remainder`) picks its
+target by the name SHOWN, as the app's tab does, so both land on the same "Other". The
+catch-all checks still read the raw key, so a suffixed "Other" member that keeps its raw name
+beside the breakdown's own "Other" is ranked like a business line (a known limit).
 """
 
 from __future__ import annotations
@@ -22,6 +26,21 @@ _BRACKET_MEMBER_RE = re.compile(r"(?:\s*\[member\])+\s*$", re.IGNORECASE)
 # and "remember" (no capital M) are never touched.
 _CAMEL_MEMBER_RE = re.compile(r"([A-Za-z][A-Za-z0-9]*)Member")
 
+#: The reserved catch-all row name. iOS colours exactly this name grey and folds the
+#: reconciliation remainder into the row it receives under it (`StockRepository
+#: .toDisplayModel`); the breakdown service renames a bare "other" / "OTHER" to it
+#: (`_extract_segments`), and the report's Revenue Engine folds into the row shown under it.
+OTHER_SEGMENT_NAME = "Other"
+
+
+def _shown_after_cut(cleaned: str) -> str:
+    """A member key whose stem reads "other" in any case ("OTHER [member]", "otherMember") is
+    the filer's catch-all: shown as exactly "Other", as the service renames a bare one. Shown
+    as "OTHER", the tab drew it in a palette colour beside a second, grey "Other" for the
+    reconciliation remainder, and the report kept its raw XBRL label beside its own "Other"
+    (2026-12-22, MERGE-1)."""
+    return OTHER_SEGMENT_NAME if cleaned.casefold() == "other" else cleaned
+
 
 def display_segment_name(name: Any) -> Any:
     """``name`` without its XBRL member suffix, for display.
@@ -29,6 +48,8 @@ def display_segment_name(name: Any) -> Any:
     * a trailing case-insensitive ``[member]`` (with the space before it) is removed:
       "Wafer [member]" → "Wafer";
     * a CamelCase key ending in "Member" loses that word: "WaferMember" → "Wafer";
+    * a cut name that reads "other" in any case is the reserved catch-all, shown as exactly
+      "Other" ("OTHER [member]", "otherMember" → "Other"; `_shown_after_cut`);
     * anything else, a non-string, or a name that would be EMPTY after the cut
       ("[member]", "Member") comes back exactly as given.
     A name is never otherwise rewritten (no case or spacing change when nothing is cut)."""
@@ -37,11 +58,11 @@ def display_segment_name(name: Any) -> Any:
     match = _BRACKET_MEMBER_RE.search(name)
     if match:
         cleaned = name[: match.start()].strip()
-        return cleaned if cleaned else name
+        return _shown_after_cut(cleaned) if cleaned else name
     stripped = name.strip()
     camel = _CAMEL_MEMBER_RE.fullmatch(stripped)
     if camel:
-        return camel.group(1)
+        return _shown_after_cut(camel.group(1))
     return name
 
 

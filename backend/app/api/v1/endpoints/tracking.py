@@ -35,6 +35,7 @@ from app.api.error_response import (
     make_error_response,
 )
 from app.config import settings
+from app.core.client_app_version import capture_client_app_version
 from app.database import get_supabase
 from app.dependencies import StandardRateLimit, get_watchlist_identity
 from app.integrations.fmp import get_fmp_client
@@ -83,6 +84,9 @@ async def get_tracking_assets(
     # ticker for the sparkline and another for the insider alert on every cache miss.
     # iOS polls this at 2/min; 60/min is a scripted loop, not a user.
     _rate: None = StandardRateLimit,
+    # Records X-App-Version for TRACKING_FEED_REASK_MIN_APP_VERSION: an app that never
+    # re-asks for a partial feed gets a longer wait (`tracking_service._feed_budget_seconds`).
+    _app_version: None = Depends(capture_client_app_version),
 ):
     """Get enriched watchlist with real-time prices, sparklines, and alerts.
 

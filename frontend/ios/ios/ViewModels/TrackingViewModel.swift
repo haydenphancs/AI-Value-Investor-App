@@ -32,12 +32,17 @@ class TrackingViewModel: ObservableObject {
     /// the feed outside price hours for it: the owner's cost rule of 2026-11-11 stands, so a
     /// weekend answer still partial after its re-asks fills on the next visit or a pull.
     private var lastFeedComplete = true
-    /// Long enough for the reads the server left running to land (its budget is under a
-    /// second), short enough that the chart and chips fill in while the user is still looking.
-    private static let feedCatchUpDelayNanos: UInt64 = 2_500_000_000
+    /// How long before each re-ask in a row: soon at first, while the user is still looking
+    /// (most reads the server left running land within seconds), then further apart. Two asks
+    /// 2.5 s apart gave up after about 7 s, and reads of 13 s were measured (2026-12-24): that
+    /// row stayed blank until the next poll, which outside price hours never comes. These reach
+    /// past 20 s.
+    private static let feedCatchUpDelaysNanos: [UInt64] = [
+        2_500_000_000, 2_500_000_000, 5_000_000_000, 10_000_000_000,
+    ]
     /// A server that keeps answering partial costs at most this many extra builds before the
     /// ordinary 30-second poll takes over again.
-    private static let maxFeedCatchUpsInARow = 2
+    private static let maxFeedCatchUpsInARow = feedCatchUpDelaysNanos.count
 
     nonisolated private static let log = Logger(subsystem: "com.phan.caydex", category: "tracking")
 
@@ -248,7 +253,9 @@ class TrackingViewModel: ObservableObject {
     /// what the user added since), never `trackedAssets`, never the alerts or the search star,
     /// and it never latches `hasLoadedOnce`. Rows, group name and score come from it
     /// all-or-nothing (`presentedSnapshot`), so live prices never sit beside snapshot
-    /// membership.
+    /// membership. The one thing a live row may take from it is a sparkline or chip the first
+    /// live answer was still loading (`TrackingRowCarryOver`): market data for a ticker the
+    /// server just listed, never a row, a price or a membership.
     @Published private(set) var snapshotSeed: TrackingSnapshot? {
         didSet {
             if snapshotSeed == nil {
@@ -293,6 +300,10 @@ class TrackingViewModel: ObservableObject {
     @Published private(set) var hasAttemptedLoad = false
     /// The exact bytes of the last live `GET /tracking/assets`, for the snapshot save.
     private var lastLiveFeedBody: Data?
+    /// A load whose feed answer was still partial: its other halves, waiting for the whole feed
+    /// (`saveHeldSnapshotOnceWhole`). Holds one account's portfolios, so an identity change
+    /// drops it.
+    private var heldSnapshot: HeldSnapshot?
     /// Bumped by every identity change. A load (or a feed answer) that started under the
     /// previous identity publishes nothing and latches nothing.
     private var loadGeneration = 0
@@ -1491,6 +1502,7 @@ class TrackingViewModel: ObservableObject {
         let capturedActiveId = portfolioStore.activePortfolioId
         let capturedAssets = trackedAssets
         let capturedPortfolios = portfolioStore.portfolios
+        let capturedFeedComplete = lastFeedComplete
 
         // Drop tickers from any portfolio that no longer exist on the master
         // watchlist (e.g. removed on another device). Only when BOTH halves of this load
@@ -1541,7 +1553,9 @@ class TrackingViewModel: ObservableObject {
         }
 
         // ONE save, after a LIVE answer from both halves of this load, never from a failure
-        // path and never from the poll. A purge that wrote means the bodies are already stale.
+        // path. A purge that wrote means the bodies are already stale. A feed that was still
+        // partial is saved like any other: its prices and membership are the newest there are,
+        // and the lines the screen kept go with it. The whole one replaces it (below).
         if bothLive, !purged, generation == loadGeneration,
            let feedBody = capturedFeedBody, let portfoliosBody = capturedPortfoliosBody {
             var insightsBody: Data?
@@ -1564,10 +1578,51 @@ class TrackingViewModel: ObservableObject {
                 assets: capturedAssets, portfolios: capturedPortfolios,
                 activePortfolioId: capturedActiveId, insights: insights
             )
+            TrackingSnapshot.setKeptLines(of: capturedAssets, in: &parts)
             snapshotStore.save(parts: parts, payload: payload, savedAt: capturedAt, epoch: snapshotEpoch)
+            heldSnapshot = capturedFeedComplete ? nil : HeldSnapshot(
+                parts: parts, payload: payload, epoch: snapshotEpoch, generation: generation
+            )
+            // The re-ask may have landed while the insights above were still on the wire.
+            saveHeldSnapshotOnceWhole()
         }
 
         _ = await whalesTask
+    }
+
+    /// One load's snapshot whose feed part was still partial.
+    private struct HeldSnapshot {
+        let parts: [String: Data]
+        let payload: TrackingSnapshot
+        let epoch: Int
+        let generation: Int
+    }
+
+    /// The whole feed landed for a load whose own answer was partial: save that load's snapshot
+    /// again with it, once, so the next launch opens with every line. The two halves come from different requests here, so the pair is kept only
+    /// if nothing it describes moved in between: the same identity, the same `/portfolios`
+    /// bytes, the same active group and the same tickers. An edit the server confirmed moves
+    /// the store's epoch, and the store refuses the save.
+    private func saveHeldSnapshotOnceWhole() {
+        guard lastFeedComplete, let held = heldSnapshot, let feedBody = lastLiveFeedBody else { return }
+        heldSnapshot = nil
+        let heldTickers = Set(held.payload.assets.map { $0.ticker.uppercased() })
+        let wholeTickers = Set(trackedAssets.map { $0.ticker.uppercased() })
+        guard held.generation == loadGeneration,
+              held.parts[TrackingSnapshot.portfoliosPart] == portfolioStore.lastLiveBody,
+              held.payload.activePortfolioId == portfolioStore.activePortfolioId,
+              heldTickers == wholeTickers else {
+            Self.log.info("tracking: the held snapshot no longer matches the whole feed, not saved")
+            return
+        }
+        var parts: [String: Data] = held.parts
+        parts[TrackingSnapshot.assetsPart] = feedBody
+        TrackingSnapshot.setKeptLines(of: trackedAssets, in: &parts)
+        let payload = TrackingSnapshot(
+            assets: trackedAssets, portfolios: held.payload.portfolios,
+            activePortfolioId: held.payload.activePortfolioId, insights: held.payload.insights
+        )
+        snapshotStore.save(parts: parts, payload: payload, savedAt: lastFeedBuildAt, epoch: held.epoch)
     }
 
     /// Both live halves landed: the labelled snapshot steps aside for them.
@@ -1845,7 +1900,15 @@ class TrackingViewModel: ObservableObject {
                 responseType: TrackingFeedResponse.self
             )
             guard generation == loadGeneration else { return false }
-            self.trackedAssets = feed.assets.map { $0.toTrackedAsset() }
+            // A blank keeps the line or chip already on screen — the live rows', or on a cold
+            // launch the saved snapshot's — while it is still true.
+            let feedComplete: Bool = feed.complete ?? true
+            let shownIsSeed: Bool = trackedAssets.isEmpty
+            self.trackedAssets = TrackingRowCarryOver.rows(
+                feed.assets.map { $0.toTrackedAsset() }, complete: feedComplete,
+                shown: shownIsSeed ? (snapshotSeed?.assets ?? []) : trackedAssets,
+                shownAt: shownIsSeed ? snapshotSeedSavedAt : nil, now: Date()
+            )
             // The previous trading day's earnings cards first (reported overnight, or still
             // awaiting until noon ET), then today's and the upcoming ones — the order a user
             // reads "what just happened" before "what is next". Merged by id so a card can
@@ -1863,7 +1926,8 @@ class TrackingViewModel: ObservableObject {
             self.assetsRequiresSignIn = false
             self.assetsIsReconnecting = false
             print("[TrackingVM] ✅ Loaded \(feed.assets.count) assets, \(feed.alerts.count) alerts from API")
-            self.scheduleFeedCatchUp(complete: feed.complete ?? true)
+            self.scheduleFeedCatchUp(complete: feedComplete)
+            self.saveHeldSnapshotOnceWhole()
             return true
         } catch {
             guard generation == loadGeneration else { return false }
@@ -1914,14 +1978,17 @@ class TrackingViewModel: ObservableObject {
 
     /// After a feed the server answered at its time budget (`complete == false`: a sparkline,
     /// an extended-hours chip or an alert section was still loading; prices never are), ask
-    /// again `feedCatchUpDelayNanos` later instead of waiting for the 30-second poll. The
+    /// again after `feedCatchUpDelaysNanos` instead of waiting for the 30-second poll. The
     /// server leaves those reads running, so the re-ask finds them done.
     ///
     /// The re-ask is dropped when anything moved meanwhile: another identity
     /// (`loadGeneration`), another load already replaced the cards (`alertsRevision` — read
-    /// here, never bumped), or the Tracking tab is no longer on screen. At most
+    /// here, never bumped), or the Tracking tab is no longer on screen. A task that ends without
+    /// scheduling the next empties `feedCatchUpTask` (it was not cancelled, so the slot is still
+    /// its own): `loadIfNeeded` reads a task there as a re-ask still waiting. At most
     /// `maxFeedCatchUpsInARow` in a row; a complete answer resets the count and cancels any
-    /// re-ask still waiting.
+    /// re-ask still waiting. One that FAILED (a dropped connection) asks again too, inside the
+    /// same count: outside price hours nothing else would.
     private func scheduleFeedCatchUp(complete: Bool) {
         feedCatchUpTask?.cancel()
         feedCatchUpTask = nil
@@ -1936,15 +2003,29 @@ class TrackingViewModel: ObservableObject {
         }
         let generation = loadGeneration
         let revision = alertsRevision
+        let delay: UInt64 = Self.feedCatchUpDelaysNanos[feedCatchUpsInARow]
         feedCatchUpTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: Self.feedCatchUpDelayNanos)
+            try? await Task.sleep(nanoseconds: delay)
             guard !Task.isCancelled, let self else { return }
             guard generation == self.loadGeneration,
                   revision == self.alertsRevision,
-                  self.isTrackingTabActive else { return }
+                  self.isTrackingTabActive else {
+                self.feedCatchUpTask = nil
+                return
+            }
             // Counted only when it runs: a re-ask dropped by a guard above spends nothing.
             self.feedCatchUpsInARow += 1
-            _ = await self.loadTrackingFeed()
+            let answered: Bool = await self.loadTrackingFeed()
+            // An answer has scheduled whatever comes next (which cancelled this task).
+            guard !answered, !Task.isCancelled else { return }
+            // A refusal waits for the session.
+            guard generation == self.loadGeneration,
+                  revision == self.alertsRevision, self.isTrackingTabActive,
+                  !self.assetsRequiresSignIn, !self.assetsIsReconnecting else {
+                self.feedCatchUpTask = nil
+                return
+            }
+            self.scheduleFeedCatchUp(complete: false)
         }
     }
 
@@ -2288,6 +2369,8 @@ class TrackingViewModel: ObservableObject {
             guard !Task.isCancelled else { return }
             let mine = self.watchlistMarkerQueue
             self.watchlistMarkerQueue.removeAll()
+            // A new row has no line yet, so its answer may need every re-ask (as in `refresh`).
+            self.feedCatchUpsInARow = 0
             await self.loadData()
             for (portfolioId, pending) in mine {
                 self.recentlyAddedTickers[portfolioId]?.remove(pending)
@@ -2310,6 +2393,9 @@ class TrackingViewModel: ObservableObject {
 
     func refresh() async {
         endSnapshotLabelGraceIfRefreshFailed()
+        // A pull starts with its full allowance of re-asks, like a new visit: spent ones left
+        // a partial answer to it with no re-ask at all.
+        feedCatchUpsInARow = 0
         isRefreshing = true
         await loadData()
         isRefreshing = false
@@ -2367,6 +2453,7 @@ class TrackingViewModel: ObservableObject {
         alerts = []
         hasLiveFeed = false
         lastLiveFeedBody = nil
+        heldSnapshot = nil
         snapshotSeed = nil
         hasAttemptedLoad = false
         // The insights card is identity-scoped too: the previous account's score, and any

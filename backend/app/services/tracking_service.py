@@ -96,6 +96,10 @@ from app.services._earnings_common import (
     alert_report_time,
 )
 from app.config import settings
+from app.core.client_app_version import (
+    TRACKING_FEED_REASK_MIN_APP_VERSION,
+    client_is_older_than,
+)
 from app.services.asset_class import uses_coingecko_price
 from app.services.price_service import price_source
 from app.services.listing_status_service import get_delisted_many
@@ -167,8 +171,9 @@ SPARKLINE_CACHE_TTL = 120
 # In-flight dedup on the per-user feed BUILD (CLAUDE.md invariant 4). Two clients on one
 # account (phone + iPad, or a scripted pair) hitting the feed inside the same 30 s window
 # used to run TWO full fan-outs — every per-ticker sparkline and insider call twice —
-# because the cache is only written at the end. Keyed by user; a joiner awaits the
-# leader's future and gets the same response (or the same WatchlistUnavailableError).
+# because the cache is only written at the end. Keyed by user (`_feed_inflight_key`: and by
+# the longer wait of an app that never re-asks); a joiner awaits the leader's future and gets
+# the same response (or the same WatchlistUnavailableError).
 _feed_inflight: Dict[str, asyncio.Future] = {}
 
 # Per-user WRITE generation, bumped by `invalidate_feed_cache`. A build captures the
@@ -185,6 +190,9 @@ _feed_inflight: Dict[str, asyncio.Future] = {}
 # remove).
 _feed_generation: Dict[str, int] = {}
 _feed_inflight_generation: Dict[str, int] = {}
+# When the running build stops waiting for its slow parts (monotonic); absent = it waits for
+# everything. A request joins only a build that ends within its own wait (`_outlasts_wait`).
+_feed_inflight_ends: Dict[str, float] = {}
 # One int per user who ever wrote; bounded so a long-lived process does not keep every
 # guest install that ever added a ticker. Evicting a user resets them to generation 0,
 # which only matters if a build for that user is in flight at that instant — those are
@@ -192,8 +200,27 @@ _feed_inflight_generation: Dict[str, int] = {}
 _FEED_GENERATION_MAX_ENTRIES = 10_000
 
 
+# The suffix of an in-flight build that waits longer, for an app that never re-asks.
+_FEED_INFLIGHT_OLD_APP_SUFFIX = "#old-app"
+
+
+def _feed_inflight_key(user_id: str) -> str:
+    """This request's `_feed_inflight` key: one build per user AND per wait.
+
+    An app that never re-asks must not join a build that answers at the short budget — it
+    would be handed exactly the partial rows its longer wait exists to avoid — and an app that
+    does re-ask must not sit through the long one. The two builds cost no extra FMP call: their
+    per-ticker reads are shared (`SharedReadPool`). `_feed_cache` stays keyed by user alone,
+    because only a complete answer is ever cached.
+    """
+    if _feed_budget_seconds() > float(settings.TRACKING_FEED_BUDGET_SECONDS or 0):
+        return user_id + _FEED_INFLIGHT_OLD_APP_SUFFIX
+    return user_id
+
+
 def _release_feed_inflight(user_id: str, future: "asyncio.Future") -> None:
-    """Drop the in-flight entry for *user_id* — but only if it is still OURS.
+    """Drop the in-flight entry under *user_id* (its `_feed_inflight_key`) — but only if it is
+    still OURS.
 
     Identity-checked as defence in depth: a joiner that takes over after a cancelled
     leader installs its own future, and a leader's late `finally` must never pop a
@@ -205,6 +232,7 @@ def _release_feed_inflight(user_id: str, future: "asyncio.Future") -> None:
     if _feed_inflight.get(user_id) is future:
         _feed_inflight.pop(user_id, None)
         _feed_inflight_generation.pop(user_id, None)
+        _feed_inflight_ends.pop(user_id, None)
 
 
 class _InflightLeaderCancelled(RuntimeError):
@@ -328,9 +356,59 @@ def _extended_cache_set(ticker: str, tag: str, value: Optional[Dict[str, Any]]) 
 #     later builds again (and joins the reads still running).
 # 0 turns all of it off: the gather below waits for everything, as before.
 #
+# The re-ask is in the app from 1.06 on. An older one draws the partial answer and waits for
+# its next poll, so its builds get `TRACKING_FEED_BUDGET_OLD_APP_SECONDS`
+# (`_feed_budget_seconds`, 2026-12-24). The version is read only when a build picks its
+# deadline and its in-flight key, never inside a section or a shared read: those results are
+# shared by every user on every version.
+#
 # The budget reaches the section methods through a ContextVar so their signatures (pinned by
 # the tests' stubs) stay as they are; a section called with no budget set behaves exactly as
 # before, which is also what every caller other than the feed build gets.
+
+
+# When the request now being answered started waiting (monotonic; `get_tracking_feed`).
+_feed_request_began: "contextvars.ContextVar[Optional[float]]" = contextvars.ContextVar(
+    "tracking_feed_request_began", default=None
+)
+
+
+def _feed_budget_seconds() -> float:
+    """How long THIS request's build waits for its slow parts; 0 = for everything.
+
+    Reads the caller's `X-App-Version` (request-scoped). No header, or one that does not
+    parse, is not an old app: it gets the standard budget."""
+    base = float(settings.TRACKING_FEED_BUDGET_SECONDS or 0)
+    if base <= 0:
+        return 0.0
+    if client_is_older_than(TRACKING_FEED_REASK_MIN_APP_VERSION):
+        # The longer wait is the REQUEST's, not each build's: one that already sat out a build
+        # a watchlist write made useless gets what is left of it (never under the standard).
+        began = _feed_request_began.get()
+        waited = _time.monotonic() - began if began is not None else 0.0
+        return max(base, float(settings.TRACKING_FEED_BUDGET_OLD_APP_SECONDS or 0) - waited)
+    return base
+
+
+# Requests that arrive together differ by milliseconds: they still share one build.
+_FEED_JOIN_SLACK_SECONDS = 0.25
+
+
+def _outlasts_wait(inflight_key: str) -> bool:
+    """Whether the running build waits past what THIS request has left. Only an older app's
+    request can meet one: it sat out a build a watchlist write made useless, and the request
+    that followed the write has a whole wait of its own (5 s + 4.7 s when it joined that)."""
+    ends = _feed_inflight_ends.get(inflight_key)
+    if ends is None:
+        return False
+    return ends > _time.monotonic() + _feed_budget_seconds() + _FEED_JOIN_SLACK_SECONDS
+
+
+def _longer_wait_left() -> float:
+    """What is left of an older app's longer wait, seconds; 0 when the standard wait is all
+    this request has (any app that re-asks, or a wait already used up)."""
+    left = _feed_budget_seconds()
+    return left if left > float(settings.TRACKING_FEED_BUDGET_SECONDS or 0) else 0.0
 
 
 @dataclass
@@ -451,6 +529,20 @@ def _sparkline_tag_set(key: str, entry_ts: float, tag: str) -> None:
     _sparkline_tags[key] = (entry_ts, tag)
 
 
+def _sparkline_day(ticker: str, extended_hours: bool, line: List[float]) -> Optional[str]:
+    """The session day *line* draws ("YYYY-MM-DD"), or None when it cannot be proved.
+
+    Only when the cached entry holds this very line and its tag is that entry's: a read that
+    landed after the row took its line may have replaced both, and its day is not this one's.
+    """
+    key = _sparkline_cache_key(ticker, extended_hours)
+    entry = _sparkline_cache.get(key)
+    tag = _sparkline_tags.get(key)
+    if not line or entry is None or tag is None or tag[0] != entry[0] or entry[1][0] != line:
+        return None
+    return tag[1] or None
+
+
 def _whale_rows_cache_set(key: str, rows: List[Dict[str, Any]]) -> None:
     _whale_rows_cache.pop(key, None)
     _whale_rows_cache[key] = (_time.monotonic(), rows)
@@ -473,7 +565,8 @@ def _alerts_with_memo(
     (`budget.cut`) takes the memo's when it is younger than `_ALERT_MEMO_MAX_AGE_SECONDS` and
     from the same watchlist generation — an empty list would read as "Nothing scheduled" and
     clear the user's alert cards for one poll. A section that RAISED keeps today's degraded
-    answer (empty) and does not touch the memo."""
+    answer (empty) and does not touch the memo. Neither does a build older than the memo: one
+    that started before a watchlist write can still end after the build that followed it."""
     now = _time.monotonic()
     entry = _alert_sections_memo.get(user_id)
     held: Dict[str, Tuple[float, List[AlertResponse]]] = {}
@@ -493,6 +586,8 @@ def _alerts_with_memo(
             out[name] = value
             if name not in failed:
                 held[name] = (now, value)
+    if entry is not None and entry[0] > generation:
+        return out
     _alert_sections_memo.pop(user_id, None)
     _alert_sections_memo[user_id] = (generation, held)
     if len(_alert_sections_memo) > _ALERT_MEMO_MAX_ENTRIES:
@@ -661,9 +756,15 @@ def invalidate_feed_cache(user_id: str) -> None:
         for stale in list(_feed_generation.keys()):
             if len(_feed_generation) <= _FEED_GENERATION_MAX_ENTRIES:
                 break
-            if stale == user_id or stale in _feed_inflight:
+            if (
+                stale == user_id
+                or stale in _feed_inflight
+                or stale + _FEED_INFLIGHT_OLD_APP_SUFFIX in _feed_inflight
+            ):
                 continue
             _feed_generation.pop(stale, None)
+            # Its count starts again at 0: a memo from before would look newer for good.
+            _alert_sections_memo.pop(stale, None)
     if _feed_cache.pop(user_id, None) is not None:
         logger.debug("[Tracking] feed cache invalidated for user %s", user_id)
 
@@ -1541,16 +1642,42 @@ class TrackingService:
         Cache → in-flight join → build. The join is what stops two clients on one account
         (or two requests inside the 30 s TTL from one) from each running the full
         per-ticker fan-out; see `_feed_inflight`.
+
+        A build that started before a watchlist write lists what the user no longer has. It
+        is not joined, and its own caller gets a current list too: an app that sent the write
+        while its load was running asks only once (2026-12-24).
         """
+        began = _feed_request_began.set(_time.monotonic())
+        try:
+            return await self._current_tracking_feed(user_id)
+        finally:
+            _feed_request_began.reset(began)
+
+    async def _current_tracking_feed(self, user_id: str) -> TrackingFeedResponse:
+        """`get_tracking_feed`'s loop: the cached feed, the running build's, or its own."""
+        inflight_key = _feed_inflight_key(user_id)
+        built_once = False
         while True:
             cached = _feed_cache_get(user_id)
             if cached is not None:
                 logger.debug("Tracking feed served from cache for user %s", user_id)
                 return cached
-            leader = _feed_inflight.get(user_id)
-            if leader is None:
-                break
-            leader_generation = _feed_inflight_generation.get(user_id)
+            generation = _feed_generation.get(user_id, 0)
+            leader = _feed_inflight.get(inflight_key)
+            leader_generation = _feed_inflight_generation.get(inflight_key)
+            if leader is None or (
+                leader_generation is not None and leader_generation != generation
+            ) or _outlasts_wait(inflight_key):
+                # Nothing running, or a build a watchlist write already made useless: sitting
+                # that one out first cost an older app its whole wait twice. The new build
+                # takes over the entry; `_release_feed_inflight` is identity-checked.
+                feed = await self._lead_feed_build(user_id, inflight_key, generation)
+                if built_once or generation == _feed_generation.get(user_id, 0):
+                    return feed
+                # A write landed while it ran. Once more, and no further: a second write in a
+                # row is answered by the request that follows it, as before.
+                built_once = True
+                continue
             try:
                 # `shield`: a joiner that is itself cancelled must not cancel the shared
                 # build out from under the leader and every other joiner.
@@ -1566,13 +1693,31 @@ class TrackingService:
                 # it. The leader has not cached it (see `_feed_cache_set`) and has left
                 # `_feed_inflight` by now; loop back and build a current one.
                 continue
+            wait_left = _longer_wait_left()
+            if wait_left and not feed.complete:
+                # That build's wait began before this request's, or was the short rest of one
+                # (a rebuild after a write). An older app never asks again, so it uses what is
+                # left of its own: the reads still running are shared, and each pass is shorter.
+                logger.info(
+                    "[Tracking] feed for user %s: joined a partial build with %.1fs of the "
+                    "older-app wait left, building again", user_id, wait_left,
+                )
+                continue
             return feed
 
+    async def _lead_feed_build(
+        self, user_id: str, inflight_key: str, generation: int
+    ) -> TrackingFeedResponse:
+        """Run one build as the in-flight leader: joiners get its result, or its failure."""
         loop = asyncio.get_running_loop()
         future: asyncio.Future = loop.create_future()
-        generation = _feed_generation.get(user_id, 0)
-        _feed_inflight[user_id] = future
-        _feed_inflight_generation[user_id] = generation
+        _feed_inflight[inflight_key] = future
+        _feed_inflight_generation[inflight_key] = generation
+        budget = _feed_budget_seconds()
+        if budget > 0:
+            _feed_inflight_ends[inflight_key] = _time.monotonic() + budget
+        else:
+            _feed_inflight_ends.pop(inflight_key, None)
         try:
             feed = await self._build_tracking_feed(user_id, generation=generation)
             if not future.done():
@@ -1598,7 +1743,7 @@ class TrackingService:
                 future.exception()
             raise
         finally:
-            _release_feed_inflight(user_id, future)
+            _release_feed_inflight(inflight_key, future)
 
     async def _build_tracking_feed(
         self, user_id: str, *, generation: Optional[int] = None
@@ -1709,7 +1854,7 @@ class TrackingService:
         # take the capped subset (`TRACKING_FEED_MAX_TICKERS`). Every row is still in the
         # feed either way — see `_fanout_tickers`.
         fanout = _fanout_tickers(tickers, user_id)
-        budget_seconds = float(settings.TRACKING_FEED_BUDGET_SECONDS or 0)
+        budget_seconds = _feed_budget_seconds()
         budget: Optional[_FeedBudget] = None
         listing_task: Optional["asyncio.Task[Any]"] = None
         if budget_seconds > 0:
@@ -1921,6 +2066,11 @@ class TrackingService:
                         sparkline_data=sparkline,
                         spark_from=spark_from,
                         spark_to=spark_to,
+                        spark_day=_sparkline_day(
+                            ticker,
+                            symbol_trades_extended_hours(ticker, asset_types.get(ticker)),
+                            sparkline,
+                        ),
                         logo_url=item.get("logo_url"),
                         # Sector/country live on the watchlist row (seeded on
                         # holdings-add and lazy-enriched by PortfolioInsights).

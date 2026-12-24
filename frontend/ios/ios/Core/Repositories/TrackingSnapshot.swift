@@ -13,7 +13,9 @@
 //    • `portfolios` (required) the exact `GET /portfolios` response bytes;
 //    • `active`     (required) the active portfolio id, UTF-8 (`activePartBody(_:)`);
 //    • `insights`   (optional) the exact `GET /portfolios/{active}/insights` bytes. Its JSON
-//      `null` (fewer than the minimum holdings) is a KNOWN answer, kept apart from a failure.
+//      `null` (fewer than the minimum holdings) is a KNOWN answer, kept apart from a failure;
+//    • `kept-lines` (optional) the sparklines the screen kept from an earlier answer because
+//      this one came without them (`TrackingRowCarryOver`): not response bytes, our own JSON.
 //
 //  ⚠️ DISPLAY-ONLY. The decoded portfolios must never be written into `PortfolioStore`:
 //  `purgeTickers` / `setTickers` are whole-list PUTs, and a snapshot's membership written back
@@ -41,6 +43,8 @@ extension AccountSnapshotConfig {
             TrackingSnapshot.portfoliosPart: 1024 * 1024,
             TrackingSnapshot.activePart: 256,
             TrackingSnapshot.insightsPart: 64 * 1024,
+            // At most 50 points a row (a line and its gray tail), so 500 rows stay under it.
+            TrackingSnapshot.keptLinesPart: 1024 * 1024,
         ],
         requiredParts: [TrackingSnapshot.assetsPart, TrackingSnapshot.portfoliosPart, TrackingSnapshot.activePart]
     )
@@ -62,6 +66,7 @@ struct TrackingSnapshot: AccountSnapshotPayload {
     nonisolated static let portfoliosPart = "portfolios"
     nonisolated static let activePart = "active"
     nonisolated static let insightsPart = "insights"
+    nonisolated static let keptLinesPart = "kept-lines"
 
     /// The Portfolio Insights answer captured with the rows.
     enum Insights {
@@ -139,11 +144,41 @@ struct TrackingSnapshot: AccountSnapshotPayload {
         let list = try await apiClient.decodeBody(PortfolioListResponseDTO.self, from: portfoliosBody)
         let insights = await decodeInsights(parts[insightsPart], apiClient: apiClient)
 
-        let rows = feed.assets.map { $0.toTrackedAsset() }
+        let kept = await decodeKeptLines(parts[keptLinesPart], apiClient: apiClient)
+        let rows = TrackingRowCarryOver.rows(feed.assets.map { $0.toTrackedAsset() }, with: kept)
         let groups = list.portfolios
             .map { $0.toPortfolio() }
             .sorted { $0.sortOrder < $1.sortOrder }
         return TrackingSnapshot(assets: rows, portfolios: groups, activePortfolioId: activeId, insights: insights)
+    }
+
+    /// Puts the lines `rows` kept from an earlier answer beside the answer's own bytes, or takes
+    /// the part away when there are none.
+    static func setKeptLines(of rows: [TrackedAsset], in parts: inout [String: Data]) {
+        parts[keptLinesPart] = nil
+        let kept = TrackingRowCarryOver.keptLines(in: rows)
+        guard !kept.isEmpty else { return }
+        do {
+            parts[keptLinesPart] = try JSONEncoder().encode(kept)
+        } catch {
+            // The list itself is still saved; those rows open without a line.
+            let detail = "\(type(of: error)): \(error)"
+            trackingSnapshotLog.warning("tracking-snapshot: \(kept.count, privacy: .public) kept line(s) could not be encoded, not saved — \(detail, privacy: .public)")
+        }
+    }
+
+    private static func decodeKeptLines(
+        _ body: Data?, apiClient: APIClient
+    ) async -> [TrackingRowCarryOver.KeptLine] {
+        guard let body else { return [] }
+        do {
+            return try await apiClient.decodeBody([TrackingRowCarryOver.KeptLine].self, from: body)
+        } catch {
+            // The rows are still good; they are drawn without those lines.
+            let detail = "\(type(of: error)): \(error)"
+            trackingSnapshotLog.warning("tracking-snapshot: the kept lines no longer decode, dropped — \(detail, privacy: .public)")
+            return []
+        }
     }
 
     /// do/catch, never `try?`: `try?` on a `PortfolioInsightsDTO?` decode flattens a failure

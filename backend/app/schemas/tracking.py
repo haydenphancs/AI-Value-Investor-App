@@ -54,6 +54,11 @@ class TrackedAssetResponse(BaseModel):
     # degraded row or an older client loses nothing.
     spark_from: float = 0.0
     spark_to: float = 1.0
+    # The day `sparkline_data` draws, "YYYY-MM-DD": the date of its own last bar (New York's).
+    # Null for an empty line, or one whose day is not known. The app (1.06) may keep a line it
+    # is already showing when a later answer comes without one, but only while it still draws
+    # the day a fresh one would (`TrackingRowCarryOver`); older apps ignore the key.
+    spark_day: Optional[str] = None
     logo_url: Optional[str] = None
     sector: Optional[str] = None
     country: Optional[str] = None
@@ -237,7 +242,9 @@ class TrackingFeedResponse(BaseModel):
     # something still loading behind it: a row's sparkline, extended-hours chip or an alert
     # section, or a value kept while its refresh is still running. Prices are never part of that:
     # the quotes are always complete. The app re-asks a few seconds later; such an answer is
-    # never cached. A shipped build ignores the key and simply waits for its next poll.
+    # never cached. 1.05 and older ignore the key and wait for their next poll — which never
+    # comes outside price hours — so they are given a longer budget instead
+    # (`TRACKING_FEED_BUDGET_OLD_APP_SECONDS`).
     complete: bool = True
 
 

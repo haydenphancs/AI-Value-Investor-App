@@ -625,7 +625,10 @@ def _check_tracking_rule(s):
     assert cfg["required"] == {"assets", "portfolios", "active"}, (
         "the Tracking snapshot no longer requires the assets, portfolios and active-group parts"
     )
-    assert set(cfg["caps"]) == {"assets", "portfolios", "active", "insights"}, "the Tracking part set changed"
+    # `kept-lines` (2026-12-24): sparklines the screen kept when an answer came without them.
+    assert set(cfg["caps"]) == {"assets", "portfolios", "active", "insights", "kept-lines"}, (
+        "the Tracking part set changed"
+    )
     decision = _block(src, "func persistDecision(previous: TrackingSnapshot?) -> AccountSnapshotPersistDecision")
     _in_order(decision, "let rows = holdingsRows", "guard !rows.isEmpty else",
               "guard rows.contains(where: { $0.priceKnown }) else", "return .save")

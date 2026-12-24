@@ -34,6 +34,9 @@ ASSET_KEYS = {
     # session, as fractions of the row's width. Without them iOS spread N points
     # edge-to-edge, so a 10:15 row was pixel-identical to a completed day.
     "spark_from", "spark_to",
+    # The day the sparkline draws (2026-12-24): Optional, null when unknown; iOS decodes it
+    # leniently as `String?` and keeps a shown line only while it is still that day's.
+    "spark_day",
     "logo_url", "sector", "country", "market_cap",
     "shares", "market_value", "asset_type",
     # Companion bools for the two non-Optional floats above (the `pe_known` pattern):

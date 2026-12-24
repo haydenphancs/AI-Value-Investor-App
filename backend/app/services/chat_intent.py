@@ -64,6 +64,13 @@ logger = logging.getLogger(__name__)
 # in?" (2026-12-22). Production's `buy\s?backs?` hid those words too, and `_decides` reads a turn that holds them
 # a second time with it (`_MASK_BUY_BACK_RE`).
 _BUY_BACK_NOUN = r"buy(?:backs?|\sbacks|\sback(?!\s+in(?:to)?\b))"
+# Too late to what everyone else is in on: "the party", "the NVDA rally", "this train", and since 2026-12-23 "the
+# wave", "the boom", "the hype", "the ship", "the rocket" (item 3 of the follow-ups). Read as a decision
+# (`_STANDALONE_RE`), except for a company's own move, hidden by the mask below.
+_TOO_LATE_TO = (
+    r"\btoo\s+late\s+(?:to|for)\s+(?:\S{1,20}\s+){0,3}?(?:the|this|that|an?|[\w.$&-]{1,20}['’]s)\s+"
+    r"(?:\S{1,20}\s+){0,2}?(?:party|game|trade|rally|run|boat|train|bandwagon|wave|boom|hype|ship|rocket)\b"
+)
 _MASK_PATTERNS = (
     _BUY_BACK_NOUN, r"share\s+repurchases?",
     r"buy\s+now,?\s+pay\s+later", r"\bbnpl\b",           # Affirm / Klarna business model
@@ -125,6 +132,12 @@ _MASK_PATTERNS = (
     r"stupid|prudent)\s+to\s+(?:buy|sell|hold|own|invest|add)\b",
     r"\b(?:is|are|was|were)\s+(?!(?:it|i|we|this|that|now)\b)\S{1,30}\s+too\s+(?:late|early)\s+to\s+"
     r"(?:invest|add|get\s+into)\b",
+    # A company late to a market (2026-12-23, item 8 of the follow-ups): "Was Apple too late to the AI party?", "Is
+    # Intel too late to the foundry game?", "Is Bank of America too late to the crypto party?". Only a capitalised
+    # name of up to three words: "Am I too late to the Apple party?", "Is it too late to the party?", a ticker ("Is
+    # NVDA too late to the party?") and a stock ("Is Apple stock too late to the party?") keep the note.
+    r"\b(?:is|are|was|were)\s+(?!(?:it|i|we|this|that|now|they|you)\b)(?-i:[A-Z][a-z][\w&.'’-]{0,29})"
+    r"(?:\s+(?:of|&|(?-i:[A-Z][\w&.'’-]{0,29}))){0,2}\s+" + _TOO_LATE_TO,
 )
 _MASK_RE = re.compile("|".join(_MASK_PATTERNS), re.IGNORECASE)
 # The second reading of a turn that buys back in (the review of 2026-12-23). The words left in push a decision
@@ -269,7 +282,7 @@ retire retired retiree retirees retirement ira roth 401k beginner beginners acco
 wondering curious hoping asking
 atm todays rightnow mtd qtd moment considering eyeing leaning planning debating mulling weighing contemplating
 told saying said
-late early tmrw tmr eoy eom eow ntm present tonight wait tail piggyback
+late early tmrw tmr eoy eom eow ntm present tonight wait tail piggyback ath ttm tmw btd wtd
 good bad smart wise safe risky yolo idea ok okay fomo cheap pricey dear solid legit sound fair bet play move
 call calls puts entry dip ape jump bail cut grab scoop snap nab score pause sit skip pass join ride go stay stick
 flip tank moon pump crash rally rip run fade avoid ignore watch snag snagging grabbing scooping yeet too
@@ -306,7 +319,7 @@ portfolio portfolios basket chips class market markets sector sectors savings br
 # billionaires own?", "I want to know whether to unload since insiders own TSLA".
 _FACT_LOOKUP_SLOT = frozenset("""
 about that if whether what which how much the a an any some other all most many big top largest major famous
-notable hedge mutual index pension sovereign wealth institutional retail activist of and
+notable hedge fund mutual index pension sovereign wealth institutional retail activist of and
 """.split() + list(_FACT_HOLDERS) + list(_FACT_HOLDER_ADVERBS))
 _FACT_JOINER_RE = re.compile(r"[.&'’%-]+")
 # The letters re.IGNORECASE reads as ASCII ones ("thıs" as "this"), which the word lists cannot: a turn that
@@ -314,17 +327,21 @@ _FACT_JOINER_RE = re.compile(r"[.&'’%-]+")
 _FACT_FOLDED_LETTERS = frozenset("İıſ\u212a")
 
 
-_FACT_OPEN_YEAR_RE = re.compile(r"(?<!\d)(20\d\d)(?!\d)|(?i:fy|q[1-4]|[12]h|h[12])['’]?(\d\d)(?!\d)")
+# A year with its period's shorthand in front: "FY26", "Q4'26", "1H26", and since 2026-12-23 (item 1 of the
+# follow-ups) "4Q26", "CY27", "YE26", "EOY26".
+_FACT_OPEN_YEAR_RE = re.compile(r"(?<!\d)(20\d\d)(?!\d)|(?i:fy|cy|q[1-4]|[1-4]q|[12]h|h[12]|ye|eoy)['’]?(\d\d)(?!\d)")
 _FACT_BARE_PERIOD_RE = re.compile(r"(?:q[1-4]|[1-4]q|h[12]|[12]h|fy)", re.IGNORECASE)
+# An estimate is never a closed period: "26E", "2026E", "FY27E" (item 1 of the follow-ups).
+_FACT_ESTIMATE_RE = re.compile(r"(?:fy|cy|q[1-4]|[1-4]q|[12]h|h[12])?(?:20)?\d\de", re.IGNORECASE)
 _FACT_LAST_CLOSED_YEAR = time.gmtime().tm_year - 1
 # A word glued to a ticker, read as the word it is: "NVDAsell", "TSLArn", "BRK.BNow" (the review of 2026-12-23).
 _FACT_GLUED_RE = re.compile(r"[A-Z0-9]{2,}[a-z]{2,}")
 
 
 def _fact_open_period(token: str) -> bool:
-    """Whether `token` names a year that has not closed ("2026", "FY2026", "FY27") or a quarter, half or fiscal year
-    with no year ("Q4"): never a name in a look back (the review of 2026-12-23)."""
-    if _FACT_BARE_PERIOD_RE.fullmatch(token):
+    """Whether `token` names a year that has not closed ("2026", "FY2026", "FY27", "4Q26"), a quarter, half or fiscal
+    year with no year ("Q4") or an estimate ("26E"): never a name in a look back (the review of 2026-12-23)."""
+    if _FACT_BARE_PERIOD_RE.fullmatch(token) or _FACT_ESTIMATE_RE.fullmatch(token):
         return True
     return any(int(m.group(1) or "20" + m.group(2)) > _FACT_LAST_CLOSED_YEAR
                for m in _FACT_OPEN_YEAR_RE.finditer(token))
@@ -343,10 +360,13 @@ def _fact_not_a_name(token: str) -> bool:
     holds as a name. A name never holds "_" ("NVDA_SO"). A part of one or two capitals is an initial, a class or an
     exchange ("AT&T", "U.S.", "BRK.B", "RY.TO") only when nothing but "." or "&" stands right before it: after any
     other mark it is a listed word ("AMD-RN", "NVDA%ME", "NVDA'OR"). A year still running or to come is never a name,
-    nor a word glued to a ticker or a figure ("NVDAsell", "NVDA2sell")."""
+    nor a word glued to a ticker or a figure ("NVDAsell", "NVDA2sell"), nor a price ("$100K", "$180": item 1 of the
+    follow-ups)."""
     parts = _FACT_JOINER_RE.split(token)
     joiners = [""] + _FACT_JOINER_RE.findall(token)  # joiners[i] stands right before parts[i]
-    return "_" in token or token.lower().replace("’", "'") in _FACT_NOT_A_NAME or any(
+    if "_" in token or (token[:1] == "$" and token[1:2].isdigit()):
+        return True
+    return token.lower().replace("’", "'") in _FACT_NOT_A_NAME or any(
         _fact_open_period(part) or _fact_glued(part) or (
             part.lower() in _FACT_NOT_A_NAME
             and not (part.isupper() and len(part) <= 2 and not set(joiner) - set(".&")))
@@ -391,9 +411,10 @@ def _plain_names(text: str, after_than: bool) -> Optional[bool]:
 
 def _lookup_slot_ok(lookup: str) -> bool:
     """Whether every word of a lookup up to "own" is one `_FACT_LOOKUP_SLOT` lists or a capitalised name, and
-    "hedge" only names the funds: never "Can I check and hedge what funds own?" (the review of 2026-12-23)."""
+    "hedge" only names the funds: never "Can I check and hedge what funds own?" (the review of 2026-12-23), but
+    "…what hedge fund managers own?" (item 1 of the follow-ups)."""
     words = lookup.split()
-    return all((word.lower() in _FACT_LOOKUP_SLOT and (word.lower() != "hedge" or after.lower() == "funds"))
+    return all((word.lower() in _FACT_LOOKUP_SLOT and (word.lower() != "hedge" or after.lower() in ("fund", "funds")))
                or (any(c.isupper() for c in word) and not _fact_not_a_name(word))
                for word, after in zip(words, words[1:] + [""]))
 
@@ -425,21 +446,21 @@ def _lookup_object_ok(tail: str, lookup: str) -> bool:
         for t in names)
 
 
-def _mask_facts(text: str) -> str:
-    """`text` with its fact phrase hidden when the WHOLE turn is that one pure fact, else `text` (2026-12-22).
-    Only the first fact phrase is read: a second can stand only in the first one's tail, which holds nothing
-    but names and closed periods."""
+def _pure_fact(text: str) -> Optional[re.Match]:
+    """The fact phrase of `text` when the WHOLE turn is that one pure fact, else None (2026-12-22). Only the first
+    fact phrase is read: a second can stand only in the first one's tail, which holds nothing but names and closed
+    periods. Its group "pick" is set for a look back, "lookup" for a lookup."""
     # A turn with no word that opens in lower case (all capitals, Title Case) is read whole: no capital tells a
     # name in it ("CAN I SEE WHICH FUNDS OWN NVDA GOOD IDEA", the review of 2026-12-23).
     if not _FACT_FOLDED_LETTERS.isdisjoint(text) or not any(
             w.group(0)[0].islower() for w in _FACT_WORD_RE.finditer(text)):
-        return text
+        return None
     fact = _FACT_MASK_RE.search(text)
     if fact is None:
-        return text
+        return None
     prefix, tail = text[:fact.start()], text.rstrip(_CLOSING_MARKS)[fact.end():]
     if _FACT_CLAUSE_MARK_RE.search(fact.group(0)) or _FACT_CLAUSE_MARK_RE.search(tail):
-        return text
+        return None
     if fact.group("pick") is not None:
         in_pick, in_tail = _plain_names(fact.group("pick"), False), _plain_names(tail, True)
         pure = (_LOOK_BACK_LEAD_RE.fullmatch(prefix) is not None and in_pick is not None and in_tail is not None
@@ -448,7 +469,13 @@ def _mask_facts(text: str) -> str:
         lookup = fact.group("lookup")
         pure = (_LOOKUP_LEAD_RE.fullmatch(prefix) is not None and _lookup_slot_ok(lookup)
                 and _lookup_object_ok(tail, lookup))
-    return text[:fact.start()] + " " + text[fact.end():] if pure else text
+    return fact if pure else None
+
+
+def _mask_facts(text: str) -> str:
+    """`text` with its fact phrase hidden when the WHOLE turn is that one pure fact (`_pure_fact`), else `text`."""
+    fact = _pure_fact(text)
+    return text if fact is None else text[:fact.start()] + " " + text[fact.end():]
 
 
 def _mask(text: str, facts: bool = True, buy_back_in: bool = False) -> str:
@@ -482,10 +509,13 @@ _SECOND_PERSON_RE = re.compile(r"(?:^|\W)(?:you|u(?!\.\w)|ya)(?:['’](?:d|re|ll
 # Where a clause ends (production's): a sentence mark or a run of them ("??", "?\n"; never a colon: "Define:
 # take profit"), a spaced dash, a comma before a new question ("…, and is VOO a buy?", "…, buy or sell?") or
 # "and" before one ("… and which is the better buy?"). Never "and" before a trade word: "the difference
-# between buy and hold" is one clause.
+# between buy and hold" is one clause. Since 2026-12-23 (item 4 of the follow-ups) a comma ends one before the
+# other decisions too, as it did before "buy": "Explain RSI, pick NVDA?", "Define P/E, too late?", "Explain RSI,
+# still worth it?", "Explain switching costs, make the switch?".
 _CLAUSE_END_PATTERN = (
     r"[?!.;\n]+|\s[-–—]{1,2}\s"
-    r"|,\s{0,3}(?=(?:and|but|so|or|is|are|should|would|could|can|do|does|which|what|how|when|worth|time|buy)\b)"
+    r"|,\s{0,3}(?=(?:and|but|so|or|is|are|should|would|could|can|do|does|which|what|how|when|worth|time|buy|"
+    r"sell|hold|short|trim|pick|switch|make|too|good|still)\b)"
     r"|\s(?:and|but|so)\s+(?=(?:is|are|should|would|could|can|which|worth)\b)"
 )
 _CLAUSE_END_RE = re.compile(_CLAUSE_END_PATTERN, re.IGNORECASE)
@@ -623,21 +653,51 @@ _NOT_A_HOLDING = (
     r"(?![^.?!\n]{0,60}\bwatchlist\b)"
 )
 # "switch" and "pick" since the owner's call of 2026-12-23: "Too late to switch?", "Smart to switch to AMD?",
-# "Good idea to pick NVDA over AMD?", never "pick up the pieces".
+# "Good idea to pick NVDA over AMD?", never "pick up the pieces"; and "make the switch" (item 2 of the follow-ups).
 _DECISION_VERB = (
-    r"(?:buy|sell|hold|short|own|invest|add|get\s+(?:in|into|out)|jump\s+in|switch|"
+    r"(?:buy|sell|hold|short|own|invest|add|get\s+(?:in|into|out)|jump\s+in|make\s+the\s+switch|switch|"
     r"pick(?!\s+up\s+the\s+pieces\b))\b" + _NOT_A_HOLDING
 )
 # A decision whose act is left to the turn before (the owner's call of 2026-12-23, "Yes, add them"): "Is now a
 # good time?", "Too late?", "Worth it?", "Is it a good time right now?", "Is NVDA still worth it at $150?", "Is
 # it too late for NVDA?". Only these words may follow it before the question ends, so "Is now a good time to
-# learn about options?", "It's never too late to start." and "It's worth it." stay facts.
+# learn about options?", "It's never too late to start." and "It's worth it." stay facts. Up to three emoji or
+# one slang word may stand before the "?" (item 5 of the follow-ups): "Too late 😬?", "…for NVDA bro?".
 _DECISION_LEFT_TO_CONTEXT = (
     r"\b(?:good\s+time|too\s+late|worth\s+it)"
     r"(?:\s{1,3}(?:(?:right\s+)?now|yet|still|anymore|already|here|today|or\s+not|"
     r"for\s+\$?[A-Za-z][\w&]{0,11}(?:\.\w{1,2})?|at\s+(?:this|these|current|today['’]?s)\s+"
     r"(?:prices?|levels?|valuations?)|at\s+\$?\d[\d,]{0,9}(?:\.\d{1,2})?[kmbt]?))?"
-    r"\s{0,3}(?:\?|$)"
+    r"\s{0,3}(?:(?:[\u2600-\u27bf\U0001f000-\U0001faff][\ufe0f\u200d]?){1,3}\s{0,3}"
+    r"|(?:tho|bro|rn|fr|ngl|imo|pls|ya|ah|lol)\s{0,3})?(?:\?|$)"
+)
+# The act said another way (item 3 of the follow-ups), read only after "good time / too late / worth it / safe /
+# smart / wise / risky / good idea to". An act complete in itself: "Too late to pile in?", "Good time to pull
+# the trigger?", "Too late to join the rally?".
+_ACT_ALONE = (
+    r"(?:scoop\s+up|snap\s+up|pile\s+in(?:to)?|jump\s+in|load\s+up|back\s+up\s+the\s+truck|pull\s+the\s+trigger|"
+    r"make\s+the\s+switch|start\s+(?:buying|investing|a\s+position|dca(?:ing)?)|go\s+long|go\s+all\s+in|"
+    r"get\s+(?:exposure|in\s+on|back\s+in(?:to)?)|join\s+(?:the|this|that)\s+(?:rally|run|move|trade|bandwagon|party|"
+    r"hype|wave|boom|train))\b"
+)
+# An act that needs what it is done to ("grab NVDA", "ride the wave"), or the end of the question ("Too late to
+# hop on?", "Good time to grab some?"): "Good time to get some sleep?" and "…to get it fixed?" stay facts.
+_ACT_ON = (
+    r"(?:grab|snag|jump\s+(?:on|into)|hop\s+on|get(?:\s+(?:on|some|more|(?:a\s+few\s+)?shares(?:\s+of)?))?|"
+    r"go\s+into|move\s+(?:in)?to|rotate\s+into|put\s+(?:(?:some|my|more)\s+)?(?:money|cash)\s+(?:in|into)|"
+    r"start\s+(?:on|in(?:to)?|with)|back|ride|catch|enter|bet\s+on|chase|stock\s+up(?:\s+on)?)"
+)
+_ACT_TICKER = r"(?-i:\$?[A-Z]{2,5}(?:\.[A-Z]{1,2})?)\b"
+# A name's first word is enough: nothing follows it in the pattern, and the gate only asks whether it matches.
+_ACT_NAME = r"(?-i:[A-Z][a-z][\w&.'’-]{0,15})"
+_ACT_ASSET = (
+    r"(?:btc|eth|bitcoin|ethereum|crypto|gold|silver|stocks?|shares|bonds|tech|cash|an?\s+index\s+fund|"
+    r"index\s+funds|(?:this|that)\s+(?:etf|stock|fund|name|dip|rally|run|move|trade)|"
+    r"the\s+(?:market|s&p(?:\s+500)?|nasdaq|dow|dip|wave|rally|train|run|move|trade|bandwagon|boat|hype))\b"
+)
+_ACT_END = (
+    r"\s{0,3}(?:!*\?|$)|\s+(?:now|here|today|still|anymore|yet|already|or\s+not|at\s+all|right\s+now|"
+    r"(?:at|for|in|with|after|before|given|this|long)\b[^?.!\n]{0,40}(?:!*\?|$))"
 )
 
 
@@ -673,7 +733,7 @@ _STANDALONE_RE = re.compile("|".join((
     r"\b(?:put|move|park)\s+(?:\$\s?[\d,.]+\s?[km]?|(?:my|our|some|more|all)\s+(?:\w+\s+){0,2}"
     r"(?:money|savings|cash|portfolio))\b[^?.!\n]{0,40}\b(?:in|into)\b",
     r"\bgood\s+(?:\w+\s+)?for\s+(?:my|our)\s+(?:retirement|portfolio|ira|401k?\b|savings|kids?|future)",
-    r"\bgood\s+buy\b", r"\bgood\s+sell\b", r"\bgood\s+picks?\b(?!(?:\s+|-)up\b)", r"\bbuy\s+the\s+dip\b",
+    r"\bgood\s+buy\b", r"\bgood\s+sell\b", r"\bgood\s+picks?\b(?!(?:\s+|-)(?:up|me)\b)", r"\bbuy\s+the\s+dip\b",
     # The act judged as a decision, with no first-person frame (2026-12-22): "Is buying AAPL a
     # good idea?", "Is holding cash a smart move?", "Is buying the dip a good strategy?" had no
     # note. The act OPENS the clause (the start, after "is / was / would / think", or after a
@@ -687,7 +747,8 @@ _STANDALONE_RE = re.compile("|".join((
     r"guess)\s+(?:that\s+)?|[,;:]\s*)(?:(?:me|my|us|our)\s+)?"
     r"(?:buying|selling|shorting|holding|dumping|trimming|averaging\s+(?:down|in)|staying\s+(?:invested|put|in)|"
     r"dca(?:ing)?|dollar[\s-]cost[\s-]averaging|accumulating|adding(?:\s+to)?|cashing\s+out|bailing|exiting|"
-    r"hedging|rebalancing|going\s+(?:to|into)\s+cash|taking\s+profits?|switching|picking(?!\s+up\s+the\s+pieces\b))\b(?!\s+back\b(?!\s+in(?:to)?\b))"
+    r"hedging|rebalancing|going\s+(?:to|into)\s+cash|taking\s+profits?|making\s+the\s+switch|switching(?!\s+costs?\b)|"
+    r"picking(?!\s+up\s+the\s+pieces\b))\b(?!\s+back\b(?!\s+in(?:to)?\b))"
     r"(?:[^?.!\n]{1,60}?(?=\ban?\s)" + _LOOK_BACK_VERDICT +
     r"\ban?\s+(?:good|bad|smart|wise|great|terrible|dumb|stupid|risky|safe|sensible|prudent|"
     r"reasonable)\s+(?:idea|move|decision|choice|bet|call|play|strategy|hedge)\b"
@@ -697,6 +758,7 @@ _STANDALONE_RE = re.compile("|".join((
     r"|(?:\s+(?!(?:was|were|been|wasn['’]?t|weren['’]?t|had|have)\b)[^\s?.!]{1,40}){0,8}?\s+"
     r"(?:smart|wise|dumb|stupid|risky|safe|prudent|sensible|reasonable|crazy|a\s+mistake|worth\s+it)\b)",
     r"\bbuy\s+now\b", r"\bsell\s+now\b",           # "buy now pay later" is masked above
+    r"\b(?:switch(?:\s+(?:over|out))?|pick(?:\s+one)?)\s+now\b",   # item 2 of the follow-ups
     # Whether now is the time to buy, asked another way (2026-12-22): "Is this a sell-off or a buying
     # opportunity?", "Could this be a buying opportunity?", "Do you see a buying opportunity in NVDA?",
     # and the decision weighed against waiting: "Is NVDA at risk of a sell-off, or should I wait?".
@@ -731,17 +793,19 @@ _STANDALONE_RE = re.compile("|".join((
     # question had no note in any version. Read everywhere, a statement too: telling "Costco is worth
     # owning." from "Costco is worth owning. Agree?", "which stocks are worth owning right now" or
     # "explain whether TSLA is worth holding" dropped real questions' note (2026-12-22).
-    # "Worth switching?", "Is NVDA worth picking up?" (the owner's call of 2026-12-23).
+    # "Worth switching?", "Is NVDA worth picking up?" (the owner's call of 2026-12-23), "Is it worth the switch?"
+    # (item 2 of the follow-ups).
     r"\bworth\s+(?:buying|selling|holding|shorting|owning|accumulating|keeping|adding(?:\s+to)?|investing\s+in|"
-    r"switching|picking(?!\s+up\s+the\s+pieces\b))\b",
+    r"switching|picking(?!\s+up\s+the\s+pieces\b)|(?:making\s+)?the\s+switch(?!\s+costs?\b))\b",
     # Either-or decisions beyond buy-or-sell (2026-12-22): "Buy or hold?", "Hold or add?", "Trim or hold?",
-    # "Sell or wait?", "Keep or sell?"; and "Which is the better buy, NVDA or AMD?".
-    r"\b(?:buy|sell|hold|trim|add|keep|wait|short|exit)\s{1,3}or\s{1,3}(?:buy|sell|hold|trim|add|keep|wait|short|exit)\b"
-    + _NOT_A_HOLDING,
+    # "Sell or wait?", "Keep or sell?"; and "Which is the better buy, NVDA or AMD?". "Hold or switch?", "Stay or
+    # switch?", "Pick or pass?", "Switch now or wait?" (item 2 of the follow-ups).
+    r"\b(?:buy|sell|hold|trim|add|keep|wait|short|exit|switch|stay|pick)(?:\s{1,3}now)?\s{1,3}or\s{1,3}"
+    r"(?:buy|sell|hold|trim|add|keep|wait|short|exit|switch|stay|pass)\b" + _NOT_A_HOLDING,
     # Only where the decision ends or is weighed ("…, NVDA or AMD?", "… than QQQ?", "… right now?"): never "a
     # better investment decision", never a look back ("It was a better bet").
     r"(?<!\bwas\sa\s)(?<!\bwas\sthe\s)(?<!\bwere\s)(?<!\bbeen\sa\s)(?<!\bbeen\sthe\s)"
-    r"\bbetter\s+(?:buy|investment|bet)(?=\s{0,3}(?:[?.!,:;]|$)|\s+(?:than|for|now|here|today|right\s+now|at|in\s+20\d\d|"
+    r"\bbetter\s+(?:buy|investment|bet|pick)(?=\s{0,3}(?:[?.!,:;]|$)|\s+(?:than|for|now|here|today|right\s+now|at|in\s+20\d\d|"
     r"long[\s-]term|over|vs\.?|versus|or|between|this\s+year|these\s+days)\b)",
     # "Should I wait?", "Should I wait for a pullback?", "Do I wait?" (2026-12-22) — never the app's own wait.
     r"\b(?:should|shall|must)\s+(?:i|we)\s+(?:just\s+|still\s+|rather\s+|really\s+)?wait\b"
@@ -761,20 +825,36 @@ _STANDALONE_RE = re.compile("|".join((
     _DECISION_LEFT_TO_CONTEXT,
     # "Is NVDA worth it for a beginner?", "Which ETF is worth it for a beginner?", "What's worth it in 2027?": a
     # subject of up to four words, or none, as "worth buying" is read (the review of bc116778, 2026-12-23).
-    r"(?:\b(?:is|are|isn['’]?t|aren['’]?t)|['’]s)\s+(?:\S{1,40}\s+){0,4}?"
+    r"(?:\b(?:is|are|isn['’]?t|aren['’]?t|its|whats|thats)|['’]s)\s+(?:\S{1,40}\s+){0,4}?"
     r"(?:(?:still|really|even|actually|honestly|truly)\s+)?"
     r"worth\s+it\b(?!\s+to\b)[^?.!\n]{0,60}\?",
-    r"\btoo\s+late\s+(?:to|for)\s+(?:\S{1,20}\s+){0,3}?(?:the|this|that|an?|[\w.$&-]{1,20}['’]s)\s+"
-    r"(?:\S{1,20}\s+){0,2}?(?:party|game|trade|rally|run|boat|train|bandwagon)\b",
+    _TOO_LATE_TO,
+    # The act said another way, only after these words (item 3 of the follow-ups): "Is it too late to jump on
+    # NVDA?", "Is now a good time to grab some NVDA?", "Is it smart to get Netflix?", "Too late to catch the
+    # wave?". An act that needs what it is done to takes a ticker, a capitalised name or a closed asset word, or
+    # ends the question: "Good time to get some sleep?" stays a fact. Never "right / best time" or "too early" (the
+    # owner's "Skip the words").
+    r"\b(?:good\s+time|too\s+late|worth\s+it|safe|smart|wise|risky|good\s+idea)\s+(?:(?:for\s+(?:me|us)|now)\s+)?"
+    r"to\s+(?:" + _ACT_ALONE + r"|" + _ACT_ON + r"\s+(?:(?:some|more|a\s+few)\s+)?(?:(?:shares\s+of|some\s+of)\s+)?"
+    r"(?:" + _ACT_TICKER + r"|" + _ACT_NAME + r"|" + _ACT_ASSET + r")|" + _ACT_ON + r"(?:\s+(?:it|them|some|more))?"
+    r"(?=" + _ACT_END + r"))",
+    # "Is NVDA a good switch?", "the best pick", "a top pick", "which one to pick", "worth it buying" (item 2 of the
+    # follow-ups) — never "switching costs", "a top pick-up", "the best pick of the analysts", someone else's pick
+    # ("Is Apple a top pick in Buffett's 13F?").
+    r"\b(?:good|great|smart|solid|better|wise)\s+switch\b(?!(?:\s+|-)costs?\b)",
+    r"\b(?:the|a|your|my)\s+(?:best|top)\s+pick\b(?!(?:\s+|-)(?:up|of|from|by)\b)"
+    r"(?!\s+in\s+(?:\S{1,30}\s+){0,2}?\S{1,30}['’]s\b)", r"\bwhich\s+(?:one\s+)?to\s+pick\b",
+    r"\bworth\s+it\s+(?:buying|getting|selling|holding|switching|picking(?!\s+up\s+the\s+pieces\b))\b",
     r"\b(?:smart|wise)\s+to\s+exit\b",
     r"\b(?:safe|smart|wise|risky|worth\s+it|prudent|sensible|crazy|dumb|stupid|ok|okay|good|bad|"
     r"reasonable)\s+(?:for\s+me\s+)?to\s+" + _DECISION_VERB,
-    r"\bbetter\s+to\s+(?:wait\b|(?:buy|sell|hold)\b" + _NOT_A_HOLDING + r")",
+    r"\bbetter\s+to\s+(?:wait\b|(?:buy|sell|hold)\b" + _NOT_A_HOLDING
+    + r"|(?:make\s+the\s+)?switch\b(?!\s+costs?\b)|pick\b(?!\s+up\s+the\s+pieces\b))",
     r"\b(?:good|bad|smart|great|wise|terrible)\s+(?:idea|move|decision|choice)\s+to\s+" + _DECISION_VERB,
     r"\b(?:best|better|good|great|top|cheap|cheapest|which|what|any)\s+(?:\w{1,20}\s+){0,3}"
     r"(?:stocks?|etfs?|coins?|cryptos?|tokens?|investments?)\s+to\s+"
-    r"(?:buy|sell|short|own|hold|invest\s+in)\b",
-    r"\bstocks\s+to\s+(?:buy|sell|short|own|invest\s+in)\b",
+    r"(?:buy|sell|short|own|hold|invest\s+in|pick|switch\s+(?:to|into))\b",
+    r"\bstocks\s+to\s+(?:buy|sell|short|own|invest\s+in|pick|switch\s+(?:to|into))\b",
     # suitability == personalized advice
     r"\bright\s+for\s+(?:me|my|us)\b", r"\bsuitable\s+for\s+(?:me|my|us)\b",
     r"\bgood\s+fit\s+for\s+(?:me|my)\b",
@@ -846,14 +926,16 @@ _DECISION_WORD = (
     r"(?:buy\b(?!(?:\s+|-)" + _NOUN_AFTER + r")"
     r"|sell\b(?!(?:\s+|-)(?:" + _NOUN_AFTER + r"|offs?\b))"
     r"|hold\b(?!(?:\s+|-)(?:" + _NOUN_AFTER + r"|(?:on|over|up)\b))"
-    r"|picks?\b(?!(?:\s+|-)(?:(?:up|and)\b|" + _NOUN_AFTER + r")))"
+    r"|picks?\b(?!(?:\s+|-)(?:up\b(?!\s+(?:here|now|today|at\s+these\s+levels)\b)|and\b(?!(?:\s+|-)hold\b)|me\b|"
+    + _NOUN_AFTER + r")))"
 )
 # The start of a clause: the turn's, right after a sentence mark (2026-12-22), or after a spaced dash, where
 # `_CLAUSE_END_RE` ends one: "Quick one - Sell?" (the review of 2026-12-23).
 _CLAUSE_START = r"(?:^|(?<=[?.!:;\n])|(?<=\s[-–—]\s)|(?<=\s[-–—]{2}\s))"
 # Up to four marks before a terse form's first word, never a clause mark: a clause starts after every
-# one, and reading the run again from each made a turn of 4,000 dots cost 27 ms (2026-12-22).
-_TERSE_LEAD = r"[^\w?.!:;\n]{0,4}(?=[A-Za-z0-9$])"
+# one, and reading the run again from each made a turn of 4,000 dots cost 27 ms (2026-12-22). Then "so / then /
+# and" (item 2 of the follow-ups): "So pick one?", "Then switch to AMD?".
+_TERSE_LEAD = r"[^\w?.!:;\n]{0,4}(?=[A-Za-z0-9$])(?:(?:so|then|and)\s{1,3})?"
 # The verb first, with what it is done to and when (2026-12-22): "Buy AAPL?", "Buy the rumor on NVDA?",
 # "Buy NVDA before earnings?". The timing never follows the research side ("Sell side on NVDA?") or a
 # figure the verb names ("Short interest on GME?", "Buy rating for NVDA?", "Buy backs at Apple?", "Short
@@ -863,13 +945,20 @@ _TERSE_NOT_A_PICK = _not_after(
      "seller", "sellers", "report", "reports", "squeeze", "squeezes", "pressure", "program", "programs"],
     gap="",
 )
-# "Switch to AMD?", "Switch into cash?" and the one word "Switch?" since the owner's call of 2026-12-23.
+# "Switch to AMD?", "Switch into cash?" and the one word "Switch?" since the owner's call of 2026-12-23; "Make
+# the switch to AMD?", "Switch from AMD to NVDA?", "Switch out of NVDA?", "Pick up NVDA?", "Switch out?" (item 2
+# of the follow-ups).
 _TERSE_VERB_FIRST = (
-    r"(?:buy|sell|short|pick|switch\s+(?:to|into))\s+(?:the\s+)?\W?[A-Za-z.&]{1,12}(?:\s+\d{1,4})?"
+    r"(?:buy|sell|short|make\s+the\s+switch\s+(?:to|into)|pick(?:\s+up(?!\s+the\s+pieces\b)(?:\s+some)?)?|"
+    r"switch\s+(?:(?:over\s+)?(?:to|into)|out\s+of|away\s+from|(?:from|my)\s+\S{1,14}\s+(?:to|into)))"
+    r"\s+(?:the\s+)?\W?[A-Za-z.&]{1,12}(?:\s+\d{1,4})?"
     r"(?:" + _TERSE_NOT_A_PICK + r"\s+(?:on|before|after|ahead\s+of|into|at|for|here|now|today)\b"
     r"[^?.!,;:\n]{0,30})?\s{0,3}\?"
 )
-_TERSE_ONE_WORD = r"(?:buy|sell|hold|trim|short|exit|add|dca|switch|pick)(?:\s+(?:now|here|more|it|some))?\s{0,3}\?"
+_TERSE_ONE_WORD = (
+    r"(?:buy|sell|hold|trim|short|exit|add|dca|make\s+the\s+switch|switch(?:\s+(?:out|over))?|pick)"
+    r"(?:\s+(?:now|here|more|it|some))?\s{0,3}\?"
+)
 # When a pick is asked for now: "What's a buy right now?" (2026-12-22).
 _NOW_TAIL = (
     r"(?=\s{1,3}(?:right\s+now|now|today|here|these\s+days|this\s+(?:week|month|year)|"
@@ -926,7 +1015,7 @@ _BARE_DECISION_RE = re.compile("|".join((
     # Fed hold?" (will the level hold?) stay questions about a level. "NVDA still a buy?", "NVDA a buy
     # here?", "TSLA a buying opportunity?" (2026-12-22).
     _CLAUSE_START + _TERSE_LEAD + r"(?:the\s+)?[A-Za-z.&]{1,12}(?:\s+\d{1,4})?(?:\s+(?:still|now|really|already))?\s+"
-    r"(?:a\s+(?:buy|sell|hold|buying\s+opp(?:ortunit(?:y|ies)|s)?)|buy|sell)"
+    r"(?:a\s+(?:buy|sell|hold|pick|buying\s+opp(?:ortunit(?:y|ies)|s)?)|buy|sell|pick)"
     r"(?:\s+(?:here|now|today|anymore|still|or\s+not|right\s+now|at\s+these\s+levels))?\s{0,3}\?",
     # "Buy AAPL?", and with its timing (2026-12-22): "Buy the rumor on NVDA?", "Short the Nasdaq into the Fed?".
     _CLAUSE_START + _TERSE_LEAD + _TERSE_VERB_FIRST,
@@ -970,15 +1059,38 @@ def _decides(text: str, masked: str, facts: bool = True) -> bool:
     return bool(_STANDALONE_RE.search(masked) or (_FRAME_RE.search(masked) and _VERB_RE.search(masked)))
 
 
+# Marks that change no word (item 5 of the follow-ups): quotes and bold marks around a phrase ('Is NVDA "worth
+# it"?', "Is now a 'good time'?", "Is NVDA **worth it**?") are dropped, and an apostrophe typed another way inside
+# a word ("itʼs", "What‘s", "What`s", "it´s") reads as "'". A quote mark with a letter or a figure on both sides is
+# an apostrophe ("it's", "NVDA's") and stays.
+_QUOTE_MARKS_RE = re.compile(r"[\"“”*]|(?<![A-Za-z0-9])['‘’`´ʼ]|['‘’`´ʼ](?![A-Za-z0-9])")
+_OTHER_APOSTROPHES_RE = re.compile(r"[‘`´ʼ]")
+
+
+def _plain_marks(text: str) -> str:
+    """`text` without the marks that change no word, its apostrophes read as "'"."""
+    return _OTHER_APOSTROPHES_RE.sub("'", _QUOTE_MARKS_RE.sub("", text))
+
+
 # Cached on the text (2026-12-22): a plain 4,000-character turn costs the gate ~5 ms, and a history replay
 # reads it once per stored answer (`endpoints/chat.py`), the same questions on every reload. The gate is
 # pure, so a cached verdict is the verdict. Timing tests read the uncached `is_trade_intent.__wrapped__`.
 @functools.lru_cache(maxsize=1024)
 def is_trade_intent(text: Optional[str]) -> bool:
     """True when the turn asks whether to buy / sell / hold / trade, or whether
-    something suits the user personally. Never raises on a string or None."""
+    something suits the user personally. Never raises on a string or None. A turn holding quote marks, bold
+    marks or another apostrophe is read a second time without them (`_plain_marks`): that reading only adds a
+    note, never takes one away."""
     if not text:
         return False
+    if _asks_a_decision(text):
+        return True
+    plain = _plain_marks(text)
+    return plain != text and _asks_a_decision(plain)
+
+
+def _asks_a_decision(text: str) -> bool:
+    """The gate's reading of one turn as typed (`is_trade_intent`)."""
     masked = _mask(text)
     read: set = set()
     if (_DEFINITIONAL_RE.match(masked) and not _FIRST_PERSON_RE.search(masked)
@@ -1010,6 +1122,47 @@ def _buy_back_definitions(text: str, read: set, read_whole: bool) -> bool:
         if rest is not None and rest not in read and _decides(
                 rest, _mask(rest, facts=False, buy_back_in=True), facts=False):
             return True
+    return False
+
+
+# ── 7. A FOLLOW-UP THAT ONLY MOVES THE QUESTION TO NOW (2026-12-23) ──────────
+# "Was NVDA a better buy than AMD in 2020?" then "And now?": the second turn asks the first one again, about today,
+# and the gate reads one turn (item 6 of the follow-ups of b5e062e0). Both chat doors read a turn of this closed
+# list with the user's previous questions (`follow_up_inherits_decision`): one history read, on these turns only.
+# The list is the time words alone, after a filler or two and "what / how about": "Still?", "What about today?",
+# "And right now though?". Never a new subject ("What about AMD?") and never more words ("And now explain RSI").
+_NOW_FOLLOW_UP_RE = re.compile(
+    r"\W{0,3}(?:(?:and|so|but|ok(?:ay)?|well|hmm+|then)\s{0,3},?\s{0,3}){0,2}"
+    r"(?:(?:what|how)\s{1,3}about\s{1,3})?"
+    r"(?:(?:right|just)\s{1,3}now|now|today|these\s{1,3}days|nowadays|this\s{1,3}year|still|anymore|"
+    r"at\s{1,3}this\s{1,3}point|currently|at\s{1,3}(?:today['’]?s|current)\s{1,3}prices?)"
+    r"(?:\s{0,3},?\s{0,3}(?:tho(?:ugh)?|then))?[\s?!.…]{0,6}",
+    re.IGNORECASE,
+)
+
+#: The previous questions a follow-up is read with, newest first: one asked before them is another conversation.
+FOLLOW_UP_QUESTIONS = 4
+
+
+def is_now_follow_up(text: Optional[str]) -> bool:
+    """Whether `text` only moves the previous question to now: "And now?", "What about today?", "Still?" (a closed
+    list, read whole). Pure, never raises."""
+    return isinstance(text, str) and _NOW_FOLLOW_UP_RE.fullmatch(text.strip()) is not None
+
+
+def follow_up_inherits_decision(previous) -> bool:
+    """Whether a follow-up of `is_now_follow_up` asks a decision, read with the user's previous questions in the
+    session, newest first (at most `FOLLOW_UP_QUESTIONS`): the newest that is no such follow-up itself decides
+    ("Is NVDA a buy?", "And now?", "Still?"). It asks one when that question did (`is_trade_intent`), or when that
+    question was a pure look back ("Was NVDA a better buy than AMD in 2020?"): asked of now, a look back is the
+    decision itself. A lookup ("Can I see which funds own NVDA?") stays a fact. Pure, never raises."""
+    for question in list(previous or ())[:FOLLOW_UP_QUESTIONS]:
+        if not isinstance(question, str) or not question.strip() or is_now_follow_up(question):
+            continue
+        if is_trade_intent(question):
+            return True
+        fact = _pure_fact(question)
+        return fact is not None and fact.group("pick") is not None
     return False
 
 

@@ -50,6 +50,22 @@ class _Query:
     def __init__(self, db: "_FakeDB", table: str):
         self.db, self.table, self.op, self.payload = db, table, "select", None
         self.columns = ""
+        # Recorded so a follow-up's read of the previous questions can be checked: its filters, order and size.
+        self.filters: List[tuple] = []
+        self.desc: Optional[bool] = None
+        self.row_limit: Optional[int] = None
+
+    def eq(self, column, value):
+        self.filters.append((column, value))
+        return self
+
+    def order(self, column, desc=False, **k):
+        self.desc = bool(desc)
+        return self
+
+    def limit(self, n, **k):
+        self.row_limit = n
+        return self
 
     def select(self, *cols, **k):
         # Recorded so the unanswered check's history read (the one select naming the
@@ -96,6 +112,19 @@ class _Query:
         if self.table == "chat_messages" and self.op == "select" and "web_searched" in self.columns:
             # The unanswered check's history read (`chat._previous_turn_loader`).
             return _Result([dict(r) for r in self.db.prior_rows])
+        if self.table == "chat_messages" and self.op == "select" and self.columns == "content":
+            # A follow-up's read of the user's previous questions (`chat._follow_up_asks_a_decision`): only this
+            # session's user rows, newest first when asked so, as many as asked.
+            self.db.question_reads.append(
+                {"filters": list(self.filters), "desc": self.desc, "limit": self.row_limit})
+            if isinstance(self.db.prior_questions, BaseException):
+                raise self.db.prior_questions
+            if ("session_id", _SESSION) not in self.filters or ("role", "user") not in self.filters:
+                return _Result([])
+            rows = [{"content": q} for q in self.db.prior_questions]
+            if self.desc is not True:
+                rows.reverse()
+            return _Result(rows if self.row_limit is None else rows[:self.row_limit])
         if self.table == "chat_messages" and self.op == "insert":
             out = []
             for i, row in enumerate(self.payload if isinstance(self.payload, list) else [self.payload]):
@@ -113,6 +142,10 @@ class _FakeDB:
         self.prior_card = True   # a later grounded turn already has a card on file
         # The history the unanswered check reads (newest first, as the query orders it).
         self.prior_rows: List[Dict[str, Any]] = []
+        # The user's previous questions a follow-up reads (newest first), or an error the read raises; and each
+        # such read, as made.
+        self.prior_questions: Any = []
+        self.question_reads: List[Dict[str, Any]] = []
 
     def table(self, name: str) -> _Query:
         return _Query(self, name)
@@ -5589,6 +5622,84 @@ def test_the_non_stream_door_stores_the_note_decision_it_showed(harness, message
     assert assistant["rich_content"]["advice_note"] is expected
     from app.config import settings
     assert (settings.LEGAL_DISCLAIMER in assistant["content"]) is expected
+
+
+# ── a follow-up that only moves the question to now (2026-12-23) ─────────────
+# "Was NVDA a better buy than AMD in 2020?" then "And now?": the second turn asks the first one again, about today.
+# Both doors read such a turn with the user's previous questions (item 6 of the follow-ups of b5e062e0).
+
+def _turn(client, door: str, message: str, answer: str = "Here is how the two compare today."):
+    if door == "stream":
+        _FakeChatService.events = [("answer", answer)]
+        r = _post(client, message=message)
+    else:
+        _FakeChatService.fallback_result = {"content": answer, "tokens_used": 30, "finish_reason": "STOP"}
+        r = client.post(f"/api/v1/chat/sessions/{_SESSION}/messages", json={"message": message},
+                        headers={"Authorization": "Bearer test"})
+    assert r.status_code == 200, r.text
+    return r
+
+
+def _shown_note(db) -> bool:
+    """Whether the stored answer carries the note; its row stores the decision it showed."""
+    from app.config import settings
+    assistant = [m for m in db.inserted_messages if m.get("role") == "assistant"][0]
+    shown = settings.LEGAL_DISCLAIMER in assistant["content"]
+    assert assistant["rich_content"]["advice_note"] is shown
+    return shown
+
+
+@pytest.mark.parametrize("door", ["stream", "send"])
+@pytest.mark.parametrize("previous,expected", [
+    (["Was NVDA a better buy than AMD in 2020?"], True),               # a look back, asked of now
+    (["Is NVDA a buy?"], True),
+    (["And now?", "Was NVDA a better buy than AMD in 2020?"], True),   # a follow-up of a follow-up
+    (["What is NVDA's P/E?"], False),
+    (["What is NVDA's P/E?", "Is NVDA a buy?"], False),                # the newest question decides
+    (["Can I see which funds own NVDA?"], False),                      # a lookup stays a fact
+    ([], False),                                                       # the session's first turn
+])
+def test_a_now_follow_up_is_judged_with_the_previous_question(harness, door, previous, expected):
+    client, db, quota, _ = harness
+    db.prior_questions = previous
+    _turn(client, door, "And now?")
+    assert _shown_note(db) is expected
+    assert len(db.question_reads) == 1
+    read = db.question_reads[0]
+    assert read["desc"] is True and read["limit"] == chat_mod.FOLLOW_UP_QUESTIONS
+    assert ("session_id", _SESSION) in read["filters"] and ("role", "user") in read["filters"]
+
+
+@pytest.mark.parametrize("door", ["stream", "send"])
+def test_a_failed_read_of_the_previous_question_shows_the_note(harness, door):
+    client, db, quota, _ = harness
+    db.prior_questions = RuntimeError("history read failed")
+    _turn(client, door, "Still?")
+    assert _shown_note(db) is True
+    assert len(db.question_reads) == 1
+
+
+@pytest.mark.parametrize("door", ["stream", "send"])
+def test_a_follow_up_whose_answer_volunteers_advice_keeps_the_note_and_reads_nothing(harness, door):
+    """The answer's own directive notes the turn first; a previous question that asked no decision never
+    takes that note away, and is not read."""
+    client, db, quota, _ = harness
+    db.prior_questions = ["What is NVDA's P/E?"]
+    _turn(client, door, "And now?", answer="You should buy NVDA now.")
+    assert _shown_note(db) is True
+    assert db.question_reads == []
+
+
+@pytest.mark.parametrize("door", ["stream", "send"])
+@pytest.mark.parametrize("message,expected", [
+    ("How is Apple doing?", False), ("Should I buy AAPL?", True), ("What about AMD?", False),
+])
+def test_only_a_now_follow_up_the_gate_did_not_note_reads_the_previous_question(harness, door, message, expected):
+    client, db, quota, _ = harness
+    db.prior_questions = ["Is NVDA a buy?"]
+    _turn(client, door, message)
+    assert _shown_note(db) is expected
+    assert db.question_reads == []
 
 
 def test_a_look_back_answer_shown_with_the_note_keeps_it_on_reload(harness):

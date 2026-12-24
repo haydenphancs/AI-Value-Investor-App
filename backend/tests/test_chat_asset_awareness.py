@@ -961,14 +961,19 @@ async def test_a_commodity_named_by_its_word_or_root_reads_the_commodity_on_its_
         call, note = await ask(gold, arg)
         assert call == (pair, None) and note == "", (arg, call, note)
     # A coin's USD pair so written is that coin's pair (2026-12-23): FMP's crypto news answered
-    # "BTC-USD" with no rows. A company's dashed code, a withdrawn commodity's pair, a pair of no
-    # coin and another quote keep their own read.
+    # "BTC-USD" with no rows. A company's dashed code, a pair of no coin and another quote keep their
+    # own read.
     for arg, pair in (("BTC-USD", "BTCUSD"), ("eth usd", "ETHUSD")):
         call, note = await ask(gold, arg)
         assert call == (pair, None) and note == "", (arg, call, note)
-    for arg in ("BRK-B", "KC-USD", "USD-USD", "BTC-EUR"):
+    for arg in ("BRK-B", "USD-USD", "BTC-EUR"):
         call, _ = await ask(gold, arg)
         assert call[0] == arg, (arg, call)
+    # A withdrawn commodity's pair so written is that pair (2026-12-23), as its joined code is: "KC-USD"
+    # (coffee) was read as a coin, while "KCUSD" is told honestly as not available.
+    for arg, pair in (("KC-USD", "KCUSD"), ("ct/usd", "CTUSD")):
+        call, note = await ask(gold, arg)
+        assert call == (pair, None) and note == "", (arg, call, note)
     # Another commodity's plain word reads THAT commodity's own feed, named as such.
     for arg, pair, name in (("SILVER", "SIUSD", "silver"), ("xagusd", "SIUSD", "silver"),
                             ("copper", "HGUSD", "copper"), ("crude oil", "CLUSD", "crude oil"),
@@ -1070,10 +1075,9 @@ async def test_a_commodity_named_by_its_word_or_root_reads_the_commodity_on_its_
     # news reader, deriving the class from it, read the crypto feed. The pair it reads now is a
     # commodity to that reader. A coin's USD pair so written is that coin's pair on every screen too
     # (2026-12-23): "BTC-USD" was fetched as written and FMP's crypto news answered it with no rows,
-    # so Bitcoin "had no news"; "BTC/USD" and "btc usd" were refused. A company's dashed code, a
-    # withdrawn commodity's pair and another quote keep their own read. The screens include the ETF
-    # and NORMAL ones production also passes, and the Bitcoin trust's own ETF screen ("BTC"), where
-    # only the bare ticker is the fund.
+    # so Bitcoin "had no news"; "BTC/USD" and "btc usd" were refused. A company's dashed code and
+    # another quote keep their own read. The screens include the ETF and NORMAL ones production also
+    # passes, and the Bitcoin trust's own ETF screen ("BTC"), where only the bare ticker is the fund.
     for kw in (dict(screen_symbol="AAPL", screen_asset_type="STOCK"),
                dict(screen_symbol="^GSPC", screen_asset_type="INDEX"),
                dict(screen_symbol="BTCUSD", screen_asset_type="CRYPTO"),
@@ -1092,9 +1096,36 @@ async def test_a_commodity_named_by_its_word_or_root_reads_the_commodity_on_its_
             call, note = await ask(handlers, arg)
             assert call == (pair, None) and note == "", (kw, arg, call, note)
             assert detect_asset_class(call[0], include_bare_coins=True) == "crypto", (kw, arg)
-        for arg in ("BRK-B", "KC-USD", "BTC-EUR"):
+        for arg in ("BRK-B", "BTC-EUR", "G.C-USD"):
             call, _ = await ask(handlers, arg)
             assert call[0] == arg, (kw, arg, call)
+        # A withdrawn commodity's pair so written is that pair too, and a commodity's own word for its
+        # pair is that pair, named as such (2026-12-23): "XAU-USD", "XAUUSD", "XAGUSD" and "GOLDUSD"
+        # read the crypto feed off the commodity screens (a false "no news"), "XAU/USD" was refused,
+        # and "KC-USD" (coffee) was read as a coin.
+        for arg, pair in (("KC-USD", "KCUSD"), ("kc/usd", "KCUSD"), ("CT.USD", "CTUSD"), ("Z-USD", "ZUSD")):
+            call, note = await ask(handlers, arg)
+            assert call == (pair, None) and note == "", (kw, arg, call, note)
+            assert detect_asset_class(pair) == "commodity", (kw, arg)
+        for arg, pair, word, name in (
+                ("XAU-USD", "GCUSD", "XAUUSD", "gold"), ("XAUUSD", "GCUSD", "XAUUSD", "gold"),
+                ("XAU/USD", "GCUSD", "XAUUSD", "gold"), ("xau usd", "GCUSD", "XAUUSD", "gold"),
+                ("XAU/ USD", "GCUSD", "XAUUSD", "gold"), ("GOLDUSD", "GCUSD", "GOLDUSD", "gold"),
+                ("gold-usd", "GCUSD", "GOLDUSD", "gold"), ("XAGUSD", "SIUSD", "XAGUSD", "silver"),
+                ("oil usd", "CLUSD", "OILUSD", "crude oil"),
+                ("natural gas/usd", "NGUSD", "NATURALGASUSD", "natural gas")):
+            call, note = await ask(handlers, arg)
+            assert call == (pair, None), (kw, arg, call)
+            assert note == f"{pair}: {word} was read as {name}.", (kw, arg, note)
+        # A pair's separator is a "." or a "/" besides "-", "_" and spaces, read after the spaces are
+        # dropped: "BTC/ USD" is Bitcoin's pair. A ":" or a "|" is no separator, and such an argument is
+        # refused.
+        call, note = await ask(handlers, "BTC/ USD")
+        assert call == ("BTCUSD", None) and note == "", (kw, call, note)
+        for arg in ("XAU:USD", "BTC|USD", "GC:USD"):
+            count = len(seen)
+            out = await handlers["get_ticker_news"]({"ticker": arg})
+            assert len(seen) == count and "error" in out, (kw, arg, out)
     # A stock screen still refuses a spaced name (only a commodity screen reads one).
     count = len(seen)
     out = await build_chat_tool_handlers(svc, screen_symbol="AAPL", screen_asset_type="STOCK")[
@@ -1111,9 +1142,12 @@ async def test_a_coins_dashed_pair_reads_the_coin_in_every_ticker_tool():
     from app.integrations.coingecko import SYMBOL_TO_COINGECKO_ID
     from app.services.agents.chat_tools import build_chat_tool_handlers
 
-    # The resolver tries a commodity's pair before a coin's. No coin shares a commodity's root today,
-    # so the order decides nothing; a coin that did would be read as that commodity.
-    assert not [c for c in SYMBOL_TO_COINGECKO_ID if chat_tools._commodity_root(f"{c}USD")]
+    # The resolver tries a commodity's pair before a coin's. No coin's pair is a commodity's pair or a
+    # commodity's word for it today (a withdrawn commodity's included), so the order decides nothing; a
+    # coin that did would be read as that commodity.
+    from app.services.asset_class import detect_asset_class
+    assert not [c for c in SYMBOL_TO_COINGECKO_ID
+                if detect_asset_class(f"{c}USD") == "commodity" or f"{c}USD" in chat_tools._COMMODITY_ALIAS_ROOT]
     svc = _svc()
     seen: dict = {}
 
@@ -1168,7 +1202,8 @@ async def test_the_profile_tool_reads_a_separated_pair_as_that_pair_and_a_bare_t
         handlers = build_chat_tool_handlers(svc, **kw)
         for arg, want in (("BTC-USD", "BTCUSD"), ("btc usd", "BTCUSD"), ("BTC/USD", "BTCUSD"),
                           ("eth_usd", "ETHUSD"), ("GC-USD", "GCUSD"), ("si usd", "SIUSD"),
-                          ("BTC", "BTC"), ("LTC", "LTC"), ("BRK-B", "BRK-B"), ("KC-USD", "KC-USD")):
+                          ("BTC", "BTC"), ("LTC", "LTC"), ("BRK-B", "BRK-B"), ("KC-USD", "KCUSD"),
+                          ("XAU-USD", "GCUSD"), ("xagusd", "SIUSD"), ("G.C-USD", "G.C-USD")):
             for args in ({"ticker": arg}, {"symbol": arg}):
                 seen.clear()
                 out = await handlers["check_asset_profile"](args)
@@ -1176,7 +1211,7 @@ async def test_the_profile_tool_reads_a_separated_pair_as_that_pair_and_a_bare_t
         # ... and what the profile tool then classes them as, on that screen.
         screen, stype = kw.get("screen_symbol"), kw.get("screen_asset_type")
         for sym, kind in (("BTCUSD", "coin"), ("ETHUSD", "coin"), ("GCUSD", "commodity"),
-                          ("SIUSD", "commodity")):
+                          ("SIUSD", "commodity"), ("KCUSD", "commodity")):
             assert classify(sym, screen, stype) == kind, (kw, sym)
 
 
@@ -1305,6 +1340,8 @@ def test_every_commodity_alias_table_entry_names_the_apps_commodity():
     # A pair's separator before "USD" is dropped, and only there: "C.L" stays "C.L".
     assert key({"ticker": "XAU/USD"}) == key({"ticker": "xau.usd"}) == key({"ticker": "XAU-USD"}) == "XAUUSD"
     assert key({"ticker": "C.L"}) == "C.L" and key({"ticker": "G.C"}) == "G.C"
+    # ... and only before the CLOSING "USD" (2026-12-23): another quote keeps its mark.
+    assert key({"ticker": "XAU/USDT"}) == "XAU/USDT" and key({"ticker": "BTC.USDC"}) == "BTC.USDC"
     # Normalized first: a full-width or zero-width spelling is the same word.
     assert key({"ticker": "\uff47\uff4f\uff4c\uff44"}) == key({"ticker": "go\u200bld"}) == "GOLD"
     assert key({"ticker": None}) == key({}) == key(None) == key({"ticker": 7}) == ""
@@ -1518,3 +1555,25 @@ async def test_a_junk_ticker_on_an_equity_screen_is_still_refused():
     assert await handlers["get_ticker_news"]({"ticker": "LTC Properties (LTC)"}) == \
         {"error": "invalid or missing ticker"}
     assert seen == []
+
+
+def test_the_pair_separator_is_read_once_per_run():
+    """A run of "." and "/" before "USD" is matched once, from its first mark (2026-12-23): the
+    pattern before matched it from each of its marks, the square of its length (10,000 marks took
+    about 0.27 s, now about 0.1 ms). The output is the same on every string of up to six of the marks
+    and letters that matter."""
+    import itertools
+    import re
+    import time
+
+    new = chat_tools._PAIR_SUFFIX_SEPARATOR_RE
+    old = re.compile(r"[./]+(?=USD$)")
+    for n in range(1, 7):
+        for chars in itertools.product("./USDX", repeat=n):
+            text = "".join(chars)
+            assert new.sub("", text) == old.sub("", text), text
+    run = "." * 10_000 + "x"
+    start = time.process_time()
+    for _ in range(5):
+        new.sub("", run)
+    assert time.process_time() - start < 0.05

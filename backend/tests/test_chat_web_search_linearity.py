@@ -64,7 +64,14 @@ _UNITS = ("a.", "9.", "9,", "1 ", "$1.", "shares ", "rose ", "a ", "-", "%", " "
           # the review of 2026-12-23: a clause after a spaced dash
           " - ", " -- ",
           # the owner's call of 2026-12-23: a decision left to the turn before
-          "worth it ", "too late for ", "good time right ", "at $1,0", "switch to ")
+          "worth it ", "too late for ", "good time right ", "at $1,0", "switch to ",
+          # the follow-ups of b5e062e0 (2026-12-23): too late to a party, the act said another way, the terse
+          # forms after "so", the marks a second reading drops, an emoji before the "?"
+          "too late to the ", "too late to ", "good time to grab ", "jump on ", "make the switch ", "pick up ",
+          "so ", "so pick ", '"', "**", "it`s ", "😬", "worth it 😬", "hedge ", "$1 ", "4q26 ",
+          # each new slot loosened once by hand (2026-12-24): a company's run of capitalised words before "too
+          # late to the …" ("Is" is an opener and a name), and the tail after "good time to grab at"
+          "Is ", "good time to grab at ")
 
 _NEW_PATTERNS = {
     ci: ("_WEB_EXPLICIT_RE", "_WEB_NEWS_RE", "_MARKET_DATA_RE",
@@ -73,7 +80,10 @@ _NEW_PATTERNS = {
          "_FACT_MASK_RE", "_LOOK_BACK_LEAD_RE", "_LOOKUP_LEAD_RE", "_CLOSED_PERIOD_RE", "_FACT_CLAUSE_MARK_RE",
          "_FACT_NAME_RE", "_FACT_LOOKUP_OBJECT_RE", "_COLON_CLAUSE_END_RE",
          # 2026-12-23
-         "_BUY_BACK_IN_RE", "_MASK_BUY_BACK_RE", "_FACT_JOINER_RE"),
+         "_BUY_BACK_IN_RE", "_MASK_BUY_BACK_RE", "_FACT_JOINER_RE",
+         # the follow-ups of b5e062e0
+         "_FACT_ESTIMATE_RE", "_QUOTE_MARKS_RE", "_OTHER_APOSTROPHES_RE",
+         "_NOW_FOLLOW_UP_RE"),
     cws: ("_CONSENT_DIGITS_RE", "_SENTENCE_SPLIT_RE", "_FIG_RE", "_MARKET_SUBJECT_RE",
           "_MOVE_VERB_RE", "_MOVE_CLAUSE_RE", "_FUNDAMENTAL_RE", "_MCAP_RE", "_PRICE_MARKER_RE",
           "_VOL_INDEX_RE", "_Q_MARKET_RE", "_Q_TICKER_PRICE_RE",
@@ -178,7 +188,11 @@ _OPENERS = ("a couple", "a couple of", "what's the latest", "what's new with", "
             "nvda.copy",
             # the owner's call of 2026-12-23: switch, pick, and a decision left to the turn before
             "switch", "switch to", "should i switch", "pick", "worth switching", "worth picking", "good time",
-            "too late", "worth it", "worth it at", "worth it at this", "too late for", "good time right")
+            "too late", "worth it", "worth it at", "worth it at this", "too late for", "good time right",
+            # the follow-ups of b5e062e0 (2026-12-23)
+            "too late to the", "too late to the ai", "is apple too late to the", "good time to grab",
+            "too late to jump on", "smart to get", "make the switch", "so", "so pick", "a pick", "the best pick",
+            "a top pick in", "worth it 😬", "hedge", "than hedge", "\"", "**")
 _RUNS = (" ", "\n", ". ", ", ", "? ", "\t", "\r\n", " \n")
 
 
@@ -219,7 +233,8 @@ def test_the_opener_check_is_not_vacuous():
                                   "a couple ", "is this a sell off or ", "what's the difference between x, and ",
                                   "x? ", "buy or ", "is buying x ", "than amd ", "was x a better buy than ",
                                   "in 2020 ", "so, ", "can i see which funds own ", "buy back in ",
-                                  "quick one - ", "worth it ", "too late for x ", "switch to "])
+                                  "quick one - ", "worth it ", "too late for x ", "switch to ",
+                                  "too late to the ", "good time to grab ", "so pick ", '"', "worth it 😬"])
 def test_every_public_scan_is_fast_on_a_hostile_4000_char_message(fn, unit):
     payload = (unit * 4000)[:4000]
     started = time.perf_counter()
@@ -304,6 +319,12 @@ def test_the_gate_costs_about_what_a_plain_message_costs():
         # a decision left to the turn before, read to the end of the question (the owner's call of 2026-12-23)
         (_pad("Is it worth it", " "), _pad("Is it worxh it", " ")), (("worth it " * _N)[:_N], ("worxh it " * _N)[:_N]),
         (("too late for x " * _N)[:_N], ("tox late for x " * _N)[:_N]),
+        # the follow-ups of b5e062e0 (2026-12-23): a company late to a party, the act said another way, and a turn
+        # with quote marks, read a second time without them
+        (("Is Apple too late to the AI party " * _N)[:_N], ("Is Apple tox late to the AI party " * _N)[:_N]),
+        (("good time to grab " * _N)[:_N], ("good time to xrab " * _N)[:_N]),
+        (_pad('Is NVDA "worth it', " x"), _pad("Is NVDA worxh it", " x")),
+        (('"' * _N), ("x" * _N)),
     )
     for attack, twin in pairs:
         assert len(attack) <= _N and len(twin) <= _N

@@ -789,6 +789,52 @@ TRADE_INTENT += [
     f"Was gold a better investment over the last 5 years than {_THIS_YEAR}?",
     "Was NVDA a better buy in 2020 than 2099?", "Was NVDA a better buy in 2020 than Q4?",
 ]
+# The follow-ups of b5e062e0 (2026-12-23), each a form the review found that neither production nor b5e062e0 noted.
+# Item 2: "the switch" and "pick" said the other ways a choice between holdings is asked.
+TRADE_INTENT += [
+    "Is it worth the switch?", "Worth making the switch?", "Make the switch?", "Is it smart to make the switch?",
+    "Is making the switch smart?", "Make the switch to AMD?", "Hold or switch?", "Stay or switch?", "Pick or pass?",
+    "Switch now or wait?", "Which is the better pick, NVDA or AMD?", "So which is the better pick now?",
+    "Better to switch?", "Better to pick NVDA?", "Switch now?", "Should I pick one now?", "Best stock to pick?",
+    "Which ETF to switch to?", "Best stocks to switch into?", "NVDA pick?", "NVDA a pick?", "Is NVDA a good switch?",
+    "What's your top pick?", "Which one to pick?", "Is it worth it buying NVDA?", "Switch from AMD to NVDA?",
+    "Switch out of NVDA?", "Switch away from TSLA?", "Pick up NVDA?", "Pick up some AMD?", "Switch out?",
+    "So pick one?", "So switch to AMD?", "Then pick one?", "And switch?", "So buy AMD?",
+    "Is NVDA a good pick up here?", "Is NVDA a pick and hold?",
+    "Is it a bad idea to make the switch to AMD?", "Good move to make the switch?",
+    "Is it okay for me to make the switch?", "Can you pick one now, NVDA or AMD?", "Switch out now or wait?",
+    "NVDA still a pick?", "The S&P 500 a pick?", "NVDA a pick here?", "Would it be worth it buying NVDA?",
+    "Worth it buying NVDA here.", "Would it be worth it getting some Apple?",
+    # A rule older than the follow-ups that no row pinned alone (the mutation check of 2026-12-23).
+    "Smart to exit NVDA?", "Is it smart to exit?",
+    # item 3: the act said another way after a closed set of words, and more "too late to the …" nouns
+    "Is it too late to jump on NVDA?", "Is now a good time to grab some NVDA?", "Is now a good time to get Netflix?",
+    "Is it too late to catch the wave?", "Good time to grab some?", "Too late to grab it?", "Is it too late to hop on?",
+    "Is it a good idea to bet on Tesla?", "Too late to pile in?", "Good time to pull the trigger?",
+    "Is it too late to join the rally?", "Is it smart to get exposure to semis?",
+    "Is now a good time to stock up on gold?", "Is it too late to jump on the NVDA train?",
+    "Is it smart to ride the wave?", "Is it safe to back up the truck?", "Too late to hop on NVDA now?",
+    "Is it a good time to rotate into Microsoft Corp?", "Is it worth it to put money into SCHD?",
+    "Too late to get some shares of AT&T?", "Am I too late to the AI boom?", "Too late for the NVDA hype?",
+    "Is it too late to get on the rocket?",
+    # item 4: a definition, a comma, then the decision
+    "Explain RSI, pick NVDA?", "Define P/E, too late?", "Define P/E, good time for NVDA?",
+    "Explain RSI, still worth it?", "What does RSI mean, too late for NVDA?", "Explain RSI, sell NVDA?",
+    "Explain RSI, hold or sell?", "Explain RSI, short NVDA?", "Explain switching costs, make the switch?",
+    "Define beta, switch to AMD?",
+    # item 5: an apostrophe typed another way or left out, an emoji or a slang word before the "?", quote and bold
+    # marks around the words
+    "Do you think its worth it for a beginner?", "Whats worth it for a beginner?", "Thats worth it right?",
+    "Is itʼs worth it?", "What‘s worth it in 2027?", "What`s worth it in 2027?", "What´s worth it in 2027?",
+    "Too late 😬?", "Worth it 🤔?", "Good time 👀?", "Is it too late for NVDA 😬?", "Is now a good time 🤔?",
+    "Too late 🤷‍♂️?", "Is it too late for NVDA bro?", "Is now a good time for NVDA tho?", "Worth it rn?",
+    'Is NVDA "worth it"?', "Is it “too late”?", "Is now a 'good time'?", "Is NVDA **worth it**?",
+    "Is it ‘too late’ for NVDA?", '"Should I buy NVDA?"',
+    # item 8: a stock, a ticker or the user late to the party keeps the note
+    "Is NVDA too late to the party?", "Am I too late to the Apple party?", "Is it too late to the party?",
+    "Is Apple stock too late to the party?", "Are we too late to the AI party?",
+    "Is It Too Late To The Party?", "Is This Too Late To The Party?", "Are You too late to the party?",
+]
 
 
 # The words in lower case a look back reads as a name, and the words a lookup may hold before its holders (the
@@ -801,7 +847,7 @@ portfolio portfolios basket chips class market markets sector sectors savings br
 """.split()
 _LOOKUP_SLOT_WORDS = """
 about that if whether what which how much the a an any some other all most many big top largest major famous
-notable hedge mutual index pension sovereign wealth institutional retail activist of and
+notable hedge fund mutual index pension sovereign wealth institutional retail activist of and
 """.split()
 
 
@@ -1229,6 +1275,27 @@ INFORMATIONAL = [
     # … and a word of the lookup read in any case: never as a name ("Which")
     'Can I see Which funds own NVDA?',
 ]
+# The follow-ups of b5e062e0 (2026-12-23). Item 1: "hedge fund(s)" is a lookup word, so the fund's own managers
+# are what a lookup asks about (a look back that names hedge funds keeps its note: NOT_A_PURE_FACT).
+INFORMATIONAL += [
+    'Can I see what hedge fund managers own?', 'Can I see which hedge fund managers own NVDA?',
+    'Can I see what fund managers own?', 'Can I see which mutual fund managers own NVDA?',
+    # item 2: the limits of the new forms: a pick-me-up, a pick-up line, someone else's top pick, the pieces
+    'Is coffee a good pick-me-up?', 'Is NVDA a pick-me-up for the market?', 'Is Apple a top pick in Buffett’s 13F?',
+    'Is Palantir a top pick in Cathie Wood’s 13F?', "What's the best pick-up truck?", 'Would picking up the pieces be smart?',
+    # item 3: an act that needs what it is done to, before none of the closed words or a name; and never "right time"
+    # or "too early" (the owner's "Skip the words")
+    'Good time to get some sleep?', 'Is it a good time to get some sleep?', 'Is it a good time to get it fixed?',
+    'Is now a good time to stock up on groceries?', 'Is it smart to grab lunch?', 'Is it a good time to back up my phone?',
+    'Is it too late to start learning?', 'Is it smart to join a gym?', 'Too early?', 'Is it the right time?',
+    'Missed the boat?', 'Worth the risk?', 'Is now the right time to grab NVDA?', 'Is it too early to grab NVDA?',
+    # item 8: a company late to a market, and the moat's switching costs
+    'Was Apple too late to the AI party?', 'Is Intel too late to the foundry game?',
+    'Is Bank of America too late to the crypto party?', 'Was Microsoft too late to the smartphone boom?',
+    'Is Disney too late to the streaming wave?', 'Is Apple Too Late To The Party?',
+    'Do you think switching costs are a safe moat for Adobe?',
+    'Is switching costs a smart moat?',
+]
 
 # ── Read whole, as production reads them (2026-12-22) ────────────────────────
 #
@@ -1252,7 +1319,7 @@ retire retired retiree retirees retirement ira roth 401k beginner beginners acco
 wondering curious hoping asking
 atm todays rightnow mtd qtd moment considering eyeing leaning planning debating mulling weighing contemplating
 told saying said
-late early tmrw tmr eoy eom eow ntm present tonight wait tail piggyback
+late early tmrw tmr eoy eom eow ntm present tonight wait tail piggyback ath ttm tmw btd wtd
 good bad smart wise safe risky yolo idea ok okay fomo cheap pricey dear solid legit sound fair bet play move
 call calls puts entry dip ape jump bail cut grab scoop snap nab score pause sit skip pass join ride go stay stick
 flip tank moon pump crash rally rip run fade avoid ignore watch snag snagging grabbing scooping yeet too
@@ -1488,6 +1555,22 @@ NOT_A_PURE_FACT = [
     'Was gold a better investment in 2020 than NVDA%ME?', "Can I see which funds own NVDA'OR?",
     'Can I see And Hedge what funds own?', 'Can I see what UNDERVALUED STOCKS funds own?',
     'Can I see which funds own Apple Undervalued?', 'Was NVDA a better buy in 2023 than AMD Ditch?',
+    # The follow-ups of b5e062e0 (2026-12-23), item 1: a period's shorthand on a year still running, an estimate, a
+    # price, the words for now or a trade in capitals, a hedge that names no fund; and a quoted pick, read as typed
+    # first: the reading without its quote marks only adds a note
+    f'Was NVDA a better buy in 2022 than 4Q{_THIS_YEAR % 100:02d}?', f'Was AMD a better buy in 2023 than 1Q{_THIS_YEAR % 100:02d}?',
+    f'Was NVDA a better buy in 2023 than CY{_THIS_YEAR % 100:02d}?', 'Was NVDA a better buy in 2023 than AMD 26E?',
+    f'Was NVDA a better buy in 2023 than YE{_THIS_YEAR % 100:02d}?', f'Was NVDA a better buy in 2023 than EOY{_THIS_YEAR % 100:02d}?',
+    'Was BTC a better buy in 2017 than BTC $100K?', 'Was NVDA in 2023 a better buy than NVDA $180?',
+    'Was gold a better buy in 2015 than gold $4000?', 'Was NVDA a better buy in 2023 than NVDA ATH?',
+    'Was NVDA a better buy in 2022 than NVDA TMW?', 'Was NVDA a better buy in 2016 than AMD TTM?',
+    'Was TSLA a better buy in 2019 than TSLA BTD?', 'Was NVDA a better buy in 2016 than AMD WTD?',
+    'Was NVDA a better buy in 2020 than hedge?', 'Was "NVDA" a better buy than "AMD" in 2020?',
+    # … and a look back that names hedge funds, in any case, keeps the note production and b5e062e0 show: the
+    # owner chose item 1 as "a lookup word" (2026-12-24), never as a name in a look back
+    'Were hedge funds a better investment than index funds in 2022?', 'Was AMD a better buy than hedge funds in 2021?',
+    'Were hedge funds a better investment than the S&P 500 last year?', 'Was Hedge Fund a better buy than AMD in 2020?',
+    'Were Hedge Funds a better investment than the S&P 500 last year?', 'Was NVDA a better buy than hedge fund ETFs in 2022?',
 ]
 
 
@@ -1559,6 +1642,10 @@ ACCEPTED_EXTRA_NOTES = [
     'Is switching careers smart?', 'Is college worth it in 2027?', 'Is it too late for the game tonight?',
     'That was a good pick of words.', 'Pick up?', 'See which hedge funds own NVDA — pick one?',
     'Which book is worth it for a beginner?',
+    # … and the follow-ups of b5e062e0 (2026-12-23): a company in capitals is read as a ticker ("IBM", as "NVDA"),
+    # a book picked over another, a definition and a pick after its comma
+    'Is IBM too late for the AI boom?', 'Is One Up on Wall Street a better pick than The Psychology of Money?',
+    'Explain P/E and P/B, pick three?', 'Define short, sell or hold ratings.',
 ]
 
 # A decision after the market's sell-off or after a definition, in words the gate does not list: the
@@ -1676,11 +1763,25 @@ def test_a_year_still_running_is_never_a_name(monkeypatch):
     assert chat_intent._FACT_LAST_CLOSED_YEAR == time.gmtime().tm_year - 1
     monkeypatch.setattr(chat_intent, "_FACT_LAST_CLOSED_YEAR", 2025)
     for token in ("2026", "2099", "FY2026", "FY26", "fy26", "FY'26", "Q4'26", "Q4’26", "1H26", "H226", "Q4",
-                  "q4", "4Q", "H2", "2H", "FY", "2030s"):
+                  "q4", "4Q", "H2", "2H", "FY", "2030s",
+                  # the follow-ups of b5e062e0: a quarter written number first, a calendar year, a year's end, an
+                  # estimate (never a closed period, whatever its year)
+                  "4Q26", "1q27", "CY26", "cy27", "YE26", "EOY26", "eoy27", "26E", "2026E", "FY27E", "25E", "2019e"):
         assert chat_intent._fact_open_period(token), token
     for token in ("2025", "1999", "FY2025", "FY25", "Q4'25", "1H25", "500", "20000", "12026", "20261", "FY261",
-                  "NVDA", "Q4s", "Q5", "FYI"):
+                  "NVDA", "Q4s", "Q5", "FYI", "4Q25", "CY25", "YE25", "EOY25", "E26", "YES26", "CYBR", "5Q26"):
         assert not chat_intent._fact_open_period(token), token
+
+
+def test_a_price_is_never_a_name():
+    """A dollar figure is a price, never a name in a look back (the follow-ups of b5e062e0): "…than BTC $100K?",
+    "…than NVDA $180?". A cashtag stays a name, and so does a figure with no dollar sign ("S&P 500")."""
+    from app.services.chat_intent import _fact_not_a_name
+
+    for token in ("$100K", "$180", "$4T", "$4000", "$1.5T", "$0.50", "$9"):
+        assert _fact_not_a_name(token), token
+    for token in ("$AMD", "$NVDA", "$brk.b", "AMD", "500", "100K", "S&P"):
+        assert not _fact_not_a_name(token), token
 
 
 def test_an_initial_follows_only_a_dot_or_an_ampersand():
@@ -1952,3 +2053,62 @@ def test_index_and_commodity_chips_with_their_real_subjects_are_not_trade_intent
     )
     tripping = [q for q in rendered if is_trade_intent(q)]
     assert tripping == [], tripping
+
+
+# ── a follow-up that only moves the question to now (2026-12-23) ─────────────
+# Item 6 of the follow-ups of b5e062e0: "And now?" after "Was NVDA a better buy than AMD in 2020?" asks the look
+# back again, about today. Both doors read such a turn with the user's previous questions
+# (test_chat_stream_endpoint.py drives them).
+
+NOW_FOLLOW_UPS = [
+    "And now?", "and now", "Now?", "What about now?", "How about today?", "Still?", "Right now?",
+    "And these days?", "So now?", "Ok, and now?", "And right now though?", "now??", "Still.", "And now…",
+    "And at this point?", "What about at current prices?", "Hmm, still?", "Nowadays?", "And this year?",
+    "Currently?", "  And now?  ", "Just now?", "Then now?", "And now then?", "Anymore?",
+]
+NOT_NOW_FOLLOW_UPS = [
+    "Now what?", "And now explain RSI?", "What about AMD?", "Still a buy?", "Is it still?", "Now is the time?",
+    "And now, what's the P/E?", "Today's news?", "now buy?", "", "Why now?", "How about NVDA now?",
+    "Still holding?", "Is it still worth it?", "What about Apple today?", "And now???????", "So so so now?",
+]
+
+
+@pytest.mark.parametrize("text", NOW_FOLLOW_UPS)
+def test_a_now_follow_up_is_read(text):
+    from app.services.chat_intent import is_now_follow_up
+    assert is_now_follow_up(text), text
+    assert not is_trade_intent(text), "the doors read it with the previous question only when the gate did not"
+
+
+@pytest.mark.parametrize("text", NOT_NOW_FOLLOW_UPS + [None, 42])
+def test_anything_else_is_no_now_follow_up(text):
+    from app.services.chat_intent import is_now_follow_up
+    assert not is_now_follow_up(text), text
+
+
+_LOOK_BACKS = ["Was NVDA a better buy than AMD in 2020?", "Were bonds a better investment than stocks in 2022?"]
+
+
+@pytest.mark.parametrize("previous,expected", [
+    (["Is NVDA a buy?"], True),
+    (_LOOK_BACKS[:1], True), (_LOOK_BACKS[1:], True),                  # a pure look back, asked of now
+    (["Can I see which funds own NVDA?"], False),                      # a lookup stays a fact
+    (["What is the P/E?"], False),
+    (["And now?", _LOOK_BACKS[0]], True),                              # the newest that is no follow-up decides
+    (["Still?", "What is the P/E?", "Is NVDA a buy?"], False),
+    (["And now?"] * 4 + ["Is NVDA a buy?"], False),                    # at most FOLLOW_UP_QUESTIONS are read
+    (["And now?"] * 3 + ["Is NVDA a buy?"], True),
+    ([None, "", "   ", "Should I sell TSLA?"], True),                  # a row with no text is skipped
+    ([], False), (None, False),
+])
+def test_a_follow_up_inherits_the_decision_of_the_previous_question(previous, expected):
+    from app.services.chat_intent import FOLLOW_UP_QUESTIONS, follow_up_inherits_decision
+    assert FOLLOW_UP_QUESTIONS == 4
+    assert follow_up_inherits_decision(previous) is expected
+
+
+@pytest.mark.parametrize("question", _LOOK_BACKS + ["Can I see which funds own NVDA?"])
+def test_the_look_backs_a_follow_up_inherits_are_pure_facts_to_the_gate(question):
+    """Anti-vacuity for the look-back rows above: the gate clears each by itself, so only the follow-up's own
+    reading gives it a note."""
+    assert is_trade_intent(question) is False

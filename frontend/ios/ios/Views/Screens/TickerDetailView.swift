@@ -12,6 +12,8 @@ struct TickerDetailView: View {
     /// is non-nil. Every detail screen passed `nil`, so it had never rendered —
     /// this is what it was waiting for.
     @State private var showPriceAlerts = false
+    /// The star's popup: which portfolios to keep this asset in.
+    @State private var showPortfolioPicker = false
     /// Shared with Tracking → Alerts and the bell sheet, so the bell badges the
     /// moment a rule exists anywhere. See PriceAlertStore.
     @ObservedObject private var priceAlerts = PriceAlertStore.shared
@@ -160,7 +162,7 @@ struct TickerDetailView: View {
                     // Bell glyph must stay identical to PriceAlertRuleRow — see
                     // TickerDetailHeader.hasActiveAlerts.
                     onNotificationTapped: { showPriceAlerts = true },
-                    onFavoriteTapped: { viewModel.toggleFavorite() },
+                    onFavoriteTapped: { showPortfolioPicker = true },
                     onMoreTapped: handleShareTapped,
                     isFavorite: viewModel.isFavorite,
                     hasActiveAlerts: priceAlerts.hasActiveAlerts(ticker: tickerSymbol, assetType: "stock"),
@@ -283,6 +285,10 @@ struct TickerDetailView: View {
             // area shows a shimmer skeleton (see the content gate above) until the
             // fast core, then the full overview, arrives.
         }
+        .portfolioPicker(
+            isPresented: $showPortfolioPicker, ticker: viewModel.storedSymbol,
+            onToggle: viewModel.setPortfolio
+        )
         .navigationBarHidden(true)
         .sheet(isPresented: $showPriceAlerts) {
             // A delisted listing gets no add form: its price no longer moves (Phase 2).

@@ -78,7 +78,7 @@ _CONFIRMED_WRITES = {
     "private func syncTickers(for portfolioId: String, tickers: [String], ticket: Int, epoch: Int) async throws -> MembershipLinkResult": "apiClient.request(",
     "func setHoldings(_ items: [HoldingUpdateItem], in portfolioId: String) async throws -> Portfolio":
         "apiClient.request(",
-    "func createPortfolio(named name: String) async throws -> Portfolio": "apiClient.request(",
+    "func createPortfolio(named name: String, activate: Bool = true) async throws -> Portfolio": "apiClient.request(",
     "func renamePortfolio(id: String, to newName: String) async throws -> Portfolio": "apiClient.request(",
     "func deletePortfolio(id: String) async throws": "apiClient.request(",
     "func reorderPortfolios(_ newOrder: [Portfolio]) async throws": "apiClient.request(",
@@ -757,7 +757,7 @@ def _check_switch_newest_wins(s):
                   "return all.sorted { $0.sortOrder < $1.sortOrder }"):
         assert token in keep_local, f"a load issued before a create drops the new group (`{token}` missing)"
     _in_order(keep_local, "seeded[group.id] = confirmedItems[group.id] ?? group.items", "confirmedItems = seeded")
-    create = _block(s["pstore"], "func createPortfolio(named name: String) async throws -> Portfolio")
+    create = _block(s["pstore"], "func createPortfolio(named name: String, activate: Bool = true) async throws -> Portfolio")
     _in_order(create, "portfolios.append(new)", "creationSequence &+= 1",
               "createdAtSequence[new.id] = creationSequence", "await setActivePortfolio(new.id)")
     assert "createdAtSequence.removeValue(forKey: id)" in delete, "a deleted group is resurrected by a load"

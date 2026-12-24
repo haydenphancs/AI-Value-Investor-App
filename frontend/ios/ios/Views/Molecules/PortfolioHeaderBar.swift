@@ -332,7 +332,8 @@ struct PortfolioHeaderMenuOverlay: View {
 
 // MARK: - Compact popup row
 
-private struct PortfolioMenuRow: View {
+/// Shared with the detail star's popup (`PortfolioPickerMenu`), so the two menus look the same.
+struct PortfolioMenuRow: View {
     let title: String
     var systemImage: String? = nil
     var isChecked: Bool = false
@@ -376,7 +377,7 @@ private struct PortfolioMenuRow: View {
     }
 }
 
-private struct PortfolioMenuDivider: View {
+struct PortfolioMenuDivider: View {
     var body: some View {
         Rectangle()
             .fill(AppColors.textPrimary.opacity(0.08))

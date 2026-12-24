@@ -1365,8 +1365,8 @@ def test_every_detail_screen_guards_its_favorite_against_a_slow_watchlist_get(vm
     without it, so the star silently reverted with no error and no trace."""
     code = _swift_code(_IOS / "ViewModels" / f"{vm}.swift")
 
-    toggle = _func_body(code, "func toggleFavorite()")
-    assert "favoriteToggleGeneration &+= 1" in toggle, f"{vm} does not bump the guard on tap"
+    save = _func_body(code, "func setPortfolio(_ portfolioId: String, holds: Bool)")
+    assert "favoriteToggleGeneration &+= 1" in save, f"{vm} does not bump the guard on a tap"
 
     check = _func_body(code, "func checkWatchlistStatus()")
     assert "let generation = favoriteToggleGeneration" in check, \

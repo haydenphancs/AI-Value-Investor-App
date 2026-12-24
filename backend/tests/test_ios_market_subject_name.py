@@ -619,6 +619,7 @@ _REVIEWED = frozenset({
     "navigationBarBackButtonHidden",
     "navigationBarHidden", "navigationDestination", "onAppear", "onChange", "onDisappear", "onReceive",
     "opacity", "overlay", "sheet", "task", "transition", "zIndex",
+    "portfolioPicker",  # the star's popup: an overlay above the whole screen, no layout or text of its own
 })
 #: Reviewed with these arguments only: an environment value that shapes no text, a vertical offset,
 #: an inset at the top or the bottom.

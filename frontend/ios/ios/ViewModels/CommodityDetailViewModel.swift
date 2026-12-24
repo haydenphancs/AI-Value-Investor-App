@@ -1107,7 +1107,7 @@ class CommodityDetailViewModel: ObservableObject {
 
     // MARK: - Watchlist
 
-    /// Bumped on every star tap. `checkWatchlistStatus()` captures it before its GET and
+    /// Bumped on every tap in the star's popup. `checkWatchlistStatus()` captures it before its GET and
     /// re-checks it after, so a snapshot that was already in flight when the user tapped
     /// is discarded instead of reverting them. TickerDetailViewModel had this guard; all
     /// four sibling screens shipped without it, so a slow watchlist GET landing after the
@@ -1118,48 +1118,26 @@ class CommodityDetailViewModel: ObservableObject {
     /// ignore a genuine change made on another device.
     private var favoriteToggleGeneration: Int = 0
 
-    func toggleFavorite() {
+    /// The spelling the watchlist and every portfolio store for this asset.
+    var storedSymbol: String { commoditySymbol.uppercased() }
+
+    /// A tap in the star's popup: this portfolio now holds this asset, or no longer does.
+    /// `PortfolioStore.setTicker` writes, tells the other tabs and reports a failure.
+    func setPortfolio(_ portfolioId: String, holds: Bool) {
         // The user's intent now outranks any watchlist snapshot already in flight.
         favoriteToggleGeneration &+= 1
-        let wasInWatchlist = isFavorite
-        isFavorite.toggle()
+        let generation = favoriteToggleGeneration
+        let wasSaved = isFavorite
+        let store = PortfolioStore.shared
+        // Optimistic: filled while any portfolio holds it.
+        isFavorite = holds || !store.placement(of: storedSymbol).subtracting([portfolioId]).isEmpty
 
         Task { @MainActor in
-            do {
-                if wasInWatchlist {
-                    try await apiClient.request(
-                        endpoint: .removeFromWatchlist(stockId: commoditySymbol)
-                    )
-                    print("✅ [CommodityDetailVM] Removed \(commoditySymbol) from watchlist")
-                } else {
-                    try await apiClient.request(
-                        endpoint: .addToWatchlist(stockId: commoditySymbol, assetType: "commodity")
-                    )
-                    print("✅ [CommodityDetailVM] Added \(commoditySymbol) to watchlist")
-                }
-
-                // The server holds the change now — tell Tracking, Home and Updates.
-                // Posted here, AFTER the request returned, and never on the optimistic flip
-                // above: the receivers refetch, and a refetch keyed to the flip can overtake
-                // the write and read the pre-toggle state (see
-                // `PortfolioStore.watchlistDidChangeNotification`).
-                PortfolioStore.announceWatchlistChange(
-                    ticker: commoditySymbol, assetType: "commodity",
-                    added: !wasInWatchlist, source: .detailStar
-                )
-            } catch {
-                // Revert AND tell the user. The revert was always right; the silence was the
-                // bug — in a release build a star that fills in and empties again is
-                // indistinguishable from the app deciding the tap never happened.
-                isFavorite = wasInWatchlist
-                AppActions.shared.reportMutationFailure(
-                    error,
-                    action: wasInWatchlist
-                        ? "remove \(self.commoditySymbol) from your watchlist"
-                        : "add \(self.commoditySymbol) to your watchlist",
-                    signInFeature: "save this commodity"
-                )
-            }
+            let answer = await store.setTicker(
+                storedSymbol, assetType: "commodity", in: portfolioId, held: holds, wasSaved: wasSaved
+            )
+            guard generation == favoriteToggleGeneration else { return }
+            isFavorite = answer ?? wasSaved
         }
     }
 

@@ -47,13 +47,13 @@ _PORTFOLIO_STORE = _IOS / "Core/Services/PortfolioStore.swift"
 _UPDATES_VM = _IOS / "ViewModels/UpdatesViewModel.swift"
 _UPDATES_VIEW = _IOS / "Views/Screens/UpdatesView.swift"
 
-# (file, the symbol expression announced, the wire class announced)
+# (file, the stored spelling the star saves, the wire class it declares)
 _DETAIL_STARS = [
-    ("ViewModels/TickerDetailViewModel.swift", "tickerSymbol", "stock"),
+    ("ViewModels/TickerDetailViewModel.swift", "tickerSymbol.uppercased()", "stock"),
     ("ViewModels/CryptoDetailViewModel.swift", "CryptoSymbol.pair(cryptoSymbol)", "crypto"),
-    ("ViewModels/ETFDetailViewModel.swift", "etfSymbol", "etf"),
-    ("ViewModels/IndexDetailViewModel.swift", "indexSymbol", "index"),
-    ("ViewModels/CommodityDetailViewModel.swift", "commoditySymbol", "commodity"),
+    ("ViewModels/ETFDetailViewModel.swift", "etfSymbol.uppercased()", "etf"),
+    ("ViewModels/IndexDetailViewModel.swift", "indexSymbol.uppercased()", "index"),
+    ("ViewModels/CommodityDetailViewModel.swift", "commoditySymbol.uppercased()", "commodity"),
 ]
 
 _ANNOUNCE = "PortfolioStore.announceWatchlistChange("
@@ -127,43 +127,47 @@ def test_the_comment_stripper_actually_strips():
 
 
 @pytest.mark.parametrize("rel, symbol_expr, wire_class", _DETAIL_STARS)
-def test_every_detail_star_announces_after_the_server_confirms(rel, symbol_expr, wire_class):
-    body = _decl_block(_read(_IOS / rel), "func toggleFavorite()")
+def test_every_detail_star_saves_through_the_one_shared_save(rel, symbol_expr, wire_class):
+    """Since 2026-12-24 the star opens a portfolio popup, and the five copies of the request are
+    ONE: `PortfolioStore.setTicker`. A star that sends its own request again would skip the
+    portfolios the user ticked."""
+    src = _read(_IOS / rel)
+    body = _decl_block(src, "func setPortfolio(_ portfolioId: String, holds: Bool)")
 
-    # Anti-vacuity: this is the real toggle (the slow-GET guard pins the same line).
+    # Anti-vacuity: this is the real save (the slow-GET guard pins the same line).
     assert "favoriteToggleGeneration &+= 1" in body, f"{rel}: scan drifted"
-    assert "request(" in body, f"{rel}: scan drifted — no request in toggleFavorite"
-
-    assert _ANNOUNCE in body, f"{rel}: toggleFavorite no longer announces the change"
-    announce_at = body.index(_ANNOUNCE)
-
-    # Inside the request task, not after it (a post after the Task fires before the request).
-    task = _decl_block(body, "Task { @MainActor in")
-    assert _ANNOUNCE in task, f"{rel}: the announce must sit inside the request Task"
-
-    # After BOTH request arms, so the server already holds the change.
-    assert body.rindex("request(") < announce_at, (
-        f"{rel}: announce posted before the request — a refetch keyed to the optimistic flip "
-        "overtakes the write and reads the pre-toggle state"
+    assert "PortfolioStore.shared" in body and "await store.setTicker(" in body
+    assert f'storedSymbol, assetType: "{wire_class}", in: portfolioId, held: holds, wasSaved: wasSaved' in body
+    assert f"var storedSymbol: String {{ {symbol_expr} }}" in _strip_comments(src), (
+        f"{rel}: the popup and the save must name the asset as the portfolios store it"
     )
+    for own in ("request(", _ANNOUNCE, "reportMutationFailure("):
+        assert own not in body, f"{rel}: `{own}` belongs to the shared save"
 
-    # Never in the catch: a reverted toggle has no server-side change to read.
-    assert announce_at < body.index("} catch {"), f"{rel}: announce placed after the catch"
-    catch_block = _decl_block(body, "} catch {")
-    assert _ANNOUNCE not in catch_block, f"{rel}: announce inside the catch"
-
-    call = body[announce_at : body.index(")", body.index("source:", announce_at))]
-    assert f"ticker: {symbol_expr}" in call, f"{rel}: announces the wrong symbol expression"
-    assert f'assetType: "{wire_class}"' in call, f"{rel}: announces the wrong wire class"
-    assert "added: !wasInWatchlist" in call, f"{rel}: `added` must be the post-toggle state"
-    assert "source: .detailStar" in call
+    # A save that changed nothing puts the star back, unless a newer save owns it.
+    assert body.index("guard generation == favoriteToggleGeneration else") < body.index("answer ?? wasSaved")
 
 
-def test_the_crypto_star_announces_the_stored_pair_spelling():
-    body = _decl_block(_read(_IOS / "ViewModels/CryptoDetailViewModel.swift"), "func toggleFavorite()")
-    call = body[body.index(_ANNOUNCE) :]
-    assert "ticker: CryptoSymbol.pair(cryptoSymbol)" in call, (
-        "the crypto star must announce the PAIR — the feed row is BTCUSD, and a bare BTC is the "
+@pytest.mark.parametrize("header, last_write, added", [
+    ("private func place(", "removeTicker(symbol, from: id)", "true"),
+    ("private func takeOffWatchlist(", ".removeFromWatchlist(stockId: symbol, assetType: assetType)", "false"),
+])
+def test_the_shared_star_save_announces_after_its_last_write(header, last_write, added):
+    body = _decl_block(_read(_PORTFOLIO_STORE), header)
+    announce = "Self.announceWatchlistChange("
+    assert body.count(announce) == 1, "one post per save, or every receiver refetches twice"
+    call = body[body.index(announce):]
+    assert body.index(last_write) < body.index(announce), (
+        "announced before the last write — a refetch can overtake it and read the state before"
+    )
+    assert f"added: {added}, source: .detailStar" in call
+    assert "ticker: symbol, assetType: assetType" in call
+
+
+def test_the_crypto_star_uses_the_stored_pair_spelling():
+    src = _strip_comments(_read(_IOS / "ViewModels/CryptoDetailViewModel.swift"))
+    assert "var storedSymbol: String { CryptoSymbol.pair(cryptoSymbol) }" in src, (
+        "the crypto star must use the PAIR — the feed row is BTCUSD, and a bare BTC is the "
         "Grayscale ETF"
     )
 

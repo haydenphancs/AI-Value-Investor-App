@@ -110,7 +110,7 @@ struct TickerDetailHeader: View {
                     .accessibilityLabel(hasActiveAlerts ? "Price alerts, active" : "Price alerts")
                 }
 
-                // Favorite star
+                // Favorite star: opens the portfolio popup, which hangs from these bounds.
                 Button(action: {
                     onFavoriteTapped?()
                 }) {
@@ -121,6 +121,8 @@ struct TickerDetailHeader: View {
                         .hitSlop()
                 }
                 .buttonStyle(PlainButtonStyle())
+                .accessibilityLabel(isFavorite ? "Saved. Choose portfolios" : "Save to portfolios")
+                .anchorPreference(key: PortfolioPickerAnchorKey.self, value: .bounds) { $0 }
 
                 // More options
                 Button(action: {

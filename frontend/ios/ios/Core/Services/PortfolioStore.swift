@@ -156,7 +156,7 @@ final class PortfolioStore: ObservableObject {
     /// answer is a refetch, and a refetch keyed to the flip can overtake the POST/DELETE
     /// still in flight, read the PRE-toggle state and revert the very change it was
     /// meant to show (`WhaleService.followsDidChangeNotification` documents the same race
-    /// for follows). So the five stars post inside the request task's success branch.
+    /// for follows). So the five stars' shared save (`setTicker`) posts after its last write.
     ///
     /// The TestFlight report behind it: unstar NVDA on its detail screen, pop back, and
     /// the row was still in the Tracking list until a pull-to-refresh — nothing told
@@ -569,6 +569,8 @@ final class PortfolioStore: ObservableObject {
         confirmedActiveId = nil
         unannouncedConfirmedId = nil
         createdAtSequence = [:]
+        pendingPlacements = [:]
+        placementRuns = [:]
         hasLoadedOnce = false
         // The next session has proven nothing yet: no write-back until ITS first live load.
         hasLiveData = false
@@ -592,8 +594,11 @@ final class PortfolioStore: ObservableObject {
 
     // MARK: - Portfolio CRUD
 
+    /// - Parameter activate: false for the star's popup on a detail screen, where the new list is
+    ///   only one of the places to save the ticker: switching to it there would move Tracking,
+    ///   Home and Updates to a list the user never opened. The first group is always activated.
     @discardableResult
-    func createPortfolio(named name: String) async throws -> Portfolio {
+    func createPortfolio(named name: String, activate: Bool = true) async throws -> Portfolio {
         let dto = try await apiClient.request(
             endpoint: .createPortfolio(name: name),
             responseType: PortfolioDTO.self
@@ -612,7 +617,9 @@ final class PortfolioStore: ObservableObject {
         // a new list". Switching is the CLIENT's call, and here the user just created it,
         // so switching is what they meant. `new.isActive` is already true when this was
         // their first group, and the guard makes that a no-op.
-        await setActivePortfolio(new.id)
+        if activate || activePortfolioId == nil {
+            await setActivePortfolio(new.id)
+        }
         return new
     }
 
@@ -994,6 +1001,232 @@ final class PortfolioStore: ObservableObject {
             }
         }
         return attempted
+    }
+
+    // MARK: - The detail star: one ticker, any set of portfolios
+
+    /// The taps in the star's popup the server has not settled yet: ticker → portfolio → held.
+    /// Laid over the stored groups by `placement(of:)`, so a row answers its tap at once.
+    @Published private(set) var pendingPlacements: [String: [String: Bool]] = [:]
+
+    /// The save running per ticker. A tap made meanwhile joins it instead of racing it.
+    private var placementRuns: [String: Task<Bool?, Never>] = [:]
+
+    /// The groups holding `ticker` (its stored spelling: the pair for a coin).
+    private func groups(holding symbol: String) -> Set<String> {
+        Set(portfolios.filter { $0.tickers.contains(symbol) }.map(\.id))
+    }
+
+    /// The groups the star's popup ticks: what is stored, with the unsettled taps on top.
+    func placement(of ticker: String) -> Set<String> {
+        let symbol = ticker.uppercased()
+        return Self.applying(pendingPlacements[symbol] ?? [:], to: groups(holding: symbol))
+    }
+
+    private static func applying(_ edits: [String: Bool], to held: Set<String>) -> Set<String> {
+        held.union(edits.filter(\.value).keys).subtracting(edits.filter { !$0.value }.keys)
+    }
+
+    /// One tap in the star's popup: `portfolioId` now holds `ticker`, or no longer does. A ticker
+    /// in no portfolio yet is put on the watchlist; one taken out of its last portfolio leaves it.
+    ///
+    /// Only the tapped portfolios are ever written: one this device has not heard of yet (added on
+    /// another phone) is never emptied from a list it was missing in. Taps made while a save runs
+    /// are applied by that same run, in turn. Failures are reported here.
+    ///
+    /// - Parameters:
+    ///   - ticker: the STORED spelling (`announceWatchlistChange` says why).
+    ///   - wasSaved: the ticker was on the watchlist before this tap.
+    /// - Returns: whether it is on the watchlist now; nil when the session ended.
+    func setTicker(
+        _ ticker: String, assetType: String, in portfolioId: String, held: Bool, wasSaved: Bool
+    ) async -> Bool? {
+        let symbol = ticker.uppercased()
+        pendingPlacements[symbol, default: [:]][portfolioId] = held
+        if let running = placementRuns[symbol] { return await running.value }
+        let run = Task { @MainActor [weak self] () -> Bool? in
+            await self?.settlePlacement(symbol, assetType: assetType, wasSaved: wasSaved)
+        }
+        placementRuns[symbol] = run
+        return await run.value
+    }
+
+    private func settlePlacement(_ symbol: String, assetType: String, wasSaved: Bool) async -> Bool? {
+        let epoch = identityEpoch
+        var saved = wasSaved
+        while let edits = pendingPlacements[symbol], !edits.isEmpty {
+            let current = groups(holding: symbol)
+            let target = Self.applying(edits, to: current)
+            let answer: Bool?
+            if !target.isEmpty {
+                answer = await place(
+                    symbol, assetType: assetType, adding: target.subtracting(current),
+                    removing: current.subtracting(target), epoch: epoch
+                )
+            } else if saved || !current.isEmpty {
+                answer = await takeOffWatchlist(symbol, assetType: assetType, epoch: epoch)
+            } else {
+                answer = nil // ticked and unticked before anything was sent
+            }
+            guard epoch == identityEpoch else { return nil }
+            saved = answer ?? saved
+            // Settled, well or badly. What the user tapped meanwhile stays for the next pass.
+            pendingPlacements[symbol] = pendingPlacements[symbol]?.filter { edits[$0.key] != $0.value }
+        }
+        guard epoch == identityEpoch else { return nil }
+        pendingPlacements[symbol] = nil
+        placementRuns[symbol] = nil
+        return saved
+    }
+
+    /// - Returns: true once the ticker is on the watchlist; nil when nothing changed.
+    private func place(
+        _ symbol: String, assetType: String, adding: Set<String>, removing: Set<String>, epoch: Int
+    ) async -> Bool? {
+        var removing = removing
+        var rowAdded = false
+        // A group may only hold a ticker that is on the watchlist (`PUT /tickers` drops the rest
+        // without a word), so a ticker no group holds is added there first.
+        if groups(holding: symbol).isEmpty {
+            do {
+                try await apiClient.request(
+                    endpoint: .addToWatchlist(stockId: symbol, assetType: assetType)
+                )
+                guard epoch == identityEpoch else { return nil }
+                // Counted on its own: the server changed even if every write below fails.
+                confirmedMutationCount &+= 1
+                // The server also files it in its ACTIVE group, ticked or not. One the user did
+                // not tick is taken out below; a ticked one is left to `addTicker`, whose write
+                // also covers a copy that failed there (it is best-effort).
+                if let active = confirmedActiveId ?? activePortfolioId, !adding.contains(active) {
+                    removing.insert(active)
+                }
+            } catch {
+                guard epoch == identityEpoch else { return nil }
+                // Refused because the server already files it (409), or it landed and the answer
+                // was lost: either way a live list shows it, and the save goes on. Anything else
+                // is a real failure.
+                await loadPortfolios()
+                guard epoch == identityEpoch else { return nil }
+                guard !groups(holding: symbol).isEmpty else {
+                    reportPlacementFailure(error, symbol, assetType, action: "add", place: "to your watchlist")
+                    return nil
+                }
+            }
+            rowAdded = true
+        }
+
+        var lastError: Error = APIError.unknown(message: "Please try again.")
+        // Adds before removes, so the ticker never leaves its last group before it joins a new one.
+        for id in portfolios.map(\.id) where adding.contains(id) {
+            do {
+                try await addTicker(symbol, to: id)
+            } catch {
+                lastError = error
+            }
+            guard epoch == identityEpoch else { return nil }
+        }
+        // Read from the store, not from what was thrown: a ticker the server dropped throws nothing.
+        let missing = portfolios.filter { adding.contains($0.id) && !$0.tickers.contains(symbol) }
+        // No add landed and no other group has it → nothing is removed: the ticker would be left
+        // on the watchlist but shown nowhere.
+        let keepsAHome = !groups(holding: symbol).subtracting(removing).isEmpty
+        if rowAdded { noteServerMirror(of: symbol, in: removing) }
+
+        var leftover: [Portfolio] = []
+        if keepsAHome {
+            for id in portfolios.map(\.id) where removing.contains(id) {
+                // Ticked again since: the next pass keeps it, shares included.
+                if pendingPlacements[symbol]?[id] == true { continue }
+                do {
+                    try await removeTicker(symbol, from: id)
+                } catch {
+                    lastError = error
+                }
+                guard epoch == identityEpoch else { return nil }
+                if let group = portfolios.first(where: { $0.id == id }), group.tickers.contains(symbol),
+                   pendingPlacements[symbol]?[id] != true {
+                    leftover.append(group)
+                }
+            }
+        }
+
+        // Once, after every write: the receivers refetch, and must read the finished state.
+        if rowAdded {
+            Self.announceWatchlistChange(
+                ticker: symbol, assetType: assetType, added: true, source: .detailStar
+            )
+        }
+        if !missing.isEmpty {
+            let names = missing.map(\.name).joined(separator: ", ")
+            reportPlacementFailure(lastError, symbol, assetType, action: "save", place: "to \(names)")
+        } else if !leftover.isEmpty {
+            let names = leftover.map(\.name).joined(separator: ", ")
+            reportPlacementFailure(lastError, symbol, assetType, action: "remove", place: "from \(names)")
+        }
+        return true
+    }
+
+    /// One request does it all: the server takes the ticker off the watchlist and out of every group.
+    private func takeOffWatchlist(_ symbol: String, assetType: String, epoch: Int) async -> Bool? {
+        do {
+            // The class is declared so the server deletes this asset's row and not a same-ticker
+            // one (a bare BTC is the Grayscale ETF, `BTCUSD` the coin).
+            try await apiClient.request(
+                endpoint: .removeFromWatchlist(stockId: symbol, assetType: assetType)
+            )
+        } catch {
+            guard epoch == identityEpoch else { return nil }
+            reportPlacementFailure(error, symbol, assetType, action: "remove", place: "from your watchlist")
+            return nil
+        }
+        guard epoch == identityEpoch else { return nil }
+        for index in portfolios.indices where portfolios[index].tickers.contains(symbol) {
+            let id = portfolios[index].id
+            portfolios[index].items.removeAll { $0.ticker == symbol }
+            confirmedItems[id]?.removeAll { $0.ticker == symbol }
+            noteServerSideEdit(in: id)
+        }
+        confirmedMutationCount &+= 1
+        Self.announceWatchlistChange(
+            ticker: symbol, assetType: assetType, added: false, source: .detailStar
+        )
+        return false
+    }
+
+    /// Records the copy `POST /watchlist` made in the server's active group, so it is removed like
+    /// any other — and is shown truthfully when that removal cannot run or fails.
+    private func noteServerMirror(of symbol: String, in removing: Set<String>) {
+        guard let active = confirmedActiveId ?? activePortfolioId, removing.contains(active),
+              let index = portfolios.firstIndex(where: { $0.id == active }),
+              !portfolios[index].tickers.contains(symbol) else { return }
+        let item = PortfolioItem(ticker: symbol, shares: nil, marketValue: nil)
+        portfolios[index].items.append(item)
+        if confirmedItems[active]?.contains(where: { $0.ticker == symbol }) == false {
+            confirmedItems[active]?.append(item)
+        }
+        noteServerSideEdit(in: active)
+    }
+
+    /// The server changed this group's membership without a `PUT /tickers`. Moves the group's
+    /// revision, so a `GET /portfolios` sent before the change cannot put the old list back
+    /// (`keepingLocalMembership`).
+    private func noteServerSideEdit(in portfolioId: String) {
+        writeSequencer.enqueueOther(portfolioId)
+        writeSequencer.finish(portfolioId)
+    }
+
+    private func reportPlacementFailure(
+        _ error: Error, _ symbol: String, _ assetType: String, action: String, place: String
+    ) {
+        let shown = assetType == "crypto" ? CryptoSymbol.bare(symbol) : symbol
+        let detail = "\(type(of: error)): \(error)"
+        portfolioStoreLog.error(
+            "\(action, privacy: .public) \(symbol, privacy: .public) from the detail star failed — \(detail, privacy: .public)"
+        )
+        AppActions.shared.reportMutationFailure(
+            error, action: "\(action) \(shown) \(place)", signInFeature: "save \(shown)"
+        )
     }
 
     // MARK: - Per-portfolio holdings (shares / market_value)

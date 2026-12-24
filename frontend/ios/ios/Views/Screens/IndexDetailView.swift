@@ -12,6 +12,8 @@ struct IndexDetailView: View {
     /// is non-nil. Every detail screen passed `nil`, so it had never rendered —
     /// this is what it was waiting for.
     @State private var showPriceAlerts = false
+    /// The star's popup: which portfolios to keep this asset in.
+    @State private var showPortfolioPicker = false
     /// Shared with Tracking → Alerts and the bell sheet, so the bell badges the
     /// moment a rule exists anywhere. See PriceAlertStore.
     @ObservedObject private var priceAlerts = PriceAlertStore.shared
@@ -107,7 +109,7 @@ struct IndexDetailView: View {
                     // Bell glyph must stay identical to PriceAlertRuleRow — see
                     // TickerDetailHeader.hasActiveAlerts.
                     onNotificationTapped: { showPriceAlerts = true },
-                    onFavoriteTapped: viewModel.toggleFavorite,
+                    onFavoriteTapped: { showPortfolioPicker = true },
                     onMoreTapped: handleShareTapped,
                     isFavorite: viewModel.isFavorite,
                     hasActiveAlerts: priceAlerts.hasActiveAlerts(ticker: indexSymbol, assetType: "index"),
@@ -217,6 +219,10 @@ struct IndexDetailView: View {
             // No blocking LoadingOverlay — it covered the header + ate the back tap.
             // The price+chart area shows a shimmer skeleton until data loads.
         }
+        .portfolioPicker(
+            isPresented: $showPortfolioPicker, ticker: viewModel.storedSymbol,
+            onToggle: viewModel.setPortfolio
+        )
         .navigationBarHidden(true)
         .sheet(isPresented: $showPriceAlerts) {
             PriceAlertsSheet(ticker: indexSymbol, assetType: "index")

@@ -13,6 +13,15 @@ then 401s and the stale restore signed B out, wiping B's fresh session and every
 store. The refresh-succeeded retry read had the same gap for a sign-out: it adopted the
 ex-user's profile and drove the app back to `.authenticated`.
 
+THE OTHER ORDER (2026-12-24): the bump fences off a restore that was already running when the
+sign-in began. One that STARTED after the bump (a foreground, the network coming back or a
+refused request while the sign-in waited on the network) captured the sign-in's own generation,
+so every guard above passed. It read the token the sign-in had just stored, and its transient
+failure disarmed the client. The sign-in then published `.authenticated` over a client with no
+token, which nothing heals for the rest of the app run. So no restore starts while a sign-in runs
+(`signInInFlight`), and one asked for meanwhile runs when that sign-in returns, if the session
+still needs it (`endSignInHold`).
+
 Source scan (there is no XCTest target), comments stripped and every check scoped to the
 brace-bounded declaration (.claude/rules/testing.md §3). `MUTATIONS` below breaks each property
 once and asserts its guard fails; the same break was also made by hand in the real file.
@@ -198,11 +207,89 @@ def _check_restoring_window_is_guarded(src: str) -> None:
     )
 
 
+# ── A restore that starts while a sign-in runs (2026-12-24) ───────────────────────────
+
+_HOLD_END = "private func endSignInHold(_ generation: UInt64)"
+_SIGN_INS = (
+    "func signIn(email: String, password: String) async throws",
+    "func signUp(",
+    "func confirmEmail(",
+    "func completeSocialSignIn(_ result: SocialSignInResult) async throws",
+)
+_HOLD_GUARD = re.compile(r"guard\s+signInInFlight\s*!=\s*credentialGeneration\s+else\s*\{([^{}]*)\}", re.S)
+
+
+def _check_no_restore_starts_while_a_sign_in_runs(src: str) -> None:
+    """Checked before the capture, with no await before it: a restore that started after a
+    sign-in's bump took the sign-in's own generation and passed every guard above."""
+    restore = _block(src, _RESTORE)
+    m = _HOLD_GUARD.search(restore)
+    assert m, (
+        "performRestore starts while a sign-in is running — it takes the sign-in's own generation, "
+        "and its transient failure disarms the token the sign-in then publishes as signed in"
+    )
+    held = m.group(1)
+    assert "restoreHeldForSignIn = true" in held and re.search(r"\breturn\b", held), (
+        "performRestore's hold drops the restore without recording it — a heal asked for during "
+        "the sign-in is lost"
+    )
+    captured = restore.find("let generation = credentialGeneration")
+    first_await = re.search(r"\bawait\b", restore)
+    assert captured != -1 and m.end() < captured and first_await and m.end() < first_await.start(), (
+        "performRestore checks for a running sign-in after its capture or after an await — a "
+        "sign-in that began meanwhile is invisible to it"
+    )
+
+
+def _check_every_sign_in_holds_restores_until_it_returns(src: str) -> None:
+    steps = ("credentialGeneration &+= 1", "let generation = credentialGeneration",
+             "signInInFlight = generation", "defer { endSignInHold(generation) }")
+    for header in _SIGN_INS:
+        body = _block(src, header)
+        idx = [body.find(step) for step in steps]
+        assert -1 not in idx and idx == sorted(idx), (
+            f"`{header}` does not hold restores back from its bump until it returns "
+            "(`signInInFlight = generation`, then `defer { endSignInHold(generation) }`)"
+        )
+        first_await = re.search(r"\bawait\b", body)
+        assert first_await and idx[-1] < first_await.start(), (
+            f"`{header}` registers the end of its hold after an await — a throw from that await "
+            "leaves every later restore held, and a stored credential never heals"
+        )
+        assert body.count("signInInFlight = ") == 1 and body.count("endSignInHold(") == 1, (
+            f"`{header}` sets or ends the hold more than once — this scan has drifted"
+        )
+
+
+def _check_the_hold_ends_once_for_its_own_sign_in(src: str) -> None:
+    end = _block(src, _HOLD_END)
+    steps = (
+        "guard signInInFlight == generation else { return }",
+        "signInInFlight = nil",
+        "guard restoreHeldForSignIn else { return }",
+        "restoreHeldForSignIn = false",
+        "guard hasUnusedStoredCredential, restoreBackoffTask == nil else { return }",
+        'restoreSessionIfNeeded(trigger: "held-for-sign-in")',
+    )
+    idx = [end.find(step) for step in steps]
+    assert -1 not in idx and idx == sorted(idx), (
+        "endSignInHold no longer ends only its own sign-in's hold, or no longer runs the restore it "
+        "held back — a heal asked for during the sign-in is lost, or a newer sign-in's hold ends early"
+    )
+    assert "restoreSession(trigger:" not in end, (
+        "endSignInHold runs the held restore past its gate — a session the sign-in already settled "
+        "is restored again"
+    )
+
+
 GUARDS: dict[str, Callable[[str], None]] = {
     "captured_before_await": _check_generation_captured_before_first_await,
     "dead_refresh_guarded_first": _check_dead_refresh_branch_is_guarded_first,
     "every_effect_guarded": _check_every_effect_after_a_network_await_is_guarded,
     "restoring_window_guarded": _check_restoring_window_is_guarded,
+    "no_restore_while_sign_in": _check_no_restore_starts_while_a_sign_in_runs,
+    "sign_ins_hold_restores": _check_every_sign_in_holds_restores_until_it_returns,
+    "hold_ends_for_its_sign_in": _check_the_hold_ends_once_for_its_own_sign_in,
 }
 
 
@@ -243,9 +330,46 @@ def _capture_late(body: str) -> str:
     )
 
 
+def _move_hold_after_the_read(body: str) -> str:
+    m = _HOLD_GUARD.search(body)
+    assert m, "the hold guard moved — this mutation no longer matches"
+    body = body[: m.start()] + body[m.end():]
+    anchor = "let storedToken = await authService.loadStoredToken()"
+    assert anchor in body, "the Keychain read moved — this mutation no longer matches"
+    return body.replace(anchor, anchor + "\n        " + m.group(0), 1)
+
+
+def _move_defer_after_first_await(body: str) -> str:
+    hold_end = "defer { endSignInHold(generation) }"
+    anchor = "let profile = try await authService.confirmEmail(email: email, code: code, password: password)"
+    assert hold_end in body and anchor in body, "confirmEmail moved — this mutation no longer matches"
+    body = body.replace(hold_end, "", 1)
+    return body.replace(anchor, anchor + "\n            " + hold_end, 1)
+
+
 # `isAuthError\s*\{` skips the first catch's `guard AppError.from(error).isAuthError else {`,
 # so the first match is the dead-refresh branch.
 MUTATIONS: list[tuple[str, str, Callable[[str], str]]] = [
+    # 2026-12-24: a restore that starts while a sign-in runs.
+    ("hold-removed", "no_restore_while_sign_in", _in(_RESTORE, _sub_once(_HOLD_GUARD.pattern, ""))),
+    ("hold-forgets-the-restore", "no_restore_while_sign_in",
+     _in(_RESTORE, _sub_once(r"restoreHeldForSignIn = true", ""))),
+    ("hold-after-the-read", "no_restore_while_sign_in", _in(_RESTORE, _move_hold_after_the_read)),
+    ("sign-in-no-hold", "sign_ins_hold_restores",
+     _in(_SIGN_INS[0], _sub_once(r"signInInFlight = generation", ""))),
+    ("sign-up-ends-at-once", "sign_ins_hold_restores",
+     _in(_SIGN_INS[1], _sub_once(r"defer \{ endSignInHold\(generation\) \}", "endSignInHold(generation)"))),
+    ("confirm-defer-late", "sign_ins_hold_restores", _in(_SIGN_INS[2], _move_defer_after_first_await)),
+    ("social-no-defer", "sign_ins_hold_restores",
+     _in(_SIGN_INS[3], _sub_once(r"defer \{ endSignInHold\(generation\) \}", ""))),
+    ("hold-end-any-sign-in", "hold_ends_for_its_sign_in",
+     _in(_HOLD_END, _sub_once(r"guard signInInFlight == generation else \{ return \}", ""))),
+    ("hold-end-drops-held", "hold_ends_for_its_sign_in",
+     _in(_HOLD_END, _sub_once(r'Task \{ await restoreSessionIfNeeded\(trigger: "held-for-sign-in"\) \}', ""))),
+    ("hold-end-ungated", "hold_ends_for_its_sign_in",
+     _in(_HOLD_END, _sub_once(r"restoreSessionIfNeeded\(trigger:", "restoreSession(trigger:"))),
+    ("hold-end-replays-twice", "hold_ends_for_its_sign_in",
+     _in(_HOLD_END, _sub_once(r"restoreHeldForSignIn = false", ""))),
     ("dead-unguarded", "dead_refresh_guarded_first",
      _in(_RESTORE, _sub_once(r"(isAuthError\s*\{\s*)" + _G, r"\1"))),
     ("dead-unguarded-general", "every_effect_guarded",
@@ -296,10 +420,12 @@ def test_the_comment_stripper_actually_strips():
         "/// discardDataForEndedSession()  authService.clearToken()\n"
         "/* let generation = credentialGeneration\n   lastAuthenticatedUserId = nil */\n"
         'let url = "https://example.com"  // applyProfile(profile)\n'
+        "    // guard signInInFlight != x else { restoreHeldForSignIn = true }  endSignInHold(g)\n"
     )
     code = _strip(prose)
     for token in ("credentialGeneration", "discardDataForEndedSession", "clearToken",
-                  "lastAuthenticatedUserId", "applyProfile"):
+                  "lastAuthenticatedUserId", "applyProfile", "signInInFlight",
+                  "restoreHeldForSignIn", "endSignInHold"):
         assert token not in code, f"{token!r} survived the stripper"
     assert "https://example.com" in code, "the stripper ate a URL literal"
     assert len(code.splitlines()) == len(prose.splitlines()), "the stripper must keep line structure"

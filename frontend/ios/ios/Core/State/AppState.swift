@@ -704,6 +704,14 @@ final class AppState {
     ///    `.authenticated`. On a 401 (expired), try ONE refresh then retry.
     ///  - Any hard failure  → drop to guest (never a login wall).
     private func performRestore(trigger: String) async {
+        // A sign-in that is still running settles the session itself (`signInInFlight`). Checked
+        // before the capture below, with nothing in between: a restore started now would take the
+        // sign-in's own generation and pass every guard in this method.
+        guard signInInFlight != credentialGeneration else {
+            restoreHeldForSignIn = true
+            print("ℹ️ [AppState] restore (\(trigger)) held — a sign-in is running and settles the session itself")
+            return
+        }
         // Captured BEFORE the first await. Any interactive sign-in that lands while this is
         // suspended bumps it, and `enterRestoringWindow` then refuses to disarm a token that
         // is no longer the one this restore was validating.
@@ -1256,11 +1264,12 @@ final class AppState {
     /// `onAuthenticated`'s fence stopped a fan-out: its identity moved during the StoreKit and
     /// credits awaits. A session end clears `lastAuthenticatedUserId`, and a newer fan-out moves the
     /// serial; either way nothing is owed (the next sign-in, or that fan-out, does it all). What is
-    /// left is a disarm that kept the account (`enterRestoringWindow`: a restore of the same
-    /// credential failed for a transient reason while a sign-in's fan-out was in flight). Every heal
-    /// from there takes `onAuthenticated`'s same-account branch, which never did the work below the
-    /// fence, so it waited for the next launch (2026-12-24). It is owed to this account and runs
-    /// once: here when the session has already healed, else at the heal.
+    /// left is a disarm that kept the account (`enterRestoringWindow`). Every heal from there takes
+    /// `onAuthenticated`'s same-account branch, which never did the work below the fence, so it
+    /// waited for the next launch (2026-12-24). It is owed to this account and runs once: here when
+    /// the session has already healed, else at the heal. The one known cause, a restore of a
+    /// sign-in's own credential failing for a transient reason while that sign-in's fan-out ran, is
+    /// closed now (a running sign-in holds restores back, `signInInFlight`): this is a backstop.
     private func noteCutFanOut(userId: String?, fanOut: Int) {
         guard let userId, userId == lastAuthenticatedUserId, fanOut == fanOutsStarted else { return }
         if auth.status == .authenticated, user.profile?.id == userId {
@@ -1446,7 +1455,26 @@ final class AppState {
     /// wire, and NOTHING recovers it: every healing trigger routes through
     /// `restoreSessionIfNeeded`, whose guard is `auth.status != .authenticated`. Terminal for
     /// the app run, with every `.guestAllowed` write silently going to the guest partition.
+    /// A restore that starts AFTER the bump, while that sign-in is still running, would take the
+    /// new value as its own, so it does not start at all (`signInInFlight`).
     private var credentialGeneration: UInt64 = 0
+
+    /// The `credentialGeneration` of a sign-in that is still running (`signIn`, `signUp`,
+    /// `confirmEmail`, `completeSocialSignIn`), from its bump until it returns, else nil. While it
+    /// is the current value, no restore starts (`performRestore`).
+    ///
+    /// The bump fences off a restore that was ALREADY running. One that starts after it, while the
+    /// sign-in waits on the network (a foreground, the network coming back, a refused request),
+    /// took the sign-in's own value, so none of its guards could tell the two apart. It read the
+    /// token the sign-in had just stored, and its transient failure disarmed the client. The
+    /// sign-in then published `.authenticated` over a client with no token, and nothing healed that
+    /// for the rest of the app run. The sign-in settles the session itself: `.authenticated`, its
+    /// own `.restoring` window with a retry (`settleSessionWithoutProfile`), or signed out.
+    private var signInInFlight: UInt64?
+
+    /// A restore that `signInInFlight` held back. When that sign-in returns, the restore runs if
+    /// the session still needs one (`endSignInHold`).
+    private var restoreHeldForSignIn = false
 
     /// The `sub` of the credential this launch's one Keychain read found (the same value the
     /// launch binds the account snapshots to), or nil. Read, never trusted (auth.md §8): it
@@ -2143,12 +2171,32 @@ final class AppState {
         GuestIdentity.rotateForEndedSession()
     }
 
+    /// End the hold a sign-in put on restores (`signInInFlight`) when that sign-in returns, and run
+    /// a restore it held back if the session still needs one. A sign-in that ended
+    /// `.authenticated` needs none, and one that ended in its own `.restoring` window scheduled its
+    /// own retry. What is left is a sign-in that failed before it stored anything, with an earlier
+    /// credential still unused.
+    private func endSignInHold(_ generation: UInt64) {
+        guard signInInFlight == generation else { return }
+        signInInFlight = nil
+        guard restoreHeldForSignIn else { return }
+        restoreHeldForSignIn = false
+        // `restoreBackoffTask` was nil when the sign-in began (`cancelRestoreBackoff`), and while
+        // restores were held only the sign-in's own `.restoring` window could schedule a retry.
+        guard hasUnusedStoredCredential, restoreBackoffTask == nil else { return }
+        Task { await restoreSessionIfNeeded(trigger: "held-for-sign-in") }
+    }
+
     /// Sign in. Throws on failure so the SignInView can render the error inline.
     func signIn(email: String, password: String) async throws {
         // A newer credential is about to be installed: invalidate any restore suspended
         // mid-flight, and stop a scheduled backoff firing into the middle of this.
         credentialGeneration &+= 1
         let generation = credentialGeneration
+        // Hold back any restore that starts while this runs, too: it would take this generation as
+        // its own (`signInInFlight`). Every exit ends the hold, a thrown one included.
+        signInInFlight = generation
+        defer { endSignInHold(generation) }
         cancelRestoreBackoff()
         // NO `auth.status = .loading` here. `iosApp.swift` renders `SplashView()` for
         // `.loading`, so setting it swapped the ROOT view out mid-request — tearing down the
@@ -2194,6 +2242,9 @@ final class AppState {
         // mid-flight, and stop a scheduled backoff firing into the middle of this.
         credentialGeneration &+= 1
         let generation = credentialGeneration
+        // No restore starts until this returns (`signInInFlight`, see `signIn`).
+        signInInFlight = generation
+        defer { endSignInHold(generation) }
         cancelRestoreBackoff()
         // NO `auth.status = .loading` here. `iosApp.swift` renders `SplashView()` for
         // `.loading`, so setting it swapped the ROOT view out mid-request — tearing down the
@@ -2240,6 +2291,9 @@ final class AppState {
     ) async throws -> EmailConfirmationOutcome {
         credentialGeneration &+= 1
         let generation = credentialGeneration
+        // No restore starts until this returns (`signInInFlight`, see `signIn`).
+        signInInFlight = generation
+        defer { endSignInHold(generation) }
         cancelRestoreBackoff()
         do {
             let profile = try await authService.confirmEmail(email: email, code: code, password: password)
@@ -2306,6 +2360,9 @@ final class AppState {
         // mid-flight, and stop a scheduled backoff firing into the middle of this.
         credentialGeneration &+= 1
         let generation = credentialGeneration
+        // No restore starts until this returns (`signInInFlight`, see `signIn`).
+        signInInFlight = generation
+        defer { endSignInHold(generation) }
         cancelRestoreBackoff()
         // NO `auth.status = .loading` here. `iosApp.swift` renders `SplashView()` for
         // `.loading`, so setting it swapped the ROOT view out mid-request — tearing down the

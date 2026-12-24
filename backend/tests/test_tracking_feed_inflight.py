@@ -558,15 +558,20 @@ def _clean_generations():
 
 @pytest.mark.asyncio
 async def test_a_build_that_started_before_an_invalidation_does_not_re_pin_the_feed(monkeypatch):
-    result = TrackingFeedResponse()
+    """…and since 2026-12-24 it is not served to its own caller either: a 1.05 app whose load
+    is running when the user stars a second ticker sends no second request, so the list read
+    before that star was the last word until a pull."""
+    stale, fresh = TrackingFeedResponse(), TrackingFeedResponse()
     release = asyncio.Event()
     entries = []
 
     async def _build(self, user_id, *, generation=None):
         entries.append(generation)
-        await release.wait()
-        ts._feed_cache_set(user_id, result, generation=generation)   # what the real build does
-        return result
+        if len(entries) == 1:
+            await release.wait()
+        out = stale if len(entries) == 1 else fresh
+        ts._feed_cache_set(user_id, out, generation=generation)   # what the real build does
+        return out
 
     monkeypatch.setattr(TrackingService, "_build_tracking_feed", _build)
     leader = asyncio.create_task(TrackingService().get_tracking_feed("u-gen"))
@@ -574,8 +579,53 @@ async def test_a_build_that_started_before_an_invalidation_does_not_re_pin_the_f
     assert entries == [0]
     ts.invalidate_feed_cache("u-gen")          # the star's DELETE lands mid-build
     release.set()
-    assert await leader is result, "the stale build is still SERVED to its caller"
-    assert ts._feed_cache_get("u-gen") is None, "…but never pinned for the next 30 s"
+    assert await leader is fresh, "its caller gets the list the write left"
+    assert entries == [0, 1]
+    assert ts._feed_cache_get("u-gen") is fresh, "the stale build is never pinned for 30 s"
+
+
+@pytest.mark.asyncio
+async def test_a_caller_rebuilds_once_not_for_every_write(monkeypatch):
+    """A write during EVERY build (a bulk import) must not hold one request for ever."""
+    entries = []
+
+    async def _build(self, user_id, *, generation=None):
+        entries.append(generation)
+        ts.invalidate_feed_cache(user_id)
+        return TrackingFeedResponse()
+
+    monkeypatch.setattr(TrackingService, "_build_tracking_feed", _build)
+    await asyncio.wait_for(TrackingService().get_tracking_feed("u-gen"), 2.0)
+    assert entries == [0, 1]
+    assert not ts._feed_inflight and not ts._feed_inflight_generation
+
+
+@pytest.mark.asyncio
+async def test_a_request_after_a_write_does_not_sit_out_the_build_it_made_useless(monkeypatch):
+    """Star a ticker while the poll's build hangs on a slow read: the refresh that follows
+    must start its own build at once, not wait the hung one out and then start."""
+    stale, fresh = TrackingFeedResponse(), TrackingFeedResponse()
+    release = asyncio.Event()
+    entries = []
+
+    async def _build(self, user_id, *, generation=None):
+        entries.append(generation)
+        if len(entries) == 1:
+            await release.wait()
+        out = stale if len(entries) == 1 else fresh
+        ts._feed_cache_set(user_id, out, generation=generation)
+        return out
+
+    monkeypatch.setattr(TrackingService, "_build_tracking_feed", _build)
+    poll = asyncio.create_task(TrackingService().get_tracking_feed("u-gen"))
+    await asyncio.sleep(0)
+    ts.invalidate_feed_cache("u-gen")
+    refresh = await asyncio.wait_for(TrackingService().get_tracking_feed("u-gen"), 1.0)
+    assert refresh is fresh and not poll.done(), "the refresh waited for the poll's build"
+    release.set()
+    assert await poll is fresh, "the poll, ending later, must not hand back the older list"
+    assert entries == [0, 1], "…and takes the cached one instead of a third build"
+    assert not ts._feed_inflight and not ts._feed_inflight_generation
 
 
 @pytest.mark.asyncio
@@ -621,7 +671,7 @@ async def test_a_joiner_does_not_adopt_a_leader_that_predates_the_write(monkeypa
     release.set()
     got_leader, got_joiner = await asyncio.gather(leader, joiner)
 
-    assert got_leader is stale, "the leader serves what it built"
+    assert got_leader is fresh, "the leader's caller gets the current list too (2026-12-24)"
     assert got_joiner is fresh, "the joiner rebuilt under the new generation instead of adopting the stale result"
     assert entries == [0, 1], entries
     assert ts._feed_cache_get("u-gen") is fresh

@@ -14,7 +14,9 @@ must take (and the wrong one it must not):
     last good answer (`_alerts_with_memo`), else its empty default;
   * an answer that left something out says `complete: false` and is NEVER cached;
   * a build cancelled before the deadline cancels its sections, exactly like the gather did;
-  * 0 = off: the feed waits for everything, as before (the rollback switch).
+  * 0 = off: the feed waits for everything, as before (the rollback switch);
+  * an app below 1.06 never re-asks, so it waits longer (`TRACKING_FEED_BUDGET_OLD_APP_SECONDS`,
+    2026-12-24) and never shares a build with an app that does.
 
 No network: every upstream is a stub; module state is reset around each test.
 """
@@ -28,9 +30,13 @@ from datetime import date, datetime
 from typing import Any, Dict, List
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+import app.core.client_app_version as cav
 import app.services.tracking_service as ts
 import app.services._shared_reads as sr
+from app.api.v1.endpoints import tracking as tracking_ep
 from app.config import Settings, settings
 from app.schemas.tracking import AlertResponse, InsiderTransactionItemResponse
 from app.services.tracking_service import TrackingService
@@ -1055,6 +1061,445 @@ def test_the_budget_setting_default_and_bounds():
     assert bounds["Ge"].ge == 0.0 and bounds["Le"].le == 30.0
 
 
+def test_the_old_app_budget_default_and_bounds():
+    field = Settings.model_fields["TRACKING_FEED_BUDGET_OLD_APP_SECONDS"]
+    assert field.default == 5.0
+    bounds = {type(m).__name__: m for m in field.metadata}
+    # The app gives up on a request at 30 s and does not retry it: the wait plus the quotes
+    # must end well before that.
+    assert bounds["Ge"].ge == 0.0 and bounds["Le"].le == 20.0
+
+
+# ── 7b. an app that never re-asks waits longer (2026-12-24) ──────────────────
+#
+# 1.05 ignores `complete: false`: rows left out at 0.8 s stayed without a sparkline and an
+# after-hours chip until a pull to refresh (owner's screenshots, 2026-12-24).
+
+@pytest.fixture
+def _version():
+    """Set this request's `X-App-Version`; always cleared (a ContextVar outlives a test)."""
+    yield cav.set_client_app_version
+    cav.set_client_app_version(None)
+
+
+def _old_app_budget(monkeypatch, seconds: float) -> None:
+    monkeypatch.setattr(settings, "TRACKING_FEED_BUDGET_OLD_APP_SECONDS", seconds)
+
+
+@pytest.mark.parametrize("header, seconds", [
+    ("1.05", 5.0), ("1.0", 5.0), ("1.5", 5.0), ("1.05.9", 5.0), (" 1.05 ", 5.0), ("0.9", 5.0),
+    ("1.06", 0.8), ("1.6", 0.8), ("1.06.1", 0.8), ("1.10", 0.8), ("2.0", 0.8),
+    # Not a version we can read → not an old app: the fast answer, never the long wait.
+    (None, 0.8), ("", 0.8), ("v1.05", 0.8), ("1.05 (19)", 0.8), ("1.05.0.1", 0.8), ("9" * 64, 0.8),
+])
+def test_only_an_app_below_1_06_gets_the_longer_wait(monkeypatch, _version, header, seconds):
+    _budget(monkeypatch, 0.8)
+    _old_app_budget(monkeypatch, 5.0)
+    _version(header)
+    assert ts._feed_budget_seconds() == seconds
+    assert ts._feed_inflight_key("u") == ("u" if seconds == 0.8 else "u#old-app")
+
+
+def test_the_reask_minimum_is_a_tuple_the_version_check_can_compare():
+    """`client_is_older_than` compares tuples: a string here would raise for every app."""
+    assert cav.TRACKING_FEED_REASK_MIN_APP_VERSION == (1, 6, 0)
+
+
+@pytest.mark.parametrize("base, old_app, expected", [
+    (0, 5.0, 0),       # 0 is off for EVERYBODY (the rollback switch), old apps included
+    (0.8, 0, 0.8),     # the old-app wait is never SHORTER than the standard one
+    (0.8, 0.3, 0.8),
+    (0.8, 0.8, 0.8),   # equal = the feature turned off
+    (8.0, 5.0, 8.0),
+])
+def test_the_old_app_wait_never_undercuts_the_standard_budget(
+    monkeypatch, _version, base, old_app, expected
+):
+    _budget(monkeypatch, base)
+    _old_app_budget(monkeypatch, old_app)
+    _version("1.05")
+    assert ts._feed_budget_seconds() == expected
+    assert ts._feed_inflight_key("u") == "u", "the same wait shares the same build"
+
+
+@pytest.mark.asyncio
+async def test_an_old_app_gets_the_slow_line_a_new_app_is_sent_without(monkeypatch, _version):
+    """The reported screen, both ways: a read slower than the standard budget and quicker than
+    the longer one. 1.05 waits and is sent the line; 1.06 is answered at once and re-asks."""
+    monkeypatch.setattr(ts, "get_supabase", lambda: _Supabase(_WATCHLIST))
+    _stub_sections(monkeypatch, _get_all_sparklines=None)
+    _budget(monkeypatch, 0.05)
+    _old_app_budget(monkeypatch, 3.0)
+    bars = _GatedBars(hang={"JOBY"})
+    monkeypatch.setattr(ts, "fetch_sparkline_bars", bars)
+    svc = TrackingService()
+
+    _version("1.06")
+    new_app = await asyncio.wait_for(svc.get_tracking_feed("u1"), 2.0)
+    assert new_app.complete is False
+    assert {a.ticker: a for a in new_app.assets}["JOBY"].sparkline_data == []
+
+    _version("1.05")
+    build = asyncio.create_task(svc.get_tracking_feed("u1"))
+    await asyncio.sleep(0.05 + ts._SECTION_GRACE_SECONDS + 0.2)
+    assert not build.done(), "1.05 waits past the standard budget"
+    bars.release.set()
+    old_app = await asyncio.wait_for(build, 2.0)
+    assert old_app.complete is True
+    assert {a.ticker: a for a in old_app.assets}["JOBY"].sparkline_data
+    assert bars.calls.count("JOBY") == 1, "the longer wait joins the read already running"
+    assert ts._feed_cache_get("u1") is old_app, "a complete answer is shared by every version"
+    assert not ts._feed_inflight and not ts._feed_inflight_generation
+
+
+@pytest.mark.asyncio
+async def test_the_longer_wait_still_ends_when_a_read_never_does(monkeypatch, _version, caplog):
+    monkeypatch.setattr(ts, "get_supabase", lambda: _Supabase(_WATCHLIST))
+    _stub_sections(monkeypatch, _get_all_sparklines=None)
+    _budget(monkeypatch, 0.05)
+    _old_app_budget(monkeypatch, 0.3)
+    monkeypatch.setattr(ts, "fetch_sparkline_bars", _GatedBars(hang={"JOBY"}))
+    _version("1.05")
+    with caplog.at_level(logging.INFO, logger=ts.logger.name):
+        feed = await asyncio.wait_for(TrackingService().get_tracking_feed("u1"), 2.0)
+    rows = {a.ticker: a for a in feed.assets}
+    assert rows["JOBY"].sparkline_data == [] and rows["JOBY"].price == 10.0
+    assert rows["AAPL"].sparkline_data and feed.complete is False
+    assert ts._feed_cache_get("u1") is None
+    assert "answered at its 0.30s budget" in caplog.text, "the log names the wait really used"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first, second", [("1.06", "1.05"), ("1.05", "1.06")])
+async def test_two_versions_of_one_account_never_join_each_others_build(
+    monkeypatch, _version, first, second
+):
+    """A 1.05 phone joining a 1.06 iPad's build would be handed the partial rows; the other
+    way round the iPad would sit through the long wait."""
+    gate = asyncio.Event()
+    entered: List[Any] = []
+
+    async def _build(user_id, **kwargs):
+        entered.append(ts._feed_budget_seconds())
+        await gate.wait()
+        return ts.TrackingFeedResponse(complete=False)
+
+    monkeypatch.setattr(TrackingService, "_build_tracking_feed", staticmethod(_build))
+    _budget(monkeypatch, 0.8)
+    _old_app_budget(monkeypatch, 5.0)
+    svc = TrackingService()
+    tasks = []
+    # A task copies the context when it is created, exactly as each request has its own.
+    for header in (first, second, first, second):
+        _version(header)
+        tasks.append(asyncio.create_task(svc.get_tracking_feed("u")))
+    await asyncio.sleep(0)
+    assert sorted(entered) == pytest.approx([0.8, 5.0], abs=0.2), (
+        "one build per wait; the same wait still joins")
+    assert set(ts._feed_inflight) == {"u", "u#old-app"}
+    gate.set()
+    await asyncio.gather(*tasks)
+    assert not ts._feed_inflight and not ts._feed_inflight_generation
+
+
+@pytest.mark.asyncio
+async def test_a_write_during_an_old_apps_build_still_makes_its_joiner_rebuild(
+    monkeypatch, _version
+):
+    """The write-generation rule holds on the second key too: a joiner must not adopt a list
+    read before the user's own edit."""
+    gate = asyncio.Event()
+    generations: List[Any] = []
+    built: List[ts.TrackingFeedResponse] = []
+
+    async def _build(user_id, *, generation=None):
+        generations.append(generation)
+        feed = ts.TrackingFeedResponse()
+        built.append(feed)
+        await gate.wait()
+        await asyncio.sleep(0.01)   # a real build always yields to its reads
+        return feed
+
+    monkeypatch.setattr(TrackingService, "_build_tracking_feed", staticmethod(_build))
+    _budget(monkeypatch, 0.8)
+    _old_app_budget(monkeypatch, 5.0)
+    _version("1.05")
+    svc = TrackingService()
+    leader = asyncio.create_task(svc.get_tracking_feed("u-gen"))
+    joiner = asyncio.create_task(svc.get_tracking_feed("u-gen"))
+    await asyncio.sleep(0)
+    ts.invalidate_feed_cache("u-gen")
+    gate.set()
+    answers = await asyncio.wait_for(asyncio.gather(leader, joiner), 2.0)
+    assert len(generations) == 2 and generations[1] == generations[0] + 1
+    # The leader rebuilds by itself, so two builds prove nothing about the joiner.
+    assert answers[0] is built[1] and answers[1] is built[1], "someone got the outdated list"
+
+
+@pytest.mark.asyncio
+async def test_joining_a_build_about_to_give_up_does_not_cost_an_old_app_its_own_wait(
+    monkeypatch, _version, caplog
+):
+    """Review 2026-12-24. 1.05 stars a ticker while its poll's build is near the deadline: the
+    poll rebuilds with the short rest of its wait, the reload the star triggered joins THAT,
+    and the new row went out blank to an app that never asks again."""
+    monkeypatch.setattr(ts, "get_supabase", lambda: _Supabase(_WATCHLIST))
+    _stub_sections(monkeypatch, _get_all_sparklines=None)
+    _budget(monkeypatch, 0.05)
+    _old_app_budget(monkeypatch, 0.6)
+    bars = _GatedBars(hang={"JOBY"})
+    monkeypatch.setattr(ts, "fetch_sparkline_bars", bars)
+    _version("1.05")
+    svc = TrackingService()
+    caplog.set_level(logging.INFO, logger=ts.logger.name)
+
+    poll = asyncio.create_task(svc.get_tracking_feed("u1"))
+    await asyncio.sleep(0.4)
+    reload_ = asyncio.create_task(svc.get_tracking_feed("u1"))   # joins, 0.2 s before the end
+    first = await asyncio.wait_for(poll, 2.0)
+    assert first.complete is False, "the poll's own wait is over"
+    await asyncio.sleep(0.05)
+    assert not reload_.done(), "the reload has most of its own wait left"
+    bars.release.set()
+    second = await asyncio.wait_for(reload_, 2.0)
+    assert second.complete is True
+    assert {a.ticker: a for a in second.assets}["JOBY"].sparkline_data
+    assert bars.calls.count("JOBY") == 1, "the read already running is joined, not repeated"
+    assert "joined a partial build" in caplog.text
+    assert not ts._feed_inflight and not ts._feed_inflight_generation
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version, old_app, builds", [
+    ("1.05", 0.4, "again"), ("1.06", 0.4, "once"), (None, 0.4, "once"), ("1.05", 0.0, "once"),
+])
+async def test_only_an_app_that_never_re_asks_builds_again_after_a_partial_join(
+    monkeypatch, _version, version, old_app, builds
+):
+    """And it ends: every request answers within its own wait, however many join each other."""
+    count: List[float] = []
+
+    async def _build(user_id, *, generation=None):
+        count.append(ts._feed_budget_seconds())
+        await asyncio.sleep(count[-1])
+        return ts.TrackingFeedResponse(complete=False)
+
+    monkeypatch.setattr(TrackingService, "_build_tracking_feed", staticmethod(_build))
+    _budget(monkeypatch, 0.05)
+    _old_app_budget(monkeypatch, old_app)
+    if version:
+        _version(version)
+    svc = TrackingService()
+    tasks = [asyncio.create_task(svc.get_tracking_feed("u"))]
+    await asyncio.sleep(0.25 if builds == "again" else 0.01)
+    began = ts._time.monotonic()
+    tasks += [asyncio.create_task(svc.get_tracking_feed("u")) for _ in range(5)]
+    await asyncio.wait_for(asyncio.gather(*tasks), 3.0)
+    waited = ts._time.monotonic() - began
+    if builds == "once":
+        assert len(count) == 1, count
+    else:
+        assert 1 < len(count) <= 6, count
+        assert waited < old_app + 0.05 * 6 + 0.2, waited
+    assert not ts._feed_inflight and not ts._feed_inflight_generation
+
+
+@pytest.mark.asyncio
+async def test_an_outdated_build_never_makes_its_caller_sit_out_a_second_whole_wait(
+    monkeypatch, _version
+):
+    """Review 2026-12-24: the poll sat out 5 s, found the reload's newer build running, joined
+    it, and answered after 9.7 s. It builds with what it has left instead."""
+    waits: List[float] = []
+
+    async def _build(user_id, *, generation=None):
+        waits.append(ts._feed_budget_seconds())
+        await asyncio.sleep(waits[-1])
+        return ts.TrackingFeedResponse(complete=False)
+
+    monkeypatch.setattr(TrackingService, "_build_tracking_feed", staticmethod(_build))
+    _budget(monkeypatch, 0.05)
+    _old_app_budget(monkeypatch, 1.0)
+    _version("1.05")
+    svc = TrackingService()
+    began = ts._time.monotonic()
+    took: Dict[str, float] = {}
+
+    async def _ask(name):
+        at = ts._time.monotonic()
+        await svc.get_tracking_feed("u")
+        took[name] = ts._time.monotonic() - at
+
+    poll = asyncio.create_task(_ask("poll"))
+    await asyncio.sleep(0.8)
+    ts.invalidate_feed_cache("u")
+    reload_ = asyncio.create_task(_ask("reload"))
+    await asyncio.wait_for(asyncio.gather(poll, reload_), 4.0)
+    assert took["poll"] < 1.4, took
+    assert 0.9 < took["reload"] < 1.4, f"the reload keeps its own whole wait: {took}"
+    assert len(waits) == 3 and waits[2] == pytest.approx(0.05, abs=0.02), waits
+    assert not (ts._feed_inflight or ts._feed_inflight_generation or ts._feed_inflight_ends)
+
+
+@pytest.mark.asyncio
+async def test_a_build_that_waits_for_everything_is_always_joined(monkeypatch, _version):
+    """Budget 0 (the kill switch): no end to compare, even one left by an earlier build."""
+    count: List[int] = []
+
+    async def _build(user_id, *, generation=None):
+        count.append(1)
+        await asyncio.sleep(0.05)
+        return ts.TrackingFeedResponse()
+
+    monkeypatch.setattr(TrackingService, "_build_tracking_feed", staticmethod(_build))
+    _budget(monkeypatch, 0)
+    _version("1.05")
+    ts._feed_inflight_ends["u"] = ts._time.monotonic() + 999
+    svc = TrackingService()
+    await asyncio.wait_for(asyncio.gather(*(svc.get_tracking_feed("u") for _ in range(4))), 2.0)
+    assert len(count) == 1 and not ts._feed_inflight_ends
+
+
+@pytest.mark.asyncio
+async def test_an_old_app_takes_a_complete_joined_answer_as_it_is(monkeypatch, _version):
+    count: List[int] = []
+
+    async def _build(user_id, *, generation=None):
+        count.append(1)
+        await asyncio.sleep(0.05)
+        return ts.TrackingFeedResponse()
+
+    monkeypatch.setattr(TrackingService, "_build_tracking_feed", staticmethod(_build))
+    _budget(monkeypatch, 0.8)
+    _old_app_budget(monkeypatch, 5.0)
+    _version("1.05")
+    svc = TrackingService()
+    await asyncio.wait_for(asyncio.gather(*(svc.get_tracking_feed("u") for _ in range(4))), 2.0)
+    assert len(count) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_longer_wait_belongs_to_the_request_not_to_each_of_its_builds(
+    monkeypatch, _version
+):
+    """A write during a 1.05 app's 5 s build makes it build again: with a full wait each time
+    that request took 10 s."""
+    waits: List[float] = []
+
+    async def _build(user_id, *, generation=None):
+        waits.append(ts._feed_budget_seconds())
+        if len(waits) == 1:
+            await asyncio.sleep(0.4)
+            ts.invalidate_feed_cache(user_id)
+        return ts.TrackingFeedResponse()
+
+    monkeypatch.setattr(TrackingService, "_build_tracking_feed", staticmethod(_build))
+    _budget(monkeypatch, 0.1)
+    _old_app_budget(monkeypatch, 0.6)
+    _version("1.05")
+    svc = TrackingService()
+    await svc.get_tracking_feed("u")
+    assert waits[0] == pytest.approx(0.6, abs=0.05)
+    assert 0.1 <= waits[1] <= 0.21, waits
+    # The next request starts with a whole wait again, and outside a request there is none spent.
+    assert ts._feed_budget_seconds() == 0.6
+    waits.clear()
+    await svc.get_tracking_feed("u")
+    assert waits[0] == pytest.approx(0.6, abs=0.05)
+
+
+def test_an_older_build_never_replaces_a_newer_alert_memo():
+    """Two builds of one account may run side by side; the one from before a watchlist write
+    can end last."""
+    ts._alert_sections_memo.clear()
+    now = ts._time.monotonic()
+    ts._alert_sections_memo["u"] = (2, {"earnings_alerts": (now, ["new"])})
+    budget = ts._FeedBudget(deadline=0)
+    out = ts._alerts_with_memo("u", 1, budget, {"earnings_alerts": ["old"]}, set())
+    assert out == {"earnings_alerts": ["old"]}, "its own answer is still its own"
+    assert ts._alert_sections_memo["u"][0] == 2
+    assert ts._alert_sections_memo["u"][1]["earnings_alerts"][1] == ["new"]
+    ts._alerts_with_memo("u", 3, budget, {"earnings_alerts": ["newest"]}, set())
+    assert ts._alert_sections_memo["u"][0] == 3, "control: a newer build still replaces it"
+
+
+def test_an_evicted_write_count_takes_its_alert_memo_with_it(monkeypatch):
+    """The count restarts at 0, so a memo from count 5 would look newer than every build."""
+    ts._alert_sections_memo.clear()
+    monkeypatch.setattr(ts, "_FEED_GENERATION_MAX_ENTRIES", 1)
+    monkeypatch.setattr(ts, "_feed_generation", {"idle": 5})
+    ts._alert_sections_memo["idle"] = (5, {})
+    ts.invalidate_feed_cache("writer")
+    assert "idle" not in ts._feed_generation and "idle" not in ts._alert_sections_memo
+
+
+@pytest.mark.asyncio
+async def test_a_row_names_the_day_its_line_draws(monkeypatch):
+    """`spark_day`: what lets the app keep a line it is showing, and only while it is still
+    that day's. A line read before a stock's first trade is YESTERDAY's, and says so."""
+    monkeypatch.setattr(ts, "get_supabase", lambda: _Supabase(_WATCHLIST))
+    _stub_sections(monkeypatch, _get_all_sparklines=None)
+    _budget(monkeypatch, 0.05)
+    monkeypatch.setattr(ts, "fetch_sparkline_bars", _GatedBars(hang={"JOBY"}))
+    feed = await TrackingService().get_tracking_feed("u1")
+    rows = {a.ticker: a for a in feed.assets}
+    assert rows["AAPL"].sparkline_data and rows["AAPL"].spark_day == _DAY
+    assert rows["JOBY"].sparkline_data == [] and rows["JOBY"].spark_day is None
+
+
+def test_a_lines_day_is_only_ever_its_own(monkeypatch):
+    ts._sparkline_cache.clear(); ts._sparkline_tags.clear()
+    key = ts._sparkline_cache_key("AAPL", False)
+    assert ts._sparkline_day("AAPL", False, [1.0, 2.0]) is None, "nothing cached"
+    ts._sparkline_cache[key] = (7.0, ([1.0, 2.0], 0.0, 0.5))
+    assert ts._sparkline_day("AAPL", False, [1.0, 2.0]) is None, "no tag: the day is not known"
+    ts._sparkline_tags[key] = (7.0, "2026-12-21")
+    assert ts._sparkline_day("AAPL", False, [1.0, 2.0]) == "2026-12-21"
+    assert ts._sparkline_day("AAPL", True, [1.0, 2.0]) is None, "another session window"
+    assert ts._sparkline_day("AAPL", False, []) is None
+    assert ts._sparkline_day("AAPL", False, [1.0, 2.5]) is None, "the entry was replaced since"
+    ts._sparkline_tags[key] = (8.0, "2026-12-22")
+    assert ts._sparkline_day("AAPL", False, [1.0, 2.0]) is None, "a tag of another entry"
+    ts._sparkline_cache.clear(); ts._sparkline_tags.clear()
+
+
+def test_evicting_write_generations_spares_a_user_whose_old_app_build_is_running(monkeypatch):
+    monkeypatch.setattr(ts, "_FEED_GENERATION_MAX_ENTRIES", 2)
+    monkeypatch.setattr(ts, "_feed_generation", {"busy": 3, "idle": 1, "idle-2": 1})
+    ts._feed_inflight["busy#old-app"] = object()
+    ts.invalidate_feed_cache("writer")
+    assert ts._feed_generation.get("busy") == 3, "its running build would then re-cache a stale list"
+    assert "idle" not in ts._feed_generation
+
+
+@pytest.mark.parametrize("headers, seconds", [
+    ({"X-App-Version": "1.05"}, 5.0), ({"X-App-Version": "1.06"}, 0.8), ({}, 0.8),
+])
+def test_the_real_route_records_the_apps_version(monkeypatch, headers, seconds):
+    """Through the ROUTE: without `Depends(capture_client_app_version)` the version is never
+    recorded, 1.05 quietly keeps the short wait, and nothing else fails."""
+    seen: List[float] = []
+
+    async def _feed(self, user_id):
+        seen.append(ts._feed_budget_seconds())
+        return ts.TrackingFeedResponse()
+
+    monkeypatch.setattr(TrackingService, "get_tracking_feed", _feed)
+    _budget(monkeypatch, 0.8)
+    _old_app_budget(monkeypatch, 5.0)
+    app = FastAPI()
+    app.include_router(tracking_ep.router, prefix="/tracking")
+    app.dependency_overrides[tracking_ep.get_watchlist_identity] = (
+        lambda: {"id": "u-route", "tier": "free"}
+    )
+    limiter = tracking_ep.StandardRateLimit.dependency
+    app.dependency_overrides[limiter] = lambda: None
+    with TestClient(app) as client:
+        res = client.get("/tracking/assets", headers=headers)
+    assert res.status_code == 200, res.text
+    assert seen == [seconds]
+
+
 # ── 8. iOS: the early re-ask (source scan, comment-stripped, brace-bounded) ──
 
 _IOS = pathlib.Path(__file__).resolve().parents[2] / "frontend" / "ios" / "ios"
@@ -1092,12 +1537,51 @@ def _check_catch_up(vm: str) -> None:
     assert "let generation = loadGeneration let revision = alertsRevision" in body
     # Counted only once its guards pass, right before the build (review 2026-12-21).
     assert ("guard generation == self.loadGeneration, revision == self.alertsRevision, "
-            "self.isTrackingTabActive else { return } self.feedCatchUpsInARow += 1 "
-            "_ = await self.loadTrackingFeed()") in body
+            "self.isTrackingTabActive else { self.feedCatchUpTask = nil return } "
+            "self.feedCatchUpsInARow += 1 "
+            "let answered: Bool = await self.loadTrackingFeed()") in body
+    # The task is STORED: every cancel below (tab-away, sign-out, deinit) works through the slot.
+    assert "feedCatchUpTask = Task { [weak self] in" in body
+    # A re-ask that FAILED asks again, inside the same count (2026-12-24): outside price hours
+    # nothing else would. Never after an answer (it scheduled its own), a cancel, another
+    # answer in between, a tab-away or a sign-in refusal.
+    # A task that ends with nothing scheduled empties its slot, or `loadIfNeeded` takes the
+    # finished one for a re-ask still waiting.
+    assert body.rstrip().endswith(
+        "guard !answered, !Task.isCancelled else { return } "
+        "guard generation == self.loadGeneration, revision == self.alertsRevision, "
+        "self.isTrackingTabActive, !self.assetsRequiresSignIn, !self.assetsIsReconnecting else { "
+        "self.feedCatchUpTask = nil return } "
+        "self.scheduleFeedCatchUp(complete: false) } }"
+    )
+    # Four re-asks, further apart each time: they reach past the 13 s reads measured that day.
+    assert "let delay: UInt64 = Self.feedCatchUpDelaysNanos[feedCatchUpsInARow]" in body
+    assert "try? await Task.sleep(nanoseconds: delay)" in body
+    delays = re.search(r"static let feedCatchUpDelaysNanos: \[UInt64\] = \[([^\]]*)\]", vm)
+    assert delays, "the re-ask delays moved"
+    seconds = [int(d.replace("_", "")) / 1e9 for d in re.findall(r"[\d_]+", delays.group(1))]
+    assert seconds == sorted(seconds) and seconds[0] <= 3, seconds
+    assert 13.5 < sum(seconds) <= 30 and len(seconds) <= 4, seconds
+    assert "static let maxFeedCatchUpsInARow = feedCatchUpDelaysNanos.count" in vm
+    # A pull is a new visit: spent re-asks must not leave its partial answer with none.
+    refresh = _flat(_block(vm, "func refresh() async"))
+    assert "feedCatchUpsInARow = 0" in refresh, "a pull no longer resets the re-asks"
+    assert refresh.index("feedCatchUpsInARow = 0") < refresh.index("await loadData()")
+    # So is a ticker starred elsewhere: its new row has no line yet.
+    star = _flat(_block(vm, "func handleWatchlistChange(_ change: WatchlistChange)"))
+    assert "self.feedCatchUpsInARow = 0 await self.loadData()" in star
+    # And NOWHERE else: a reset between two re-asks takes the limit away, and a server that
+    # stays partial (or down) is asked every 2.5 s for as long as the tab is open. The six:
+    # the declaration, a complete answer, a pull, a star, an identity change, a tab-away.
+    assert len(re.findall(r"feedCatchUpsInARow\s*=\s*0", vm)) == 6
+    assert body.count("feedCatchUpsInARow = 0") == 1
+    assert "feedCatchUpsInARow" not in _block(vm, "private func loadTrackingFeed() async -> Bool")
     assert body.count("feedCatchUpsInARow += 1") == 1
     assert "alertsRevision &+=" not in body, "the re-ask reads the revision, never bumps it"
     feed = _flat(_block(vm, "private func loadTrackingFeed() async -> Bool"))
-    assert "self.scheduleFeedCatchUp(complete: feed.complete ?? true) return true } catch {" in feed
+    assert "let feedComplete: Bool = feed.complete ?? true" in feed
+    assert ("self.scheduleFeedCatchUp(complete: feedComplete) self.saveHeldSnapshotOnceWhole() "
+            "return true } catch {") in feed
     for header in ("func stopPriceRefreshTimer()", "func handleIdentityChange(isActiveTab: Bool) async",
                    "deinit {"):
         assert "feedCatchUpTask?.cancel()" in _block(vm, header), header
@@ -1130,7 +1614,18 @@ def test_ios_re_asks_a_partial_feed_once_its_reads_land():
     ("revision == self.alertsRevision,", ""),
     ("self.isTrackingTabActive else", "true else"),
     ("guard feedCatchUpsInARow < Self.maxFeedCatchUpsInARow", "guard true"),
-    ("self.scheduleFeedCatchUp(complete: feed.complete ?? true)\n", ""),
+    ("self.scheduleFeedCatchUp(complete: feedComplete)\n", ""),
+    ("!answered, !Task.isCancelled else", "!Task.isCancelled else"),
+    ("feedCatchUpTask = Task { [weak self] in", "_ = Task { [weak self] in"),
+    ("        let delay: UInt64 = Self", "        feedCatchUpsInARow = 0\n        let delay: UInt64 = Self"),
+    ("            self.saveHeldSnapshotOnceWhole()\n            return true\n",
+     "            self.saveHeldSnapshotOnceWhole()\n            feedCatchUpsInARow = 0\n            return true\n"),
+    ("            self.feedCatchUpsInARow = 0\n            await self.loadData()\n", "            await self.loadData()\n"),
+    ("                  self.isTrackingTabActive else {\n                self.feedCatchUpTask = nil\n",
+     "                  self.isTrackingTabActive else {\n"),
+    ("            self.scheduleFeedCatchUp(complete: false)\n        }\n", "        }\n"),
+    ("5_000_000_000, 10_000_000_000,", ""),
+    ("        feedCatchUpsInARow = 0\n        isRefreshing = true\n", "        isRefreshing = true\n"),
     ("            self.feedCatchUpsInARow += 1\n", ""),
     ("        feedCatchUpsInARow = 0\n    }\n", "    }\n"),   # the stop's reset (comment-stripped)
     ("            if !lastFeedComplete {\n                scheduleFeedCatchUp(complete: false)\n            }\n", ""),

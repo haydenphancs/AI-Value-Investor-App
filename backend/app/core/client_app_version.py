@@ -93,6 +93,16 @@ WEB_ONLY_CAUSE_MIN_APP_VERSION = "1.03"
 # the card for Free accounts, but a 1.06 without the card would show them the false sentence.
 REPORT_CONGRESS_LOCK_MIN_APP_VERSION: AppVersion = (1, 6, 0)  # "1.06"
 
+# The first marketing version whose Assets tab RE-ASKS for a feed that said `complete: false`
+# (`TrackingViewModel.scheduleFeedCatchUp`, 2026-12-21). 1.05 and every version before it draw
+# the partial answer and wait for their next poll — about 30 s while a price can move, minutes
+# in the night session, never at a weekend — so a row stayed without its sparkline and
+# after-hours chip until a pull to refresh (owner, 2026-12-24). A caller BELOW this waits up to
+# `TRACKING_FEED_BUDGET_OLD_APP_SECONDS` instead (`tracking_service._feed_budget_seconds`). Read
+# with `client_is_older_than`, so no header or an unreadable one keeps the fast answer. A TUPLE:
+# that helper compares tuples, and a string here would raise on every request.
+TRACKING_FEED_REASK_MIN_APP_VERSION: AppVersion = (1, 6, 0)  # "1.06"
+
 
 def _as_minimum(minimum: object) -> Optional[AppVersion]:
     """A minimum given as `"1.04"` or `(1, 4, 0)`, or None when it is neither."""

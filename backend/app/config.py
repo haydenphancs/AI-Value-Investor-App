@@ -510,6 +510,14 @@ class Settings(BaseSettings):
     # keep its old value, within that value's session and bounds (tracking_service.py). 0 =
     # off: the feed waits for everything, exactly as before (the rollback switch).
     TRACKING_FEED_BUDGET_SECONDS: float = Field(default=0.8, ge=0.0, le=30.0)
+    # The same wait for an app that never re-asks (below 1.06,
+    # `client_app_version.TRACKING_FEED_REASK_MIN_APP_VERSION`): what is left out stays blank
+    # on its screen until the next poll, so it waits longer for a fuller answer (owner,
+    # 2026-12-24). Only the slowest reads are cut: most end within a second, and the 12-13 s
+    # ones measured that week would hold every price back. Never shorter than the budget
+    # above, and unused while that is 0. Capped well under the app's 30 s request timeout.
+    # Set it to the budget above to turn it off.
+    TRACKING_FEED_BUDGET_OLD_APP_SECONDS: float = Field(default=5.0, ge=0.0, le=20.0)
     # Per-user watchlist row cap, enforced on BOTH insert paths (`POST /watchlist` and
     # `POST /tracking/holdings`, which upserts the same table). Generous on purpose: the
     # paged reads support far larger lists, and the read-side cap above is the

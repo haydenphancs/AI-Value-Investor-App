@@ -66,7 +66,7 @@ struct TrackedAsset: Identifiable {
     /// False → the matching float is a placeholder; render "—", never a number.
     var priceKnown: Bool = true
     var changeKnown: Bool = true
-    let sparklineData: [Double]
+    var sparklineData: [Double]
     /// Where `sparklineData` sits inside this asset's own trading session, as
     /// fractions of the row's width. The series is a bare `[Double]` with no
     /// timestamps, so without this pair `SparklineView` spread the points edge to
@@ -114,6 +114,14 @@ struct TrackedAsset: Identifiable {
     /// row then shows a "Delisted" pill in place of its price and change (owner decision
     /// 2026-11-13, D1), and the sort treats its price, change and market cap as unknown.
     var delisting: DelistedListing? = nil
+    /// The day `sparklineData` draws, "YYYY-MM-DD" (the server's `spark_day`); nil when unknown.
+    var sparkDay: String? = nil
+    /// The line came from an earlier answer: this row's own had none (`TrackingRowCarryOver`).
+    var lineWasKept: Bool = false
+    /// When the answer that brought the `extended*` print landed on this device: how long a
+    /// partial answer may keep it is counted from here. Never on the wire; nil on a row read
+    /// back from the saved snapshot, and on one with no print.
+    var printReceivedAt: Date? = nil
 
     var isDelisted: Bool { delisting != nil }
 
@@ -1819,6 +1827,8 @@ struct TrackedAssetDTO: nonisolated Codable, Identifiable {
     /// still decodes — `toTrackedAsset()` substitutes the full-width default.
     let sparkFrom: Double?
     let sparkTo: Double?
+    /// The day the line draws; nil from a server that predates it, which keeps no line.
+    let sparkDay: String?
     let logoUrl: String?
     let sector: String?
     let country: String?
@@ -1870,6 +1880,7 @@ struct TrackedAssetDTO: nonisolated Codable, Identifiable {
         case sparklineData = "sparkline_data"
         case sparkFrom = "spark_from"
         case sparkTo = "spark_to"
+        case sparkDay = "spark_day"
         case logoUrl = "logo_url"
         case sector, country, shares
         case marketCap = "market_cap"
@@ -1926,6 +1937,7 @@ struct TrackedAssetDTO: nonisolated Codable, Identifiable {
         sparklineData = (lenient([Double].self, .sparklineData) ?? []).filter(\.isFinite)
         sparkFrom = lenient(Double.self, .sparkFrom).finiteOrNil
         sparkTo = lenient(Double.self, .sparkTo).finiteOrNil
+        sparkDay = lenient(String.self, .sparkDay)
         logoUrl = lenient(String.self, .logoUrl)
         sector = lenient(String.self, .sector)
         country = lenient(String.self, .country)
@@ -1988,7 +2000,8 @@ struct TrackedAssetDTO: nonisolated Codable, Identifiable {
             extendedRegularShare: extendedRegularShare,
             extendedSpanTo: extendedSpanTo,
             delisting: DelistedListing.from(status: listingStatus, delistedDate: delistedDate,
-                                            exchange: delistedExchange, lastTradeDate: lastTradeDate)
+                                            exchange: delistedExchange, lastTradeDate: lastTradeDate),
+            sparkDay: sparkDay
         )
     }
 }

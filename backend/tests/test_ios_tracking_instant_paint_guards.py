@@ -287,9 +287,14 @@ def _check_prepare_order(s):
 
 def _check_one_save_never_in_a_catch(s):
     vm = s["vm"]
-    assert vm.count("snapshotStore.save(") == 1, (
+    # One per live load. A load whose feed was still partial (`complete: false`) hands its other
+    # halves to `saveHeldSnapshotOnceWhole`, which saves them once the whole feed lands
+    # (2026-12-24; its fences are pinned by test_ios_tracking_row_carry_over.py).
+    held = _vm(s, "private func saveHeldSnapshotOnceWhole()")
+    assert held.count("snapshotStore.save(") == 1, "the held load's save left its own function"
+    assert vm.count("snapshotStore.save(") == 2, (
         f"TrackingViewModel has {vm.count('snapshotStore.save(')} `snapshotStore.save(` calls — "
-        "exactly one, after a live load"
+        "exactly one, after a live load, and the held load's"
     )
     for block in _catch_blocks(vm):
         assert "snapshotStore.save(" not in block, "a snapshot is saved from a catch block"
@@ -307,7 +312,10 @@ def _check_one_save_never_in_a_catch(s):
         "`bothLive` no longer requires BOTH halves of this load, for this identity"
     )
     for fn in (_FEED, "func startPriceRefreshTimer()"):
-        assert "snapshotStore" not in _vm(s, fn), f"`{fn}` reaches the snapshot store — the poll never saves"
+        assert "snapshotStore" not in _vm(s, fn), (
+            f"`{fn}` reaches the snapshot store — the poll never saves a feed on its own (a whole one "
+            "completes a held load, through `saveHeldSnapshotOnceWhole`)"
+        )
 
 
 def _check_save_inputs_from_this_load(s):

@@ -137,7 +137,7 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
      - Free accounts lose the AI report's Congress card (your "Gate it like Holders"). 1.06+ shows "Congressional trades are included with Pro and Max."; older apps hide the report's Hidden Market Signals card (your "Hide card on old versions"). A Free account's report PDF leaves Congress out too (made on each open, never stored; at most 6 renders at a time on the server and 2 per account, then "try again in a moment" and a WARNING log `Locked PDF refused`).
      - The PDF session's second half (re-render of stored PDFs, one shared render pool, its per-account PDF limits, the second purge at deletion) followed in its own push the same night (your "Yes, push it"); it made the 6-at-a-time limit count renders, at most 2 per account.
      - Pro and Max see everything as before. The report's AI-written text is unchanged (your "no need to guard").
-     - When `MARKETING_VERSION` becomes 1.06, ask Claude to add `REPORT_CONGRESS_LOCK_MIN_APP_VERSION` to `tests/test_app_version_release_parity.py::test_the_shipped_version_passes_every_server_gate`.
+     - When `MARKETING_VERSION` becomes 1.06, ask Claude to add `REPORT_CONGRESS_LOCK_MIN_APP_VERSION` and `TRACKING_FEED_REASK_MIN_APP_VERSION` (2026-12-24) to `tests/test_app_version_release_parity.py::test_the_shipped_version_passes_every_server_gate`. Archive it only from a `main` that carries the Tracking re-ask fix: from version 1.06 on, the server answers the Assets list fast and relies on the app to ask again.
   4. The next iOS build also carries: purchases from a deleted account and test packs over their limit are finished, never retried forever; the Buy Credits price spinner; the purchase-error fixes; the Account card fixes; the report re-read after a plan change (free, on its own route).
   5. Not yet checked on a phone:
      - In TestFlight, buy the same test pack twice in one month: the second should say "Test purchases add credits once per credit pack each month" and not come back on the next launch.
@@ -1084,7 +1084,7 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 
 ### 2.4 When something happens
 
-- **Assets list wrong or empty after a deploy** (the feed's time budget, 2026-12-21): set `TRACKING_FEED_BUDGET_SECONDS=0` on the Railway web service — the feed then waits for every read, as before. Logs: `[Tracking] feed for user … answered at its … budget` (a partial answer, normal now and then) and `[shared_reads:…]` (a read that failed after the answer).
+- **Assets list wrong or empty after a deploy** (the feed's time budget, 2026-12-21): set `TRACKING_FEED_BUDGET_SECONDS=0` on the Railway web service — the feed then waits for every read, as before. Assets slow only on 1.05 or older (2026-12-24): those apps wait up to `TRACKING_FEED_BUDGET_OLD_APP_SECONDS` (5) for a whole list; lower it, or 0 for the fast, sometimes partial answer. Logs: `[Tracking] feed for user … answered at its … budget` (a partial answer, normal now and then) and `[shared_reads:…]` (a read that failed after the answer).
 - **New migration:**
   - Studio apply + `scripts/schema_curation.py` entry: CLAUDE.md invariant 2.
   - After changing functions, run `scripts/check_function_grants.py` (read-only).

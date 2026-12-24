@@ -1021,15 +1021,20 @@ async def test_a_coins_dashed_pair_reads_the_coin_in_every_ticker_tool():
     for name in ("_fetch_stock_widget_data", "_fetch_analyst_data", "_fetch_sentiment_data",
                  "_fetch_ticker_news_data", "_fetch_price_move_data"):
         setattr(svc, name, _recorder(name))
+    # A general chat is the NORMAL screen with no symbol, as production passes it, besides no screen
+    # at all. The pair also comes under the mis-keyed "symbol", the key the model actually writes.
     for kw in (dict(screen_symbol="AAPL", screen_asset_type="STOCK"),
                dict(screen_symbol="BTCUSD", screen_asset_type="CRYPTO"),
-               dict(screen_symbol="BTC", screen_asset_type="ETF"), {}):
+               dict(screen_symbol="BTC", screen_asset_type="ETF"),
+               dict(screen_symbol=None, screen_asset_type="NORMAL"), {}):
         handlers = build_chat_tool_handlers(svc, **kw)
         for tool in ("get_stock_chart_data", "get_analyst_analysis", "get_sentiment_analysis",
                      "get_ticker_news", "explain_price_move"):
-            seen.clear()
-            out = await handlers[tool]({"ticker": "BTC-USD"})
-            assert list(seen.values()) == ["BTCUSD"], (kw, tool, seen, out)
+            for args in ({"ticker": "BTC-USD"}, {"symbol": "BTC-USD"},
+                         {"ticker": "", "symbol": "btc usd"}):
+                seen.clear()
+                out = await handlers[tool](args)
+                assert list(seen.values()) == ["BTCUSD"], (kw, tool, args, seen, out)
 
 
 @pytest.mark.asyncio
@@ -1053,19 +1058,120 @@ async def test_the_profile_tool_reads_a_separated_pair_as_that_pair_and_a_bare_t
                dict(screen_symbol="BTCUSD", screen_asset_type="CRYPTO"),
                dict(screen_symbol="BTC", screen_asset_type="ETF"),
                dict(screen_symbol="LTC", screen_asset_type="STOCK"),
-               dict(screen_symbol="GCUSD", screen_asset_type="COMMODITY"), {}):
+               dict(screen_symbol="GCUSD", screen_asset_type="COMMODITY"),
+               dict(screen_symbol=None, screen_asset_type="NORMAL"), {}):
         handlers = build_chat_tool_handlers(svc, **kw)
         for arg, want in (("BTC-USD", "BTCUSD"), ("btc usd", "BTCUSD"), ("BTC/USD", "BTCUSD"),
                           ("eth_usd", "ETHUSD"), ("GC-USD", "GCUSD"), ("si usd", "SIUSD"),
                           ("BTC", "BTC"), ("LTC", "LTC"), ("BRK-B", "BRK-B"), ("KC-USD", "KC-USD")):
-            seen.clear()
-            out = await handlers["check_asset_profile"]({"ticker": arg})
-            assert seen == [want], (kw, arg, seen, out)
+            for args in ({"ticker": arg}, {"symbol": arg}):
+                seen.clear()
+                out = await handlers["check_asset_profile"](args)
+                assert seen == [want], (kw, args, seen, out)
         # ... and what the profile tool then classes them as, on that screen.
         screen, stype = kw.get("screen_symbol"), kw.get("screen_asset_type")
         for sym, kind in (("BTCUSD", "coin"), ("ETHUSD", "coin"), ("GCUSD", "commodity"),
                           ("SIUSD", "commodity")):
             assert classify(sym, screen, stype) == kind, (kw, sym)
+
+
+@pytest.mark.asyncio
+async def test_every_coin_the_app_prices_reads_its_separated_pair_as_that_coin():
+    """Every coin of the map, not only the three-letter ones (2026-12-23 review): a guard on the
+    coin's length or shape would quietly put RENDER, VIRTUAL, 1INCH and the other long or digit-led
+    coins back on the empty "BTC-USD" read, and no row for BTC, ETH, SOL or SUI would notice. All six
+    tools that read a separated pair, in a general chat, on a stock screen and on another coin's
+    screen."""
+    from app.integrations.coingecko import SYMBOL_TO_COINGECKO_ID
+    from app.services.agents.chat_tools import build_chat_tool_handlers
+
+    coins = sorted(SYMBOL_TO_COINGECKO_ID)
+    # The sweep earns its rows only while the map holds such coins.
+    assert any(len(c) > 4 for c in coins) and any(c[0].isdigit() for c in coins)
+    svc = _svc()
+    seen: list = []
+
+    async def _fetch(ticker, *args, **kwargs):
+        seen.append(ticker)
+        return {"ticker": ticker}
+    for name in ("_fetch_stock_widget_data", "_fetch_analyst_data", "_fetch_sentiment_data",
+                 "_fetch_ticker_news_data", "_fetch_price_move_data", "_fetch_asset_profile_data"):
+        setattr(svc, name, _fetch)
+    tools = ("get_stock_chart_data", "get_analyst_analysis", "get_sentiment_analysis",
+             "get_ticker_news", "explain_price_move", "check_asset_profile")
+    for kw in (dict(screen_symbol=None, screen_asset_type="NORMAL"),
+               dict(screen_symbol="AAPL", screen_asset_type="STOCK"),
+               dict(screen_symbol="BTCUSD", screen_asset_type="CRYPTO")):
+        handlers = build_chat_tool_handlers(svc, **kw)
+        for coin in coins:
+            for arg in (f"{coin}-USD", f"{coin.lower()} usd", f"{coin}/USD"):
+                for tool in tools:
+                    seen.clear()
+                    out = await handlers[tool]({"ticker": arg})
+                    assert seen == [f"{coin}USD"], (kw, tool, arg, seen, out)
+
+
+@pytest.mark.asyncio
+async def test_the_profile_tool_reads_a_long_argument_once(monkeypatch):
+    """The profile tool tries a commodity's pair, then a coin's, then the listed ticker. The two pair
+    reads share one kept `sanitize_symbol` answer, but the listed ticker's read made its own, so a
+    long argument was normalized twice where production did it once (2026-12-23 review). Once
+    again, with the same answers: a padded ticker is still that ticker, and junk is still refused."""
+    from app.services.agents.chat_tools import build_chat_tool_handlers
+
+    calls: list = []
+    real = chat_tools.sanitize_symbol
+    monkeypatch.setattr(chat_tools, "sanitize_symbol", lambda raw: calls.append(raw) or real(raw))
+    svc = _svc()
+    asked: list = []
+
+    async def _profile(ticker, *args, **kwargs):
+        asked.append(ticker)
+        return {"ticker": ticker}
+    svc._fetch_asset_profile_data = _profile
+    try:
+        for kw in (dict(screen_symbol=None, screen_asset_type="NORMAL"),
+                   dict(screen_symbol="BTCUSD", screen_asset_type="CRYPTO")):
+            handlers = build_chat_tool_handlers(svc, **kw)
+            for arg, want in (("AAPL" + " " * 200, ["AAPL"]), ("x" * 5000, []),
+                              ("G" + "\u0345" * 2000 + "\u0316" * 1999, [])):
+                chat_tools._symbol_of.cache_clear()
+                calls.clear()
+                asked.clear()
+                out = await handlers["check_asset_profile"]({"ticker": arg})
+                assert asked == want and len(calls) == 1, (kw, arg[:8], asked, len(calls), out)
+                assert want or "error" in out, (kw, arg[:8], out)
+    finally:
+        chat_tools._symbol_of.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_the_listed_ticker_tools_refuse_a_non_text_ticker_and_read_ticker_first():
+    """Since 2026-12-23 the profile, financials and ownership tools read the ticker through a kept
+    answer, looked up by the argument itself. The argument is the model's JSON: a list or an object
+    cannot be looked up (unhashable), and is refused like any other non-symbol, never raised. When
+    both keys are there, "ticker" still wins over the mis-keyed "symbol"."""
+    from app.services.agents.chat_tools import (FINANCIALS_TOOL, OWNERSHIP_TOOL, PROFILE_TOOL,
+                                               build_chat_tool_handlers)
+
+    svc = _svc()
+    seen: list = []
+
+    async def _fetch(ticker, *args, **kwargs):
+        seen.append(ticker)
+        return {"ticker": ticker}
+    for name in ("_fetch_asset_profile_data", "_fetch_financials_data", "_fetch_ownership_data"):
+        setattr(svc, name, _fetch)
+    handlers = build_chat_tool_handlers(svc, screen_symbol=None, screen_asset_type="NORMAL")
+    for tool in (PROFILE_TOOL, FINANCIALS_TOOL, OWNERSHIP_TOOL):
+        for args in ({"ticker": ["AAPL"]}, {"ticker": {"symbol": "AAPL"}}, {"ticker": 12345.5},
+                     {"ticker": None, "symbol": ["BTC-USD"]}, {"ticker": "", "symbol": {"a": 1}}):
+            seen.clear()
+            out = await handlers[tool](args)
+            assert seen == [] and "error" in out, (tool, args, seen, out)
+        seen.clear()
+        await handlers[tool]({"ticker": "AAPL", "symbol": "MSFT"})
+        assert seen == ["AAPL"], (tool, seen)
 
 
 def test_every_commodity_alias_table_entry_names_the_apps_commodity():

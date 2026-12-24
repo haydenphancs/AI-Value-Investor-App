@@ -1213,8 +1213,9 @@ def _commodity_root(symbol: str) -> str:
 def _symbol_of(raw: str) -> Optional[str]:
     """`sanitize_symbol(raw)`, kept per argument: on a commodity screen one tool call asks for the alias
     key up to five times (four before the coin pair's read, 2026-12-23), and each read normalized the
-    whole argument again, about three times production's work on a long one (2026-12-22). A pure
-    function of the string, so a kept answer is the same answer."""
+    whole argument again, about three times production's work on a long one (2026-12-22). The
+    listed-ticker read of the profile, financials and ownership tools shares it too (2026-12-23). A
+    pure function of the string, so a kept answer is the same answer."""
     return sanitize_symbol(raw)
 
 
@@ -1523,9 +1524,14 @@ def build_chat_tool_handlers(
         # NEVER canonicalised to a coin pair — on any screen: "LTC" is LTC Properties (the
         # tools would refuse Litecoin's "LTCUSD" outright), "BTC" the listed Bitcoin trust.
         # Each tool says what it resolved to (`resolved_as`). Same closed-vocabulary gate as
-        # `_resolve`, with the same mis-keyed `symbol` fallback.
+        # `_resolve`, with the same mis-keyed `symbol` fallback. Read through `_symbol_of`, the
+        # answer the profile tool's two pair reads have just kept for this argument: its own
+        # `sanitize_symbol` normalized a long argument a second time, twice production's work
+        # (2026-12-23). Only text is looked up (a list or dict is unhashable); `sanitize_symbol`
+        # refuses anything else, so the answer is the same.
         a = args if isinstance(args, dict) else {}
-        return sanitize_symbol(a.get("ticker") or a.get("symbol"))
+        raw = a.get("ticker") or a.get("symbol")
+        return _symbol_of(raw) if isinstance(raw, str) else None
 
     async def _financials(args: Dict[str, Any]) -> Dict[str, Any]:
         a = args if isinstance(args, dict) else {}

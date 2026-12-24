@@ -7809,7 +7809,7 @@ real feed to pin the two together.
   an even-length hex token of up to 400 characters; both device routes answer 503
   `NOTIFICATIONS_UNAVAILABLE` when the write fails.
 * **Every alert names its recipient** (2026-12-22). A phone's device row can outlive its
-  account's session there (a session that ends on a dead credential sends no detach), so
+  account's session there (a detach needs a live credential, and some session ends send none), so
   `PushDispatchService._deliver` adds `recipient_tag`, a digest of the user id
   (`push_recipient_tag`), last in the payload. The app opens and marks read only for the
   account it names, and never banners or badges another account's alert in the open app

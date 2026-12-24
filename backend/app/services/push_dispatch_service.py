@@ -165,9 +165,9 @@ ADMIN_TEST_KEY_PREFIX = "admintest:"
 
 #: The payload key naming the account a push was SENT to (`push_recipient_tag`). The app opens a
 #: tapped push only inside that account (auth.md §7). Before it, a push tapped at the sign-in
-#: wall went to whoever the app guessed owned it, and a session that ended on a dead credential
-#: sends no detach, so this phone's device row (and its alerts) stays with that account while
-#: the next one signs in. A top-level key like `kind`: an old build ignores it.
+#: wall went to whoever the app guessed owned it, and a detach needs a live credential (some
+#: session ends send none), so this phone's device row (and its alerts) can stay with that
+#: account while the next one signs in. A top-level key like `kind`: an old build ignores it.
 RECIPIENT_TAG_KEY = "recipient_tag"
 #: Part of the derivation. A build in the field compares against exactly this one, so a new
 #: derivation ships under a NEW payload key, never in place.

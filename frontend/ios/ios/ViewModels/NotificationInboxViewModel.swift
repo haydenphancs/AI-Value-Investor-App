@@ -428,7 +428,7 @@ final class NotificationInboxViewModel: ObservableObject {
         }
         do {
             let result = try await repository.markRead(dedupKeys: [dedupKey])
-            guard session == sessionEpoch else { return }
+            guard readAnswerApplies(sentTo: sentTo, session: session) else { return }
             // A tap also starts a count read; one answered before this write must not land on top.
             readEpoch &+= 1
             unreadCount = result.unreadCount
@@ -443,25 +443,52 @@ final class NotificationInboxViewModel: ObservableObject {
         }
     }
 
-    /// Only for a session that exists (signed in or healing) and has not ended since: a dedup
-    /// key is not unique across accounts, so one held at the sign-in wall could mark the NEXT
-    /// user's own row read. Within a session, `sentTo` stops one that heals as another account.
+    /// Only for a session that exists (signed in or healing). An untagged read also only for the
+    /// inbox session it was tapped in (`heldReadIsLive`): a dedup key is not unique across
+    /// accounts, so one held at the sign-in wall could mark the NEXT user's own row read. A tagged
+    /// one is judged by its account when it is sent, so it never marks another account's row.
+    /// A read that cannot be held is dropped, and the log says so (its caller logged "deferred").
     private func holdRead(_ dedupKey: String, sentTo: String?, session: Int) {
-        guard session == sessionEpoch,
-              AppActions.shared.isSignedIn || AppActions.shared.isRestoringSession else { return }
+        guard heldReadIsLive(sentTo: sentTo, session: session),
+              AppActions.shared.isSignedIn || AppActions.shared.isRestoringSession else {
+            log.info("mark-as-read dropped: no session can hold it (tagged: \(sentTo != nil, privacy: .public))")
+            return
+        }
         heldReadKeys.insert(HeldRead(dedupKey: dedupKey, sentTo: sentTo))
+    }
+
+    /// Whether a Mark as Read tapped under `session` may still be held or sent. A TAGGED read
+    /// names the account its push was sent to and is judged by that account when it is sent
+    /// (`markReadFromNotificationAction`), so a reset for the SAME account does not end it: the
+    /// Alerts tab resets on every identity move, a reconnect's included, and that reset used to
+    /// lose every held read but the first (2026-12-24). An untagged one names no account, so only
+    /// the inbox session it was tapped in may send it.
+    private func heldReadIsLive(sentTo: String?, session: Int) -> Bool {
+        sentTo != nil || session == sessionEpoch
+    }
+
+    /// Whether a Mark as Read's answer may set the count. It is the answering account's count: a
+    /// tagged read's only while that account is still the one signed in (a reset for the same
+    /// account keeps it), an untagged one's only within the inbox session it was sent in.
+    private func readAnswerApplies(sentTo: String?, session: Int) -> Bool {
+        guard sentTo != nil else { return session == sessionEpoch }
+        return AppActions.shared.pushRecipient(sentTo) == .signedInAccount
     }
 
     /// Send the reads that did not land: on every unread refresh (sign-in, foreground) and when a
     /// session heals. No request when nothing is held. A failure holds the key again, and each
     /// is judged again against the account signed in now (`markReadFromNotificationAction`).
+    /// Each read is judged on its own: a reset during the loop ends only the untagged ones.
     func retryHeldReads() async {
         guard !heldReadKeys.isEmpty else { return }
         let held = heldReadKeys
         heldReadKeys = []
         let session = sessionEpoch
         for read in held {
-            guard session == sessionEpoch else { return }
+            guard heldReadIsLive(sentTo: read.sentTo, session: session) else {
+                log.info("held mark-as-read dropped: it names no account, and the inbox was reset since it was held")
+                continue
+            }
             await markReadFromNotificationAction(dedupKey: read.dedupKey, sentTo: read.sentTo)
         }
     }
@@ -576,13 +603,22 @@ final class NotificationInboxViewModel: ObservableObject {
     ///
     /// auth.md §7: any store not keyed by user id must be reset when a session ends, or
     /// the next account to sign in on this device inherits the previous user's rows.
+    ///
+    /// Also run by the Alerts tab on every identity move, and a reconnect of the SAME account is
+    /// one. So a held read stays only when it names the account signed in now: every session end
+    /// clears the profile before it gets here (an account switch names the account coming in),
+    /// and an untagged read names no account, so neither keeps any.
     func reset() {
         loadTask?.cancel()
         isFullLoadInFlight = false
         invalidatePaging()
         sessionEpoch &+= 1
         readEpoch &+= 1
-        heldReadKeys = []
+        let kept = heldReadKeys.filter { AppActions.shared.pushRecipient($0.sentTo) == .signedInAccount }
+        if kept.count != heldReadKeys.count {
+            log.info("held mark-as-read dropped at reset: \(self.heldReadKeys.count - kept.count, privacy: .public)")
+        }
+        heldReadKeys = kept
         items = []
         unreadCount = 0
         nextCursor = nil

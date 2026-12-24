@@ -5,7 +5,9 @@ the Alerts tab. Everything it used to get for free by dying with the view (an en
 dropped page, a cancelled request) is now a rule somebody has to write down. 2026-12-19 bugs:
 cancelled requests toasted "Couldn't …", rows stayed "New" forever, a failed load marked alerts
 read unseen, a stale page was spliced into a refreshed list, paging stalled under a filter, and
-a push tapped at the sign-in wall opened inside the next account.
+a push tapped at the sign-in wall opened inside the next account. 2026-12-24: a lock-screen Mark
+as Read held through a same-account reconnect was dropped by the Alerts tab's reset, and a sign-in
+fan-out cut at its identity fence stayed cut for the rest of the process.
 
 There is no XCTest target, so these are source scans: comment-stripped, bound to one declaration,
 and every check is run against an in-memory mutant that must FAIL it.
@@ -166,13 +168,24 @@ def _a_read_never_crosses_a_session(src: str) -> None:
     for header, call in (
         ("func markRead(_ item: NotificationEventDTO) async", "repository.markRead(ids:"),
         ("func markAllRead() async", "repository.markAllRead()"),
-        ("func markReadFromNotificationAction(dedupKey: String?, sentTo: String?) async",
-         "repository.markRead(dedupKeys:"),
     ):
         _ordered(
             _block(src, header), "let session = sessionEpoch", call,
             "guard session == sessionEpoch", "unreadCount = result.unreadCount",
         )
+    # A tapped push's read names its account, so its answer is judged by that account: a reset for
+    # the same account keeps it, any other account drops it. An untagged one, by the session.
+    _ordered(
+        _block(src, "func markReadFromNotificationAction(dedupKey: String?, sentTo: String?) async"),
+        "let session = sessionEpoch", "repository.markRead(dedupKeys:",
+        "guard readAnswerApplies(sentTo: sentTo, session: session) else { return }",
+        "unreadCount = result.unreadCount",
+    )
+    _ordered(
+        _block(src, "private func readAnswerApplies(sentTo: String?, session: Int) -> Bool"),
+        "guard sentTo != nil else { return session == sessionEpoch }",
+        "return AppActions.shared.pushRecipient(sentTo) == .signedInAccount",
+    )
 
 
 def _paging_continues_under_a_filter(src: str) -> None:
@@ -291,26 +304,87 @@ def _the_shell_asks_again_when_the_session_settles(src: str) -> None:
 
 def _a_read_that_did_not_land_is_retried(src: str) -> None:
     hold = _block(src, "private func holdRead(")
-    _ordered(hold, "guard session == sessionEpoch", "isSignedIn", "isRestoringSession", "insert(")
+    _ordered(hold, "guard heldReadIsLive(sentTo: sentTo, session: session)", "isSignedIn",
+             "isRestoringSession", "insert(")
     assert _block(
         src, "func markReadFromNotificationAction(dedupKey: String?, sentTo: String?) async"
     ).count("holdRead(dedupKey, sentTo: sentTo, session: session)") == 3
     _ordered(
         _block(src, "func retryHeldReads() async"),
         "!heldReadKeys.isEmpty", "heldReadKeys = []",
-        "guard session == sessionEpoch",
+        "guard heldReadIsLive(sentTo: read.sentTo, session: session)",
         "markReadFromNotificationAction(dedupKey: read.dedupKey, sentTo: read.sentTo)",
     )
     _ordered(
         _block(src, "func refreshUnreadCount() async"),
         "isSignedIn", "await retryHeldReads()", "repository.fetchNotifications",
     )
-    assert "heldReadKeys = []" in _block(src, "func reset()"), "sent under the next account"
+
+
+def _a_held_read_outlives_a_reset_for_its_account(src: str) -> None:
+    """The Alerts tab resets the inbox on every identity move, a same-account reconnect's included,
+    and the reset cleared every held read: a Mark as Read tapped on the lock screen while the
+    session was healing was lost. A read tagged with its account now outlives a reset for that
+    account, and is still judged by it when sent; an untagged one (a dedup key repeats across
+    accounts) still dies with its inbox session. A reset keeps a read only for the account signed
+    in at that moment."""
+    live = _block(src, "private func heldReadIsLive(sentTo: String?, session: Int) -> Bool")
+    assert re.fullmatch(r"\{\s*sentTo != nil \|\| session == sessionEpoch\s*\}", live), (
+        "a held read is no longer judged by its account when tagged and by its session otherwise")
+    reset = _block(src, "func reset()")
+    assert "heldReadKeys = []" not in reset, "a reset for the same account drops its held reads again"
+    _ordered(
+        reset,
+        "let kept = heldReadKeys.filter { AppActions.shared.pushRecipient($0.sentTo) == .signedInAccount }",
+        "heldReadKeys = kept",
+    )
+    loop = _block(_block(src, "func retryHeldReads() async"), "for read in held")
+    _ordered(loop, "guard heldReadIsLive(sentTo: read.sentTo, session: session) else {", "continue",
+             "markReadFromNotificationAction(dedupKey: read.dedupKey, sentTo: read.sentTo)")
+    assert "return" not in loop, "a reset during the retry abandons every read after it, tagged or not"
+
+
+def _every_dropped_read_is_logged(src: str) -> None:
+    """A held read that is never sent leaves its row unread, and nothing said why (2026-12-24)."""
+    _ordered(_block(src, "private func holdRead("), "else {", "log.info(", "return", "}",
+             "heldReadKeys.insert(")
+    _ordered(_block(_block(src, "func retryHeldReads() async"), "for read in held"),
+             "else {", "log.info(", "continue")
+    _ordered(_block(src, "func reset()"), "if kept.count != heldReadKeys.count {", "log.info(",
+             "heldReadKeys = kept")
 
 
 def _a_healed_session_retries_too(src: str) -> None:
     healed = _block(src, "if let userId, userId == lastAuthenticatedUserId {")
     _ordered(healed, "retryHeldReads()", "return")
+
+
+def _a_cut_fan_out_is_finished_for_its_account(src: str) -> None:
+    """A same-credential restore that failed for a transient reason while a sign-in's fan-out was
+    in its StoreKit / credits awaits disarmed the client, which moved the identity, so the fence
+    stopped the fan-out. `lastAuthenticatedUserId` still named the account, so every heal took the
+    same-account branch and never did the work below the fence: the Learn progress kept at the last
+    session end, the Learn stores and the badge waited for the next launch (2026-12-24)."""
+    oa = _block(src, "private func onAuthenticated(userId: String? = nil, identity: Int) async")
+    healed = _block(oa, "if let userId, userId == lastAuthenticatedUserId {")
+    _ordered(_block(healed, "if fanOutOwedTo == userId"), "fanOutOwedTo = nil",
+             "finishCutFanOut(userId: userId)")
+    _ordered(healed, "if fanOutOwedTo == userId", "return")
+    full = oa.replace(healed, "")
+    # Numbered before the first await, so a fan-out that resumes after a newer one started knows.
+    _ordered(full, "lastAuthenticatedUserId = userId", "fanOutOwedTo = nil", "fanOutsStarted &+= 1",
+             "let fanOut = fanOutsStarted", "await StoreKitService.shared.drainUnfinishedTransactions()",
+             "guard identity == identityGeneration else")
+    _ordered(_block(full, "guard identity == identityGeneration else"),
+             "noteCutFanOut(userId: userId, fanOut: fanOut)", "return")
+    _ordered(
+        _block(src, "private func noteCutFanOut(userId: String?, fanOut: Int)"),
+        "guard let userId, userId == lastAuthenticatedUserId, fanOut == fanOutsStarted else { return }",
+        "if auth.status == .authenticated, user.profile?.id == userId {",
+        "finishCutFanOut(userId: userId)", "} else {", "fanOutOwedTo = userId",
+    )
+    _ordered(_block(src, "private func finishCutFanOut(userId: String)"),
+             "EndedLearnProgress.restore(for: userId)", "hydrateLearnStores()", "refreshUnreadCount()")
 
 
 def _two_investors_are_two_rows(src: str) -> None:
@@ -371,6 +445,11 @@ _CASES = [
         ("sessionEpoch &+= 1", ""),
         ("repository.markAllRead()\n                guard session == sessionEpoch else { return }",
          "repository.markAllRead()"),
+        ("guard readAnswerApplies(sentTo: sentTo, session: session) else { return }", ""),
+        ("guard sentTo != nil else { return session == sessionEpoch }",
+         "guard sentTo != nil else { return true }"),
+        ("return AppActions.shared.pushRecipient(sentTo) == .signedInAccount",
+         "return AppActions.shared.pushRecipient(sentTo) != .anotherAccount"),
     ]),
     (_paging_continues_under_a_filter, _SECTION, [
         ('.task(id: "\\(viewModel.pagingKey)|\\(groups.count)")', ".task"),
@@ -425,14 +504,52 @@ _CASES = [
     ]),
     (_a_read_that_did_not_land_is_retried, _VM, [
         ("await retryHeldReads()", ""),
-        ("heldReadKeys = []\n        items = []", "items = []"),
         ("AppActions.shared.isSignedIn || AppActions.shared.isRestoringSession else", "true else"),
+        ("guard heldReadIsLive(sentTo: sentTo, session: session),", "guard true,"),
+        ("guard heldReadIsLive(sentTo: read.sentTo, session: session) else {", "if false {"),
+    ]),
+    (_a_held_read_outlives_a_reset_for_its_account, _VM, [
+        # What the reset and the retry did before 2026-12-24.
+        ("        heldReadKeys = kept\n", "        heldReadKeys = []\n"),
+        ("guard heldReadIsLive(sentTo: read.sentTo, session: session) else {",
+         "guard session == sessionEpoch else {"),
+        ("                continue\n", "                return\n"),
+        # Kept across a session end, or kept untagged.
+        ("pushRecipient($0.sentTo) == .signedInAccount", "pushRecipient($0.sentTo) != .anotherAccount"),
+        ("sentTo != nil || session == sessionEpoch", "session == sessionEpoch"),
+        ("sentTo != nil || session == sessionEpoch", "sentTo != nil && session == sessionEpoch"),
+        ("sentTo != nil || session == sessionEpoch", "true"),
+    ]),
+    (_every_dropped_read_is_logged, _VM, [
+        ('            log.info("mark-as-read dropped: no session can hold it (tagged: '
+         '\\(sentTo != nil, privacy: .public))")\n', ""),
+        ('                log.info("held mark-as-read dropped: it names no account, and the inbox was '
+         'reset since it was held")\n', ""),
+        ('            log.info("held mark-as-read dropped at reset: '
+         '\\(self.heldReadKeys.count - kept.count, privacy: .public)")\n', ""),
     ]),
     (_a_tapped_read_fences_the_count_read_beside_it, _VM, [
         ("readEpoch &+= 1\n            unreadCount = result.unreadCount", "unreadCount = result.unreadCount"),
     ]),
     (_a_healed_session_retries_too, _STATE, [
         ("Task { await NotificationInboxViewModel.shared.retryHeldReads() }", ""),
+    ]),
+    (_a_cut_fan_out_is_finished_for_its_account, _STATE, [
+        # The process before 2026-12-24: the fence just stopped, and nothing finished the work.
+        ("            noteCutFanOut(userId: userId, fanOut: fanOut)\n", ""),
+        ("            if fanOutOwedTo == userId {\n                fanOutOwedTo = nil\n"
+         "                finishCutFanOut(userId: userId)\n            }\n", ""),
+        # Finished twice, or for a session still disarmed, or never cleared.
+        (", fanOut == fanOutsStarted else { return }", " else { return }"),
+        ("        fanOutOwedTo = nil\n        fanOutsStarted &+= 1\n", "        fanOutsStarted &+= 1\n"),
+        ("        fanOutsStarted &+= 1\n        let fanOut = fanOutsStarted\n",
+         "        let fanOut = fanOutsStarted\n"),
+        ("if auth.status == .authenticated, user.profile?.id == userId {", "if true {"),
+        ("guard let userId, userId == lastAuthenticatedUserId,", "guard let userId,"),
+        # Finished without what it owed.
+        ("        EndedLearnProgress.restore(for: userId)\n        hydrateLearnStores()\n",
+         "        hydrateLearnStores()\n"),
+        ("        Task { await inbox.refreshUnreadCount() }\n", ""),
     ]),
     (_two_investors_are_two_rows, _SECTION, [
         ('|\\(item.route["whale_id"] ?? "")', ""),

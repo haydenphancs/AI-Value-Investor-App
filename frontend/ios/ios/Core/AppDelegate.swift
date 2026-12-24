@@ -138,8 +138,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let info = notification.request.content.userInfo
         let forThisSession = await MainActor.run { () -> Bool in
             // Sent to ANOTHER account: this phone's device row outlived that account's session
-            // here (a dead credential sends no detach). It does nothing inside this one: its
-            // badge is that account's unread count, and its banner that account's alert.
+            // here (a detach needs a live credential, and some session ends send none). It does
+            // nothing inside this one: its badge is that account's unread count, and its banner
+            // that account's alert.
             let sentTo = PushRecipientTag.tag(in: info)
             guard AppActions.shared.pushRecipient(sentTo) != .anotherAccount else { return false }
             syncBadge(from: info)

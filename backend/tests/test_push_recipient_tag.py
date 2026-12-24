@@ -1,8 +1,8 @@
 """Every alert push names the account it was sent to, and that name never reaches a log (2026-12-22).
 
-Why: this phone's device row can outlive its account's session here. A session that ends on a
-dead credential sends no detach, and the device-token DELETE is scoped by user id AND token, so
-the previous account's alerts keep arriving while the next account is signed in. The app used to
+Why: this phone's device row can outlive its account's session here. A detach needs a live
+credential, and some session ends send none; the device-token DELETE is scoped by user id AND
+token, so the previous account's alerts can keep arriving while the next account is signed in. The app used to
 GUESS whose a tapped push was (auth.md §7). Now the server says it: `_deliver`, the only alert send
 there is, adds `recipient_tag` = `push_recipient_tag(user_id)` to every payload, last, so no route
 can carry another account's tag over it. The app recomputes the tag from the signed-in profile's

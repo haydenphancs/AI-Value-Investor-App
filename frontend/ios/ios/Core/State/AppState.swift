@@ -165,8 +165,9 @@ final class AppState {
     /// Whether the parked push may still open.
     ///
     /// A tagged push opens only inside the account it was sent to: this phone's device row can
-    /// outlive its account's session (a dead credential sends no detach), so an alert can arrive
-    /// for an account that no longer owns the phone. An untagged one keeps the best guess below:
+    /// outlive its account's session (a detach needs a live credential, and some session ends send
+    /// none), so an alert can arrive for an account that no longer owns the phone. An untagged one
+    /// keeps the best guess below:
     /// one tapped at the sign-in wall waits for whoever signs in next, hours later it is a
     /// surprise, and for a DIFFERENT account it is the previous user's alert. Aged from the TAP,
     /// never the delivery: an hours-old alert tapped just now must open.
@@ -1146,6 +1147,12 @@ final class AppState {
             PushNotificationManager.shared.flushPendingToken()
             // A read of a tapped push that the `.restoring` window refused. Self-gating too.
             Task { await NotificationInboxViewModel.shared.retryHeldReads() }
+            // This account's last fan-out stopped at its identity fence while the account stayed
+            // signed in (`noteCutFanOut`), so the work below that fence never ran. Once, here.
+            if fanOutOwedTo == userId {
+                fanOutOwedTo = nil
+                finishCutFanOut(userId: userId)
+            }
             // The widget too, and for a reason of its own: its session gate must be open for
             // every signed-in user, and this branch is the only one a heal from `.restoring`
             // reaches. Cheap when nothing moved — the force is suppressed against a run that
@@ -1187,6 +1194,11 @@ final class AppState {
         }
         lastAuthenticatedUserId = userId
         if let userId { UserDefaults.standard.set(userId, forKey: Self.deviceStoresOwnerKey) }
+        // This fan-out runs in full from here, so nothing is owed any more; the serial tells a
+        // fan-out its fence cut short whether it is still the newest one (`noteCutFanOut`).
+        fanOutOwedTo = nil
+        fanOutsStarted &+= 1
+        let fanOut = fanOutsStarted
 
         // The guest claim that belongs FIRST — before any read of the user's data — has
         // already run, in `claimGuestDataForIncomingIdentity`, before `.authenticated` was
@@ -1208,9 +1220,11 @@ final class AppState {
         await refreshCredits()
         // The two awaits above can take seconds. If the session ended during them, everything below
         // would run for an account that is gone: its settings and Learn rows pulled into (or pushed
-        // from) stores that were just cleared for the next one.
+        // from) stores that were just cleared for the next one. Not every move of the identity ends
+        // the session, though: `noteCutFanOut` keeps what is skipped here for this account.
         guard identity == identityGeneration else {
             WidgetRefreshService.shared.noteSettleRefused()
+            noteCutFanOut(userId: userId, fanOut: fanOut)
             return
         }
         SettingsSyncManager.shared.hydrate()
@@ -1237,6 +1251,34 @@ final class AppState {
         // already cleared the snapshots, which otherwise leaves that widget blank until the
         // next foreground. Last, and after that discard, on purpose: see the helper.
         settleWidgetSession(userId: userId, identity: identity)
+    }
+
+    /// `onAuthenticated`'s fence stopped a fan-out: its identity moved during the StoreKit and
+    /// credits awaits. A session end clears `lastAuthenticatedUserId`, and a newer fan-out moves the
+    /// serial; either way nothing is owed (the next sign-in, or that fan-out, does it all). What is
+    /// left is a disarm that kept the account (`enterRestoringWindow`: a restore of the same
+    /// credential failed for a transient reason while a sign-in's fan-out was in flight). Every heal
+    /// from there takes `onAuthenticated`'s same-account branch, which never did the work below the
+    /// fence, so it waited for the next launch (2026-12-24). It is owed to this account and runs
+    /// once: here when the session has already healed, else at the heal.
+    private func noteCutFanOut(userId: String?, fanOut: Int) {
+        guard let userId, userId == lastAuthenticatedUserId, fanOut == fanOutsStarted else { return }
+        if auth.status == .authenticated, user.profile?.id == userId {
+            finishCutFanOut(userId: userId)
+        } else {
+            fanOutOwedTo = userId
+        }
+    }
+
+    /// What a cut fan-out skipped that the same-account branch does not do itself: the Learn
+    /// progress kept at the last session end (restored before the Learn stores hydrate, as in the
+    /// fan-out), the Learn stores, and the unread badge. The settings hydrate, the push token, the
+    /// Saturday summary and the widget are that branch's own calls, so they are not repeated here.
+    private func finishCutFanOut(userId: String) {
+        EndedLearnProgress.restore(for: userId)
+        hydrateLearnStores()
+        let inbox = NotificationInboxViewModel.shared
+        Task { await inbox.refreshUnreadCount() }
     }
 
     /// Hand the Home Screen widget to the identity that just settled. Called from BOTH branches
@@ -1380,6 +1422,15 @@ final class AppState {
             if let pushOwner = oldValue ?? stampOrLaunchOwner { endedSessionUserId = pushOwner }
         }
     }
+
+    /// The account whose fan-out stopped at its identity fence while it stayed signed in, so the
+    /// same-account branch still owes it the work below that fence (`noteCutFanOut`). Never read
+    /// for any other account. Every full fan-out clears it, and the first sign-in after a session
+    /// end is always a full one. Kept apart from `lastAuthenticatedUserId`, whose nil means a
+    /// session END.
+    private var fanOutOwedTo: String?
+    /// Bumped by every full fan-out, so a fan-out its fence stopped can tell a newer one started.
+    private var fanOutsStarted = 0
 
     /// True once we have operated tokenless while still holding a credential — see
     /// `enterRestoringWindow()`. Consumed by the next successful `onAuthenticated`.

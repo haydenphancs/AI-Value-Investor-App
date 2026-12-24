@@ -1116,6 +1116,103 @@ def _quality_book(n):
     return _FakeSupabase({"portfolio_items": items, "watchlist_items": meta})
 
 
+# ── The quality budget, driven: spent on the loop's own clock, never raced ──
+# A budget of a few tenths of a second raced the machine: on a busy process the cache reads
+# alone could spend it, so no build started and the assertions saw nothing (2026-12-22: under
+# in-process GIL load, ten of these tests failed on every run). A test now parks what must
+# still be building, waits until it is parked, then spends the budget at once.
+
+import contextlib as _contextlib  # noqa: E402
+
+
+@_contextlib.contextmanager
+def _loop_clock():
+    """Hands the running loop's clock to the test: yields ``advance(seconds)``, which moves
+    `loop.time()` forward at once, with no sleep. It is the clock the quality budget's
+    deadline and every `asyncio.wait_for` read, so a budget ends where the test says, never
+    because a busy machine ran slow."""
+    loop = _asyncio.get_running_loop()
+    real, skew = loop.time, [0.0]
+
+    def advance(seconds):
+        skew[0] += seconds
+
+    loop.time = lambda: real() + skew[0]
+    try:
+        yield advance
+    finally:
+        del loop.time
+
+
+def _scaled_quality_clock(monkeypatch, budget=3600.0):
+    """The production per-read / budget ratio, at a budget (an hour) no busy machine spends
+    by itself: the test spends it with `_loop_clock`'s ``advance``."""
+    ratio = svc.QUALITY_TICKER_TIMEOUT_SECONDS / svc.QUALITY_TOTAL_BUDGET_SECONDS
+    monkeypatch.setattr(svc, "QUALITY_TOTAL_BUDGET_SECONDS", budget)
+    monkeypatch.setattr(svc, "QUALITY_TICKER_TIMEOUT_SECONDS", budget * ratio)
+
+
+async def _parked():
+    """A build that never ends by itself. It arms no timer, so no clock jump ends it either:
+    only the test's cleanup (`_cancel_quality_builds`) does."""
+    await _asyncio.get_running_loop().create_future()
+
+
+async def _loop_passes(n=50):
+    """``n`` loop passes: what is already scheduled (a finished build's rating on its way to
+    its waiter) runs to its end. Nothing here reads a clock."""
+    for _ in range(n):
+        await _asyncio.sleep(0)
+
+
+class _Arrivals:
+    """Calls the fake raters report (a build started, a rating asked). A test waits for the
+    k-th one on an Event: a few loop passes, never a clock."""
+
+    def __init__(self):
+        self.seen = []
+        self._at = {}
+
+    def __call__(self, item):
+        self.seen.append(item)
+        if len(self.seen) in self._at:
+            self._at[len(self.seen)].set()
+
+    def at(self, k):
+        """The Event set once ``k`` calls were seen."""
+        event = self._at.setdefault(k, _asyncio.Event())
+        if len(self.seen) >= k:
+            event.set()
+        return event
+
+
+async def _quality_past_the_budget(ready):
+    """One quality request whose budget ends when the test says. Once ``ready`` is set (each
+    build the test parks has started, every other rating has been asked) and the loop has run
+    what that left scheduled, the whole budget is spent at once and the answer returned.
+    Builds are left as they are: the caller cancels them (`_cancel_quality_builds`)."""
+    with _loop_clock() as advance:
+        req = _asyncio.create_task(
+            svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1"))
+        waiting = _asyncio.ensure_future(ready.wait())
+        try:
+            # Each cap is a hang guard, never a race: each wait is a few loop passes.
+            await _asyncio.wait({req, waiting}, timeout=30,
+                                return_when=_asyncio.FIRST_COMPLETED)
+            if not ready.is_set():
+                if req.done():
+                    req.result()        # a request that raised fails with its own error
+                    raise AssertionError("the request answered before its builds were parked")
+                raise AssertionError("the builds the test parks never started (hang guard)")
+            await _loop_passes()
+            advance(svc.QUALITY_TOTAL_BUDGET_SECONDS + 1)
+            return await _asyncio.wait_for(req, 30)
+        finally:
+            for t in (req, waiting):
+                t.cancel()
+            await _asyncio.gather(req, waiting, return_exceptions=True)
+
+
 @pytest.mark.asyncio
 async def test_quality_mix_buckets_and_not_rated_on_failure(monkeypatch):
     supabase = _FakeSupabase({
@@ -1184,24 +1281,29 @@ async def test_quality_mix_caps_the_holdings_rated(monkeypatch):
 @pytest.mark.asyncio
 async def test_quality_mix_timeout_is_not_rated(monkeypatch):
     _install_fakes(monkeypatch, _quality_book(2), _FakeFMP())
-    monkeypatch.setattr(svc, "QUALITY_TOTAL_BUDGET_SECONDS", 0.05)
+    _scaled_quality_clock(monkeypatch)
+    started = _Arrivals()
 
     async def slow(t):
-        await _asyncio.sleep(1)
+        started(t)
+        await _parked()                         # still building at the budget
         return _Snap(5)
 
     monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
                         staticmethod(lambda: _every_axis(slow)))
-    q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
-    for d in q.dimensions:
-        assert {b.key: b.count for b in d.buckets}["not_rated"] == 2
-        assert d.pending == 2, "not read in time is PENDING, so the app offers Refresh"
-    # The builds that hit the budget are left RUNNING (they warm the caches a re-tap
-    # reads), never cancelled — and a build holds its slot to the end, so only one wave
-    # (`QUALITY_CONCURRENCY`) ever started. Clean them up so they do not outlive the loop.
-    left = list(svc._QUALITY_BUILDS)
-    assert len(left) == svc.QUALITY_CONCURRENCY and not any(t.done() for t in left)
-    await _cancel_quality_builds()
+    try:
+        q = await _quality_past_the_budget(started.at(svc.QUALITY_CONCURRENCY))
+        for d in q.dimensions:
+            assert {b.key: b.count for b in d.buckets}["not_rated"] == 2
+            assert d.pending == 2, "not read in time is PENDING, so the app offers Refresh"
+        # The builds that hit the budget are left RUNNING (they warm the caches a re-tap
+        # reads), never cancelled — and a build holds its slot to the end, so only one wave
+        # (`QUALITY_CONCURRENCY`) ever started.
+        left = list(svc._QUALITY_BUILDS)
+        assert len(left) == svc.QUALITY_CONCURRENCY and not any(t.done() for t in left)
+        assert len(started.seen) == svc.QUALITY_CONCURRENCY
+    finally:
+        await _cancel_quality_builds()      # so they do not outlive the loop
 
 
 @pytest.mark.asyncio
@@ -1406,9 +1508,10 @@ def _growth_card(rating):
     return SnapshotItemResponse(category="Growth", rating=rating, metrics=[])
 
 
-def _real_growth_service(monkeypatch, *, delay, rating, degraded):
+def _real_growth_service(monkeypatch, *, delay=0, rating, degraded, hold=None):
     """The REAL GrowthSnapshotService (its tiers, in-flight dedup and cancel handling),
-    with only the FMP build and the Supabase tier stubbed."""
+    with only the FMP build and the Supabase tier stubbed. ``hold``: an async callable each
+    build awaits instead of sleeping ``delay`` (a build that ends when the test lets it)."""
     monkeypatch.setattr(_gs, "_cache", {})
     monkeypatch.setattr(_gs, "_inflight", {})
     monkeypatch.setattr(_gs, "_degraded_by_key", {})
@@ -1418,7 +1521,10 @@ def _real_growth_service(monkeypatch, *, delay, rating, degraded):
 
     async def compute(ticker):
         builds.append(ticker)
-        await _asyncio.sleep(delay)
+        if hold is not None:
+            await hold(ticker)
+        else:
+            await _asyncio.sleep(delay)
         return _growth_card(rating), list(degraded)
 
     # The peek reads with raise_errors=True (round-5 review); a one-argument stub would raise
@@ -1448,33 +1554,72 @@ async def _rated_four(t):
     return _Snap(4)
 
 
+class _JoinWatch(dict):
+    """`growth_snapshot_service._inflight` that tells the test when a caller JOINS a build:
+    only a joiner reads an entry (`_inflight[key]`), in the step that awaits that build."""
+
+    def __init__(self, joined):
+        super().__init__()
+        self.joined = joined
+
+    def __getitem__(self, key):
+        self.joined.set()
+        return super().__getitem__(key)
+
+
 @pytest.mark.asyncio
 async def test_quality_timeout_never_fails_the_shared_build_its_joiners_wait_on(monkeypatch):
     """A quality tap that LEADS a cold growth build and times out must not cancel it: the
     stock overview / a report / a chat tool joined on the same build get its answer, not
-    `RuntimeError("in-flight fetch was cancelled")`, and a re-tap reads the warm cache."""
+    `RuntimeError("in-flight fetch was cancelled")`, and a re-tap reads the warm cache.
+
+    Driven, never raced (`_loop_clock`): the joiner joins while both growth builds are held,
+    the budget is spent at once, and only then are the builds let end."""
     _install_fakes(monkeypatch, _letter_book(2), _FakeFMP())
-    monkeypatch.setattr(svc, "QUALITY_TOTAL_BUDGET_SECONDS", 0.05)
-    inst, builds = _real_growth_service(monkeypatch, delay=0.3, rating=4, degraded=[])
-    _with_real_growth(monkeypatch, _rated_four)
+    _scaled_quality_clock(monkeypatch)
+    release, joined, asked = _asyncio.Event(), _asyncio.Event(), _Arrivals()
 
-    async def join_when_led():
-        for _ in range(200):
-            if "growth_snapshot:SA" in _gs._inflight:
-                break
-            await _asyncio.sleep(0.005)
-        assert "growth_snapshot:SA" in _gs._inflight, "the quality call never led the build"
-        return await inst.get_growth_snapshot("SA")
+    async def hold(t):                          # the two cold growth builds: held
+        asked(t)
+        await release.wait()
 
-    joiner = _asyncio.create_task(join_when_led())
-    q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
-    growth = {d.key: {b.key: b for b in d.buckets} for d in q.dimensions}["growth"]
-    assert growth["not_rated"].count == 2, "the quality call itself gave up in time"
-    assert next(d for d in q.dimensions if d.key == "growth").pending == 2
+    async def rated_four(t):
+        asked(t)
+        return _Snap(4)
 
-    card = await joiner
-    assert card.rating == 4, "the joiner got the build's answer, not a cancelled build"
-    await _asyncio.gather(*list(svc._QUALITY_BUILDS), return_exceptions=True)
+    inst, builds = _real_growth_service(monkeypatch, rating=4, degraded=[], hold=hold)
+    monkeypatch.setattr(_gs, "_inflight", _JoinWatch(joined))
+    _with_real_growth(monkeypatch, rated_four)
+    joiner = None
+    with _loop_clock() as advance:
+        req = _asyncio.create_task(
+            svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1"))
+        try:
+            # Each cap is a hang guard, never a race. Every rating of both holdings asked:
+            # the 2 held growth builds and the other axes' 2 x 4.
+            await _asyncio.wait_for(asked.at(2 * len(svc.RADAR_AXES)).wait(), 30)
+            await _loop_passes()
+            assert "growth_snapshot:SA" in _gs._inflight, "the quality call never led the build"
+            joiner = _asyncio.create_task(inst.get_growth_snapshot("SA"))
+            await _asyncio.wait_for(joined.wait(), 30)        # it waits on the tap's build
+            advance(svc.QUALITY_TOTAL_BUDGET_SECONDS + 1)
+            q = await _asyncio.wait_for(req, 30)
+            growth = {d.key: {b.key: b for b in d.buckets} for d in q.dimensions}["growth"]
+            assert growth["not_rated"].count == 2, "the quality call itself gave up in time"
+            assert next(d for d in q.dimensions if d.key == "growth").pending == 2
+            assert not joiner.done(), "the joiner stopped waiting before the build ended"
+
+            release.set()
+            card = await _asyncio.wait_for(joiner, 30)
+            assert card.rating == 4, "the joiner got the build's answer, not a cancelled build"
+            await _asyncio.gather(*list(svc._QUALITY_BUILDS), return_exceptions=True)
+        finally:
+            release.set()
+            left = [t for t in (req, joiner) if t is not None]
+            for t in left:
+                t.cancel()
+            await _asyncio.gather(*left, return_exceptions=True)
+            await _cancel_quality_builds()
 
     q2 = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
     growth2 = {d.key: {b.key: b for b in d.buckets} for d in q2.dimensions}["growth"]
@@ -1519,29 +1664,29 @@ async def test_growth_three_from_real_values_stays_moderate(monkeypatch):
 @pytest.mark.asyncio
 async def test_quality_fan_out_is_bounded_in_total_not_per_wave(monkeypatch):
     """10 holdings x 3 dimensions behind 3 slots used to queue ~10 waves x 20 s on a
-    stalled FMP. The whole fan-out now ends at the budget; the rest is "Not rated"."""
+    stalled FMP. The whole fan-out now ends at the budget; the rest is "Not rated".
+
+    Driven on the loop's own clock: ONE jump past ONE budget answers the request. A budget
+    per wave would start a second wave, which waits for a jump that never comes (the hang
+    guard fails it)."""
     n = QUALITY_MAX_HOLDINGS
     _install_fakes(monkeypatch, _quality_book(n), _FakeFMP())
-    monkeypatch.setattr(svc, "QUALITY_TOTAL_BUDGET_SECONDS", 0.2)
-    started = []
+    _scaled_quality_clock(monkeypatch)
+    started = _Arrivals()
 
     async def stalled(t):
-        started.append(t)
-        await _asyncio.sleep(30)
+        started(t)
+        await _parked()
         return _Snap(5)
 
     monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
                         staticmethod(lambda: _every_axis(stalled)))
-    loop = _asyncio.get_running_loop()
-    t0 = loop.time()
-    q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
-    elapsed = loop.time() - t0
     try:
-        assert elapsed < 1.0, f"the fan-out ran {elapsed:.2f}s past a 0.2 s budget"
+        q = await _quality_past_the_budget(started.at(svc.QUALITY_CONCURRENCY))
         for d in q.dimensions:
             assert {b.key: b.count for b in d.buckets}["not_rated"] == n
         # Only the first wave ever started a build: the rest were skipped, not queued.
-        assert len(started) == svc.QUALITY_CONCURRENCY
+        assert len(started.seen) == svc.QUALITY_CONCURRENCY
     finally:
         await _cancel_quality_builds()
 
@@ -1613,14 +1758,6 @@ async def test_real_price_service_off_universe_profile_outage_refuses_never_scor
 
 # ── Review round 2: warm ratings never starve behind cold builds; orphans are bounded ──
 
-def _scaled_quality_clock(monkeypatch, budget=0.2):
-    """The production budget/per-job RATIO at test speed: if the production constants
-    drift back to per-job == budget, the starvation test below fails again."""
-    ratio = svc.QUALITY_TICKER_TIMEOUT_SECONDS / svc.QUALITY_TOTAL_BUDGET_SECONDS
-    monkeypatch.setattr(svc, "QUALITY_TOTAL_BUDGET_SECONDS", budget)
-    monkeypatch.setattr(svc, "QUALITY_TICKER_TIMEOUT_SECONDS", budget * ratio)
-
-
 @pytest.mark.asyncio
 async def test_warm_ratings_are_never_starved_by_cold_builds_at_the_queue_head(monkeypatch):
     """Three cold health builds for the three LARGEST holdings stall; the other 27 ratings
@@ -1630,10 +1767,12 @@ async def test_warm_ratings_are_never_starved_by_cold_builds_at_the_queue_head(m
     _install_fakes(monkeypatch, _quality_book(n), _FakeFMP())
     _scaled_quality_clock(monkeypatch)
     cold = {"S00", "S01", "S02"}
+    stalled = _Arrivals()
 
     async def health(t):
         if t in cold:
-            await _asyncio.sleep(30)
+            stalled(t)
+            await _parked()
         return _Snap(4)
 
     async def warm(t):
@@ -1648,7 +1787,7 @@ async def test_warm_ratings_are_never_starved_by_cold_builds_at_the_queue_head(m
     monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_peekers",
                         staticmethod(lambda: _every_axis(warm, health=health_cached)))
     try:
-        q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+        q = await _quality_past_the_budget(stalled.at(len(cold)))
         counts = {d.key: {b.key: b.count for b in d.buckets} for d in q.dimensions}
         assert counts["health"]["not_rated"] == 3 and counts["health"]["strong"] == n - 3
         assert next(d for d in q.dimensions if d.key == "health").pending == 3
@@ -1661,9 +1800,7 @@ async def test_warm_ratings_are_never_starved_by_cold_builds_at_the_queue_head(m
 
 async def _stalled_orphans(k):
     """`k` running builds nobody waits on (earlier taps' builds on a stalled upstream)."""
-    async def _stall():
-        await _asyncio.sleep(30)
-    tasks = [svc._spawn_quality_build(_stall(), "health", f"OLD{i}") for i in range(k)]
+    tasks = [svc._spawn_quality_build(_parked(), "health", f"OLD{i}") for i in range(k)]
     for t in tasks:
         svc._orphan_quality_build(t)
     await _asyncio.sleep(0)
@@ -1722,36 +1859,64 @@ async def test_no_new_build_starts_while_too_many_orphans_run(monkeypatch):
 async def test_one_tap_never_runs_more_builds_at_once_than_its_slots(monkeypatch):
     """Review round 3: the slot used to be freed when a build's WAIT timed out while the
     build kept running, so a slow FMP let one tap run 12 builds at once. A build now holds
-    its slot to its end (or the budget's)."""
+    its slot to its end (or the budget's).
+
+    Driven on the loop's own clock (`_loop_clock`): the first wave outlives a whole per-read
+    timeout, two waves are let end one after the other, and the budget ends with the third
+    still building."""
     n = QUALITY_MAX_HOLDINGS
     _install_fakes(monkeypatch, _quality_book(n), _FakeFMP())
-    _scaled_quality_clock(monkeypatch, budget=0.6)
+    _scaled_quality_clock(monkeypatch)
+    w = svc.QUALITY_CONCURRENCY
     running = {"now": 0, "peak": 0}
+    started, gates = _Arrivals(), []
 
     async def slowish(t):
         running["now"] += 1
         running["peak"] = max(running["peak"], running["now"])
+        gate = _asyncio.get_running_loop().create_future()
+        gates.append(gate)
+        started(t)
         try:
-            # Slower than the per-read timeout (0.15 s), well inside the budget.
-            await _asyncio.sleep(0.2)
+            await gate                          # ends when the test lets it
             return _Snap(4)
         finally:
             running["now"] -= 1
 
     monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
                         staticmethod(lambda: _every_axis(slowish)))
-    try:
-        q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
-        assert running["peak"] <= svc.QUALITY_CONCURRENCY, running
-        rated = sum(next(b.count for b in d.buckets if b.key == "strong") for d in q.dimensions)
-        assert sum(d.pending for d in q.dimensions) == 3 * n - rated
-        # The radar reads the same job set: each of its 5 x n ratings was read or is pending.
-        rated_axes = sum(1 for a in q.axes for h in a.holdings if h.rating == 4)
-        assert rated_axes >= svc.QUALITY_CONCURRENCY, "the builds that ended in time were rated"
-        assert sum(a.pending for a in q.axes) == len(svc.RADAR_AXES) * n - rated_axes
-        assert all(h.pending == (h.rating == 0) for a in q.axes for h in a.holdings)
-    finally:
-        await _cancel_quality_builds()
+    with _loop_clock() as advance:
+        req = _asyncio.create_task(
+            svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1"))
+        try:
+            # Each cap is a hang guard, never a race: each wait is a few loop passes.
+            await _asyncio.wait_for(started.at(w).wait(), 30)
+            # A whole per-read timeout passes with the first wave still building: a wait
+            # bounded per read would free its slot here and start the next wave.
+            advance(svc.QUALITY_TICKER_TIMEOUT_SECONDS + 1)
+            await _loop_passes()
+            assert len(started.seen) == w, "a slot was freed while its build still ran"
+            for k in (2 * w, 3 * w):            # a wave ends; its slots start the next one
+                for gate in gates[:k - w]:
+                    if not gate.done():
+                        gate.set_result(None)
+                await _asyncio.wait_for(started.at(k).wait(), 30)
+                await _loop_passes()
+                assert len(started.seen) == k, "more builds started than slots were freed"
+            advance(svc.QUALITY_TOTAL_BUDGET_SECONDS)       # the third wave is still building
+            q = await _asyncio.wait_for(req, 30)
+        finally:
+            req.cancel()
+            await _asyncio.gather(req, return_exceptions=True)
+            await _cancel_quality_builds()
+    assert running["peak"] == w, running
+    rated = sum(next(b.count for b in d.buckets if b.key == "strong") for d in q.dimensions)
+    assert sum(d.pending for d in q.dimensions) == 3 * n - rated
+    # The radar reads the same job set: each of its 5 x n ratings was read or is pending.
+    rated_axes = sum(1 for a in q.axes for h in a.holdings if h.rating == 4)
+    assert rated_axes == 2 * w, "exactly the builds that ended in time were rated"
+    assert sum(a.pending for a in q.axes) == len(svc.RADAR_AXES) * n - rated_axes
+    assert all(h.pending == (h.rating == 0) for a in q.axes for h in a.holdings)
 
 
 @pytest.mark.asyncio
@@ -1768,24 +1933,29 @@ async def test_pending_counts_only_ratings_not_read_in_time(monkeypatch):
                             _meta("SPY", None, 5e11, "etf")],
     })
     _install_fakes(monkeypatch, supabase, _FakeFMP())
-    monkeypatch.setattr(svc, "QUALITY_TOTAL_BUDGET_SECONDS", 0.1)
+    _scaled_quality_clock(monkeypatch)
+    asked = _Arrivals()
 
     async def health(t):
+        asked(t)
         if t == "AAPL":
-            await _asyncio.sleep(30)        # still building at the budget → pending
+            await _parked()                 # still building at the budget → pending
         raise RuntimeError("XOM build failed")
 
     async def growth(t):
+        asked(t)
         return _Snap(0)                     # no rating → not rated, not pending
 
     async def profit(t):
+        asked(t)
         return _Snap(4)
 
     raters = _every_axis(profit, health=health, growth=growth)
     monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
                         staticmethod(lambda: raters))
     try:
-        q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+        # Every axis of AAPL and XOM asked (SPY, an ETF, never is); then the budget ends.
+        q = await _quality_past_the_budget(asked.at(2 * len(svc.RADAR_AXES)))
         dims = {d.key: d for d in q.dimensions}
         assert dims["health"].pending == 1
         assert {b.key: b.count for b in dims["health"].buckets}["not_rated"] == 3
@@ -1850,28 +2020,6 @@ async def test_real_peekers_read_both_cache_tiers_and_never_build(monkeypatch):
     for key in ("health", "growth", "profitability"):
         assert await peek[key]("SC") is None
     assert built == []
-
-
-import contextlib as _contextlib  # noqa: E402
-
-
-@_contextlib.contextmanager
-def _loop_clock():
-    """Hands the running loop's clock to the test: yields ``advance(seconds)``, which moves
-    `loop.time()` forward at once, with no sleep. It is the clock the quality budget's
-    deadline and every `asyncio.wait_for` read, so a budget ends where the test says, never
-    because a busy machine ran slow."""
-    loop = _asyncio.get_running_loop()
-    real, skew = loop.time, [0.0]
-
-    def advance(seconds):
-        skew[0] += seconds
-
-    loop.time = lambda: real() + skew[0]
-    try:
-        yield advance
-    finally:
-        del loop.time
 
 
 @pytest.mark.asyncio
@@ -2049,26 +2197,27 @@ async def test_a_build_ending_in_the_deadline_pass_keeps_its_own_outcome(monkeyp
     finished build. That read as a failed build: a company it had just rated showed "Not
     rated" (not pending), and a real failure was logged as a TimeoutError.
 
-    Made deterministic by blocking the loop past both timers IN THE SAME STEP that arms the
-    build's wake-up (a separate step could let that timer fire a pass early): the build's
-    wake-up and the deadline then fire in one pass."""
-    import time as _time
-
+    Made deterministic by moving the loop's own clock (`_loop_clock`) past both timers IN
+    THE SAME STEP that arms the build's wake-up (a separate step could let that timer fire a
+    pass early): the build's wake-up and the deadline then fire in one pass. A blocking
+    `time.sleep` past a 50 ms budget did that until 2026-12-22, but a busy machine spent the
+    budget before the build even began."""
     supabase = _FakeSupabase({
         "portfolio_items": [{"ticker": "AAPL", "shares": None, "market_value": 5000},
                             {"ticker": "XOM", "shares": None, "market_value": 3000}],
         "watchlist_items": [_meta("AAPL"), _meta("XOM", "Energy")],
     })
     _install_fakes(monkeypatch, supabase, _FakeFMP())
-    monkeypatch.setattr(svc, "QUALITY_TOTAL_BUDGET_SECONDS", 0.05)
+    _scaled_quality_clock(monkeypatch)
+    clock = {}
 
     async def health(t):
         if t != "AAPL":
             return _Snap(3)
         loop = _asyncio.get_running_loop()
         woke = loop.create_future()
-        loop.call_later(0.01, woke.set_result, None)   # the build's wake-up...
-        _time.sleep(0.12)                              # ...and the deadline, both past now
+        loop.call_later(1.0, woke.set_result, None)                 # the build's wake-up...
+        clock["advance"](svc.QUALITY_TOTAL_BUDGET_SECONDS + 2)     # ...and the deadline: past
         await woke
         if outcome == "failed":
             raise RuntimeError("health build failed (simulated)")
@@ -2080,11 +2229,13 @@ async def test_a_build_ending_in_the_deadline_pass_keeps_its_own_outcome(monkeyp
     monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
                         staticmethod(lambda: _every_axis(other, health=health)))
     caplog.set_level("WARNING")
-    try:
-        q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
-    finally:
-        await _cancel_quality_builds()
-    # XOM's builds start after the blocked loop spent the budget: pending, by design.
+    with _loop_clock() as advance:
+        clock["advance"] = advance
+        try:
+            q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
+        finally:
+            await _cancel_quality_builds()
+    # XOM's builds start after the clock passed the budget: pending, by design.
     health = {b.key: b.tickers for b in next(d for d in q.dimensions if d.key == "health").buckets}
     unavailable = [r.getMessage() for r in caplog.records
                    if "quality rating unavailable" in r.getMessage() and "ticker=AAPL" in r.getMessage()]
@@ -2103,15 +2254,17 @@ async def test_a_build_ending_in_the_deadline_pass_keeps_its_own_outcome(monkeyp
 async def test_a_build_failing_in_the_cancel_pass_is_still_logged(monkeypatch, caplog):
     """Fix check (round 4): the request goes away in the same loop pass as its build fails.
     The build is done before `_build` sees the CancelledError, so it is never orphaned — and
-    `_spawn_quality_build`'s callback logs only orphaned builds: the failure vanished."""
-    import time as _time
+    `_spawn_quality_build`'s callback logs only orphaned builds: the failure vanished.
 
+    Both timers are made due in ONE step by moving the loop's own clock (`_loop_clock`),
+    never by blocking the loop on the wall clock."""
     supabase = _FakeSupabase({
         "portfolio_items": [{"ticker": "AAPL", "shares": None, "market_value": 5000},
                             {"ticker": "XOM", "shares": None, "market_value": 3000}],
         "watchlist_items": [_meta("AAPL"), _meta("XOM", "Energy")],
     })
     _install_fakes(monkeypatch, supabase, _FakeFMP())
+    _scaled_quality_clock(monkeypatch)
     request = {}
 
     async def health(t):
@@ -2121,7 +2274,7 @@ async def test_a_build_failing_in_the_cancel_pass_is_still_logged(monkeypatch, c
         woke = loop.create_future()
         loop.call_later(0.001, request["task"].cancel)    # the request goes away...
         loop.call_later(0.002, woke.set_result, None)     # ...as the build fails: one pass
-        _time.sleep(0.05)
+        request["advance"](0.05)                          # both due now
         await woke
         raise RuntimeError("health build failed (simulated)")
 
@@ -2131,14 +2284,16 @@ async def test_a_build_failing_in_the_cancel_pass_is_still_logged(monkeypatch, c
     monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_raters",
                         staticmethod(lambda: _every_axis(other, health=health)))
     caplog.set_level("WARNING")
-    task = _asyncio.ensure_future(
-        svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1"))
-    request["task"] = task
-    try:
-        with pytest.raises(_asyncio.CancelledError):
-            await task
-    finally:
-        await _cancel_quality_builds()
+    with _loop_clock() as advance:
+        request["advance"] = advance
+        task = _asyncio.ensure_future(
+            svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1"))
+        request["task"] = task
+        try:
+            with pytest.raises(_asyncio.CancelledError):
+                await task
+        finally:
+            await _cancel_quality_builds()
     logged = [r.getMessage() for r in caplog.records
               if "ticker=AAPL" in r.getMessage() and "RuntimeError" in r.getMessage()]
     assert logged, "a build that failed as its request went away was never logged"
@@ -2219,13 +2374,17 @@ _PRE_RADAR_QUALITY = {
 
 
 def _install_radar_raters(monkeypatch):
+    """Returns the `_Arrivals` every rater reports to: `_RADAR_BUILDS` of them once each
+    build `_radar_book` asks for has been asked."""
     stalled = {("health", "KO"), ("ownership", "XOM")}
     failing = {("growth", "MSFT"), ("price", "JNJ")}
+    asked = _Arrivals()
 
     def rater(key):
         async def rate(t):
+            asked((key, t))
             if (key, t) in stalled:
-                await _asyncio.sleep(30)
+                await _parked()
             if (key, t) in failing:
                 raise RuntimeError(f"{key} build failed (simulated)")
             return _Snap(_RADAR_RATINGS[key][t])
@@ -2243,17 +2402,29 @@ def _install_radar_raters(monkeypatch):
                         staticmethod(lambda: raters))
     monkeypatch.setattr(svc.PortfolioInsightsService, "_quality_peekers",
                         staticmethod(lambda: peekers))
-    monkeypatch.setattr(svc, "QUALITY_TOTAL_BUDGET_SECONDS", 0.3)
+    _scaled_quality_clock(monkeypatch)
+    return asked
+
+
+# Every build `_radar_book` asks for: its five companies (never SPY or BTCUSD) on every
+# axis, less the two ratings the caches hold (AAPL's health, XOM's growth).
+_RADAR_BUILDS = 5 * len(svc.RADAR_AXES) - 2
+
+
+async def _radar_quality(monkeypatch):
+    """`_radar_book`'s quality answer: the budget ends once every build has been asked (KO's
+    health and XOM's ownership still building)."""
+    _install_fakes(monkeypatch, _radar_book(), _FakeFMP())
+    asked = _install_radar_raters(monkeypatch)
+    try:
+        return await _quality_past_the_budget(asked.at(_RADAR_BUILDS))
+    finally:
+        await _cancel_quality_builds()
 
 
 @pytest.mark.asyncio
 async def test_the_dimensions_are_byte_for_byte_the_pre_radar_answer(monkeypatch):
-    _install_fakes(monkeypatch, _radar_book(), _FakeFMP())
-    _install_radar_raters(monkeypatch)
-    try:
-        q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
-    finally:
-        await _cancel_quality_builds()
+    q = await _radar_quality(monkeypatch)
     got = q.model_dump(include={"considered", "considered_value_pct", "scored", "dimensions"})
     assert got == _PRE_RADAR_QUALITY
     assert _json.dumps(got, sort_keys=True) == _json.dumps(_PRE_RADAR_QUALITY, sort_keys=True)
@@ -2261,12 +2432,7 @@ async def test_the_dimensions_are_byte_for_byte_the_pre_radar_answer(monkeypatch
 
 @pytest.mark.asyncio
 async def test_the_radar_averages_the_rated_holdings_by_value(monkeypatch):
-    _install_fakes(monkeypatch, _radar_book(), _FakeFMP())
-    _install_radar_raters(monkeypatch)
-    try:
-        q = await svc.PortfolioInsightsService().compute_quality_for_portfolio("u1", "p1")
-    finally:
-        await _cancel_quality_builds()
+    q = await _radar_quality(monkeypatch)
     axes = {a.key: a for a in q.axes}
     assert [(a.key, a.label) for a in q.axes] == svc.RADAR_AXES
     # (score, level, rated_value_pct, pending) — values over 10,300 of considered value.

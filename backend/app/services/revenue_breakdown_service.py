@@ -13,7 +13,7 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from app.services._earnings_common import next_pending_earnings_date
 from app.services.asset_class import profile_is_fund
@@ -31,6 +31,7 @@ from app.services._stale_while_revalidate import (
 from app.database import get_supabase
 from app.utils.inflight import fail_shared_future
 from app.utils.period_labels import annual_fiscal_year
+from app.utils.segment_names import OTHER_SEGMENT_NAME, display_segment_name
 from app.integrations.fmp import FMPUnavailableException, get_fmp_client
 from app.schemas.revenue_breakdown import (
     RevenueBreakdownResponse,
@@ -255,7 +256,12 @@ _CATCH_ALL_SEGMENT_RE = re.compile(
 # sub-line under 5% is dropped before the fold (it read as invented eliminations), matched by
 # whole words; a fiscalYear echoing a Jan 1-7 close's year is the prior year. A v6 row may
 # hold any of them.
-_RB_PAYLOAD_VERSION = 7
+# v8 (2026-12-24, OTHER-1): the total-line, catch-all and "Other" checks read a name the way a
+# reader sees it, without the XBRL member suffix (`_reads_as_other`, `app.utils.segment_names`):
+# "Other [member]" merges into the one "Other", a year of suffixed catch-alls only
+# ("Other Segments [member]") is the Total Revenue bar, and "Reportable Subsegments [member]"
+# is a total line. A v7 row may hold a second "Other" or a suffixed catch-all as a business.
+_RB_PAYLOAD_VERSION = 8
 _VERSION_KEY = "payload_version"
 
 _TOTAL_REVENUE_NAME = "Total Revenue"
@@ -487,6 +493,28 @@ def is_catch_all_segment(name: Any) -> bool:
     return bool(_CATCH_ALL_SEGMENT_RE.match(text) or _TOTAL_LIKE_RE.search(text))
 
 
+def _reads_as_other(name: Any) -> bool:
+    """True for a raw key a reader sees as the catch-all "Other": a bare "Other" in any case or
+    spacing, and a member key whose cut name reads "other" ("Other [member]", "OTHER [member]",
+    "OtherMember" — `display_segment_name`). Before 2026-12-24 (OTHER-1) the merge below matched
+    only the bare spellings, so a suffixed one stayed a second row beside the breakdown's own
+    "Other" and was ranked like a business line."""
+    return str(display_segment_name(str(name or ""))).strip().lower() == OTHER_SEGMENT_NAME.lower()
+
+
+def _reads_as_catch_all(name: Any) -> bool:
+    """`is_catch_all_segment` on the name a reader sees (the XBRL member suffix cut):
+    "Other Segments [member]" and "Reportable segments [member]" name no business either."""
+    return is_catch_all_segment(display_segment_name(str(name or "")))
+
+
+def _reads_as_total_line(name: Any) -> bool:
+    """`_TOTAL_LIKE_RE` on the name a reader sees: "Reportable Subsegments [member]" is the same
+    total line as "Reportable Subsegments" (CAT). The collector's prior-year values
+    (`_raw_segment_values`) drop the same rows, so both years are summed alike."""
+    return bool(_TOTAL_LIKE_RE.search(str(display_segment_name(str(name or ""))).strip()))
+
+
 def names_no_segment(record: Dict[str, Any], reported_revenue: Optional[float] = None) -> bool:
     """True when a segmentation record HOLDS positive rows but `_extract_segments` (given the same
     ``reported_revenue``) answers [] for it: none of them names a business (`is_catch_all_segment`),
@@ -556,14 +584,14 @@ def _extract_segments(
             continue
         # A TOTAL line beside its components (CAT: "Reportable Subsegments" 73.95B next to
         # Construction / Resource / ...) is not a segment — stacking it doubles the bar.
-        if _TOTAL_LIKE_RE.search(str(key).strip()):
+        if _reads_as_total_line(key):
             logger.info("[revenue-seg-total-row] dropped %r (%.3g): a total, not a segment", key, amount)
             continue
         segments.append((key, amount))
 
     if not segments:
         return []
-    if all(is_catch_all_segment(name) for name, _ in segments):
+    if all(_reads_as_catch_all(name) for name, _ in segments):
         logger.info("[revenue-seg-catch-all] no named business in %s — not a breakdown",
                     [str(name) for name, _ in segments][:5])
         return []
@@ -595,11 +623,13 @@ def _extract_segments(
     # and the row is ALWAYS renamed to exactly "Other", even with nothing to merge: iOS
     # matches the reserved grey and its remainder fold on the exact string, so a lone
     # "other" / "OTHER" / " Other " used to take a palette colour AND gain a second grey
-    # "Other" row beside it for the reconciliation remainder.
-    other_like = [s for s in result if s.name.strip().lower() == "other"]
+    # "Other" row beside it for the reconciliation remainder. A member key that reads "other"
+    # once its XBRL suffix is cut ("Other [member]", "OtherMember") is that same bucket
+    # (`_reads_as_other`, 2026-12-24 OTHER-1).
+    other_like = [s for s in result if _reads_as_other(s.name)]
     if other_like:
         merged = sum(s.value for s in other_like) + other_total
-        result = [s for s in result if s.name.strip().lower() != "other"]
+        result = [s for s in result if not _reads_as_other(s.name)]
         result.append(RevenueSourceSchema(name="Other", value=merged))
         result.sort(key=lambda s: s.value, reverse=True)
     elif other_total > 0:
@@ -608,7 +638,7 @@ def _extract_segments(
     # Every row under 5%: one grey "Other" = 100% is no breakdown (2026-12-21, RB-6) — the
     # report already showed none. `names_no_segment` agrees, so the card stops at THIS year's
     # Total Revenue bar instead of walking to an older year's split.
-    if result and all(is_catch_all_segment(s.name) for s in result):
+    if result and all(_reads_as_catch_all(s.name) for s in result):
         logger.info("[revenue-seg-all-small] %s: every segment is under %.0f%% of the stack — "
                     "not a breakdown", ticker or "?", _OTHER_THRESHOLD_PCT)
         return []
@@ -729,10 +759,11 @@ def display_revenue_breakdown(resp: RevenueBreakdownResponse) -> RevenueBreakdow
     Engine rule (2026-12-21), so the Financials tab and the report name a segment alike.
 
     Emit-time only, and a COPY: the response this service builds, caches (both tiers) and
-    hands to the report collector, report chat and marketing keeps the RAW keys, because the
-    collector matches its prior-year values on them. A cleaned name that would duplicate
-    another row's ("Other [member]" beside the folded "Other") keeps its raw name. Returns
-    ``resp`` itself when no name changes; never mutates it (a Tier-1 hit is a shared object)."""
+    hands to the report collector and marketing keeps the RAW keys, because the collector
+    matches its prior-year values on them. Chat reads the tab's rows through
+    `tab_revenue_sources` (these names plus the app's remainder fold, 2026-12-24 OTHER-3). A
+    cleaned name that would duplicate another row's keeps its raw name. Returns ``resp`` itself
+    when no name changes; never mutates it (a Tier-1 hit is a shared object)."""
     from app.utils.segment_names import display_segment_names
 
     sources = list(resp.revenue_sources or [])
@@ -746,6 +777,73 @@ def display_revenue_breakdown(resp: RevenueBreakdownResponse) -> RevenueBreakdow
             for s, new in zip(sources, shown)
         ],
     })
+
+
+#: The Financials tab folds the revenue the segments leave unattributed into "Other" only above
+#: this share of reported revenue (`StockRepository.toDisplayModel`'s 0.5% floor: below it is
+#: rounding noise). The report's Revenue Engine (`ticker_report_data_collector
+#: ._fold_unattributed_remainder`) and chat (`tab_revenue_sources`) read this one constant.
+UNATTRIBUTED_FOLD_FLOOR = 0.005
+
+
+class TabRevenueRow(NamedTuple):
+    """One row as the Financials tab draws it."""
+
+    name: Any       # the name the tab shows (`display_segment_names`)
+    value: Any      # its amount; on the fold's target, the remainder is added
+    raw_name: Any   # the service's raw key; None for an "Other" the fold appended
+
+
+def _attr(obj: Any, key: str) -> Any:
+    return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
+
+
+def _finite(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        out = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
+def tab_revenue_sources(resp: Any) -> Tuple[List[TabRevenueRow], Optional[float]]:
+    """The rows the Financials tab draws for ``resp``, in the tab's order, and the amount its
+    remainder fold added (None when it folded nothing) — so a reader that is not the app (Cay AI
+    chat, 2026-12-24 OTHER-3) names and sizes a segment exactly as the screen does.
+
+    The route's display names first (`display_segment_names` over every row, its collision rule
+    included), then `StockRepository.toDisplayModel`'s fold: only a NET stack (intersegment
+    eliminations absent — 0.0 is present, as the app's `== nil`) with a positive reported
+    revenue folds; the remainder is reported revenue less the sum of EVERY row ("Unallocated" and
+    a lender's interest row included, so a reconciled stack never folds); only a remainder ABOVE
+    `UNATTRIBUTED_FOLD_FLOOR` of reported revenue folds, ADDED to the FIRST row shown as exactly
+    "Other", else a new "Other" at the end. Any value that is not a finite number means no fold
+    (the app never receives one: JSON carries no NaN or infinity). Pure: reads a model or a dict
+    and never changes it."""
+    from app.utils.segment_names import display_segment_names
+
+    sources = list(_attr(resp, "revenue_sources") or [])
+    raw_names = [_attr(src, "name") for src in sources]
+    shown = display_segment_names(raw_names)
+    rows = [TabRevenueRow(name, _attr(src, "value"), raw)
+            for name, src, raw in zip(shown, sources, raw_names)]
+    reported = _finite(_attr(resp, "reported_revenue"))
+    if _attr(resp, "intersegment_eliminations") is not None or reported is None or reported <= 0:
+        return rows, None
+    values = [_finite(r.value) for r in rows]
+    if any(v is None for v in values):
+        return rows, None
+    remainder = reported - sum(values)
+    if not math.isfinite(remainder) or not remainder > reported * UNATTRIBUTED_FOLD_FLOOR:
+        return rows, None
+    target = next((i for i, r in enumerate(rows) if r.name == OTHER_SEGMENT_NAME), None)
+    if target is None:
+        rows.append(TabRevenueRow(OTHER_SEGMENT_NAME, remainder, None))
+    else:
+        rows[target] = rows[target]._replace(value=values[target] + remainder)
+    return rows, remainder
 
 
 def _find_next_earnings_date_simple(ec_records: List[Dict[str, Any]]) -> Optional[str]:

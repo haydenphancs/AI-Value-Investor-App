@@ -1540,6 +1540,13 @@ def _segment_figures(report: Dict[str, Any]) -> List[_FigSpec]:
     rows: List[Tuple[str, float, Optional[float]]] = []
     seen = set()
     if isinstance(segs, list):
+        # A report stored before 2026-12-21 carries the raw XBRL keys ("Wafer [member]"); the
+        # report screen and its PDF read it through `apply_display_patches`. Report chat names a
+        # segment the same way (2026-12-24, OTHER-3), through the SAME function, for the names
+        # only: that patch's factor-severity mapping is not applied to the chat's grounding.
+        from app.services.report_display_patches import _patched_segments
+
+        segs = _patched_segments(segs) or segs
         for s in segs[:_FIG_SCAN_ROWS]:
             if not isinstance(s, dict):
                 continue

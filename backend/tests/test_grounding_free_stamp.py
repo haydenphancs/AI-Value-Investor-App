@@ -340,7 +340,7 @@ async def test_collect_fresh_stamps_the_collection(monkeypatch):
 async def test_collect_keeps_the_stamp_on_its_per_persona_copy(monkeypatch):
     base = _stamped_collection()
 
-    async def _cached(ticker, fetch_fresh):
+    async def _cached(ticker, fetch_fresh, *, paid=False):
         return base
 
     # `collect()` imports get_or_collect from the SOURCE module at call time.

@@ -71,6 +71,7 @@ from app.services.listing_status_service import PAID_DOOR_WAIT, get_delisted_for
 from app.services.pdf_report_service import is_current_pdf_path
 from app.services.report_congress_gate import gate_report_congress
 from app.services.report_display_patches import apply_display_patches
+from app.services.report_old_app_patches import hide_unknown_yield_capital_allocation
 from app.services.report_degradation import DegradedReportError
 from app.services.research_reconciliation_service import (
     REFUND_OUTCOME_COLUMN,
@@ -716,6 +717,10 @@ async def get_research_ticker_report(
         ticker_report = await patch_wall_street_consensus_live(
             ticker_report, ticker,
         )
+    # Before 1.05 a capital block whose yields are unknown is not sent (the app would print its
+    # placeholders as "Fair" / "Low" beside 0.00%), as the report door does
+    # (`ticker_report._for_caller`). A copy only when it changes something (2026-12-24).
+    ticker_report = hide_unknown_yield_capital_allocation(ticker_report)
     # The read-time display patches, as the report door (`ticker_report._for_caller`) and the
     # PDF (`build_context`) apply them: one stored report, one set of segment names and factor
     # severities on every surface. A copy; the stored row is never touched.

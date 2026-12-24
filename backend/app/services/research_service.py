@@ -24,6 +24,7 @@ from datetime import datetime, timezone, timedelta
 
 from app.services.dcf_report_gate import report_dcf_model_is_current, report_dcf_source_matches
 from app.services.moat_scoring_service import report_moat_model_is_current
+from app.services import report_supersession
 from app.config import settings
 from app.database import get_supabase
 from app.integrations.gemini import get_gemini_client
@@ -50,15 +51,6 @@ from app.services.ticker_report_cache import (
 from app.utils.supabase_errors import retry_idempotent_sync
 
 logger = logging.getLogger(__name__)
-
-# Shared cross-user cache for deep ticker_report_data. When any user has
-# completed a Generate Analysis for the same (ticker, persona) within this
-# window, subsequent Generate Analysis runs reuse that JSONB instead of
-# re-running the agent. Each user still gets their own research_reports
-# row and is still charged credits — credits buy access to premium
-# analysis, not raw compute. Backed by idx_reports_ticker_persona_completed
-# (added in migration 039).
-SHARED_CACHE_TTL_HOURS = 6
 
 # The only statuses a running worker may still write to. 'completed', 'failed' and
 # 'deleted' are TERMINAL and owned by someone else (the completion write, the
@@ -944,14 +936,19 @@ class ResearchService:
     async def _lookup_shared_cache(
         self, ticker: str, persona_key: str
     ) -> Optional[Dict[str, Any]]:
-        """Return any user's completed ticker_report_data for (ticker, persona)
-        within SHARED_CACHE_TTL_HOURS, or None.
+        """Return any user's completed ticker_report_data for (ticker, persona) from the
+        current close cycle (since the most recent weekday 18:00 ET), or None.
 
         This is the cross-user dedup path: when User B requests Generate
         Analysis for the same ticker+persona that User A just paid for,
         User B reuses A's expensive AI/FMP output instead of re-running
         the agent. User B still gets a fresh research_reports row owned
         by them, and is still charged credits.
+
+        Also a miss: a report that a newer reported quarter has superseded since it was
+        built (report_supersession). This buyer pays 20 credits on a reuse too, so a fresh
+        run costs them the same and holds the new quarter; the free paths keep their copy to
+        the close.
 
         Backed by `idx_reports_ticker_persona_completed` (migration 039).
         Runs the synchronous Supabase call in a thread to avoid blocking
@@ -1090,7 +1087,35 @@ class ResearchService:
                 )
                 return None
 
-        return await asyncio.to_thread(_query)
+        blob = await asyncio.to_thread(_query)
+        if blob is None:
+            return None
+        # Read here, in the coroutine: `_query` runs in a thread. A report stored before the
+        # stamp existed (2026-12-24), or with no reported quarter, is reused as before.
+        frozen = (blob.get(report_supersession.NEWEST_REPORTED_KEY)
+                  if isinstance(blob, dict) else None)
+        if report_supersession.period_end(frozen) is None:
+            return blob
+        current = await report_supersession.current_reported_quarter(ticker, step="shared_reuse")
+        if not report_supersession.superseded_by(frozen, current):
+            return blob
+        if report_supersession.refresh_failed_recently(ticker):
+            # A fresh run would be built from the same stored collection (its new collection
+            # failed moments ago and is cooling down), so it would cost a full pipeline and the
+            # buyer's wait for the same report.
+            logger.warning(
+                "[report-reuse-superseded] %s/%s: the stored report holds results through %s and "
+                "the earnings feed reports %s, but a new collection of this ticker failed less "
+                "than %d min ago — reusing the stored report", ticker, persona_key, frozen,
+                current, report_supersession.REFRESH_COOLDOWN_SECONDS // 60,
+            )
+            return blob
+        logger.info(
+            "[report-reuse-superseded] %s/%s: the stored report holds reported results through "
+            "the quarter ending %s; the earnings feed now reports the quarter ending %s — running "
+            "a fresh report for this buyer (same charge)", ticker, persona_key, frozen, current,
+        )
+        return None
 
     # ── Legacy Field Extractors ───────────────────────────────────────────
     # These extract simplified fields from the full TickerReportResponse

@@ -2901,6 +2901,27 @@ grounding, §2 "No Google Search grounding"; a stored `tam_scope='global'` row r
   crosses 18:00 ET is stale at once and is not written over a newer row. Readers that judge
   `research_reports.completed_at` also call `report_predates_close_cycle`. The instant is compared
   with the cycle start, never the close's date (a holiday or a late bar would regenerate on every open).
+- **A paid report is never built from data a newer quarter superseded** (2026-12-24,
+  `services/report_supersession.py`). The close alone used to decide, so on a release day a buyer
+  could pay for a report collected before the release. The two paid paths now look for positive
+  evidence: the earnings service reports a quarter whose period end is at least 45 days
+  (`MIN_NEWER_QUARTER_DAYS`) past the newest one the stored data holds with a finite actual — never a
+  date that merely passed, never the statements. `get_or_collect(..., paid=True)`, reached only
+  through `TickerReportDataCollector.collect()`, collects again: one leader per ticker. A failed or
+  partial re-collect is not stored; its leader, and every paid run that joined it there, keep the
+  stored complete collection, while a caller whose own read missed gets the real outcome, as from
+  any collection. Each finished re-collect starts a 30-min per-ticker cooldown, and counts as a
+  refresh only when it was complete and its row was written (`store_collection` returns that). The
+  deep door's `_lookup_shared_cache` reads `_newest_reported_quarter` (stamped by
+  `assemble_report`) and runs a fresh report at the same price, unless that ticker's last
+  re-collect, under 30 min ago, did not refresh it; a fresh run that fails is refunded, never
+  swapped for the pre-release copy. The check is one shielded earnings read bounded at 5 s; an
+  error, a timeout or a partial build (anything worse than a failed price leg) logs
+  `[report-supersession-unknown]` and changes nothing. The free reads (`get_cached_report`, the
+  direct door's free hits, `GET /report/cached`, chat, the PDF, the pre-warmer) never check, so
+  nothing new is charged: a free copy keeps the pre-release report until a deep-door run of that
+  persona seeds over it or the next close. Sections built from filed statements still wait for the
+  statements.
 - **What keeps a report unshared.** A transient failure of income, balance, cash flow, ratios,
   price history, estimates, segments, their quarterly legs, TTM ratios, the macro series or most of
   the peer profiles lands on `degraded_sections`. Key metrics, quote and news do not.
@@ -2918,7 +2939,11 @@ grounding, §2 "No Google Search grounding"; a stored `tam_scope='global'` row r
   can be the cause; the prompt only carries the answer.
 - **Absence is not zero.** `congress_unavailable` separates a feed outage from "no trades"; an unmeasured
   macro tier skips its AI brief; a truncated news feed is "not checked", never "no news"; placeholder
-  segment names ("Reportable Segment") are no split.
+  segment names ("Reportable Segment") are no split, with or without the filer's `[member]` /
+  `Member` suffix, and a suffixed catch-all ("Other [member]") is the catch-all (2026-12-24).
+- **Cay AI reads the tab's segments.** Chat's segments block names and groups segments exactly as the
+  Financials tab draws them, the unattributed rest folded into "Other" the same way
+  (`revenue_breakdown_service.tab_revenue_sources`); report chat names them as the report does.
 - **"Returning capital" needs a recent buyback.** A falling share count alone never says so: the insight
   prompt reads the newest four quarters of repurchases, and the app's buyback tile names its quarter.
 - **Opening a saved report never spends credits** on iOS, from a list card or a notification. A lost
@@ -5728,6 +5753,14 @@ then, so a retry is served free.
   the withheld block, so the two doors whose answer the app draws send `hidden_market_signals`
   null on a locked plan, and those versions hide the card (short selling too). A missing or
   unparseable `X-App-Version` is not an old app. The PDF and chat are unaffected.
+- **Apps before 1.05** (`SOC_UNKNOWN_YIELDS_MIN_APP_VERSION`, 2026-12-24) never read
+  `yields_known` and print "Dividend Status: Fair" beside 0.00% for yields that could not be worked
+  out. When `yields_known` is false, the two report doors send them `capital_allocation` null
+  (`report_old_app_patches.hide_unknown_yield_capital_allocation`), and the Signal of Confidence
+  route sends 1.01–1.04 a copy with no data points and no dividend block, which those builds hide
+  (`stocks._soc_for_old_app`; 1.0 has no empty-card guard and is left as is). Response time only;
+  a missing or unparseable `X-App-Version` is not an old app; inert once `MIN_SUPPORTED_APP_VERSION`
+  is 1.05.
 - **A plan change** re-reads the report on screen without billing: by its saved row, or through
   `api/v1/endpoints/ticker_report.py::get_cached_ticker_report`
   (`GET /stocks/{ticker}/report/cached`), which answers from the free caches only, never
@@ -12020,6 +12053,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-21 | Cay AI answer quality, measured live (79 graded answers, then 46 re-asked; $0.73 of a $3 cap): a company's reported figures come only from data or a tool, never memory; a missing number is said first; valuation gets the multiple beside its comparison and no verdict word; the technicals lens calls the chart tool for levels and volume; analyst questions lead with labelled estimates; split-adjusted EPS, latest-reported health ratios and elapsed runway months labelled as such; the snapshot note says "card computed <date>, not a statement date"; a rating action is credited to whoever made it | Answers recalled Apple's revenue from memory under a hedge, called a multiple "lofty" or "not a bargain", read support and resistance from one day's range, and dated balance-sheet ratios to the day the card was computed | A post-hoc redaction of verdict words (it would cut honest quotes; the rule lives in the prompt's recap, its last line); a second system-instruction line forbidding "system prompt" in refusals (no effect in 3 of 3 live tries, removed) |
 | 2026-12-22 | The 1-minute chart gets real 1-minute pre-market, after-hours and overnight bars (§7.1 "the 1-minute chart's own read"; §7.2a): a 1-minute read of its own, read day by day because FMP answers a 1-minute request with its newest three calendar days only; every extended-hours answer names its bar size (`bar_interval`); the regular 1D 1-minute chart reads its sessions by day too, which ends its empty Sunday evenings, Monday mornings and post-holiday mornings | The owner asked "why 1-minute chart don't show extended hours?" and then "Add the 1-min read". A live probe (8 calls, 2026-12-22) showed FMP serves 1-minute extended and overnight bars with full history, but caps each request at three calendar days | Drawing the 5-minute bars on a 1-minute chart outside the indicators (two bar sizes on one axis); one long 1-minute request (FMP drops the older days, so a Monday morning held no Friday); reusing `_fetch_intraday_span` (it stops at a weekend with no bars) |
 | 2026-12-24 | A partial Assets feed no longer leaves rows blank (§7.1, "The Assets feed's time budget"): apps below 1.06, which never re-ask, get a build that waits up to 5 s (`TRACKING_FEED_BUDGET_OLD_APP_SECONDS`); the 1.06 app keeps the lines and chips already on screen while they are still true (`TrackingRowCarryOver`, by the new `spark_day`), saves its snapshot with those lines and again once the feed is whole, and re-asks up to four times over about 20 s; a build from before a watchlist write is neither joined nor returned | Owner, on 1.05: "i have to refresh to see more data". The 0.8 s budget of 2026-12-21 relied on a re-ask that only 1.06 has; after-hours reads of 3.2–13.3 s were in the production log, and two re-asks 2.5 s apart gave up after about 7 s | Turning the budget off for everybody (brings back the 1–2.5 s wait, 12 s when one read hangs); waiting for the whole feed behind the pull-to-refresh spinner; keeping a chip with no age limit (it is a price); dating a kept line by when it arrived (a stock not traded yet today is sent yesterday's); not saving a partial feed over a whole one (the next launch opened on older prices, or on a ticker removed on another device) |
+| 2026-12-24 | Four Financials follow-ups (§7.3 "Rules the ticker report's figures follow"; §9b.11): suffixed catch-all segments ("Other [member]") are the catch-all (Revenue Breakdown 8); Cay AI's segments block reads the tab's own rows; apps before 1.05 get no Signal of Confidence series and no report capital-allocation block when the yields are unknown; a PAID report run (either door) collects again, and the deep door's reuse runs a fresh report at the same price, when the earnings feed reports a quarter at least 45 days newer than the stored data | Owner: "use your best judgement and do research first to make decision". 1.04 showed "Fair" beside 0.00%; a buyer on a release day paid for a report built before the release | A date-passed staleness test (loops while FMP lags a release); checking on the free reads too (a miss there charges the next opener 20 credits, and 1.04 silently falls through); the full display patch in report chat (it remaps a "critical" severity); a serve-time "as of" label |
 
 ---
 

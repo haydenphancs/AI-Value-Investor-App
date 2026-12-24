@@ -1336,7 +1336,8 @@ async def _rb_card(seg, income, ticker="T"):
 
 
 def test_rb_payload_version_evicts_a_v6_row():
-    assert rbs._RB_PAYLOAD_VERSION == 7
+    # v8 (2026-12-24, OTHER-1) is pinned exactly in test_segment_suffix_checks_2026_12_24.py.
+    assert rbs._RB_PAYLOAD_VERSION >= 7
     now = datetime.now(timezone.utc)
     entry = {"response_json": {"symbol": "T", "fiscal_year": "2025", "cost_of_sales": 1.0,
                                "operating_expense": 1.0, "tax": 0.0, "reported_revenue": 5.0,

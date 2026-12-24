@@ -36,6 +36,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
 from app.database import get_supabase
+from app.services import report_supersession
 from app.services.asset_class import detect_asset_class
 # Shared close-aligned freshness (schema floor + trading-close cycle) so this
 # collection cache refreshes on the SAME boundary as ticker_report_cache —
@@ -487,9 +488,13 @@ def _serialize_readable(ticker: str, out: Any) -> Optional[Dict[str, Any]]:
     return payload
 
 
-async def store_collection(ticker: str, out: Any) -> None:
+async def store_collection(ticker: str, out: Any) -> bool:
     """Write/refresh the cache row. Fire-and-forget: failures are logged, never
-    raised, and a payload that fails to serialize OR to read back skips the write."""
+    raised, and a payload that fails to serialize OR to read back skips the write.
+
+    Returns whether the row was written. A superseding re-collect reads it (2026-12-24): one
+    whose row was not written replaced nothing, so it counts as a failed refresh
+    (`report_supersession.refresh_failed_recently`)."""
     ticker = ticker.upper().strip()
     payload = await asyncio.to_thread(_serialize_readable, ticker, out)
     if payload is None:
@@ -498,9 +503,9 @@ async def store_collection(ticker: str, out: Any) -> None:
             "subsequent read for this ticker will MISS and re-run the full collection",
             ticker,
         )
-        return
+        return False
 
-    def _upsert() -> None:
+    def _upsert() -> bool:
         try:
             get_supabase().table(TABLE_NAME).upsert(
                 {
@@ -520,37 +525,119 @@ async def store_collection(ticker: str, out: Any) -> None:
                 returning="minimal",
             ).execute()
             logger.info("ticker_data_cache UPSERTED for %s", ticker)
+            return True
         except Exception as e:
             logger.warning(
                 "ticker_data_cache upsert failed for %s: %s: %s",
                 ticker, type(e).__name__, e,
             )
+            return False
 
-    await asyncio.to_thread(_upsert)
+    return await asyncio.to_thread(_upsert)
 
 
 # ── Cache-or-collect with in-flight dedup ───────────────────────────
 
 
-async def get_or_collect(ticker: str, fetch_fresh) -> Any:
+async def get_or_collect(ticker: str, fetch_fresh, *, paid: bool = False) -> Any:
     """Return the persona-neutral CollectedTickerData for `ticker` from cache, or
     run `fetch_fresh()` (async callable → CollectedTickerData), store it, and
     return it. Concurrent first-callers for the same ticker share one fetch.
+
+    `paid` is set only by `TickerReportDataCollector.collect()`, i.e. the two report doors'
+    paid runs: for them a stored collection that a newer reported quarter has SUPERSEDED is
+    collected again (`_collection_for_paid_run`, report_supersession). Every other caller (the
+    pre-warmer) keeps the clock-only rule.
 
     The returned object is persona-NEUTRAL; the caller applies its persona."""
     ticker = ticker.upper().strip()
 
     cached = await get_cached_collection(ticker)
     if cached is not None:
+        if paid:
+            return await _collection_for_paid_run(ticker, fetch_fresh, cached)
         return cached
 
     inflight = _INFLIGHT.get(ticker)
     if inflight is not None:
         return await asyncio.shield(inflight)  # a concurrent caller is already fetching this ticker
 
+    return await _collect_and_store(ticker, fetch_fresh)
+
+
+async def _collection_for_paid_run(ticker: str, fetch_fresh, stored: Any) -> Any:
+    """`stored`, unless a newer reported quarter has superseded it: then a new collection.
+
+    Positive evidence only (report_supersession): the stored collection's own `earnings` holds a
+    reported quarter, and the earnings feed now reports one at least
+    `MIN_NEWER_QUARTER_DAYS` newer from a complete build. Anything unknown keeps `stored`, exactly
+    as before 2026-12-24. The new collection replaces the row for every later caller (both doors,
+    every persona, chat), so this happens about once per ticker per release. A new collection that
+    fails or comes back partial never costs this run its report: it gets `stored`, and so does
+    every paid run waiting on it here.
+
+    A re-collect already running is JOINED before the cooldown is read, so a caller arriving
+    during it gets the new collection, not the stored one."""
+    frozen = report_supersession.newest_reported_quarter(getattr(stored, "earnings", None))
+    if frozen is None:
+        return stored
+    current = await report_supersession.current_reported_quarter(ticker, step="collection")
+    if not report_supersession.superseded_by(frozen, current):
+        return stored
+
+    inflight = _INFLIGHT.get(ticker)
+    if inflight is not None:
+        try:
+            got = await asyncio.shield(inflight)
+        except Exception as e:
+            logger.warning(
+                "[report-collection-superseded] ticker=%s: the collection already running failed "
+                "(%s: %s) — this paid run uses the stored one", ticker, type(e).__name__, e,
+            )
+            return stored
+        lost = getattr(got, "degraded_sections", None)
+        if lost:
+            logger.warning(
+                "[report-collection-superseded] ticker=%s: the collection already running lost "
+                "%s — this paid run uses the stored complete one", ticker, lost,
+            )
+            return stored
+        return got
+
+    if report_supersession.refresh_in_cooldown(ticker):
+        logger.warning(
+            "[report-collection-superseded] ticker=%s: the stored collection holds results "
+            "through %s and the earnings feed reports %s, but this ticker was collected again "
+            "less than %d min ago — not collecting again yet", ticker, frozen, current,
+            report_supersession.REFRESH_COOLDOWN_SECONDS // 60,
+        )
+        # That collection may be the row by now: it can have been stored after this run read.
+        again = await get_cached_collection(ticker)
+        return again if again is not None else stored
+
+    logger.info(
+        "[report-collection-superseded] ticker=%s: the stored collection holds reported results "
+        "through the quarter ending %s; the earnings feed now reports the quarter ending %s — "
+        "collecting again for this paid run", ticker, frozen, current,
+    )
+    return await _collect_and_store(ticker, fetch_fresh, stored=stored)
+
+
+async def _collect_and_store(ticker: str, fetch_fresh, *, stored: Any = None) -> Any:
+    """Lead ONE collection of `ticker` for every caller that joins it through `_INFLIGHT`, and
+    store it unless it lost a section.
+
+    `stored` is set only for a superseding re-collect (`_collection_for_paid_run`): the complete
+    collection it replaces. Then a collection that raises or comes back partial is not stored and
+    THIS caller gets `stored`; the joiners get the real outcome, as from any collection (a paid
+    run that joined through `_collection_for_paid_run` falls back to its own stored one, and a run
+    whose own read missed is never handed a collection it did not read). The finished attempt
+    starts the ticker's cooldown (report_supersession.note_refresh_attempt), and counts as a
+    refresh only when the new collection was complete AND its row was written."""
     loop = asyncio.get_running_loop()
     fut: "asyncio.Future" = loop.create_future()
     _INFLIGHT[ticker] = fut
+    refreshed: Optional[bool] = None   # set by every exit except a cancel
     try:
         out = await fetch_fresh()
         # A collection whose Financials sections were REFUSED (their service served a
@@ -559,15 +646,31 @@ async def get_or_collect(ticker: str, fetch_fresh) -> Any:
         # it would keep the section absent for every persona until the next close.
         degraded_sections = getattr(out, "degraded_sections", None)
         if degraded_sections:
-            logger.warning(
-                "ticker_data_cache write SKIPPED for %s — degraded sections %s; the next "
-                "request re-collects",
-                ticker, degraded_sections,
-            )
+            refreshed = False
+            if stored is not None:
+                logger.warning(
+                    "[report-collection-superseded] ticker=%s: the new collection lost %s — not "
+                    "stored; this paid run uses the stored complete one",
+                    ticker, degraded_sections,
+                )
+            else:
+                logger.warning(
+                    "ticker_data_cache write SKIPPED for %s — degraded sections %s; the next "
+                    "request re-collects",
+                    ticker, degraded_sections,
+                )
         else:
-            await store_collection(ticker, out)
+            refreshed = (await store_collection(ticker, out)) is True
+            if stored is not None and not refreshed:
+                logger.warning(
+                    "[report-collection-superseded] ticker=%s: the new collection could not be "
+                    "stored — this paid run and the runs waiting on it use it; later paid runs "
+                    "keep the stored one until the cooldown ends", ticker,
+                )
         if not fut.done():
             fut.set_result(out)
+        if degraded_sections and stored is not None:
+            return stored
         return out
     except asyncio.CancelledError:
         # CancelledError is BaseException (NOT Exception), so it would skip the
@@ -584,16 +687,27 @@ async def get_or_collect(ticker: str, fetch_fresh) -> Any:
     except Exception as e:
         if not fut.done():
             fut.set_exception(e)
-            # Mark the exception retrieved. The owner re-raises `e` on its own frame and
-            # is the only party that has to see it; when NO waiter ever attached, the
+            # Mark the exception retrieved. The owner re-raises `e` on its own frame (a
+            # superseding re-collect logs it and returns `stored` instead) and is the
+            # only party that has to see it; when NO waiter ever attached, the
             # future is garbage-collected unread and asyncio logs "Future exception was
             # never retrieved" with a full traceback at ERROR (5 per 2 h on Railway,
             # 2026-09-11 — every one a Sentry event). Attached waiters are unaffected:
             # their `await` still raises the stored exception.
             fut.exception()
+        if stored is not None:
+            refreshed = False
+            logger.warning(
+                "[report-collection-superseded] ticker=%s: the new collection failed (%s: %s) — "
+                "this paid run uses the stored one",
+                ticker, type(e).__name__, e, exc_info=True,
+            )
+            return stored
         raise
     finally:
         _INFLIGHT.pop(ticker, None)
+        if stored is not None and refreshed is not None:
+            report_supersession.note_refresh_attempt(ticker, refreshed=refreshed)
 
 
 # ── On-view / scheduled pre-warm helper ─────────────────────────────

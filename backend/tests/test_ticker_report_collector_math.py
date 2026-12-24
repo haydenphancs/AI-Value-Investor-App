@@ -3530,7 +3530,7 @@ async def test_collect_deepcopies_shared_base_across_personas(monkeypatch):
         meta={"symbol": "AAPL"},
     )
 
-    async def _fake_get_or_collect(ticker, fetch_fresh):
+    async def _fake_get_or_collect(ticker, fetch_fresh, *, paid=False):
         return shared_base
 
     monkeypatch.setattr(

@@ -19,7 +19,9 @@ figure here is the figure on the screen:
     `HealthSnapshotService`, `EarningsService` (results against estimates, the next report
     date), `ValuationSnapshotService` (multiples; the Caydex fair value only while
     `DCF_ENABLED`, else the third-party DCF, labelled so),
-    `RevenueBreakdownService` (segments), `SignalOfConfidenceService` (dividends) and
+    `RevenueBreakdownService` (segments, as the Financials tab draws them: its names and its fold
+    of unattributed revenue into "Other", `tab_revenue_sources`), `SignalOfConfidenceService`
+    (dividends) and
     `CorporateActionsService.get_split_rows` (splits);
   * `AnalystService.get_analysis().estimates` ONLY while `analyst_estimates_available()` — the
     loader keeps nothing else from that response: ratings, price targets, grades and their
@@ -80,6 +82,7 @@ from app.services.agents.chat_tools import (
     two_digit_year,
 )
 from app.services.asset_class import detect_asset_class
+from app.utils.segment_names import OTHER_SEGMENT_NAME as _OTHER_ROW
 from app.services.chat_security import neutralize_fences, normalize_text, sanitize_symbol
 from app.services.price_service import price_source
 
@@ -222,9 +225,16 @@ _VALUATION_BASIS = (
 _KEY_STATS_PE_LIVE = "use the live price"
 _KEY_STATS_PE_DAILY_CLOSE = "are priced at the latest daily close (see Key Stats' basis)"
 _SEGMENTS_BASIS = (
-    "Revenue by business segment as reported for the fiscal year; shares are of reported "
-    "revenue. Segments can add up to more than revenue when sales between segments are "
-    "eliminated in consolidation."
+    "Revenue by business segment as reported for the fiscal year, named and grouped as the "
+    "Financials tab shows them; shares are of reported revenue. Segments can add up to more than "
+    "revenue when sales between segments are eliminated in consolidation."
+)
+# Reported revenue missing or not positive: the tab takes shares of the segments' own total (the
+# app's `revenueBasis`), and so does chat (2026-12-24).
+_SEGMENTS_NO_REVENUE_BASIS = (
+    "Revenue by business segment as reported for the fiscal year, named and grouped as the "
+    "Financials tab shows them; reported revenue for the period is missing or not positive, so "
+    "shares are of the segments' total."
 )
 # A lender's segments are net of the interest it pays and its reported revenue is gross, so the
 # shares are of the segments, as the report's Revenue Engine takes them.
@@ -1977,20 +1987,36 @@ def _segments_block(resp: Any, kf: Optional[Dict[str, Any]]) -> Optional[Dict[st
         # The "we know nothing" card (income statement empty, revenue unreported): did not load
         # — never a zero, never "no segments".
         raise _Incomplete("the revenue breakdown carries only its chart placeholder")
-    sources = []
-    for src in ([] if placeholder else raw_sources):
-        name = _text(_get(src, "name"), _NAME_MAX)
-        value = _num(_get(src, "value"))
-        if name and value is not None and abs(value) < _MONEY_MAX:
-            sources.append((name, value))
-    sources.sort(key=lambda it: it[1], reverse=True)
-    # Not a segment: no business earned it (`_INTEREST_GAP_NAME`).
-    from app.services.revenue_breakdown_service import _INTEREST_GAP_NAME
+    # The rows the Financials tab draws (2026-12-24, OTHER-3): its names (the XBRL member suffix
+    # cut: "Wafer", never "Wafer [member]") and its fold of the revenue the segments leave
+    # unattributed into "Other" — one helper, `tab_revenue_sources`, never a copy of either rule
+    # here. Chat used to print the raw keys and a smaller "Other" than the screen beside it.
+    from app.services.revenue_breakdown_service import _INTEREST_GAP_NAME, tab_revenue_sources
 
-    interest_gap = next((v for name, v in sources if name == _INTEREST_GAP_NAME), None)
-    sources = [row for row in sources if row[0] != _INTEREST_GAP_NAME]
-    share_base = reported if interest_gap is None else sum(v for _, v in sources)
-    share_of = "reported revenue" if interest_gap is None else "segment revenue"
+    tab_rows, folded = ([], None) if placeholder else tab_revenue_sources(resp)
+    sources = []
+    gaps = []
+    for row in tab_rows:
+        name = _text(row.name, _NAME_MAX)
+        value = _num(row.value)
+        if not name or value is None or abs(value) >= _MONEY_MAX:
+            continue
+        # Not a segment: no business earned it (`_INTEREST_GAP_NAME`). Told by the service's RAW
+        # key, never the name shown: a filer's "Interest Paid and Other [member]" is a segment.
+        if row.raw_name == _INTEREST_GAP_NAME:
+            gaps.append(value)
+            continue
+        sources.append((name, value))
+    sources.sort(key=lambda it: it[1], reverse=True)
+    interest_gap = max(gaps) if gaps else None
+    if interest_gap is not None:
+        share_base, share_of, basis = (
+            sum(v for _, v in sources), "segment revenue", _LENDER_SEGMENTS_BASIS)
+    elif reported is None or reported <= 0:
+        share_base, share_of, basis = (
+            sum(v for _, v in sources), "segment revenue", _SEGMENTS_NO_REVENUE_BASIS)
+    else:
+        share_base, share_of, basis = reported, "reported revenue", _SEGMENTS_BASIS
     rows = []
     for name, value in sources[:_SEGMENT_ROWS]:
         text = f"{name}: {_money(value)}"
@@ -2003,7 +2029,7 @@ def _segments_block(resp: Any, kf: Optional[Dict[str, Any]]) -> Optional[Dict[st
     if not rows and reported is None:
         return None
     block: Dict[str, Any] = {
-        "basis": _SEGMENTS_BASIS if interest_gap is None else _LENDER_SEGMENTS_BASIS,
+        "basis": basis,
         "period": f"FY{fy}" if fy and fy.isdigit() else (fy or "latest fiscal year"),
         "currency": _currency_label(kf),
     }
@@ -2017,6 +2043,12 @@ def _segments_block(resp: Any, kf: Optional[Dict[str, Any]]) -> Optional[Dict[st
         block["segments_note"] = "no segment breakdown was reported for this period"
     if len(sources) > _SEGMENT_ROWS:
         block["more_segments_not_shown"] = len(sources) - _SEGMENT_ROWS
+    # Said beside the row, so the folded amount is never read as a segment the filer reported.
+    if (folded is not None and _money(folded)
+            and any(name == _OTHER_ROW for name, _ in sources[:_SEGMENT_ROWS])):
+        block["other_includes"] = (
+            f"Other includes {_money(folded)} of reported revenue that the segment figures do not "
+            "attribute to any segment")
     if interest_gap is not None and _money(interest_gap):
         block["interest_paid"] = (
             f"Reported revenue includes about {_money(interest_gap)} of interest paid and other "

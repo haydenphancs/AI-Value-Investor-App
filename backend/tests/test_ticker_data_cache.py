@@ -591,6 +591,32 @@ def test_store_never_writes_a_row_that_would_read_as_a_miss(monkeypatch, caplog,
     assert "does not read back" in caplog.text
 
 
+def test_store_says_whether_the_row_was_written(monkeypatch, caplog):
+    """A superseding re-collect counts as a refresh only when its row was written
+    (report_supersession.refresh_failed_recently, 2026-12-24): True only for a write that
+    landed; a skipped write (does not read back) or a failed upsert is False, never a raise."""
+    from app.config import settings
+
+    db = _FakeCacheDB()
+    monkeypatch.setattr(tdc, "get_supabase", lambda: db)
+    monkeypatch.setattr(settings, "DCF_ENABLED", True)      # _sample() is stamped "caydex"
+    assert asyncio.run(tdc.store_collection("ORCL", _sample())) is True
+    assert db.upserts == 1
+
+    unreadable = _sample()
+    _incomplete(unreadable)
+    assert asyncio.run(tdc.store_collection("ORCL", unreadable)) is False
+    assert db.upserts == 1
+
+    class _Down:
+        def table(self, _name):
+            raise ConnectionError("Supabase 503")
+
+    monkeypatch.setattr(tdc, "get_supabase", lambda: _Down())
+    assert asyncio.run(tdc.store_collection("ORCL", _sample())) is False
+    assert "upsert failed for ORCL: ConnectionError: Supabase 503" in caplog.text
+
+
 def test_a_dossier_cached_before_the_2026_10_22_fields_still_deserializes():
     """A collection cached before `cagr_start_year` / `concentration_basis` existed holds a
     dossier dict without them; the dataclass defaults must read it back (None), never a

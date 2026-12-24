@@ -18,7 +18,11 @@ import importlib.util
 import re
 from pathlib import Path
 
-from app.core.client_app_version import parse_app_version
+from app.core.client_app_version import (
+    SOC_EMPTY_CARD_GUARD_MIN_APP_VERSION,
+    SOC_UNKNOWN_YIELDS_MIN_APP_VERSION,
+    parse_app_version,
+)
 from app.services.chat_web_search_service import WEB_SEARCH_MIN_APP_VERSION
 from app.services.entitlements import THEME_LOCK_MIN_APP_VERSION
 
@@ -51,6 +55,10 @@ def test_the_shipped_version_passes_every_server_gate():
     assert parsed is not None, f"MARKETING_VERSION {shipped!r} is not a version the backend can read"
     assert parsed >= WEB_SEARCH_MIN_APP_VERSION, (shipped, parsed, WEB_SEARCH_MIN_APP_VERSION)
     assert parsed >= THEME_LOCK_MIN_APP_VERSION, (shipped, parsed, THEME_LOCK_MIN_APP_VERSION)
+    # 2026-12-24: below this the Signal of Confidence route hides the card when yields are
+    # unknown, and both report doors drop the capital block — the shipped build must draw "—".
+    assert parsed >= SOC_UNKNOWN_YIELDS_MIN_APP_VERSION, (shipped, parsed)
+    assert parsed >= SOC_EMPTY_CARD_GUARD_MIN_APP_VERSION, (shipped, parsed)
 
 
 def test_one_point_oh_one_reads_as_one_point_one_and_a_patch_name_would_not():

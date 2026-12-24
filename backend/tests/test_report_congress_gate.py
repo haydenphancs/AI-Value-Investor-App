@@ -2039,6 +2039,7 @@ def test_every_exit_returns_through_the_gate(name):
 # Each mutant breaks ONE exit, in memory only (never on disk: other agents import these files).
 _MUTANTS = [
     ("ticker_report", "    if isinstance(answer, Response):\n        return answer\n"
+                      "    answer = hide_unknown_yield_capital_allocation(answer)\n"
                       "    return gate_report_congress(answer, user.get(\"tier\"), "
                       "user_id=user.get(\"id\"), for_app=True)",
      "    return answer"),

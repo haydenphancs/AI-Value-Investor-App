@@ -103,6 +103,24 @@ REPORT_CONGRESS_LOCK_MIN_APP_VERSION: AppVersion = (1, 6, 0)  # "1.06"
 # that helper compares tuples, and a string here would raise on every request.
 TRACKING_FEED_REASK_MIN_APP_VERSION: AppVersion = (1, 6, 0)  # "1.06"
 
+# The first marketing version that reads Signal of Confidence's `yields_known` (2026-12-20) and
+# draws "—" for yields it could not work out. 1.0 to 1.04 never read the key: their decoders turn
+# the server's "N/A" verdict into "Fair" (dividend) and a red "Low" (buyback), and print the 0.0
+# placeholder yields as "0.00%" — a verdict nobody measured. So for a caller BELOW this whose
+# yields are unknown, the SoC route sends no series (`stocks._soc_for_old_app`: 1.01 to 1.04 then
+# hide the card) and both report doors send no capital-allocation block
+# (`report_old_app_patches.hide_unknown_yield_capital_allocation`: every build hides it). Read
+# with `client_is_older_than`, so no header or an unreadable one gets the full answer. Inert once
+# `MIN_SUPPORTED_APP_VERSION` is 1.05: older builds then get 403 APP_UPDATE_REQUIRED on both
+# routes. A TUPLE, as above.
+SOC_UNKNOWN_YIELDS_MIN_APP_VERSION: AppVersion = (1, 5, 0)  # "1.05"
+
+# The first marketing version that HIDES an empty Signal of Confidence payload (no data points)
+# instead of drawing it (`TickerDetailViewModel`, "1.01" parses as (1, 1, 0)). 1.0 has no such
+# guard, so the SoC gate above leaves 1.0 callers alone. Read with `client_is_at_least` (fail
+# closed: no header is not a build that can hide the card).
+SOC_EMPTY_CARD_GUARD_MIN_APP_VERSION: AppVersion = (1, 1, 0)  # "1.01"
+
 
 def _as_minimum(minimum: object) -> Optional[AppVersion]:
     """A minimum given as `"1.04"` or `(1, 4, 0)`, or None when it is neither."""

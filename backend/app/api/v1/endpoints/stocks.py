@@ -15,7 +15,14 @@ import logging
 import math
 import re
 
-from app.core.client_app_version import capture_client_app_version, client_is_at_least
+from app.core.client_app_version import (
+    SOC_EMPTY_CARD_GUARD_MIN_APP_VERSION,
+    SOC_UNKNOWN_YIELDS_MIN_APP_VERSION,
+    capture_client_app_version,
+    client_app_version,
+    client_is_at_least,
+    client_is_older_than,
+)
 from app.integrations.coingecko import SYMBOL_TO_COINGECKO_ID
 from app.services.crypto_names import CRYPTO_NAMES
 from app.integrations.fmp import get_fmp_client, FMPClient, FMPException
@@ -1514,12 +1521,53 @@ async def get_signal_of_confidence(
     """
     try:
         service = get_signal_of_confidence_service()
-        return await service.get_signal_of_confidence(ticker, allow_stale=_detail_allow_stale())
+        resp = await service.get_signal_of_confidence(ticker, allow_stale=_detail_allow_stale())
     except HTTPException:
         raise
     except Exception as e:
         # An invalid symbol (ValueError from `_validate_ticker`) answers a typed 400 inside.
         return _financials_error_response(e, ticker=ticker.upper(), step="signal_of_confidence")
+    # Outside the try: a fault in the old-app gate must never pass for a failed data load.
+    return _soc_for_old_app(resp, ticker)
+
+
+def _soc_for_old_app(resp: Any, ticker: str) -> Any:
+    """``resp`` as an app build before `SOC_UNKNOWN_YIELDS_MIN_APP_VERSION` may see it (2026-12-24).
+
+    1.01 to 1.04 never read `summary.yields_known`: for yields that could not be worked out they
+    draw "Dividend Status: Fair" and a red "Buyback Status: Low" beside "0.00%" (the server's
+    "N/A" verdict maps to those cases; the yields are 0.0 placeholders), and repeat it to Cay AI as
+    the screen's context. No payload lets them keep the card and stay honest, so a caller from
+    1.01 up to (not including) 1.05 gets a COPY with no data points and no dividend info: those
+    builds hide an empty card (and its chat context) and show "Couldn't load" only for a real
+    failed leg in `degraded`, which is kept as it is, with `summary`. 1.0 has no empty-card guard
+    (`SOC_EMPTY_CARD_GUARD_MIN_APP_VERSION`) and is left alone; a missing or unreadable header is
+    not an old app. Response time only: the service, its two cache tiers, the report collector
+    and chat keep the full answer, and the Tier-1 instance is never changed (`model_copy`). A
+    non-model answer (a typed error response) passes as is.
+
+    Never raises: a fault here logs at ERROR and answers ungated, today's answer."""
+    try:
+        if not isinstance(resp, SignalOfConfidenceResponse):
+            return resp
+        if not (client_is_older_than(SOC_UNKNOWN_YIELDS_MIN_APP_VERSION)
+                and client_is_at_least(SOC_EMPTY_CARD_GUARD_MIN_APP_VERSION)):
+            return resp
+        if getattr(resp.summary, "yields_known", None) is not False:
+            return resp
+        hidden = resp.model_copy(update={"data_points": [], "dividend_info": None})
+    except Exception as e:  # noqa: BLE001 — a display gate never costs the caller the card
+        logger.exception(
+            "[soc-old-app-gate-failed] ticker=%s: %s: %s — answering ungated",
+            ticker.upper(), type(e).__name__, e,
+        )
+        return resp
+    logger.info(
+        "[soc-old-app-yields-hidden] ticker=%s app=%s degraded=%s — no Signal of Confidence "
+        "series for an app that cannot draw unknown yields",
+        ticker.upper(), client_app_version(), list(resp.degraded or []),
+    )
+    return hidden
 
 
 def _plausible_percent_institutional(

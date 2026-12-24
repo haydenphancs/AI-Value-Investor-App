@@ -1746,13 +1746,17 @@ class TickerReportDataCollector:
         Stage B narratives) differs downstream. persona_key affects ONLY
         out.persona_key and out.meta["agent"] during collection, so we apply the
         requesting persona to the (possibly cached) neutral base here.
+
+        Reached only by the two report doors' PAID runs (and the owner's measurement
+        script), so it asks for the paid check: a stored collection that a newer reported
+        quarter has superseded is collected again (`ticker_data_cache.get_or_collect`).
         """
         ticker = ticker.upper().strip()
         # Lazy import breaks the import cycle (the cache module needs the
         # CollectedTickerData type from this module).
         from app.services.ticker_data_cache import get_or_collect
 
-        base = await get_or_collect(ticker, lambda: self._collect_fresh(ticker))
+        base = await get_or_collect(ticker, lambda: self._collect_fresh(ticker), paid=True)
         # DEEP-copy the neutral base before stamping the persona. Under the
         # ticker-keyed _INFLIGHT dedup, concurrent same-ticker callers all
         # receive the SAME base instance; a shallow dataclasses.replace would
@@ -4308,6 +4312,14 @@ class TickerReportDataCollector:
         if isinstance(collected_at, str) and collected_at:
             from app.services.ticker_report_cache import COLLECTED_AT_KEY
             report[COLLECTED_AT_KEY] = collected_at
+
+        # The period end of the newest quarter whose result the collection held. Internal: the
+        # deep door's paid reuse compares it with the earnings feed and runs a fresh report once a
+        # newer quarter is reported (report_supersession). Absent when there is none to compare.
+        from app.services.report_supersession import NEWEST_REPORTED_KEY, newest_reported_quarter
+        newest = newest_reported_quarter(getattr(out, "earnings", None))
+        if newest is not None:
+            report[NEWEST_REPORTED_KEY] = newest
 
         return report
 
@@ -7159,11 +7171,12 @@ def _raw_segment_values(rec: Any) -> Dict[str, float]:
     `revenue_breakdown_service._extract_segments` applies (metadata keys, non-finite or
     non-positive values, year-like values, elimination rows, total rows) but WITHOUT the
     5% "Other" grouping — a prior year is matched by raw key, and grouping each year
-    separately can move a segment into "Other" in one year and not the other."""
+    separately can move a segment into "Other" in one year and not the other. A total line
+    is told by the name a reader sees, as the service does (`_reads_as_total_line`, v8)."""
     from app.services.revenue_breakdown_service import (
         _ELIMINATION_RE,
         _SEGMENT_META_KEYS as _RB_META_KEYS,
-        _TOTAL_LIKE_RE,
+        _reads_as_total_line,
     )
 
     if not isinstance(rec, dict):
@@ -7178,7 +7191,7 @@ def _raw_segment_values(rec: Any) -> Dict[str, float]:
         if amount is None or amount <= 0 or 1900 <= amount <= 2100:
             continue
         name = str(key)
-        if _ELIMINATION_RE.search(name) or _TOTAL_LIKE_RE.search(name.strip()):
+        if _ELIMINATION_RE.search(name) or _reads_as_total_line(name):
             continue
         values[name] = amount
     return values
@@ -7224,9 +7237,11 @@ def _segment_rows(
         (re-derived from the current raw record and accepted only when they reproduce
         the breakdown's "Other" within 1%); never a raw key that happens to be "Other";
       * "Unallocated" → 0 (a computed gap has no prior-year twin).
-    `total_revenue` on every row is `basis` — the share denominator.
+    `total_revenue` on every row is `basis` — the share denominator. A raw key that reads
+    "other" once its XBRL suffix is cut ("Other [member]") is one of "Other"'s members, the
+    key the service merged into it (`_reads_as_other`, 2026-12-24 OTHER-1).
     """
-    from app.services.revenue_breakdown_service import _OTHER_THRESHOLD_PCT
+    from app.services.revenue_breakdown_service import _OTHER_THRESHOLD_PCT, _reads_as_other
 
     by_year = _segmentation_by_year(segments_raw)
     prior_key = _prior_year_key(fiscal_year)
@@ -7250,7 +7265,7 @@ def _segment_rows(
         folded = [
             key for key, val in cur_vals.items()
             if key not in named and (
-                key.strip().lower() == _OTHER_SEGMENT_NAME.lower()
+                _reads_as_other(key)
                 or (cur_total > 0 and val / cur_total * 100 < _OTHER_THRESHOLD_PCT)
             )
         ]
@@ -7299,7 +7314,10 @@ def _segment_rows(
 
 #: The Financials tab folds revenue the segments leave unattributed into "Other" above this share
 #: of reported revenue (`StockRepository.toDisplayModel`'s 0.5% floor: below it is rounding noise).
-_UNATTRIBUTED_FOLD_FLOOR = 0.005
+#: ONE constant, the breakdown service's, which chat's copy of the fold reads too (2026-12-24).
+from app.services.revenue_breakdown_service import (  # noqa: E402
+    UNATTRIBUTED_FOLD_FLOOR as _UNATTRIBUTED_FOLD_FLOOR,
+)
 #: A folded row's own internal key: its figure before the remainder was added, set only when that
 #: figure had a prior year. Never emitted on a row (`_build_revenue_engine` builds fresh dicts):
 #: the emit hands it to the analysis note's gate as `ENGINE_OTHER_MEASURED_KEY`.

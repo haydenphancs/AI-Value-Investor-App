@@ -6,12 +6,13 @@ report's Revenue Engine, its PDF and the Financials tab printed that suffix (202
 
 DISPLAY ONLY. The raw key stays the key where a name is MATCHED: the prior-year lookup
 (`ticker_report_data_collector._segment_rows` / `_raw_segment_values`), the breakdown service's
-total-like / catch-all / elimination regexes and its exact "Other" merge, and every cache
-payload. Clean a name only where it is emitted for a reader. One exception, on purpose
-(2026-12-22, MERGE-1): the report's remainder fold (`_fold_unattributed_remainder`) picks its
-target by the name SHOWN, as the app's tab does, so both land on the same "Other". The
-catch-all checks still read the raw key, so a suffixed "Other" member that keeps its raw name
-beside the breakdown's own "Other" is ranked like a business line (a known limit).
+elimination regex, and every cache payload. Clean a name only where it is emitted for a reader.
+Two exceptions, on purpose: the report's remainder fold (`_fold_unattributed_remainder`, 2026-12-22,
+MERGE-1) picks its target by the name SHOWN, as the app's tab does, so both land on the same
+"Other"; and the breakdown service's total-line, catch-all and "Other" checks read the name SHOWN
+(`revenue_breakdown_service._reads_as_other` and its two siblings, 2026-12-24, OTHER-1, payload v8),
+so "Other [member]" merges into the one "Other" and a year of suffixed catch-alls is no breakdown.
+The KEY a row keeps is still the raw one.
 """
 
 from __future__ import annotations

@@ -74,6 +74,7 @@ from app.services.ticker_report_service import TickerReportService
 from app.services.listing_status_service import PAID_DOOR_WAIT, get_delisted_for_symbols
 from app.services.report_congress_gate import gate_report_congress
 from app.services.report_display_patches import apply_display_patches
+from app.services.report_old_app_patches import hide_unknown_yield_capital_allocation
 
 logger = logging.getLogger(__name__)
 
@@ -120,10 +121,15 @@ def _for_caller(answer: Any, user: dict) -> Any:
     First the read-time display patches (`report_display_patches.apply_display_patches`, a
     copy, never the cached object; the input itself when nothing changes): the same call
     `research.get_research_ticker_report` and the PDF's `build_context` make, so the app and the
-    PDF print the same segment names and factor severities for every stored report."""
+    PDF print the same segment names and factor severities for every stored report.
+
+    Then the old-app patch (`report_old_app_patches.hide_unknown_yield_capital_allocation`, the
+    same call the research door makes; the input itself when nothing changes): before 1.05 a
+    capital block whose yields are unknown is not sent (2026-12-24)."""
     answer = apply_display_patches(answer)
     if isinstance(answer, Response):
         return answer
+    answer = hide_unknown_yield_capital_allocation(answer)
     return gate_report_congress(answer, user.get("tier"), user_id=user.get("id"), for_app=True)
 
 

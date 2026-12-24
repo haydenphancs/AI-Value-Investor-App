@@ -11,10 +11,21 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from app.services import _insider_common as ic
+from app.services import holders_service as _holders_mod
 from app.services import short_interest_basis as sib
 from app.services.holders_service import _HOLDERS_PAYLOAD_VERSION, HoldersService
+from tests._pinned_clock import pin_clock
 
-NOW = datetime.now(timezone.utc).date()
+#: ONE fixed "now" for every date below AND for the code under test. A date taken from the real
+#: clock at import time went stale when a long run crossed 00:00 UTC (2026-12-23): the
+#: parametrized rows and `asked` still named yesterday while the code had moved to today.
+_NOW_UTC = datetime(2026, 12, 20, 15, 0, tzinfo=timezone.utc)
+NOW = _NOW_UTC.date()
+
+
+@pytest.fixture(autouse=True)
+def _pinned_clock(monkeypatch):
+    pin_clock(monkeypatch, _NOW_UTC, ic, sib, _holders_mod)
 
 
 def _ago(days):

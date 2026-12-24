@@ -27,13 +27,25 @@ import pytest
 
 from app.schemas.growth import GrowthDataPointSchema, GrowthResponse
 from app.schemas.stock_overview import SnapshotItemResponse
+from app.services import _earnings_common, health_check_service
 from app.services import growth_service as gmod
 from app.services import growth_snapshot_service as gs
 from app.services._earnings_common import CALENDAR_UNKNOWN
+from tests._pinned_clock import pin_clock
+
+#: ONE fixed "now" for every date below AND for the code under test. `_day(1)` in a parametrize
+#: list is computed at COLLECTION: from the real clock it became "today" when a long run crossed
+#: 00:00 UTC before this test ran (2026-12-23), and the row stamped "tomorrow" read as passed.
+_NOW_UTC = datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _pinned_clock(monkeypatch):
+    pin_clock(monkeypatch, _NOW_UTC, gs, gmod, health_check_service, _earnings_common)
 
 
 def _day(offset: int) -> str:
-    return (datetime.now(timezone.utc) + timedelta(days=offset)).strftime("%Y-%m-%d")
+    return (_NOW_UTC + timedelta(days=offset)).strftime("%Y-%m-%d")
 
 
 _FAR = _day(60)
@@ -148,11 +160,11 @@ def _growth(period: str = "2024", yoy: Optional[float] = 12.0) -> GrowthResponse
 def _growth_row(stamp: Any, response: Optional[GrowthResponse] = None) -> Dict[str, Any]:
     body = (response or _growth()).model_dump()
     return {"response_json": {**body, "payload_version": gmod._GROWTH_PAYLOAD_VERSION},
-            "cached_at": datetime.now(timezone.utc).isoformat(), "next_earnings_date": stamp}
+            "cached_at": _NOW_UTC.isoformat(), "next_earnings_date": stamp}
 
 
 def _snapshot_row(body: Dict[str, Any]) -> Dict[str, Any]:
-    return {"response_json": body, "cached_at": datetime.now(timezone.utc).isoformat()}
+    return {"response_json": body, "cached_at": _NOW_UTC.isoformat()}
 
 
 @pytest.fixture

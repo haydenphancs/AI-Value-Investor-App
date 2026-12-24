@@ -16,14 +16,26 @@ import pytest
 
 from app.config import settings
 from app.integrations.fmp import FMPNotEntitledException, FMPRateLimitException
+from app.services import _earnings_common, health_check_service
 from app.services import valuation_snapshot_service as vss
+from tests._pinned_clock import pin_clock
 from tests.test_health_snapshot_parity_2026_11_14 import _NoPeers, _RecordingFMP, _Rows
 
 _FAR = "2099-01-15"
 
+#: ONE fixed "now" for every date below AND for the code under test. `_day(1)` in a parametrize
+#: list is computed at COLLECTION: from the real clock it became "today" when a long run crossed
+#: 00:00 UTC before this test ran (2026-12-23), and the row stamped "tomorrow" read as passed.
+_NOW_UTC = datetime(2026, 12, 20, 15, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _pinned_clock(monkeypatch):
+    pin_clock(monkeypatch, _NOW_UTC, vss, health_check_service, _earnings_common)
+
 
 def _day(offset: int) -> str:
-    return (datetime.now(timezone.utc).date() + timedelta(days=offset)).isoformat()
+    return (_NOW_UTC.date() + timedelta(days=offset)).isoformat()
 
 
 def _svc(monkeypatch, *, calendar=None, bs_date=None, rows=None, **answers):
@@ -58,7 +70,7 @@ def _row(svc_row=None, **over):
             vss._VERSION_KEY: vss._SNAPSHOT_PAYLOAD_VERSION, vss._NEXT_EARNINGS_KEY: _FAR}
     body.update(over)
     body = {k: v for k, v in body.items() if v is not ...}
-    return [{"response_json": body, "cached_at": datetime.now(timezone.utc).isoformat()}]
+    return [{"response_json": body, "cached_at": _NOW_UTC.isoformat()}]
 
 
 @pytest.mark.asyncio

@@ -20,8 +20,10 @@ import pytest
 
 from app.integrations.fmp import FMPClient, FMPNotEntitledException, FMPRateLimitException
 from app.schemas.profit_power import ProfitPowerDataPointSchema, ProfitPowerResponse
+from app.services import _earnings_common, health_check_service
 from app.services import profit_power_service as pp
 from app.services import profitability_snapshot_service as ps
+from app.services import valuation_snapshot_service as vss
 from app.services.agents.card_verdict import generate_card_verdict, growth_rows_at_a_loss
 from app.services.agents.persona_scoring import STYLE_FIT_CAP, style_fit_adjustment
 from app.services.health_snapshot_service import _zscore_rating
@@ -30,6 +32,7 @@ from app.utils.margins import (
     newest_gross_margin_was_withheld,
     suspect_newest_gross_margin_date,
 )
+from tests._pinned_clock import pin_clock
 from tests.test_snapshot_cards_2026_10_07_profitability_health import _m, _pp, _prof
 
 NAN, INF = float("nan"), float("inf")
@@ -328,9 +331,20 @@ async def test_the_ttm_gross_margin_is_withheld_and_never_replaced(monkeypatch, 
 
 _FAR = "2099-01-15"
 
+#: ONE fixed "now" for every date below AND for the code under test. `_day(1)` in a parametrize
+#: list is computed at COLLECTION: from the real clock it became "today" when a long run crossed
+#: 00:00 UTC before this test ran (2026-12-23), and the row stamped "tomorrow" read as passed.
+_NOW_UTC = datetime(2026, 12, 20, 15, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _pinned_clock(monkeypatch):
+    # vss: the Profitability build borrows its `_awaiting_reported_quarter` (and so its clock).
+    pin_clock(monkeypatch, _NOW_UTC, ps, vss, health_check_service, _earnings_common)
+
 
 def _day(offset):
-    return (datetime.now(timezone.utc).date() + timedelta(days=offset)).isoformat()
+    return (_NOW_UTC.date() + timedelta(days=offset)).isoformat()
 
 
 class _Table:
@@ -409,7 +423,7 @@ def test_the_row_drops_on_report_day_and_without_a_stamp(stamp, served):
             ps._VERSION_KEY: ps._SNAPSHOT_PAYLOAD_VERSION, ps._NEXT_EARNINGS_KEY: stamp}
     body = {k: v for k, v in body.items() if v is not ...}
     svc = ps.ProfitabilitySnapshotService.__new__(ps.ProfitabilitySnapshotService)
-    svc.supabase = _Table([{"response_json": body, "cached_at": datetime.now(timezone.utc).isoformat()}])
+    svc.supabase = _Table([{"response_json": body, "cached_at": _NOW_UTC.isoformat()}])
     assert (svc._check_supabase_cache("MCD") is not None) is served
 
 

@@ -440,6 +440,111 @@ async def test_round_the_clock_assets_are_live_while_wall_street_sleeps(monkeypa
     svc.fmp.get_historical_prices.assert_not_awaited()
 
 
+# ── a coin card's "Avg Volume" is CoinGecko's, never FMP's company profile ───────────
+#
+# Owner, 2026-12-23: "we use coingecko for crypto. double check for me", then "Switch and
+# ship". A coin's quote comes from CoinGecko and carries no average, so the card asked FMP's
+# `profile?symbol=BTCUSD` for one: crypto data our FMP licence does not cover, and a number on
+# another basis than the CoinGecko 24-hour volume printed beside it.
+
+def _coin_quote(symbol: str) -> dict:
+    """The quote production builds for a coin: the REAL CoinGecko mapping, so the card sees
+    exactly the `avgVolume` production sends."""
+    from app.services.price_service import PriceService
+
+    quote = PriceService._quote_from_markets_row(symbol, {
+        "name": "Coin", "current_price": 100.0, "price_change_24h": 1.0,
+        "price_change_percentage_24h": 1.0, "total_volume": 5.0e9, "market_cap": 1.0e12,
+    })
+    assert quote and not quote.get("avgVolume"), quote          # precondition
+    return quote
+
+
+def _coin_card_service(symbol: str) -> ChatService:
+    """A card service whose price source knows only the coin PAIR (a bare form gets no quote),
+    and whose FMP would answer the profile with a number the card must never show."""
+    async def _quote(sym):
+        return _coin_quote(symbol) if sym == symbol else {}
+
+    svc = _svc()
+    svc.price = SimpleNamespace(get_quote_strict=AsyncMock(side_effect=_quote))
+    svc.fmp = SimpleNamespace(
+        get_company_profile=AsyncMock(return_value={"averageVolume": 777_000_111}),
+        get_historical_prices=AsyncMock(side_effect=AssertionError("a coin's history is CoinGecko's")),
+    )
+    return svc
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("symbol", ["BTCUSD", "ETHUSD", "SOLUSD", "RENDERUSD", "1INCHUSD"])
+async def test_a_coin_cards_average_volume_is_coingeckos_never_fmps_profile(monkeypatch, symbol):
+    """Every kind of coin the app prices, on every path to the card (the model's chart tool,
+    and the crypto screen's own card handed the pair or the bare coin): FMP's profile is never
+    asked, and the average is the mean of the CoinGecko days inside the card's 30-day window.
+    A day with no reported volume (0) or a malformed negative one is left out of the mean."""
+    from datetime import date, timedelta
+
+    from app.services.asset_class import uses_coingecko_price
+    from app.services.crypto_service import CryptoService
+
+    assert uses_coingecko_price(symbol), symbol      # precondition: CoinGecko prices it
+    today = date.today()
+    days = [(40, 9.0e12), (5, 0.0), (4, -5.0e9), (3, 1.0e9), (2, 2.0e9), (1, 3.0e9)]
+    cg_rows = [{"date": (today - timedelta(days=d)).isoformat(), "close": 100.0, "volume": v}
+               for d, v in days]
+    monkeypatch.setattr(CryptoService, "_cg_history", AsyncMock(return_value=cg_rows))
+    svc = _coin_card_service(symbol)
+    for widget in (await svc._fetch_stock_widget_data(symbol),
+                   await svc._deterministic_widget("CRYPTO", symbol, None),
+                   await svc._deterministic_widget("CRYPTO", symbol[:-3], None)):
+        assert widget and widget.get("widget_type") == "stock_chart", widget
+        assert widget["avg_volume"] == 2_000_000_000, widget["avg_volume"]
+        # The same source and unit as the 24-hour volume beside it (US dollars).
+        assert widget["volume"] == 5_000_000_000
+    svc.fmp.get_company_profile.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_coin_card_without_coingecko_history_has_no_average_and_asks_fmp_nothing(
+    monkeypatch,
+):
+    """CoinGecko's history is down: the card keeps its quote and has no chart, and its average
+    stays 0 rather than borrowing FMP's. The model never reads that 0 (`_for_the_model`)."""
+    from app.services.agents.chat_tools import _for_the_model
+    from app.services.crypto_service import CryptoService
+
+    monkeypatch.setattr(CryptoService, "_cg_history",
+                        AsyncMock(side_effect=RuntimeError("CoinGecko 429")))
+    svc = _coin_card_service("BTCUSD")
+    widget = await svc._fetch_stock_widget_data("BTCUSD")
+    assert widget.get("widget_type") == "stock_chart" and widget["historical_data"] == [], widget
+    assert widget["avg_volume"] == 0
+    svc.fmp.get_company_profile.assert_not_awaited()
+    seen = _for_the_model(widget)
+    assert "avg_volume" not in seen and seen["volume"] == 5_000_000_000, seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("symbol", ["AAPL", "BTC", "LTC"])
+async def test_a_listed_securitys_card_still_reads_the_profiles_average(monkeypatch, symbol):
+    """The other side of the coin rule. A listed security is licensed FMP data (a bare "BTC" is
+    the Grayscale trust, "LTC" a REIT): a quote with no average still reads the profile's."""
+    monkeypatch.setattr(
+        "app.services.home_dashboard_service._market_status", lambda: ("closed", False)
+    )
+    svc = _svc()
+    svc.fmp = SimpleNamespace(
+        get_stock_price_quote=AsyncMock(return_value={"name": "Listed", "price": 42.0,
+                                                     "avgVolume": 0}),
+        get_historical_prices=AsyncMock(return_value=[]),
+        get_company_profile=AsyncMock(return_value={"averageVolume": 777_000_111}),
+    )
+    svc.price = PriceFromFMPFake(svc.fmp)
+    widget = await svc._fetch_stock_widget_data(symbol)
+    svc.fmp.get_company_profile.assert_awaited_once_with(symbol)
+    assert widget["avg_volume"] == 777_000_111
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("symbol", ["GCUSD", "CLUSD"])
 async def test_a_commodity_card_follows_the_commodity_screens_verdict(monkeypatch, symbol):

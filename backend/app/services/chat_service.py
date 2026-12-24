@@ -2538,9 +2538,17 @@ class ChatService:
 
             # FMP's /stable/quote returns avgVolume=0 (documented elsewhere in the codebase). Fall
             # back to the company profile's averageVolume (what every other service uses), then to
-            # the mean of the daily volumes we already fetched — so the card never shows "0".
+            # the mean of the daily volumes we already fetched. Only when neither exists does it
+            # stay 0: the model never reads that 0 (`chat_tools._for_the_model` drops it).
+            #
+            # A coin pair never asks for the profile (owner, 2026-12-23: "Switch and ship").
+            # CoinGecko prices it (`uses_coingecko_price`), its quote carries no average, and
+            # `profile?symbol=BTCUSD` is crypto data our FMP licence does not cover: the
+            # watchlist, Portfolio Insights and tracking already skip it for a coin. Its average is
+            # the mean of the CoinGecko daily volumes fetched above, in US dollars like the card's
+            # 24-hour volume. A bare "BTC" is the listed trust and keeps its FMP profile.
             avg_volume = int(_finite_or_none(quote.get("avgVolume")) or 0)
-            if avg_volume <= 0:
+            if avg_volume <= 0 and not uses_coingecko_price(ticker):
                 try:
                     profile = await self.fmp.get_company_profile(ticker)
                     if profile:
@@ -2552,7 +2560,9 @@ class ChatService:
                 except Exception as e:
                     logger.warning("avg_volume profile fallback failed for %s: %s", ticker, e)
             if avg_volume <= 0 and historical_data:
-                vols = [d["volume"] for d in historical_data if d.get("volume")]
+                # Only days with a reported volume: a 0 is "not reported", and a negative one is
+                # a malformed row, never a day to average in.
+                vols = [d["volume"] for d in historical_data if (d.get("volume") or 0) > 0]
                 if vols:
                     avg_volume = int(sum(vols) / len(vols))
 

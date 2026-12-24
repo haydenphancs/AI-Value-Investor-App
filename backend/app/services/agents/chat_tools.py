@@ -1193,12 +1193,12 @@ _COMMODITY_ALIAS_ROOT: Dict[str, str] = {
     alias: root for root, (_, aliases) in _COMMODITY_SCREEN_ALIASES.items() for alias in aliases
 }
 _ALIAS_KEY_DROP_RE = re.compile(r"[\s_-]+")
-# A pair's separator: "GC-USD", "GC.USD" and "GC/USD" are the pair "GCUSD".
-_PAIR_SEPARATOR_RE = re.compile(r"[./]+")
-# The same separator in front of "USD" never hides a commodity's word (2026-12-22): "XAU/USD" and
-# "XAU.USD" are "XAUUSD", gold's, as "XAU-USD" already was. Only before "USD": "C.L" and "G.C"
-# are no pair and keep their own read.
-_PAIR_SUFFIX_SEPARATOR_RE = re.compile(r"[./]+(?=USD$)")
+# A pair's separator in front of "USD" never hides a commodity's word (2026-12-22): "XAU/USD" and
+# "XAU.USD" are "XAUUSD", gold's, as "XAU-USD" already was, and "GC/USD" is the pair "GCUSD". Only
+# before the closing "USD": "C.L" and "G.C" are no pair and keep their own read, and so does
+# "G.C-USD" (2026-12-23: a second strip of every "." and "/" read it as gold). A run is matched once,
+# from its first mark (2026-12-23: matched from each of its marks, a long run cost its square).
+_PAIR_SUFFIX_SEPARATOR_RE = re.compile(r"(?<![./])[./]+(?=USD$)")
 # The longest alias ("NATURALGASUSD"). A longer key is no commodity's word.
 _ALIAS_KEY_MAX = max(len(alias) for alias in _COMMODITY_ALIAS_ROOT)
 
@@ -1306,15 +1306,27 @@ def build_chat_tool_handlers(
             return None
         return (screen if own else f"{root}USD"), _COMMODITY_SCREEN_ALIASES[root][0], own, key
 
+    def _commodity_pair_read(args: Any) -> Tuple[str, str]:
+        """(the commodity's pair, the argument's key) when the argument names a commodity's pair, on
+        any screen; else ("", ""). Either its own code written with a separator ("GC-USD", "gc usd",
+        "GC_USD", "GC.USD"), read as the pair with no note: off the commodity screens "GC-USD" went
+        to the crypto feed (2026-12-22, second pass). Or a commodity's own word for that pair
+        ("XAUUSD", "XAU/USD", "GOLD-USD", "xagusd"), as the commodity's own screens read it
+        (2026-12-23): off them it went to the crypto feed too, a false "no news", and "XAU/USD" was
+        refused. No such word is a listed ticker. Every commodity the app knows counts, a withdrawn
+        one too: "KC-USD" (coffee) was read as a coin, while "KCUSD" is told honestly as not
+        available. Only the closed set of pairs comes out."""
+        key = _commodity_alias_key(args)
+        if len(key) <= 3 or not key.endswith("USD"):
+            return "", ""
+        if detect_asset_class(key) == "commodity":
+            return key, key
+        root = _COMMODITY_ALIAS_ROOT.get(key)
+        return (f"{root}USD", key) if root is not None else ("", "")
+
     def _commodity_pair(args: Any) -> str:
-        """"GCUSD" when the argument is a commodity's own pair written with a separator ("GC-USD",
-        "gc usd", "GC_USD", "GC.USD"); else "". The pair is that commodity on every path, so it is
-        read as the pair with no note, on every screen: off the commodity screens "GC-USD" still
-        went to the crypto feed (2026-12-22, second pass). Before 2026-12-22 "GC-USD" went to the
-        crypto feed and "GC USD" was refused everywhere. Only the closed set of pairs comes out."""
-        key = _PAIR_SEPARATOR_RE.sub("", _commodity_alias_key(args))
-        # Longer than a root, so `_commodity_root` holds only for a root + "USD".
-        return key if len(key) > 3 and _commodity_root(key) else ""
+        """The commodity's pair the argument names on any screen (`_commodity_pair_read`), else ""."""
+        return _commodity_pair_read(args)[0]
 
     # `ChatService._chat_symbol` resolves a bare coin ticker ("BTC") to the pair the data
     # path prices ("BTCUSD"); without it the card served the Grayscale ETF's quote under a
@@ -1350,7 +1362,7 @@ def build_chat_tool_handlers(
     # prices. `_chat_symbol` knows 16 names, so "SUI" on the Sui screen fetched Sun Communities'
     # price, news and move (STX Seagate, DASH DoorDash). Never widened for other chats.
     from app.integrations.coingecko import SYMBOL_TO_COINGECKO_ID
-    from app.services.asset_class import canonical_stored_symbol
+    from app.services.asset_class import canonical_stored_symbol, detect_asset_class
     from app.services.coingecko_adapter import crypto_base_symbol
 
     screen_coin = crypto_base_symbol(screen) if screen and not screen_is_equity else ""
@@ -1402,6 +1414,13 @@ def build_chat_tool_handlers(
                     "own news was not read here."
                 )
             return {**result, "resolved_as": note}
+        pair, word = _commodity_pair_read(args) if commodity is None else ("", "")
+        if pair and word != pair and sym == pair and isinstance(result, dict):
+            # A commodity's word for its pair read as that pair off its screens ("XAUUSD" on a stock
+            # screen): say so, as the commodity screens do, or the model looks for gold under "XAUUSD".
+            name = _COMMODITY_SCREEN_ALIASES[_commodity_root(pair)][0]
+            logger.info("chat tool: %s read as %s on the %s screen", word, pair, screen or "general")
+            return {**result, "resolved_as": f"{pair}: {word} was read as {name}."}
         key = _commodity_alias_key(args) if commodity is None and on_commodity_screen else ""
         other = _COMMODITY_ALIAS_ROOT.get(key) if key in _COMMODITY_TICKER_COLLISIONS else None
         if other is not None and other != screen_root and isinstance(result, dict):

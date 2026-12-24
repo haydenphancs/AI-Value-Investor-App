@@ -73,7 +73,9 @@ from app.services.chat_numeric_grounding import (
     settle_grounding_audit,
     start_grounding_audit,
 )
-from app.services.chat_intent import is_trade_intent
+from app.services.chat_intent import (
+    FOLLOW_UP_QUESTIONS, follow_up_inherits_decision, is_now_follow_up, is_trade_intent,
+)
 # Log-only answer shape (`CHAT_ANSWER_SHAPE`): labels only, never changes an answer.
 from app.services.chat_answer_shape import log_answer_shape
 from app.services.chat_thought_titles import ThoughtTitles, thinking_titles_only, title_delta
@@ -1736,6 +1738,38 @@ def _previous_turn_loader(supabase, session_id: str, before_iso: str):
     return _load
 
 
+async def _follow_up_asks_a_decision(supabase, session_id: str) -> bool:
+    """Whether a follow-up that only moves the previous question to now ("And now?", "Still?") asks a decision:
+    read with the user's previous questions in this session, newest first
+    (`chat_intent.follow_up_inherits_decision`; item 6 of the follow-ups of b5e062e0, 2026-12-23). Both doors
+    call it only for such a turn the gate did not note, before this turn's rows are written; off the event loop.
+    Fails CLOSED: a failed or odd read shows the note (a missed note is a compliance miss, an extra one only a
+    line of text)."""
+
+    def _read() -> list:
+        res = (
+            supabase.table("chat_messages")
+            .select("content")
+            .eq("session_id", session_id)
+            .eq("role", "user")
+            .order("created_at", desc=True)
+            .limit(FOLLOW_UP_QUESTIONS)
+            .execute()
+        )
+        data = getattr(res, "data", None)
+        if not isinstance(data, list) or not all(isinstance(r, dict) for r in data):
+            raise ValueError("previous questions read answered no list of rows")
+        return [r.get("content") for r in data]
+
+    try:
+        questions = await asyncio.to_thread(_read)
+    except Exception as e:  # noqa: BLE001 — unknown history: the note is shown
+        logger.warning("CHAT_FOLLOW_UP previous-question read failed for session=%s (%s: %s) — note shown",
+                       session_id, type(e).__name__, e)
+        return True
+    return follow_up_inherits_decision(questions)
+
+
 def _object_citations(raw: Any) -> Optional[list]:
     """Keep only the dict elements of a stored `citations` list (None when nothing is left)."""
     if not isinstance(raw, list):
@@ -2384,6 +2418,10 @@ async def send_chat_message(
         # that it fires on the model COMPLYING ("depends on circumstances I can't see"),
         # so using it would re-attach the line almost everywhere and undo the gate.
         trade_intent = is_trade_intent(msg) or ("advice_directive" in advice_flags)
+        # A follow-up that only moves the previous question to now ("And now?", "Still?") asks it again: it is
+        # read with the user's previous questions — one history read, on these turns only (2026-12-23).
+        if not trade_intent and is_now_follow_up(msg):
+            trade_intent = await _follow_up_asks_a_decision(supabase, session_id)
         # …plus report chat's code-authored web-results caveat, appended only when web results
         # reached THIS answer (`web_search_used`), and a model-written copy stripped on every turn.
         web_used = bool(ai_result.get("web_search_used"))
@@ -3870,6 +3908,9 @@ async def stream_chat_message(
         # The suffix is streamed live only on the pure-streamed path; a fallback answer
         # arrives whole via `done`, so there is no live token to chase there.
         trade_intent = is_trade_intent(user_message) or ("advice_directive" in advice_flags)
+        # …and a follow-up that only moves the previous question to now is read with it (see the send door).
+        if not trade_intent and is_now_follow_up(user_message):
+            trade_intent = await _follow_up_asks_a_decision(supabase, session_id)
         # Log-only answer shape (`CHAT_ANSWER_SHAPE`, 2026-12-10), on the ENFORCED answer and
         # before the code-written notes below — labels only, it cannot change the answer.
         try:

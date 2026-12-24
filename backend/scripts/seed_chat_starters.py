@@ -4,10 +4,15 @@ Reads the SAME JSON the iOS app bundles (frontend path locally, vendored
 `backend/data/chat_starters.json` on Railway — the Money Moves pattern) and upserts one
 row per question into `public.chat_starters`.
 
-Ids are uuid5 of the slug, so re-running UPDATES in place rather than duplicating, and a
-reworded question keeps its row. Questions that have been removed from the JSON are
-DEACTIVATED (`is_active = false`) rather than deleted, so a bad edit is one flag away from
-being undone and nothing is ever lost.
+Ids are uuid5 of the slug, and the slug is the scope plus the question's own words
+(`_slugify`), so re-running UPDATES an unchanged question in place rather than duplicating
+it. A reworded question gets a NEW row, and its old wording, whose slug is no longer in the
+JSON, is deactivated below like a removed question; only an edit the slug does not see keeps
+the row (case, the marks and spaces between words, anything past its first 70 characters).
+Until the reseed the old wording stays live in the table: a rewording listed in
+`chat_starters_service._REPLACED_TEMPLATES` is served in its new words meanwhile. Questions
+that have been removed from the JSON are DEACTIVATED (`is_active = false`) rather than
+deleted, so a bad edit is one flag away from being undone and nothing is ever lost.
 
 Prerequisites:
   - Migration 161_chat_starters.sql applied.

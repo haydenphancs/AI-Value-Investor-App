@@ -62,6 +62,7 @@ from app.utils.market_cap_currency import (
     trading_currency,
 )
 from app.utils.period_labels import annual_fiscal_year, quarterly_period_label
+from app.utils.share_classes import as_sent
 from app.schemas.signal_of_confidence import (
     AnnualDividendSchema,
     DividendInfoSchema,
@@ -70,6 +71,7 @@ from app.schemas.signal_of_confidence import (
     SignalOfConfidenceSummarySchema,
 )
 from app.services.asset_class import profile_is_fund
+from app.services.company_shares_service import get_company_shares_service
 from app.services.corporate_actions_service import (
     corporate_actions_source,
     window_for_range,
@@ -234,7 +236,10 @@ logger = logging.getLogger(__name__)
 #:     bars of every quarter FMP's market-cap history struck on one (1.4x too high for five
 #:     Canadian banks, `_recounted_market_caps`), and a second broken quarter in a row, which
 #:     would have shown the 30% fall again. Values change; the shape does not.
-_PAYLOAD_VERSION = 23
+#: 26 → (2026-12-25; 24 and 25 belong to two other changes under way) today's market cap counts
+#:     every share class (`company_shares_service`): a v23 row of a two-class company could divide
+#:     its trailing year by one class alone (yields up to 13% too high).
+_PAYLOAD_VERSION = 26
 
 #: A verdict whose yield is unknown (`yields_known` False). Not "Low": that is a reading.
 _VERDICT_UNKNOWN = "N/A"
@@ -1477,9 +1482,20 @@ class SignalOfConfidenceService:
         # a split failure — its internal profile read down, our own profile call up — left
         # this None; with the historical series also down every yield read 0.00%, both
         # verdicts read "Low" for a top repurchaser, and nothing marked the build degraded.
-        current_market_cap = _positive_finite(quote_data, "marketCap") or _positive_finite(
-            profile, "marketCap", "mktCap"
+        #
+        # It counts every share class, where FMP's can leave one out (its history does not). The two
+        # rows themselves stay as FMP sent them: the currency rate and the counts behind the history
+        # below are read out of FMP's own pairs.
+        quote_data = as_sent(quote_data)
+        whole = await get_company_shares_service().company_rows(
+            ticker, profile=quote_data if _positive_finite(quote_data, "marketCap") else profile,
+            statements=quarterly_income, cik=profile.get("cik"),
         )
+        current_market_cap = _positive_finite(whole.profile, "marketCap", "mktCap")
+        if not whole.settled:
+            logger.warning("[share-classes] sym=%s step=signal_of_confidence: share count not "
+                           "checked yet — served from memory, NOT persisted", ticker)
+            next_earnings = CALENDAR_UNKNOWN
         mcap_by_date = _build_market_cap_lookup(hist_mcap_raw, ticker=ticker)
 
         # Both caps above are in the trading currency (USD for an ADR); the cash they divide

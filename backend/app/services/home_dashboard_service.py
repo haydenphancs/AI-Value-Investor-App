@@ -48,6 +48,7 @@ from typing import Any, Awaitable, Callable, Dict, FrozenSet, Iterable, List, Op
 from app.config import Settings, settings
 from app.database import get_supabase
 from app.utils.inflight import fail_shared_future
+from app.utils.share_classes import least_cap
 from app.services.active_group_service import (
     ActiveGroupUnavailable,
     fetch_ticker_metadata,
@@ -899,7 +900,7 @@ def _is_quality_company(profile: Any) -> bool:
         return False
     if profile.get("isEtf") or profile.get("isFund"):
         return False
-    market_cap = _finite_float(profile.get("marketCap"))
+    market_cap = _finite_float(least_cap(profile))
     avg_volume = _finite_float(profile.get("averageVolume"))
     # A MISSING/non-finite marketCap or averageVolume fails the gate (a NaN must
     # NOT slip through — NaN < threshold is False). This is also the one silent
@@ -2650,7 +2651,8 @@ class HomeDashboardService:
             market_cap = _finite_float(q.get("marketCap"))
             # $250M quality floor (parity with movers/volume). A missing/non-finite
             # market cap can't prove it clears the floor → drop.
-            if market_cap is None or market_cap < _SCANNER_MIN_MARKET_CAP:
+            floor_cap = _finite_float(least_cap(q))
+            if floor_cap is None or floor_cap < _SCANNER_MIN_MARKET_CAP:
                 continue
             price_f = _finite_float(q.get("price"))
             if price_f is None or price_f <= 0:

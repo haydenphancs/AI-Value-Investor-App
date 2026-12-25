@@ -380,7 +380,9 @@ def test_the_payload_version_was_bumped_for_the_check():
     # 21 (2026-12-22): `currency_mixed` — amounts in two currencies, told apart from "no code".
     # 22 (2026-12-25): a newest share count that collapsed against its own EPS is refused.
     # 23 (2026-12-25): the same wrong counts out of the yield bars and the dividend per share.
-    assert sos._PAYLOAD_VERSION == 23
+    # 24 and 25 belong to two branches not merged yet. 26 (2026-12-25): today's market cap counts
+    # every share class.
+    assert sos._PAYLOAD_VERSION == 26
 
 
 def test_the_report_keeps_buyback_check_blocking():

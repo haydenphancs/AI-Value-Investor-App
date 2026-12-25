@@ -66,6 +66,7 @@ from app.utils.market_hours import (
 )
 from app.integrations.fmp_entitlements import is_blocked_symbol
 from app.services.asset_class import profile_is_fund, uses_coingecko_price
+from app.services.company_shares_service import get_company_shares_service
 from app.services.price_service import (
     get_price_service, price_source, profile_change_is_current,
 )
@@ -76,6 +77,7 @@ from app.services.market_movers_service import get_market_movers_service
 from app.services.ticker_report_cache import current_close_cycle_start
 from app.utils.currency import currency_code
 from app.utils.market_cap_currency import statement_currency_market_cap
+from app.utils.share_classes import shares_beside_cap, with_cap_of
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +142,24 @@ async def _profile_for_change(quote: Any, profile: Dict[str, Any]) -> Dict[str, 
     if isinstance(quote, dict) and quote.get("change") is not None:
         return profile
     return await get_price_service().with_plain_change(profile)
+
+
+async def _on_every_share_class(
+    ticker: str, quote: Dict[str, Any], fund: Dict[str, Any],
+) -> Tuple[Dict[str, Any], Dict[str, Any], bool]:
+    """(the live quote, the fundamentals bundle, settled) with the whole company's market cap when
+    FMP's leaves a share class out (`company_shares_service`). The bundle's profile follows the
+    quote: a fallback to it must not bring FMP's cap back. The bundle is shared by reference with
+    the cache, so a changed one is a copy. Not settled: the filing could not be read in time."""
+    profile = fund.get("profile") if isinstance(fund.get("profile"), dict) else {}
+    rows = await get_company_shares_service().company_rows(
+        ticker, profile=quote or profile, statements=fund.get("income_quarterly"),
+        cik=profile.get("cik"),
+    )
+    whole = with_cap_of(profile, rows.profile)
+    if whole is not profile:
+        fund = {**fund, "profile": whole}
+    return (rows.profile if quote else quote), fund, rows.settled
 
 
 def _cache_get(key: str, ttl: float = _CACHE_TTL) -> Optional[Any]:
@@ -1593,6 +1613,11 @@ class StockOverviewService:
         if isinstance(fundamentals.get("profile"), dict):
             fundamentals["profile"] = await _profile_for_change(
                 volatile.get("quote"), fundamentals["profile"])
+        quote, fundamentals, settled = await _on_every_share_class(
+            ticker, volatile.get("quote") or {}, fundamentals)
+        volatile = {**volatile, "quote": quote}
+        if not settled:
+            incomplete.append("share_count")
         # Override cached sector/industry perf with fresh data
         if not isinstance(live_sector_perf, Exception) and isinstance(live_sector_perf, list) and live_sector_perf:
             fundamentals["sector_perf"] = live_sector_perf
@@ -2351,6 +2376,7 @@ class StockOverviewService:
             # A cached bundle's profile carries no price (`_without_live_price`), so a priceless
             # quote must not borrow one: every price-dependent row is withheld below instead.
             quote = {}
+        quote, fund, _settled = await _on_every_share_class(sym, quote, fund)
 
         profile = fund.get("profile") if isinstance(fund.get("profile"), dict) else {}
         short_interest = fund.get("short_interest")
@@ -2939,8 +2965,10 @@ class StockOverviewService:
                         pass
         beta = _safe_float(profile, "beta") or _safe_float(quote, "beta")
         last_div = _safe_float(profile, "lastDiv") or _safe_float(profile, "lastDividend")
-        shares_out = (_safe_float(quote, "sharesOutstanding")
-                      or _safe_float(shares_float_data or {}, "outstandingShares"))
+        reported_shares = (_safe_float(quote, "sharesOutstanding")
+                           or _safe_float(shares_float_data or {}, "outstandingShares"))
+        # Beside a cap on every share class, the shares of every class.
+        shares_out = shares_beside_cap(quote, shares_beside_cap(profile, reported_shares))
 
         # ── EPS (TTM): the statement rows covering the trailing twelve months ──
         #
@@ -3186,10 +3214,11 @@ class StockOverviewService:
         # ALREADY a percent on every source (100 − freeFloat, or key metrics), so it is never
         # rescaled: the old `< 1 → × 100` rule turned a 99.83% free float (0.17% insiders)
         # into 17% insiders and an 830M float. Strictly between 0 and 100, or no derived
-        # float at all ("—") — 0% insiders is FMP's zero-fill, not a measured fact.
-        if (not float_shares_val and shares_out and insider_pct is not None
+        # float at all ("—") — 0% insiders is FMP's zero-fill, not a measured fact. On FMP's
+        # own share count, which its percentage is a share of.
+        if (not float_shares_val and reported_shares and insider_pct is not None
                 and 0 < insider_pct < 100):
-            float_shares_val = shares_out * (1 - insider_pct / 100)
+            float_shares_val = reported_shares * (1 - insider_pct / 100)
         float_str = _fmt_large(float_shares_val) if float_shares_val else "—"
 
         group4 = KeyStatisticsGroupResponse(statistics=[

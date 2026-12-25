@@ -453,7 +453,8 @@ def test_valuation_cache_hit_keeps_the_original_build_time(monkeypatch):
     # 11 (2026-11-13): `numeric_value` / `peer_median` on each metric.
     # 13 (2026-12-20): the row carries the next-earnings stamp.
     # 14 (2026-12-22): stars round a half UP (`star_rating`).
-    assert payload["response_json"][vss._VERSION_KEY] == vss._SNAPSHOT_PAYLOAD_VERSION == 14
+    # 15 (2026-12-25): the multiples rest on a market cap that counts every share class.
+    assert payload["response_json"][vss._VERSION_KEY] == vss._SNAPSHOT_PAYLOAD_VERSION == 15
     assert payload["response_json"]["computed_at"] == "2026-10-07T10:00:00Z"
     assert payload["response_json"]["metrics"][0]["peer_level"] is None   # the key travels
 

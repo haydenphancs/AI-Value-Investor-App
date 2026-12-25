@@ -62,6 +62,7 @@ from app.database import get_supabase
 from app.integrations.fmp import FMPNotEntitledException, FMPUnavailableException, get_fmp_client
 from app.integrations.fred import get_fred_client
 from app.schemas.dcf_fair_value import DcfFairValueResponse
+from app.services.company_shares_service import get_company_shares_service
 from app.utils.inflight import fail_shared_future
 from app.utils.market_hours import ET
 
@@ -1340,9 +1341,12 @@ class DcfFairValueService:
             logger.warning("dcf: empty company profile for %s (%s) — treated as unavailable",
                            ticker, type(payload["profile"]).__name__)
             raise DcfInputsUnavailableError(f"DCF inputs unavailable for {ticker}: empty profile")
+        # The leverage and share-count checks read the cap, and FMP's can leave a share class out.
+        prof = (await get_company_shares_service().company_rows(
+            ticker, profile=prof, statements=payload["income_quarter"])).profile
         inp = build_inputs(
             ticker, as_of,
-            profile=payload["profile"], income_annual=payload["income_annual"],
+            profile=prof, income_annual=payload["income_annual"],
             income_quarter=payload["income_quarter"], cash_flow_annual=payload["cash_flow_annual"],
             balance_annual=payload["balance_annual"], estimates=payload["estimates"],
             rf_avg_pct=rf, rf_recent_pct=rf_recent,

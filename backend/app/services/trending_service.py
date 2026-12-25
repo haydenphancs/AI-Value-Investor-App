@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Tuple
 
 from app.database import get_supabase
 from app.integrations.fmp import get_fmp_client
+from app.services.company_shares_service import get_company_shares_service
 import asyncio
 
 logger = logging.getLogger(__name__)
@@ -211,6 +212,7 @@ class TrendingService:
 
     @staticmethod
     def _format_company(ticker: str, profile: Dict[str, Any]) -> Dict[str, Any]:
+        profile = get_company_shares_service().quote_row(profile, ticker)
         price = profile.get("price")
         market_cap = profile.get("marketCap") or profile.get("mktCap")
         return {

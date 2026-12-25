@@ -44,6 +44,7 @@ from app.services import portfolio_live_amounts as live
 from app.services import portfolio_lookthrough as lookthrough
 from app.services._classification_common import is_placeholder_text
 from app.services.asset_class import profile_is_fund, resolve_asset_class
+from app.services.company_shares_service import get_company_shares_service
 from app.integrations.fmp import get_fmp_client
 from app.schemas.tracking import (
     AllocationResponse,
@@ -2023,8 +2024,9 @@ class PortfolioInsightsService:
             )
             return
 
+        shares = get_company_shares_service()
         by_ticker = {
-            str(p.get("symbol", "")).upper(): p
+            str(p.get("symbol", "")).upper(): shares.quote_row(p)
             for p in profiles if p.get("symbol")
         }
         if not by_ticker:

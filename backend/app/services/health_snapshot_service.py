@@ -33,6 +33,7 @@ from app.services._earnings_common import (
     EarningsStamp,
     stamp_is_persistable,
 )
+from app.services.company_shares_service import get_company_shares_service
 from app.services.health_check_service import (
     TTM_INCOME_FETCH_LIMIT,
     earnings_stamp_passed,
@@ -128,7 +129,9 @@ _CACHE_TTL = 300  # 5 minutes
 #     (`ttm_income_rows`). A v13 row may carry a Z summed over a repeated quarter (Q3 twice,
 #     no Q4) or a gap, and the rating it moved — copied from the Health Check or the
 #     fallback's own; and the Health Check's D/E, current and quick ratio rows changed.
-_SNAPSHOT_PAYLOAD_VERSION = 14
+# 15 (2026-12-25; the Health Check is v14): the Altman Z's market cap counts every share class
+#     (`company_shares_service`), on both paths.
+_SNAPSHOT_PAYLOAD_VERSION = 15
 _VERSION_KEY = "_schema_v"
 # The Health Check build's next-earnings stamp ("yyyy-MM-dd" or None), stored in the row
 # JSON beside the version and popped on read the same way — not a response field. Every
@@ -1007,7 +1010,15 @@ class HealthSnapshotService:
                         "market cap in the statements' currency, Altman Z omitted",
                         ticker, type(e).__name__, e,
                     )
-            mcap = statement_currency_market_cap(profile, z_rows, km_raw, ticker=ticker)
+            # On every share class: FMP's cap can leave one out.
+            whole = await get_company_shares_service().company_rows(
+                ticker, profile=profile, statements=inc_raw,
+                key_metrics=km_raw[0] if isinstance(km_raw, list) and km_raw else km_raw,
+            )
+            if not whole.settled:
+                next_earnings = CALENDAR_UNKNOWN  # served, never stored
+            mcap = statement_currency_market_cap(
+                whole.profile, z_rows, whole.key_metrics, ticker=ticker)
 
             raw_sector = profile.get("sector", "")
             sector = _normalize_sector(raw_sector) if raw_sector else ""

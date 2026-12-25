@@ -210,7 +210,9 @@ def test_the_count_survives_the_supabase_tier_without_a_version_bump(
     assert vss.judged_multiple_count(back) == judged
     # 13 (2026-12-20): the earnings stamp; the judged count reads the same.
     # 14 (2026-12-22): stars round a half UP (`star_rating`); the judged count reads the same.
-    assert vss._SNAPSHOT_PAYLOAD_VERSION == 14, (
+    # 15 (2026-12-25): the multiples rest on a market cap that counts every share class; the
+    # judged count reads the same.
+    assert vss._SNAPSHOT_PAYLOAD_VERSION == 15, (
         "the payload version moved — the radar must still read the judged count from rows "
         "of the new version; re-run this suite's cards against it"
     )

@@ -196,6 +196,9 @@ _SERVICE_ROLE_ONLY: dict[str, tuple[str, ...]] = {
     # 223: the report's competitor map — AI output and FMP-derived company names, read only by the
     # backend (competitor_map_service).
     "223": ("competitor_map_cache",),
+    # 226: which companies' market cap FMP builds on one share class only — counts derived from
+    # FMP rows and SEC filings, read only by the backend (company_shares_service).
+    "226": ("share_class_cache",),
 }
 
 # Tables that DO grant anon or authenticated on purpose. Each needs the reason; an entry

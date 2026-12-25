@@ -732,6 +732,16 @@ CURATION: dict[str, TableDoc] = {
              "USD rows. A row trailing the charted quarter by > 7 days is refetched (at most "
              "hourly); while SEC fails a row up to 30 days old is served as stale. Public "
              "SEC data, still service_role only. Owner: sec_concept_service.py."),
+    "public.share_class_cache": T("market-cache",
+        purpose="Companies whose FMP market cap was checked for a share class left out: FMP's "
+                "share count, the newest statement's, and the count per class on the filing's "
+                "cover page (migration 226).",
+        key=("symbol", "reason", "listed_shares", "statement_shares", "classes", "known",
+             "checked_at"),
+        note="classes NULL = FMP's figure stands; known=false = a class is missing but cannot be "
+             "judged, so the app leaves the cap out. Share counts only, never a price or a cap. "
+             "Asked again after 30 days or a newer quarter. Owner: company_shares_service.py; the "
+             "rule is app/utils/share_classes.py."),
     "public.earnings_filing_cache": T("market-cache",
         purpose="What each company's own 8-K earnings release said, so a restart neither loses a "
                 "live earnings figure nor reads the filing again.",

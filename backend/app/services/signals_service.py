@@ -85,6 +85,7 @@ from app.integrations.fmp import (
 )
 from app.services.earnings_service import _compute_surprise
 from app.services._earnings_common import eps_digit_shift_suspect
+from app.services.company_shares_service import get_company_shares_service
 from app.services.earnings_window_service import et_date, fetch_calendar_days
 # Reuse the dashboard's hardened primitives so signals fold class-share variants
 # (BRK.B ↔ BRK-B) and reject NaN/Inf exactly like the scanners do. NOTE: the
@@ -2108,6 +2109,7 @@ class SignalsService:
             # form "BRK.B" — so the canonical symbol is correct as-is here.
             prof = await self.fmp.get_company_profile(sym)
             if isinstance(prof, dict):
+                prof = get_company_shares_service().quote_row(prof, sym)
                 company_name = prof.get("companyName") or ""
                 price = _finite_float(prof.get("price"))
                 market_cap = _finite_float(prof.get("marketCap") or prof.get("mktCap"))

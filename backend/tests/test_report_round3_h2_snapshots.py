@@ -636,8 +636,9 @@ def test_a_pre_deploy_v4_valuation_row_is_rebuilt():
     # 7 since 2026-10-09 (NET-4: a listed non-lender member's Price card is peer-free);
     # 8 the same day (Earnings Yield = 1 / the card's displayed P/E); 11 since 2026-11-13
     # (`numeric_value` / `peer_median` on each metric); 13 since 2026-12-20 (earnings stamp);
-    # 14 since 2026-12-22 (stars round a half UP, `star_rating`).
-    assert vss._SNAPSHOT_PAYLOAD_VERSION == 14
+    # 14 since 2026-12-22 (stars round a half UP, `star_rating`); 15 since 2026-12-25 (the
+    # multiples rest on a market cap that counts every share class).
+    assert vss._SNAPSHOT_PAYLOAD_VERSION == 15
     svc = vss.ValuationSnapshotService.__new__(vss.ValuationSnapshotService)
     row = {"category": "Price", "rating": 3, "full_report_available": True, "metrics": [],
            vss._DCF_SOURCE_KEY: bool(settings.DCF_ENABLED), vss._NEXT_EARNINGS_KEY: None}

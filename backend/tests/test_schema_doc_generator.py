@@ -673,7 +673,9 @@ def test_every_public_table_is_curated():
 # 2026-11-13: 209's live earnings filing cache (earnings_filing_cache) was applied and re-dumped,
 # so it left the list. Each entry below leaves once the owner has applied its migration and
 # dump_schema.sh has run — the test below fails until then.
-_PENDING_MIGRATION_TABLES: set[str] = set()
+_PENDING_MIGRATION_TABLES: set[str] = {
+    "public.share_class_cache",  # 226: companies whose FMP market cap leaves a share class out
+}
 # 2026-12-22: 222's marketing_studio_items / marketing_studio_state (the weekend review's approved
 # stories and its one state row) and 223's competitor_map_cache (the report's checked competitor
 # map) were applied and re-dumped (with 224 and 225, which add no table), so they left the list.

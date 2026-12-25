@@ -190,7 +190,8 @@ def test_the_payload_version_rebuilds_pre_change_rows():
     # fiscal-year P/FCF / EV/EBITDA row names its year instead.
     # 13 (2026-12-20): the row carries the next-earnings stamp.
     # 14 (2026-12-22): stars round a half UP (`star_rating`).
-    assert vss._SNAPSHOT_PAYLOAD_VERSION == 14
+    # 15 (2026-12-25): the multiples rest on a market cap that counts every share class.
+    assert vss._SNAPSHOT_PAYLOAD_VERSION == 15
 
 
 @pytest.mark.parametrize("pe", [20000.0, 15000.0, 9999.99])

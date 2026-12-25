@@ -268,6 +268,11 @@ _INFLIGHT_MODULES = [
     # per (user, portfolio, fingerprint of entered rows) behind an _inflight dedup; outage
     # builds are never memoised.
     "portfolio_chat_context.py",
+    # Added 2026-12-25 with the whole-company market cap. Task-based: every card of one stock page
+    # asks about the same company at once and joins one read of its filing. Callers wait in
+    # `asyncio.wait` under a budget, which never cancels the read; the entry is cleared by the
+    # task's own done callback.
+    "company_shares_service.py",
 ]
 
 

@@ -74,6 +74,7 @@ from app.schemas.technical_analysis import (
 from app.services.stock_overview_service import get_stock_overview_service
 from app.services.valuation_snapshot_service import gate_caydex_estimate
 from app.services.analyst_service import get_analyst_service
+from app.services.company_shares_service import get_company_shares_service
 from app.services.earnings_service import get_earnings_service
 from app.schemas.earnings import EarningsResponse
 from app.schemas.growth import GROWTH_CHAT_ONLY_SERIES, GrowthResponse
@@ -116,6 +117,7 @@ from app.services.listing_status_service import (
     peek_delisted,
 )
 from app.schemas.listing_status import NULL_LISTING_FIELDS
+from app.utils.share_classes import shares_beside_cap, without_marks
 
 logger = logging.getLogger(__name__)
 
@@ -677,6 +679,8 @@ async def get_stock_details(ticker: str):
         # The day change is measured from the PLAIN previous close on every surface; the raw
         # profile's is dividend-adjusted on an ex-dividend day.
         profile = await get_price_service().with_plain_change(profile)
+        # The whole company's market cap, when FMP's is known to leave a share class out.
+        profile = without_marks(get_company_shares_service().quote_row(profile, ticker))
 
         response = normalize_fmp_response(profile)
 
@@ -894,7 +898,7 @@ async def get_stock_quote(ticker: str):
         if not quote:
             raise HTTPException(status_code=404, detail=f"Quote for {ticker} not found")
 
-        response = normalize_fmp_response(quote)
+        response = normalize_fmp_response(without_marks(quote))
 
         # Ensure iOS-expected field names exist (stable API changed names), same pattern as
         # `get_stock_details` above. FMP `/stable` renamed `changesPercentage` (plural, the
@@ -920,7 +924,7 @@ async def get_stock_quote(ticker: str):
                            ticker, type(e).__name__, e, exc_info=True)
 
         if response.get("shares_outstanding") is None and isinstance(shares_float, dict):
-            out = shares_float.get("outstandingShares")
+            out = shares_beside_cap(quote, shares_float.get("outstandingShares"))
             if out is not None:
                 response["shares_outstanding"] = float(out)
 

@@ -1371,10 +1371,15 @@ async def _home_boot_warm_work() -> dict:
     ~74-page sweep runs once. Returns ``{piece: ok}`` (``close_map`` plus `warm_all`'s
     sections). A failed piece logs a WARNING and reads False; it never raises an
     `Exception` past the imports. Cancellation propagates to both builds.
+
+    First, the stored share-class verdicts (one bounded read that never raises): every section
+    shows market caps, and a list only corrects them from memory.
     """
+    from app.services.company_shares_service import get_company_shares_service
     from app.services.home_dashboard_service import get_home_dashboard_service
     from app.services.market_movers_service import CloseMapRefused, get_market_movers_service
 
+    await get_company_shares_service().load()
     closes, sections = await asyncio.gather(
         get_market_movers_service().refresh_closes(),
         get_home_dashboard_service().warm_all(),

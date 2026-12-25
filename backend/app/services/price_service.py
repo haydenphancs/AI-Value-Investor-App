@@ -75,6 +75,7 @@ from app.integrations.fmp import (
 from app.config import settings
 from app.integrations.fmp_entitlements import is_blocked_symbol
 from app.services.asset_class import detect_asset_class, uses_coingecko_price
+from app.services.company_shares_service import get_company_shares_service
 from app.services.session_pricing import change_is_current, publish_priced_session
 from app.services.split_day_closes import settled_previous_closes
 from app.utils.market_hours import (
@@ -1131,7 +1132,7 @@ class PriceService:
             return {}
 
         quote, _read_failed = await self._profile_quote(sym)
-        return quote
+        return get_company_shares_service().quote_row(quote)
 
     async def _profile_quote(self, sym: str) -> Tuple[Dict[str, Any], bool]:
         """`get_quote`'s equity path for an already-normalised, licensed, non-crypto
@@ -1182,7 +1183,7 @@ class PriceService:
         key = f"quote:{sym}"
         hit = _cache_get(key, _QUOTE_TTL)
         if hit is not None:
-            return hit
+            return get_company_shares_service().quote_row(hit)
         rows = await get_fmp_client().get_company_profile(sym)   # raises on an outage
         if isinstance(rows, dict):
             rows = [rows]
@@ -1193,7 +1194,7 @@ class PriceService:
             return {}
         quote = await self.with_plain_change(quote)
         _cache_set(key, quote)
-        return quote
+        return get_company_shares_service().quote_row(quote)
 
     # ── batch ─────────────────────────────────────────────────────────────────────
 
@@ -1387,7 +1388,21 @@ class PriceService:
                 if isinstance(quote, dict) and quote.get("symbol"):
                     out[quote["symbol"]] = quote
 
-        return out
+        # The caches keep FMP's rows as sent; a cap that leaves a share class out is put right
+        # here, on the way out, from what is already known in memory.
+        shares = get_company_shares_service()
+        return {sym: shares.quote_row(quote, sym) for sym, quote in out.items()}
+
+    @staticmethod
+    def cached_price(symbol: str) -> Optional[float]:
+        """The price of ``symbol`` already in memory, at most `_UNIVERSE_CLOSED_TTL` old, or None.
+        Never a read: for valuing a share class that trades under its own ticker."""
+        oldest = time.time() - _UNIVERSE_CLOSED_TTL
+        stamp, universe = _cache.get(_UNIVERSE_KEY) or (0.0, {})
+        if stamp >= oldest and symbol in universe:
+            return _positive_price(universe[symbol].get("price"))
+        stamp, quote = _cache.get(f"price:quote:{symbol}") or (0.0, {})
+        return _positive_price(quote.get("price")) if stamp >= oldest else None
 
     # ── Crypto quotes (CoinGecko) ─────────────────────────────────────────
 

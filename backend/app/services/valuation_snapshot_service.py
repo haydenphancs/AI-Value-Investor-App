@@ -41,6 +41,7 @@ from app.services._earnings_common import (
     next_earnings_stamp,
     stamp_is_persistable,
 )
+from app.services.company_shares_service import get_company_shares_service
 from app.services.entitlements import (
     TIER_PRO,
     caydex_fair_value_unlocked,
@@ -147,7 +148,9 @@ _CACHE_TTL = 300  # 5 minutes
 #     EV/EBITDA rungs also take the market cap in the statements' currency.
 # 14 (2026-12-22): stars round a half UP via app.utils.snapshot_rating.star_rating; pre-fix rows
 #     held half-to-even stars (a 2.5 weighted mean stored 2★ "Soft", rebuilt it is 3★).
-_SNAPSHOT_PAYLOAD_VERSION = 14
+# 15 (2026-12-25): P/S, P/FCF and EV/EBITDA rest on a market cap that counts every share class
+#     (`company_shares_service`). A v14 row of a two-class company could rest on one class.
+_SNAPSHOT_PAYLOAD_VERSION = 15
 _VERSION_KEY = "_schema_v"
 # The earnings calendar's next pending date ("yyyy-MM-dd" or None), stored in the row JSON and
 # popped on read — not a response field. Every writer since v13 stores it (None included), so a
@@ -945,6 +948,11 @@ class ValuationSnapshotService:
         else:
             dcf_row = _parse_first(results[6])
 
+        # P/S, P/FCF and EV/EBITDA are built on FMP's cap, which can leave a share class out.
+        profile, fr, km, shares_settled = await get_company_shares_service().company_rows(
+            ticker, profile=profile, ratios=fr, key_metrics=km,
+        )
+
         # Get sector for benchmark comparison
         raw_sector = profile.get("sector", "")
         sector = _normalize_sector(raw_sector) if raw_sector else ""
@@ -1038,6 +1046,11 @@ class ValuationSnapshotService:
                 "the newest balance sheet is still %s — the TTM multiples are pre-earnings; "
                 "served from memory, NOT persisted", ticker, bs.get("date"),
             )
+            next_earnings = CALENDAR_UNKNOWN
+        if not shares_settled:
+            # Complete values on FMP's own cap, so not degraded; the row must not outlive them.
+            logger.warning("[share-classes] sym=%s step=valuation_snapshot: share count not "
+                           "checked yet — served from memory, NOT persisted", ticker)
             next_earnings = CALENDAR_UNKNOWN
         _note_build_stamp(
             f"val_snapshot:{_validate_ticker(ticker)}", snapshot, next_earnings,

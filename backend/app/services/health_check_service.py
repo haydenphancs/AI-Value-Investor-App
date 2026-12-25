@@ -42,6 +42,7 @@ from app.utils.inflight import fail_shared_future
 from app.integrations.fmp import FMPNotEntitledException, get_fmp_client
 from app.schemas.health_check import HealthCheckMetricSchema, HealthCheckResponse
 from app.services.asset_class import profile_is_fund
+from app.services.company_shares_service import get_company_shares_service
 # The financials gate lives in ONE module shared with the snapshot cards and the benchmark
 # producer. `_industry_key`, `_LIQUIDITY_NA_INDUSTRIES` and `liquidity_ratios_applicable`
 # stay importable from here under their old names (tests and older callers use them).
@@ -146,7 +147,9 @@ _CACHE_TTL = 300  # 5 minutes
 #     quick ratio of 0 or below (FMP's fill) is omitted, never "Constrained liquidity";
 #     (d) a row judged without peers is judged at the value it prints, in words that agree
 #     with its colour (CR 1.30 read "Healthy" in amber; IC 1.996 "2.0 … Thin" under "2.00").
-_HC_PAYLOAD_VERSION = 13
+# 14 (2026-12-25): the Altman Z's market cap counts every share class (`company_shares_service`);
+#     a v13 row of a two-class company could hold a Z on one class alone.
+_HC_PAYLOAD_VERSION = 14
 _HC_VERSION_KEY = "payload_version"
 
 # ── Fund-shaped empty builds (2026-10-01) ─────────────────────────────────────────
@@ -1871,10 +1874,19 @@ class HealthCheckService:
         # rows the TTM sums are asked: an older row filed in another currency (the extra
         # rows fetched for the cadence check) must not refuse the cap (2026-12-21).
         ttm_rows = ttm_income_rows(inc_raw, ticker=ticker) if isinstance(inc_raw, list) else None
-        mcap = statement_currency_market_cap(
-            profile_data, [balance_sheet, *(ttm_rows or [])],
-            key_metrics, ticker=ticker,
+        # On every share class: FMP's cap can leave one out.
+        whole = await get_company_shares_service().company_rows(
+            ticker, profile=profile_data, ratios=ratios, key_metrics=key_metrics,
+            statements=inc_raw,
         )
+        mcap = statement_currency_market_cap(
+            whole.profile, [balance_sheet, *(ttm_rows or [])],
+            whole.key_metrics, ticker=ticker,
+        )
+        if not whole.settled:
+            logger.warning("[share-classes] sym=%s step=health_check: share count not checked "
+                           "yet — served from memory, NOT persisted", ticker)
+            next_earnings = CALENDAR_UNKNOWN
 
         # Phase 3: get sector and look up benchmarks
         raw_sector = profile.get("sector", "") if isinstance(profile, dict) else ""

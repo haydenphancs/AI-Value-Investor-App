@@ -212,6 +212,10 @@ in the model's words (its guide figures likewise only as numbers code read from 
 Since 2026-12-03 a report may make ONE more such call and two more EDGAR reads (`get_submissions`
 after a restart, `get_filing_document`) for the company's PREVIOUS release, whose guide tags this
 one's as raised or lowered.
+Since 2026-12-25 it also serves the share-class check behind the market cap
+(`app/services/company_shares_service.py`, §7.1): the submissions record and the cover page (`R1.htm`)
+of the newest 10-Q, 10-K, 20-F or 40-F and, for a company with one class whose count looks old, the
+cover counts of its earlier filings (`get_company_concept`, taxonomy `dei`).
 
 And `apple_id` (Sign in with Apple's REST API, 2026-11-26, SOC-04): `/auth/token` to exchange the
 single-use authorization code an app ≥ 1.04 sends with `/auth/oauth`, and `/auth/revoke` at account
@@ -560,7 +564,8 @@ Three pieces keep every shared section warm:
   that the section ships empty and iOS hides it, so yesterday's movers never appear under today's
   header.
 - **A boot warm holds the deploy gate.** On Railway the lifespan's first spawn is the one-shot
-  `_run_home_boot_warm`: the movers close map (`refresh_closes()`, §7.1) and `warm_all()` (every
+  `_run_home_boot_warm`: the stored share counts (`company_shares_service.load()`, §7.1), then the
+  movers close map (`refresh_closes()`, §7.1) and `warm_all()` (every
   shared section plus `PriceService.refresh_universe()`), in parallel. Until it finishes or
   `HOME_BOOT_WARM_MAX_WAIT_SECONDS` (45 s) passes, `GET /health/pdf` — Railway's health check —
   answers 503 `{"status": "warming"}` before doing anything else, and Railway keeps serving the
@@ -2173,6 +2178,46 @@ shares) legitimately feeds the P/FCF, EV/EBITDA and earnings-yield fallbacks. It
 slow, daily-cadence upstream field on the same clock as FMP's TTM ratios, inside the
 24-hour staleness budget by construction. A live quote is not.
 
+**The market cap counts every share class (2026-12-25).** FMP's current market cap is a price times
+a share count from the cover page of the newest filing, and for some companies FMP keeps only the
+listed class: UPS was valued on its 752M class B shares, without its 100M class A shares, 12% too
+low. FMP does this to some two-class companies and not to others, and changes its mind from one
+filing to the next, so nothing keeps a list of companies. The rule is pure
+(`app/utils/share_classes.py`); `company_shares_service` applies it:
+
+- **When it looks.** FMP's count is the cap ÷ price of one and the same row. When the newest
+  quarterly statement has over 2% more shares (about one company in nine), the counts per class are
+  read from the filing's own cover page on SEC, once per company and quarter.
+- **When it repairs.** Only when the filing explains the gap: FMP's count is one of the page's
+  classes and the statement sides with all of them together; or the company has one class, FMP's
+  count is below every count it filed in the last 400 days while that count was rising, and the
+  newest page and statement agree. The statement alone never overrules FMP: it is a quarter's
+  average, higher than today's count after a buyback, and a second class with votes but no share in
+  the earnings (an "Up-C") is in neither. A class of 5% or more that is missing and that nobody can
+  place leaves the cap OUT; it is never guessed. A class with its own ticker counts at its own price.
+- **What is remembered: counts, never a price or a cap** (memory, and `share_class_cache`, migration
+  226: 30 days or a newer quarter). Caches keep FMP's rows as sent and each row is repaired on the
+  way out at its own price, so a row FMP has fixed in the meantime no longer matches and is left
+  alone. A page or a report that holds the company's rows calls `company_rows`, which may ask SEC and
+  waits 3 s at most (a report 10 s); a quote or a list calls `quote_row`, which looks in memory only.
+  So Home, Tracking, chat and the widgets are right once somebody has opened that company's page or
+  report.
+- **What moves with the cap:** P/S, P/FCF, P/OCF, enterprise value and its multiples, the FCF yield,
+  the Altman Z, the payout card's trailing yields, the Shares Outstanding row and the fair value
+  estimate's own checks. **What stays on FMP's rows:** P/E, P/B, the earnings and dividend yields
+  (per share in FMP's trailing rows, so right already), `outstandingShares` wherever it divides an
+  ownership percentage, the payout card's quarter ends (FMP's market-cap history counts every class),
+  and the caps of peers, rivals and theme candidates, which choose and order them or are one of many
+  behind a median.
+- **A filing that could not be read changes no figure.** FMP's stands, the failure is logged, the
+  card is served but not stored (`CALENDAR_UNKNOWN`, never a `degraded` reason: every value is
+  there), the overview names `share_count` as incomplete, and a report stays out of every shared
+  cache (`share_count:transient`). With `SEC_EDGAR_USER_AGENT` blank the check is off.
+
+It costs no FMP call, except one shared price lookup when a second class's own ticker is not in the
+price table. Pinned by `tests/test_share_classes.py` (the rule, on SEC's own pages),
+`tests/test_share_class_cap_wiring.py` (every reader of a cap) and the service's own test file.
+
 **A partial build is served, never stored (Financials tab, 2026-09-30).** Each of the six
 Financials services (earnings, growth, profit power, health check, revenue breakdown,
 signal of confidence) returns a `degraded: [str]` list naming the upstream legs that failed
@@ -2957,6 +3002,9 @@ grounding, §2 "No Google Search grounding"; a stored `tam_scope='global'` row r
 - **One currency per ratio.** A market cap set against statement figures goes through
   `app/utils/market_cap_currency.py`. No safe rate → Altman Z, FCF yield and the payout yields are
   unmeasured; `yields_known: false` tells every reader to print a dash.
+- **One share count per cap.** The report's market cap, its trailing multiples and its FCF yield are put
+  on every share class together, once pass 2 has the TTM rows (§7.1 "The market cap counts every share
+  class"). An unknown cap reads "N/A" in the prompt, never $0.
 - **One share basis per count.** FINRA rows stay raw in the cache and are restated into today's shares
   on read (`short_interest_basis.py`); insider share totals the same way (`_insider_common.py`), dollars
   never. A jump only decides whether the split history is read; it is never proof of a split.
@@ -2998,7 +3046,7 @@ whether any of it runs:
 
 | Loop | Cadence | Gate (default) |
 |---|---|---|
-| Home boot warm (one-shot, the first spawn): the movers close map + `warm_all()`, holding the deploy gate (§3.4) | once at boot; `GET /health/pdf` answers 503 until it ends or `HOME_BOOT_WARM_MAX_WAIT_SECONDS` (45 s) passes | — (0 = no gate; the warm still runs) |
+| Home boot warm (one-shot, the first spawn): the stored share counts (§7.1), then the movers close map + `warm_all()`, holding the deploy gate (§3.4) | once at boot; `GET /health/pdf` answers 503 until it ends or `HOME_BOOT_WARM_MAX_WAIT_SECONDS` (45 s) passes | — (0 = no gate; the warm still runs) |
 | close snapshot (it also publishes the in-memory `session_pricing` registry: symbols that TRADED in the latest US session, with their closes. It overrules FMP's "inactive" flag for search liveness, and for the profile day change only when the registry holds the current session or the price has moved off its stored close), then the movers close-map rebuild and swap (§7.1), then the read-only unpriced-holdings report (once per new session: an ERROR naming held symbols FMP stopped pricing) | hourly, all day | — |
 | social snapshot | one per UTC day, hourly retry | — |
 | Home dashboard warmer: pulse, screener universe, scanners, themes, every theme's detail page, signals, Trillion, each rebuilt before its TTL (§3.4). FMP cost: in the regular session ~6 small sparkline calls a minute plus the universe sweeps (~1 a minute, 2 calls each); outside it a pulse rebuild costs ~0 FMP chart calls (a finished session's bars are memoized), and in a closed window the universe lives 15 min | a tick every `HOME_WARM_TICK_SECONDS` (10 s), all hours; due at 40 s / 45 s (840 s in a closed window: overnight, weekends, holidays) / 900 s / 480 s / 480 s / 2400 s / 480 s; starts once the boot warm opens the gate | `SCANNER_PREWARM_ENABLED` (on; off = it idles) |
@@ -12155,6 +12203,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-24 | Four Financials follow-ups (§7.3 "Rules the ticker report's figures follow"; §9b.11): suffixed catch-all segments ("Other [member]") are the catch-all (Revenue Breakdown 8); Cay AI's segments block reads the tab's own rows; apps before 1.05 get no Signal of Confidence series and no report capital-allocation block when the yields are unknown; a PAID report run (either door) collects again, and the deep door's reuse runs a fresh report at the same price, when the earnings feed reports a quarter at least 45 days newer than the stored data | Owner: "use your best judgement and do research first to make decision". 1.04 showed "Fair" beside 0.00%; a buyer on a release day paid for a report built before the release | A date-passed staleness test (loops while FMP lags a release); checking on the free reads too (a miss there charges the next opener 20 credits, and 1.04 silently falls through); the full display patch in report chat (it remaps a "critical" severity); a serve-time "as of" label |
 | 2026-12-24 | Apps before 1.06 get no Health Check rating from a partial build ("Apps before 1.06, Health Check", beside the Signal of Confidence gate): whenever the build lost a data leg or the company profile, 1.01–1.05 get a copy that scores nothing and whose `degraded` names `rating_withheld`, which they read as an outage (no rating, the Financials tab's retry notice) | Owner: "Fix Health Check". Every shipped build, and the 1.05 in review, drew a partial rating ("[2/2] Excellent" where the whole build reads "[2/7] Caution") as complete and repeated it to Cay AI; only the app on `main` labels it | Hiding the card the Signal of Confidence way (after a profile loss alone those builds would clear the card saved on the phone and offer no retry); a typed error (a build that answered is not a failed load); gating 1.0 (no empty-card guard: it would draw "[0/0] Mix") |
 | 2026-12-24 | A partial Financial Health card carries no rating (§7.1 "A partial Financial Health card carries no rating"): a build whose status names a failed FMP leg, on the Health Check's path or the card's own fallback, is served with rating 0 and no `weighted_score`, its rows unchanged (`health_snapshot_service.rating_withheld_reasons`, fail closed: only `health_check`, the two `benchmarks` reasons and the two no-values reasons keep it); Cay AI's snapshot line reads the build status and says the rating could not be checked; the portfolio Health band reads the card Not rated | Financial tab data integrity review: a missing Altman Z voted a neutral 3, so a build that had lost its balance-sheet or income leg read 4/5 where the whole build read 3/5 (measured offline on the real builders), on every app build, in chat and in the portfolio band; a failed key-metrics leg did the same to a two-currency filer | Labelling the card "partial" (needs an app build; every shipped build already draws rating 0 as "--"); hiding the card; rating the rows that loaded with the Z left out of the blend (still a verdict on partial data); withholding only when the Z is missing (repeats the currency check and trusts that no shown row comes from key metrics); treating a failed peer lookup as partial (no row is missing for it) |
+| 2026-12-25 | The market cap counts every share class (§7.1 "The market cap counts every share class"; migration 226 `share_class_cache`): when FMP's current share count is below the newest statement's, the counts per class are read from the filing's own cover page on SEC. The cap is repaired only when that page explains the gap, left out when a missing class cannot be placed, and otherwise left as FMP sent it. P/S, P/FCF, the EV multiples, the Altman Z and the trailing payout yields follow. Payload versions: Price card 15, Financial Health card 15, Health Check 14, Signal of Confidence 26 | Recorded FMP rows of 322 companies: FMP's current cap counts only the listed class for 14 of them (UPS $86.6B for $98.1B; HOOD, APP, NET, ROKU, ROOT, PLTR, …) and an old count for one with a single class (LCID). Read on the filings' cover pages; FMP's own market-cap history counts every class of all 15. The other 306 do not move (the last of the 322 is a fund, with no company profile) | A list of two-class companies (FMP changes its mind from one filing to the next); the statement's average count for everybody (too high after a buyback, wrong for a class with votes only); FMP's market-cap history (wrong for Berkshire, Meta and Tesla); FMP's `shares-float` (class A only for Meta, whose cap is right); SEC's cover-count facts (published as one total only for companies with one class) |
 
 ---
 

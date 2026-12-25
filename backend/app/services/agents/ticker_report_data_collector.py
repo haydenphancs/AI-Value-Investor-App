@@ -88,6 +88,8 @@ from app.services.financials_metric_gate import (
     withheld_company_rows,
 )
 from app.services._earnings_common import eps_digit_shift_suspect
+from app.services.company_shares_service import get_company_shares_service
+from app.utils.share_classes import least_cap
 from app.services.price_volatility import (  # noqa: E402  (import-after-import block)
     _BASELINE_DAYS,
     _BIG_MOVE_Z,
@@ -952,6 +954,31 @@ def _settle_caydex_dcf_failure(out: Any, result: BaseException, ticker: str) -> 
         "[report-dcf-failed] %s: the Caydex Fair Value Estimate raised unexpectedly (%s) — "
         "no estimate on this report", ticker, reason, exc_info=result,
     )
+
+
+# A report can wait longer for the filing than a page does.
+_SHARE_COUNT_WAIT_SECONDS: float = 10.0
+
+
+async def _count_every_share_class(out: Any) -> None:
+    """Put the report's own market cap, and the trailing multiples built on it, on every class of
+    stock (`company_shares_service`): FMP's current cap can leave one out. The three rows are
+    restated together. The rivals' caps stay FMP's: they only choose and order the rivals."""
+    ratios = out.ratios_ttm if isinstance(out.ratios_ttm, list) else []
+    rows = await get_company_shares_service().company_rows(
+        out.ticker, profile=out.profile, ratios=_first_dict_row(ratios) or None,
+        key_metrics=out.focal_km_ttm or None, statements=getattr(out, "income_q", None),
+        wait=_SHARE_COUNT_WAIT_SECONDS,
+    )
+    out.profile = rows.profile
+    out.focal_km_ttm = rows.key_metrics or {}
+    if rows.ratios:
+        out.ratios_ttm = [rows.ratios, *ratios[1:]]
+    if not rows.settled:
+        logger.warning("[report-degraded-section] %s: the share count could not be checked — FMP's "
+                       "market cap is used, and the report is kept out of every shared cache",
+                       out.ticker)
+        out.degraded_sections.append("share_count:transient")
 
 
 async def _caydex_dcf(ticker: str):
@@ -2612,6 +2639,7 @@ class TickerReportDataCollector:
             )
             focal_km_ttm = None
         out.focal_km_ttm = _first_dict_row(focal_km_ttm)
+        await _count_every_share_class(out)
         if isinstance(insider_splits, Exception):
             logger.warning(
                 f"Collector pass 2: insider split lookup failed for {ticker}: "
@@ -12171,7 +12199,7 @@ def _cap_usd(profile: Any, *, ticker: str = "") -> Optional[float]:
     the peer cannot be ranked. The rates are rounded (`_FLOOR_UNITS_PER_USD`); never show
     this figure."""
     row = profile if isinstance(profile, dict) else {}
-    cap = _finite_or_none(row.get("mktCap"))
+    cap = _finite_or_none(least_cap(row))
     if cap is None or cap <= 0:
         return 0.0
     raw_currency = row.get("currency")
@@ -13432,7 +13460,7 @@ def build_financial_context(out: CollectedTickerData) -> str:
             f"Industry: {profile.get('industry', 'N/A')}"
         )
         parts.append(
-            f"Market Cap: {_format_money_compact(profile.get('mktCap', 0) or 0)}"
+            f"Market Cap: {_format_money_compact(profile.get('mktCap') or None)}"
         )
         parts.append(f"CEO: {profile.get('ceo', 'N/A')}")
         parts.append(

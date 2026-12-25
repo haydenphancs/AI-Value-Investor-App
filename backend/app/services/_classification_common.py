@@ -18,6 +18,8 @@ without thinking about it.
 
 from typing import Any, Dict, Mapping, Optional
 
+from app.services.company_shares_service import get_company_shares_service
+
 __all__ = ["classification_from_profile", "is_placeholder_text", "PLACEHOLDER_TEXT"]
 
 # Strings that MEAN "unknown" and must never be stored or bucketed as a value. FMP sends
@@ -89,6 +91,7 @@ def classification_from_profile(profile: Optional[Mapping[str, Any]]) -> Dict[st
     """
     if not profile or not isinstance(profile, Mapping):
         return {}
+    profile = get_company_shares_service().quote_row(profile)
 
     out: Dict[str, Any] = {}
 

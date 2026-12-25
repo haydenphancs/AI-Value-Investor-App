@@ -553,8 +553,9 @@ async def test_vs_health_check_judges_pe_and_roe_on_absolute_bands(monkeypatch, 
         text = hcd._rendered(row)
         assert "industry" not in text and "sector" not in text, text
     # 12 (2026-12-20): the Z's market cap is in the statements' currency; 13 (2026-12-21):
-    # the TTM rows, the D/E witness, liquidity 0s and the no-peer wording.
-    assert hc._HC_PAYLOAD_VERSION == 13
+    # the TTM rows, the D/E witness, liquidity 0s and the no-peer wording; 14 (2026-12-25):
+    # the Z's market cap counts every share class.
+    assert hc._HC_PAYLOAD_VERSION == 14
 
 
 @pytest.mark.asyncio

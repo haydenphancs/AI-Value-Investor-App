@@ -46,6 +46,8 @@ from app.database import get_supabase
 from app.utils.inflight import fail_shared_future
 from app.utils.market_hours import session_trading_date
 from app.utils.postgrest_paging import fetch_all_rows_concurrent
+from app.utils.share_classes import WHOLE_KEY
+from app.services.company_shares_service import get_company_shares_service
 from app.services.price_service import (
     PriceService, _finite, get_price_service, price_source,
 )
@@ -404,8 +406,9 @@ class MarketMoversService:
         }
         # Includes the split-day check: a split must never head the losers or the gainers.
         previous = await get_price_service().batch_previous_closes(prices, closes)
+        shares = get_company_shares_service()
         for symbol, price in prices.items():
-            r = rows[symbol]
+            r = shares.quote_row(rows[symbol], symbol)
             snap = closes.get(symbol)
             stale_date = PriceService._stale_trade_date(snap)
             if stale_date:
@@ -455,6 +458,8 @@ class MarketMoversService:
                 "isEtf": bool(r.get("isEtf")),
                 "isFund": bool(r.get("isFund")),
             }
+            if WHOLE_KEY in r:
+                out[symbol][WHOLE_KEY] = r[WHOLE_KEY]   # Home's size floor reads it (`least_cap`)
         if not closes_failed:
             PriceService._report_stale_snapshots(stale, len(out))
             _cache_set(key, out)

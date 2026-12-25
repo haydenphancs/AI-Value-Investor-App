@@ -181,11 +181,47 @@ def _a_read_never_crosses_a_session(src: str) -> None:
         "guard readAnswerApplies(sentTo: sentTo, session: session) else { return }",
         "unreadCount = result.unreadCount",
     )
-    _ordered(
+    # The whole body: an `||` or an early `return true` passes every ordered token (review 2026-12-24).
+    assert re.fullmatch(
+        r"\{\s*guard sentTo != nil else \{ return session == sessionEpoch \}\s*"
+        r"return AppActions\.shared\.pushRecipient\(sentTo\) == \.signedInAccount\s*\}",
         _block(src, "private func readAnswerApplies(sentTo: String?, session: Int) -> Bool"),
-        "guard sentTo != nil else { return session == sessionEpoch }",
-        "return AppActions.shared.pushRecipient(sentTo) == .signedInAccount",
+    ), "a read's answer is judged by something other than its account, or its session when untagged"
+
+
+def _a_late_read_answer_asks_again(src: str) -> None:
+    """A tapped push's answer was counted before whatever moved read state while it was out (a reset
+    for the same account, then the Alerts tab's mark-all; another read), and writing it put an older
+    count on the badge: 4 on a fully read inbox until the next foreground (review 2026-12-24). It
+    asks for the count again instead."""
+    body = _block(src, "func markReadFromNotificationAction(dedupKey: String?, sentTo: String?) async")
+    _ordered(
+        body, "guard await APIClient.shared.currentAuthToken() != nil else {", "let reads = readEpoch",
+        "try await repository.markRead(dedupKeys: [dedupKey])",
+        "guard readAnswerApplies(sentTo: sentTo, session: session) else { return }",
+        "let current = reads == readEpoch", "readEpoch &+= 1", "guard current else {",
+        "unreadCount = result.unreadCount",
     )
+    assert re.fullmatch(r"\{\s*Task \{ await refreshUnreadCount\(\) \}\s*return\s*\}",
+                        _block(body, "guard current else {")), (
+        "a late answer is written over the badge, or dropped with nothing asking for the count again")
+
+
+def _a_count_a_reset_dropped_is_asked_again(src: str) -> None:
+    """The Alerts tab resets the inbox on every identity move, a same-account reconnect's included.
+    A count read in flight then was dropped, and with the tab off screen nothing asked again: the
+    badge kept its old number until the next foreground (review 2026-12-24)."""
+    body = _block(src, "func refreshUnreadCount() async")
+    _ordered(
+        body, "let epoch = readEpoch", "let session = sessionEpoch",
+        "try await repository.fetchNotifications(limit: 1, before: nil)",
+        "guard epoch == readEpoch, !isFullLoadInFlight else {", "unreadCount = page.unreadCount",
+    )
+    assert re.fullmatch(
+        r"\{\s*if session != sessionEpoch, !isFullLoadInFlight \{\s*Task \{ await refreshUnreadCount\(\) \}\s*\}"
+        r"\s*return\s*\}",
+        _block(body, "guard epoch == readEpoch, !isFullLoadInFlight else {"),
+    ), "a count read a reset dropped is not asked for again"
 
 
 def _paging_continues_under_a_filter(src: str) -> None:
@@ -304,8 +340,8 @@ def _the_shell_asks_again_when_the_session_settles(src: str) -> None:
 
 def _a_read_that_did_not_land_is_retried(src: str) -> None:
     hold = _block(src, "private func holdRead(")
-    _ordered(hold, "guard heldReadIsLive(sentTo: sentTo, session: session)", "isSignedIn",
-             "isRestoringSession", "insert(")
+    _ordered(hold, "isSignedIn", "isRestoringSession", "guard heldReadIsLive(sentTo: sentTo, session: session)",
+             "insert(")
     assert _block(
         src, "func markReadFromNotificationAction(dedupKey: String?, sentTo: String?) async"
     ).count("holdRead(dedupKey, sentTo: sentTo, session: session)") == 3
@@ -344,14 +380,53 @@ def _a_held_read_outlives_a_reset_for_its_account(src: str) -> None:
     assert "return" not in loop, "a reset during the retry abandons every read after it, tagged or not"
 
 
+def _a_read_is_held_only_where_its_rule_allows(src: str) -> None:
+    """Two rules, two guards, two lines (review 2026-12-24): with one guard, an untagged read refused
+    because its inbox session ended was logged as "no session can hold it" while the user was signed
+    in. The session gate is pinned whole: `|| isRestoringSession && sentTo == nil` dropped a TAGGED
+    read during `.restoring`, the very case a held read exists for, and passed every token."""
+    assert re.fullmatch(
+        r'\{\s*guard AppActions\.shared\.isSignedIn \|\| AppActions\.shared\.isRestoringSession else \{\s*'
+        r'log\.warning\("mark-as-read dropped: no session can hold it[^"\n]*"\)\s*return\s*\}\s*'
+        r'guard heldReadIsLive\(sentTo: sentTo, session: session\) else \{\s*'
+        r'log\.warning\("mark-as-read dropped: it names no account[^"\n]*"\)\s*return\s*\}\s*'
+        r'heldReadKeys\.insert\(HeldRead\(dedupKey: dedupKey, sentTo: sentTo\)\)\s*\}',
+        _block(src, "private func holdRead(_ dedupKey: String, sentTo: String?, session: Int)"),
+    ), "holdRead no longer holds a read exactly when a session exists and its rule keeps it"
+
+
+def _the_retry_reads_the_session_once(src: str) -> None:
+    """The retry takes every held read and the session ONCE, before its loop (review 2026-12-24). A
+    session read inside the loop passes an untagged read held before a sign-out, which then marks
+    the next account's own row read; a filtered set loses reads without a line in the log."""
+    body = _block(src, "func retryHeldReads() async")
+    assert re.match(
+        r"\{\s*guard !heldReadKeys\.isEmpty else \{ return \}\s*let held = heldReadKeys\s*heldReadKeys = \[\]\s*"
+        r"let session = sessionEpoch\s*for read in held \{", body,
+    ), "retryHeldReads no longer takes every held read, and the session, once before its loop"
+    assert "sessionEpoch" not in _block(body, "for read in held"), "the retry loop reads the session again"
+
+
 def _every_dropped_read_is_logged(src: str) -> None:
-    """A held read that is never sent leaves its row unread, and nothing said why (2026-12-24)."""
-    _ordered(_block(src, "private func holdRead("), "else {", "log.info(", "return", "}",
+    """A held read that is never sent leaves its row unread, and nothing said why (2026-12-24). A drop
+    that can lose a tap is logged at `.warning`, which iOS keeps; `.info` lives in memory only, so it
+    is left to the drops a session end or an account switch makes by design (review 2026-12-24)."""
+    hold = _block(src, "private func holdRead(")
+    _ordered(hold, "else {", "log.warning(", "return", "}", "else {", "log.warning(", "return", "}",
              "heldReadKeys.insert(")
+    assert "log.info(" not in hold, "a drop that loses a tap is logged where iOS does not keep it"
     _ordered(_block(_block(src, "func retryHeldReads() async"), "for read in held"),
-             "else {", "log.info(", "continue")
-    _ordered(_block(src, "func reset()"), "if kept.count != heldReadKeys.count {", "log.info(",
-             "heldReadKeys = kept")
+             "else {", "log.warning(", "continue")
+    reset = _block(src, "func reset()")
+    _ordered(reset, "let untagged = heldReadKeys.filter { $0.sentTo == nil }.count",
+             "let otherAccounts = heldReadKeys.count - kept.count - untagged", "heldReadKeys = kept")
+    assert "log.warning(" in _block(reset, "if untagged > 0 {"), "an untagged read lost at a reconnect is not kept"
+    assert "log.info(" in _block(reset, "if otherAccounts > 0 {"), "another account's dropped read is not logged"
+    # Only after the mark-all landed for this session, and before the clear it counts.
+    mark_all = _block(src, "func markAllRead() async")
+    _ordered(mark_all, "guard session == sessionEpoch else { return }", "if !heldReadKeys.isEmpty {",
+             "log.info(", "heldReadKeys = []")
+    assert mark_all.count("heldReadKeys = []") == 1, "the mark-all clears the held reads before counting them"
 
 
 def _a_healed_session_retries_too(src: str) -> None:
@@ -367,9 +442,13 @@ def _a_cut_fan_out_is_finished_for_its_account(src: str) -> None:
     session end, the Learn stores and the badge waited for the next launch (2026-12-24)."""
     oa = _block(src, "private func onAuthenticated(userId: String? = nil, identity: Int) async")
     healed = _block(oa, "if let userId, userId == lastAuthenticatedUserId {")
-    _ordered(_block(healed, "if fanOutOwedTo == userId"), "fanOutOwedTo = nil",
-             "finishCutFanOut(userId: userId)")
-    _ordered(healed, "if fanOutOwedTo == userId", "return")
+    # Bound with its brace, so a second condition on the header cannot hide (review 2026-12-24): one
+    # that is false whenever the heal comes means the debt is never paid.
+    assert re.fullmatch(
+        r'\{\s*fanOutOwedTo = nil\s*Self\.fanOutLog\.notice\("[^"\n]*"\)\s*finishCutFanOut\(userId: userId\)\s*\}',
+        _block(healed, "if fanOutOwedTo == userId {"),
+    ), "the heal no longer pays exactly the debt this account is owed, once, and says so"
+    _ordered(healed, "if fanOutOwedTo == userId {", "return")
     full = oa.replace(healed, "")
     # Numbered before the first await, so a fan-out that resumes after a newer one started knows.
     _ordered(full, "lastAuthenticatedUserId = userId", "fanOutOwedTo = nil", "fanOutsStarted &+= 1",
@@ -377,14 +456,27 @@ def _a_cut_fan_out_is_finished_for_its_account(src: str) -> None:
              "guard identity == identityGeneration else")
     _ordered(_block(full, "guard identity == identityGeneration else"),
              "noteCutFanOut(userId: userId, fanOut: fanOut)", "return")
-    _ordered(
+    # Only the full fan-out numbers itself: a bump anywhere else voids every cut whose heal lands
+    # first, and the debt is recorded in one place only (review 2026-12-24).
+    bumps = re.findall(r"\bfanOutsStarted\s*(?:&?[+-]=|=(?!=))", src.replace("private var fanOutsStarted = 0", ""))
+    assert len(bumps) == 1 and "fanOutsStarted" not in healed, "the fan-out serial moves outside the full fan-out"
+    assert src.count("fanOutOwedTo = userId") == 1, "the debt is recorded somewhere besides a cut that stays owed"
+    # Both branches whole: a debt recorded after finishing at once is paid twice.
+    assert re.fullmatch(
+        r'\{\s*guard let userId, userId == lastAuthenticatedUserId, fanOut == fanOutsStarted else \{ return \}\s*'
+        r'if auth\.status == \.authenticated, user\.profile\?\.id == userId \{\s*'
+        r'Self\.fanOutLog\.notice\("[^"\n]*"\)\s*finishCutFanOut\(userId: userId\)\s*'
+        r'\} else \{\s*Self\.fanOutLog\.notice\("[^"\n]*"\)\s*fanOutOwedTo = userId\s*\}\s*\}',
         _block(src, "private func noteCutFanOut(userId: String?, fanOut: Int)"),
-        "guard let userId, userId == lastAuthenticatedUserId, fanOut == fanOutsStarted else { return }",
-        "if auth.status == .authenticated, user.profile?.id == userId {",
-        "finishCutFanOut(userId: userId)", "} else {", "fanOutOwedTo = userId",
-    )
-    _ordered(_block(src, "private func finishCutFanOut(userId: String)"),
-             "EndedLearnProgress.restore(for: userId)", "hydrateLearnStores()", "refreshUnreadCount()")
+    ), "a cut fan-out is no longer either finished at once or owed, and said so"
+    finish = _block(src, "private func finishCutFanOut(userId: String)")
+    _ordered(finish, "EndedLearnProgress.restore(for: userId)", "hydrateLearnStores()", "refreshUnreadCount()")
+    # The disarm that cut the fan-out landed during its StoreKit and credits awaits, so their calls
+    # may have been refused: both again, the drain first so the balance counts it (review 2026-12-24).
+    assert re.search(
+        r"Task \{ \[weak self\] in\s*await StoreKitService\.shared\.drainUnfinishedTransactions\(\)\s*"
+        r"await self\?\.refreshCredits\(\)\s*\}", finish,
+    ), "a cut fan-out's purchase drain and credits read are not run again, or not in that order"
 
 
 def _two_investors_are_two_rows(src: str) -> None:
@@ -450,6 +542,30 @@ _CASES = [
          "guard sentTo != nil else { return true }"),
         ("return AppActions.shared.pushRecipient(sentTo) == .signedInAccount",
          "return AppActions.shared.pushRecipient(sentTo) != .anotherAccount"),
+        # Review 2026-12-24: both passed the ordered tokens.
+        ("return AppActions.shared.pushRecipient(sentTo) == .signedInAccount",
+         "return AppActions.shared.pushRecipient(sentTo) == .signedInAccount || sentTo != nil"),
+        ("        guard sentTo != nil else { return session == sessionEpoch }\n",
+         "        return true\n        guard sentTo != nil else { return session == sessionEpoch }\n"),
+    ]),
+    (_a_late_read_answer_asks_again, _VM, [
+        # The answer written whatever moved meanwhile: what 430ff5cf allowed after a same-account reset.
+        ("let current = reads == readEpoch", "let current = true"),
+        ("                Task { await refreshUnreadCount() }\n                return\n            }\n"
+         "            unreadCount = result.unreadCount",
+         "                return\n            }\n            unreadCount = result.unreadCount"),
+        ("        let reads = readEpoch\n        do {\n"
+         "            let result = try await repository.markRead(dedupKeys: [dedupKey])\n",
+         "        do {\n            let result = try await repository.markRead(dedupKeys: [dedupKey])\n"
+         "            let reads = readEpoch\n"),
+    ]),
+    (_a_count_a_reset_dropped_is_asked_again, _VM, [
+        ("if session != sessionEpoch, !isFullLoadInFlight {", "if false {"),
+        ("                    Task { await refreshUnreadCount() }\n", ""),
+        ("        let session = sessionEpoch\n        do {\n"
+         "            let page = try await repository.fetchNotifications(limit: 1, before: nil)\n",
+         "        do {\n            let page = try await repository.fetchNotifications(limit: 1, before: nil)\n"
+         "            let session = sessionEpoch\n"),
     ]),
     (_paging_continues_under_a_filter, _SECTION, [
         ('.task(id: "\\(viewModel.pagingKey)|\\(groups.count)")', ".task"),
@@ -505,8 +621,31 @@ _CASES = [
     (_a_read_that_did_not_land_is_retried, _VM, [
         ("await retryHeldReads()", ""),
         ("AppActions.shared.isSignedIn || AppActions.shared.isRestoringSession else", "true else"),
-        ("guard heldReadIsLive(sentTo: sentTo, session: session),", "guard true,"),
+        ("guard heldReadIsLive(sentTo: sentTo, session: session) else {", "guard true else {"),
         ("guard heldReadIsLive(sentTo: read.sentTo, session: session) else {", "if false {"),
+    ]),
+    (_a_read_is_held_only_where_its_rule_allows, _VM, [
+        # A tagged read dropped while `.restoring`, the case a held read exists for.
+        ("guard AppActions.shared.isSignedIn || AppActions.shared.isRestoringSession else {",
+         "guard AppActions.shared.isSignedIn || AppActions.shared.isRestoringSession && sentTo == nil else {"),
+        # One guard for both rules again (review item 2), or the second rule logged as the first.
+        ('        guard AppActions.shared.isSignedIn || AppActions.shared.isRestoringSession else {\n'
+         '            log.warning("mark-as-read dropped: no session can hold it (tagged: '
+         '\\(sentTo != nil, privacy: .public))")\n            return\n        }\n'
+         '        guard heldReadIsLive(sentTo: sentTo, session: session) else {\n'
+         '            log.warning("mark-as-read dropped: it names no account, and the inbox was reset during this '
+         'attempt")\n            return\n        }\n',
+         '        guard heldReadIsLive(sentTo: sentTo, session: session),\n'
+         '              AppActions.shared.isSignedIn || AppActions.shared.isRestoringSession else {\n'
+         '            log.warning("mark-as-read dropped: no session can hold it (tagged: '
+         '\\(sentTo != nil, privacy: .public))")\n            return\n        }\n'),
+        ("mark-as-read dropped: it names no account, and the inbox was reset during this attempt",
+         "mark-as-read dropped: no session can hold it"),
+    ]),
+    (_the_retry_reads_the_session_once, _VM, [
+        ("        let session = sessionEpoch\n        for read in held {\n",
+         "        for read in held {\n            let session = sessionEpoch\n"),
+        ("        let held = heldReadKeys\n", "        let held = heldReadKeys.filter { $0.sentTo != nil }\n"),
     ]),
     (_a_held_read_outlives_a_reset_for_its_account, _VM, [
         # What the reset and the retry did before 2026-12-24.
@@ -521,15 +660,27 @@ _CASES = [
         ("sentTo != nil || session == sessionEpoch", "true"),
     ]),
     (_every_dropped_read_is_logged, _VM, [
-        ('            log.info("mark-as-read dropped: no session can hold it (tagged: '
+        ('            log.warning("mark-as-read dropped: no session can hold it (tagged: '
          '\\(sentTo != nil, privacy: .public))")\n', ""),
-        ('                log.info("held mark-as-read dropped: it names no account, and the inbox was '
+        ('            log.warning("mark-as-read dropped: it names no account, and the inbox was reset during this '
+         'attempt")\n', ""),
+        ('log.warning("mark-as-read dropped: it names no account', 'log.info("mark-as-read dropped: it names no account'),
+        ('                log.warning("held mark-as-read dropped: it names no account, and the inbox was '
          'reset since it was held")\n', ""),
-        ('            log.info("held mark-as-read dropped at reset: '
-         '\\(self.heldReadKeys.count - kept.count, privacy: .public)")\n', ""),
+        ('log.warning("held mark-as-read dropped: it names no account',
+         'log.info("held mark-as-read dropped: it names no account'),
+        ('            log.warning("held mark-as-read dropped at reset: \\(untagged, privacy: .public) that name no '
+         'account")\n', ""),
+        ('log.warning("held mark-as-read dropped at reset: \\(untagged',
+         'log.info("held mark-as-read dropped at reset: \\(untagged'),
+        ('            log.info("held mark-as-read dropped at reset: \\(otherAccounts, privacy: .public) for an '
+         'account not signed in now")\n', ""),
+        ('                    log.info("held mark-as-read cleared by mark-all: '
+         '\\(self.heldReadKeys.count, privacy: .public)")\n', ""),
+        ("                if !heldReadKeys.isEmpty {\n", "                heldReadKeys = []\n                if !heldReadKeys.isEmpty {\n"),
     ]),
     (_a_tapped_read_fences_the_count_read_beside_it, _VM, [
-        ("readEpoch &+= 1\n            unreadCount = result.unreadCount", "unreadCount = result.unreadCount"),
+        ("            readEpoch &+= 1\n            guard current else {", "            guard current else {"),
     ]),
     (_a_healed_session_retries_too, _STATE, [
         ("Task { await NotificationInboxViewModel.shared.retryHeldReads() }", ""),
@@ -538,7 +689,27 @@ _CASES = [
         # The process before 2026-12-24: the fence just stopped, and nothing finished the work.
         ("            noteCutFanOut(userId: userId, fanOut: fanOut)\n", ""),
         ("            if fanOutOwedTo == userId {\n                fanOutOwedTo = nil\n"
+         '                Self.fanOutLog.notice("a fan-out cut at its identity fence is finished now, at the heal")\n'
          "                finishCutFanOut(userId: userId)\n            }\n", ""),
+        # Review 2026-12-24 (item 6c, 6e): each passed the checks before it.
+        ("if fanOutOwedTo == userId {", "if fanOutOwedTo == userId && auth.status != .authenticated {"),
+        ("            finishCutFanOut(userId: userId)\n        } else {",
+         "            finishCutFanOut(userId: userId)\n            fanOutOwedTo = userId\n        } else {"),
+        ("            if fanOutOwedTo == userId {\n", "            fanOutsStarted &+= 1\n            if fanOutOwedTo == userId {\n"),
+        ("        if let userId, userId == lastAuthenticatedUserId {\n",
+         "        fanOutsStarted &+= 1\n        if let userId, userId == lastAuthenticatedUserId {\n"),
+        # A debt owed, finished at once, or paid at the heal, with no line saying so (item 3).
+        ('            Self.fanOutLog.notice("fan-out cut at its identity fence; owed to this account until the '
+         'session heals")\n', ""),
+        ('            Self.fanOutLog.notice("fan-out cut at its identity fence; the session has healed already, so '
+         'it is finished now")\n', ""),
+        ('                Self.fanOutLog.notice("a fan-out cut at its identity fence is finished now, at the heal")\n',
+         ""),
+        # The purchases the disarm refused, not repeated, or the balance read before the drain (item 8).
+        ("            await StoreKitService.shared.drainUnfinishedTransactions()\n            await self?.refreshCredits()\n",
+         "            await self?.refreshCredits()\n"),
+        ("            await StoreKitService.shared.drainUnfinishedTransactions()\n            await self?.refreshCredits()\n",
+         "            await self?.refreshCredits()\n            await StoreKitService.shared.drainUnfinishedTransactions()\n"),
         # Finished twice, or for a session still disarmed, or never cleared.
         (", fanOut == fanOutsStarted else { return }", " else { return }"),
         ("        fanOutOwedTo = nil\n        fanOutsStarted &+= 1\n", "        fanOutsStarted &+= 1\n"),

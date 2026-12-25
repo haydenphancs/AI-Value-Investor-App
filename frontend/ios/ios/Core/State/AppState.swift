@@ -892,7 +892,11 @@ final class AppState {
             // says authenticated, and nothing would ever put it back.
             return
         }
-        await apiClient.setAuthToken(nil)
+        // All of it in this one turn of the main actor, the check above included: the disarm is
+        // the synchronous one (`disarmAuthToken`). Through an actor hop, a fan-out suspended in
+        // `onAuthenticated` could resume between the check and the identity bump, pass its fence
+        // and send its calls with no token, owing nothing (review 2026-12-24).
+        _ = apiClient.disarmAuthToken()
         noteCredentialDisarmed()
         didWriteAsGuestWhileRestoring = true
         auth.status = .restoring
@@ -1120,7 +1124,8 @@ final class AppState {
         //
         // Keyed on the user id, not a bool, so an account SWITCH still runs the fan-out.
         if let userId, userId == lastAuthenticatedUserId {
-            // Same account, so the rest of the fan-out is genuinely redundant.
+            // Same account, so the rest of the fan-out is redundant: unless the last one was cut
+            // at its identity fence and is still owed (`fanOutOwedTo`, paid below).
             //
             // The `.restoring`-window guest claim that used to sit here has moved UP into
             // `claimGuestDataForIncomingIdentity`, which runs before `.authenticated` is
@@ -1159,6 +1164,7 @@ final class AppState {
             // signed in (`noteCutFanOut`), so the work below that fence never ran. Once, here.
             if fanOutOwedTo == userId {
                 fanOutOwedTo = nil
+                Self.fanOutLog.notice("a fan-out cut at its identity fence is finished now, at the heal")
                 finishCutFanOut(userId: userId)
             }
             // The widget too, and for a reason of its own: its session gate must be open for
@@ -1273,17 +1279,32 @@ final class AppState {
     private func noteCutFanOut(userId: String?, fanOut: Int) {
         guard let userId, userId == lastAuthenticatedUserId, fanOut == fanOutsStarted else { return }
         if auth.status == .authenticated, user.profile?.id == userId {
+            Self.fanOutLog.notice("fan-out cut at its identity fence; the session has healed already, so it is finished now")
             finishCutFanOut(userId: userId)
         } else {
+            Self.fanOutLog.notice("fan-out cut at its identity fence; owed to this account until the session heals")
             fanOutOwedTo = userId
         }
     }
 
-    /// What a cut fan-out skipped that the same-account branch does not do itself: the Learn
-    /// progress kept at the last session end (restored before the Learn stores hydrate, as in the
-    /// fan-out), the Learn stores, and the unread badge. The settings hydrate, the push token, the
-    /// Saturday summary and the widget are that branch's own calls, so they are not repeated here.
+    /// The owed fan-out's lines: nothing else records that one was cut, owed or paid. `.notice`,
+    /// which the system keeps.
+    private static let fanOutLog = Logger(subsystem: "com.phan.caydex", category: "auth")
+
+    /// What a cut fan-out skipped, or ran while its calls were refused, that the same-account
+    /// branch does not do itself. The unfinished-purchase drain and the credits read sit above the
+    /// fence, but the disarm that cut it landed during them, so their calls may have gone out
+    /// without a token; both are safe to repeat (a recorded transaction answers "replay"), drain
+    /// first so the balance read counts what it applied, as in the fan-out. Then the Learn progress
+    /// kept at the last session end (restored before the Learn stores hydrate, as in the fan-out),
+    /// the Learn stores, and the unread badge. The settings hydrate (`resumeSyncIfNeeded` hydrates a
+    /// process that never did), the push token, the Saturday summary and the widget are that
+    /// branch's own calls, so they are not repeated here.
     private func finishCutFanOut(userId: String) {
+        Task { [weak self] in
+            await StoreKitService.shared.drainUnfinishedTransactions()
+            await self?.refreshCredits()
+        }
         EndedLearnProgress.restore(for: userId)
         hydrateLearnStores()
         let inbox = NotificationInboxViewModel.shared
@@ -1415,8 +1436,10 @@ final class AppState {
         return subject
     }
 
-    /// The account whose post-auth fan-out has already run, so a repeated restore doesn't
-    /// repeat it. Cleared on sign-out and on a dead credential.
+    /// The account whose post-auth fan-out has run, so a repeated restore doesn't repeat it. Set
+    /// when the fan-out STARTS: one cut at its identity fence leaves it set while work is still
+    /// owed (`fanOutOwedTo`), which the same-account branch pays. Cleared on sign-out and on a dead
+    /// credential.
     private var lastAuthenticatedUserId: String? {
         didSet {
             // Every session end nils this, so here is the one place that sees them all. A process

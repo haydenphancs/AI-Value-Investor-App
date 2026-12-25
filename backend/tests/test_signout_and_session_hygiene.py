@@ -584,8 +584,11 @@ def test_transient_launch_failure_disarms_the_client_token():
     # once-per-launch call and became re-runnable (foreground / network-restore / backoff).
     # The invariant under test is unchanged.
     restore = src[src.index("private func performRestore("):]
-    restore = restore[: restore.index("\n    /// Fetch")]
-    assert restore.count("setAuthToken(nil)") >= 2, (
+    restore = _strip_swift_comments(restore[: restore.index("\n    /// Fetch")])
+    # Code only, both disarm forms: the restoring window disarms synchronously since 2026-12-24
+    # (`disarmAuthToken()`), and a comment naming `setAuthToken(nil)` was then enough to pass.
+    disarms = restore.count("apiClient.setAuthToken(nil)") + restore.count("apiClient.disarmAuthToken()")
+    assert disarms >= 2, (
         "a transient profile-fetch failure still leaves the Bearer token armed while the app "
         "presents the signed-out UI"
     )

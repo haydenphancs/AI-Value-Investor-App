@@ -62,8 +62,9 @@ final class NotificationInboxViewModel: ObservableObject {
     /// Bumped whenever the list is replaced or cleared. A page fetched under an older one would
     /// be spliced onto a list it does not continue, so it is dropped (as `CreditHistoryViewModel`).
     private var pageGeneration = 0
-    /// Bumped only by `reset()`: a read confirmed after it belongs to the ended session. Not
-    /// `readEpoch`, which every optimistic read moves.
+    /// Bumped only by `reset()`. A read confirmed after it belongs to the ended session, unless it
+    /// is tagged: that one is judged by the account its push was sent to (`readAnswerApplies`), so
+    /// a reset for that same account keeps it. Not `readEpoch`, which every optimistic read moves.
     private var sessionEpoch = 0
     /// Bumped when the user leaves the list. See `loadAndWait`.
     private var viewingEpoch = 0
@@ -85,8 +86,9 @@ final class NotificationInboxViewModel: ObservableObject {
     /// True for the duration of `performLoad`. `loadTask != nil` cannot answer this — a completed
     /// Task is neither nil nor cancelled, so that test would be true forever after the first load.
     private var isFullLoadInFlight = false
-    /// Bumped by every change to read state. `refreshUnreadCount` captures it before its await and
-    /// discards its answer if it moved — see there for the race.
+    /// Bumped by every change to read state. `refreshUnreadCount` and a tapped push's read
+    /// (`markReadFromNotificationAction`) capture it before their await, and an answer that finds
+    /// it moved writes no count — see there for the races.
     private var readEpoch = 0
 
     /// Optional + nil-coalesce, matching the codebase's injection idiom (`SearchViewModel`,
@@ -314,11 +316,22 @@ final class NotificationInboxViewModel: ObservableObject {
         await retryHeldReads()
 
         let epoch = readEpoch
+        let session = sessionEpoch
         do {
             let page = try await repository.fetchNotifications(limit: 1, before: nil)
             // The race this closes: a refresh in flight when the user opens Alerts lands AFTER
             // `markAllReadOnView()` and puts the badge back on a list they just read.
-            guard epoch == readEpoch, !isFullLoadInFlight else { return }
+            guard epoch == readEpoch, !isFullLoadInFlight else {
+                // A RESET under this read is different: it leaves the badge to whatever asks next,
+                // and with the Alerts tab off screen nothing does. The tab resets on every identity
+                // move, a reconnect of the same account included, so the count a heal asked for was
+                // lost until the next foreground (2026-12-24). Asked again, after the reset; signed
+                // out, that read stops at the guard on top.
+                if session != sessionEpoch, !isFullLoadInFlight {
+                    Task { await refreshUnreadCount() }
+                }
+                return
+            }
             unreadCount = page.unreadCount
             AppState.notificationUnreadDidChange(unreadCount)
         } catch {
@@ -426,11 +439,21 @@ final class NotificationInboxViewModel: ObservableObject {
             holdRead(dedupKey, sentTo: sentTo, session: session)
             return
         }
+        let reads = readEpoch
         do {
             let result = try await repository.markRead(dedupKeys: [dedupKey])
             guard readAnswerApplies(sentTo: sentTo, session: session) else { return }
-            // A tap also starts a count read; one answered before this write must not land on top.
+            // Whether read state moved while this was out: a reset for the same account (and the
+            // Alerts tab's mark-all after it), a mark-all, another read. The server counted this
+            // answer before that, so it can be older than the badge (2026-12-24).
+            let current = reads == readEpoch
+            // A tap also starts a count read; one answered before this must not land on top.
             readEpoch &+= 1
+            guard current else {
+                // Not written: the count is asked for again, after everything that moved it.
+                Task { await refreshUnreadCount() }
+                return
+            }
             unreadCount = result.unreadCount
             AppState.notificationUnreadDidChange(unreadCount)
         } catch {
@@ -447,11 +470,17 @@ final class NotificationInboxViewModel: ObservableObject {
     /// inbox session it was tapped in (`heldReadIsLive`): a dedup key is not unique across
     /// accounts, so one held at the sign-in wall could mark the NEXT user's own row read. A tagged
     /// one is judged by its account when it is sent, so it never marks another account's row.
-    /// A read that cannot be held is dropped, and the log says so (its caller logged "deferred").
+    /// A read that cannot be held is dropped, and the log names the rule that dropped it (its
+    /// caller logged why the read was not sent). At `.warning`, which is kept: either can lose a tap.
     private func holdRead(_ dedupKey: String, sentTo: String?, session: Int) {
-        guard heldReadIsLive(sentTo: sentTo, session: session),
-              AppActions.shared.isSignedIn || AppActions.shared.isRestoringSession else {
-            log.info("mark-as-read dropped: no session can hold it (tagged: \(sentTo != nil, privacy: .public))")
+        // Not only at a session end: a launch for a lock-screen action may have no window, and
+        // `AppActions` is configured from the root view, so no session is known there yet.
+        guard AppActions.shared.isSignedIn || AppActions.shared.isRestoringSession else {
+            log.warning("mark-as-read dropped: no session can hold it (tagged: \(sentTo != nil, privacy: .public))")
+            return
+        }
+        guard heldReadIsLive(sentTo: sentTo, session: session) else {
+            log.warning("mark-as-read dropped: it names no account, and the inbox was reset during this attempt")
             return
         }
         heldReadKeys.insert(HeldRead(dedupKey: dedupKey, sentTo: sentTo))
@@ -486,7 +515,7 @@ final class NotificationInboxViewModel: ObservableObject {
         let session = sessionEpoch
         for read in held {
             guard heldReadIsLive(sentTo: read.sentTo, session: session) else {
-                log.info("held mark-as-read dropped: it names no account, and the inbox was reset since it was held")
+                log.warning("held mark-as-read dropped: it names no account, and the inbox was reset since it was held")
                 continue
             }
             await markReadFromNotificationAction(dedupKey: read.dedupKey, sentTo: read.sentTo)
@@ -517,6 +546,11 @@ final class NotificationInboxViewModel: ObservableObject {
             do {
                 let result = try await repository.markAllRead()
                 guard session == sessionEpoch else { return }
+                // Everything this account has is read now, a held read's row with it. One held for
+                // another account is never sent here anyway (`markReadFromNotificationAction`).
+                if !heldReadKeys.isEmpty {
+                    log.info("held mark-as-read cleared by mark-all: \(self.heldReadKeys.count, privacy: .public)")
+                }
                 heldReadKeys = []
                 unreadCount = result.unreadCount
                 AppState.notificationUnreadDidChange(unreadCount)
@@ -615,8 +649,16 @@ final class NotificationInboxViewModel: ObservableObject {
         sessionEpoch &+= 1
         readEpoch &+= 1
         let kept = heldReadKeys.filter { AppActions.shared.pushRecipient($0.sentTo) == .signedInAccount }
-        if kept.count != heldReadKeys.count {
-            log.info("held mark-as-read dropped at reset: \(self.heldReadKeys.count - kept.count, privacy: .public)")
+        // An untagged read names no account, so a reconnect of the same account drops it too: a
+        // lost tap, kept in the log (`.warning`). The rest name an account that is not the one
+        // signed in now, which only a session end or an account switch leaves: by design.
+        let untagged = heldReadKeys.filter { $0.sentTo == nil }.count
+        let otherAccounts = heldReadKeys.count - kept.count - untagged
+        if untagged > 0 {
+            log.warning("held mark-as-read dropped at reset: \(untagged, privacy: .public) that name no account")
+        }
+        if otherAccounts > 0 {
+            log.info("held mark-as-read dropped at reset: \(otherAccounts, privacy: .public) for an account not signed in now")
         }
         heldReadKeys = kept
         items = []

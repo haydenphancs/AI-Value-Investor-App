@@ -29,10 +29,11 @@ actor APIClient {
     private let decoder: JSONDecoder
     private let encoder: JSONEncoder
 
-    /// The armed access token. Kept behind a `Mutex` rather than as plain actor state for one
-    /// caller: sign-out disarms it SYNCHRONOUSLY (`disarmAuthToken()`), on the main actor, before
-    /// `AppState.signOut()` changes the identity. Through an actor hop, the reloads that change
-    /// sets off could be built first and go out with the ended account's token.
+    /// The armed access token. Kept behind a `Mutex` rather than as plain actor state for the
+    /// callers that disarm it SYNCHRONOUSLY (`disarmAuthToken()`, which names them), on the main
+    /// actor, before or with an identity change: sign-out disarms before `AppState.signOut()`
+    /// changes the identity. Through an actor hop, the reloads that change sets off could be built
+    /// first and go out with the ended account's token.
     ///
     /// Touched only by the `authToken` accessors and `disarmAuthToken()`; every read and write
     /// inside the actor goes through `authToken`.
@@ -122,10 +123,13 @@ actor APIClient {
     /// actor without a hop, and as one swap under the lock, so no request can be built with the
     /// token between the read and the clear.
     ///
-    /// For sign-out only (`AuthService.beginSignOut()`): it must stop every ordinary request from
+    /// For sign-out (`AuthService.beginSignOut()`): it must stop every ordinary request from
     /// carrying the ended session's credential before `AppState.signOut()` changes the identity,
     /// yet still needs that credential for its own last two calls (see
-    /// `requestAuthenticated(as:endpoint:)`). It only ever clears; arming stays `setAuthToken`'s.
+    /// `requestAuthenticated(as:endpoint:)`). Also for undoing a sign-in adopted without its
+    /// profile (`AuthService.discardAdoptedSession`) and for entering the `.restoring` window
+    /// (`AppState.enterRestoringWindow`), which disarms and moves the identity in one main-actor
+    /// turn. It only ever clears; arming stays `setAuthToken`'s.
     nonisolated func disarmAuthToken() -> String? {
         armedToken.withLock { token in
             let endedToken = token

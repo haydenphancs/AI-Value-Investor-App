@@ -193,10 +193,21 @@ def _check_restoring_window_is_guarded(src: str) -> None:
     """The transient exits rely on `enterRestoringWindow` checking the CAPTURED generation."""
     window = _block(src, _WINDOW)
     m = _GEN_GUARD.search(window)
-    disarm = window.find("setAuthToken(nil)")
+    disarm = window.find("apiClient.disarmAuthToken()")
     assert m and disarm != -1 and m.end() < disarm, (
         "enterRestoringWindow disarms the client before checking the generation — a restore "
         "superseded by a sign-in strips the new session's token"
+    )
+    # From the check to the identity bump in ONE main-actor turn (review 2026-12-24). Through an
+    # actor hop (`await apiClient.setAuthToken(nil)`, as it was), a fan-out suspended in
+    # `onAuthenticated` could resume between them, pass its identity fence and send its calls
+    # with no token, owing nothing.
+    after = window[m.end():]
+    bump = after.find("noteCredentialDisarmed()")
+    assert bump != -1 and after.find("apiClient.disarmAuthToken()") < bump < after.find(
+        "auth.status = .restoring"), "enterRestoringWindow no longer disarms, then moves the identity"
+    assert not re.search(r"\bawait\b", after), (
+        "enterRestoringWindow suspends between its generation check and the identity bump"
     )
     restore = _block(src, _RESTORE)
     calls = restore.count("enterRestoringWindow(")
@@ -392,6 +403,12 @@ MUTATIONS: list[tuple[str, str, Callable[[str], str]]] = [
                              + _G, r"\1"))),
     ("capture-late", "captured_before_await", _in(_RESTORE, _capture_late)),
     ("window-unguarded", "restoring_window_guarded", _in(_WINDOW, _sub_once(_G, ""))),
+    # Review 2026-12-24: the actor-hop disarm it had, and a suspension before the identity bump.
+    ("window-hop-disarm", "restoring_window_guarded",
+     _in(_WINDOW, _sub_once(r"_ = apiClient\.disarmAuthToken\(\)", "await apiClient.setAuthToken(nil)"))),
+    ("window-yield-before-bump", "restoring_window_guarded",
+     _in(_WINDOW, _sub_once(r"noteCredentialDisarmed\(\)", "await Task.yield()\n        noteCredentialDisarmed()"))),
+    ("window-no-bump", "restoring_window_guarded", _in(_WINDOW, _sub_once(r"noteCredentialDisarmed\(\)", ""))),
     ("window-live-arg", "restoring_window_guarded",
      _in(_RESTORE, _sub_once(r"enterRestoringWindow\(generation: generation\)",
                              "enterRestoringWindow(generation: credentialGeneration)"))),

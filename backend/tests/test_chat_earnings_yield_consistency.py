@@ -460,10 +460,12 @@ def _patch_price_card(monkeypatch, card):
     for module, getter, method in (
         (ps, "get_profitability_snapshot_service", "get_profitability_snapshot"),
         (gs, "get_growth_snapshot_service", "get_growth_snapshot"),
-        (hs, "get_health_snapshot_service", "get_health_snapshot"),
         (os_, "get_ownership_snapshot_service", "get_ownership_snapshot"),
     ):
         monkeypatch.setattr(module, getter, svc_for(method, None))
+    # Financial Health is read WITH its build status (2026-12-24): no card, a clean status.
+    monkeypatch.setattr(hs, "get_health_snapshot_service",
+                        svc_for("get_health_snapshot_with_status", (None, [])))
 
 
 def _summary_svc():

@@ -1980,6 +1980,8 @@ Price, Financial Health, Insiders & Ownership) over the same considered holdings
   two multiples (`judged_multiple_count`, read from the cached card with no payload bump) or whose
   build is degraded, and an Insiders & Ownership card with any non-clean status (an insider-fetch
   outage scores neutral on the card) are unrated on the radar, though the stock screen shows them.
+  A Financial Health card built while a data leg was down is unrated at the source (below,
+  "A partial Financial Health card carries no rating", 2026-12-24), so on both.
 - **Isolation.** Price reads `get_price_snapshot_with_status` (rating only), never
   `get_valuation_snapshot*`, which attach the Pro/Max Caydex estimate. The two new peeks are cache
   only (ownership on its strict key). `QUALITY_DIMENSIONS` stays the three AI-facing bands: the
@@ -2224,6 +2226,25 @@ written by the previous code are rebuilt on first read. A plausibility REPAIR (t
 feed's revenue disagreeing with the filed revenue by more than 25% — the one closer to
 consensus wins, the AVGO dropped-digit case) is not degradation: the repaired value is
 correct and cacheable.
+
+**A partial Financial Health card carries no rating (2026-12-24).** The Overview's Financial
+Health card copies the Health Check build, and it used to rate a partial one all the same: the
+blend rated what loaded, and a missing Altman Z voted a neutral 3, so a company whose whole
+build read 3/5 (Z 1.00) read 4/5 while its balance-sheet or income leg was down — a partial card
+rated HIGHER than the whole one. Now a build whose status names a failed leg (`profile`,
+`ratios`, `key_metrics`, `balance_sheet`, `income`, on either the Health Check's path or the
+card's own fallback) is served with rating 0 and no `weighted_score`, its rows unchanged
+(`health_snapshot_service.rating_withheld_reasons`). Only `health_check` (the fallback stood in,
+whole on its own legs), the two `benchmarks` reasons (no row is missing for them) and the two
+no-values reasons (nothing measured, rated 0 already) keep the rating; anything else, an unknown
+status included, withholds it. A failed key-metrics leg is withheld too: it drops a two-currency
+filer's Z exactly as a failed balance sheet does, and moves nothing on a same-currency filer's
+card, which goes unrated for the 5 minutes the build is served. Every app build since 1.0 draws
+rating 0 as "--" with grey stars, so no app update is needed. Cay AI's snapshot line reads the
+build status and says the rating could not be checked (never "too few comparable metrics", a
+bank's standing answer); the portfolio's Health band counts the card Not rated, still unread for
+the digest; the report already left any partial card out. No payload bump: a degraded build is
+never stored.
 
 **Insider (Form 4) rows are prepared once per fetch, by one rule set** (`_insider_common`,
 2026-10-03). The report's Insider table and the Holders chart, summary and list (which the
@@ -12066,6 +12087,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-24 | A partial Assets feed no longer leaves rows blank (§7.1, "The Assets feed's time budget"): apps below 1.06, which never re-ask, get a build that waits up to 5 s (`TRACKING_FEED_BUDGET_OLD_APP_SECONDS`); the 1.06 app keeps the lines and chips already on screen while they are still true (`TrackingRowCarryOver`, by the new `spark_day`), saves its snapshot with those lines and again once the feed is whole, and re-asks up to four times over about 20 s; a build from before a watchlist write is neither joined nor returned | Owner, on 1.05: "i have to refresh to see more data". The 0.8 s budget of 2026-12-21 relied on a re-ask that only 1.06 has; after-hours reads of 3.2–13.3 s were in the production log, and two re-asks 2.5 s apart gave up after about 7 s | Turning the budget off for everybody (brings back the 1–2.5 s wait, 12 s when one read hangs); waiting for the whole feed behind the pull-to-refresh spinner; keeping a chip with no age limit (it is a price); dating a kept line by when it arrived (a stock not traded yet today is sent yesterday's); not saving a partial feed over a whole one (the next launch opened on older prices, or on a ticker removed on another device) |
 | 2026-12-24 | Four Financials follow-ups (§7.3 "Rules the ticker report's figures follow"; §9b.11): suffixed catch-all segments ("Other [member]") are the catch-all (Revenue Breakdown 8); Cay AI's segments block reads the tab's own rows; apps before 1.05 get no Signal of Confidence series and no report capital-allocation block when the yields are unknown; a PAID report run (either door) collects again, and the deep door's reuse runs a fresh report at the same price, when the earnings feed reports a quarter at least 45 days newer than the stored data | Owner: "use your best judgement and do research first to make decision". 1.04 showed "Fair" beside 0.00%; a buyer on a release day paid for a report built before the release | A date-passed staleness test (loops while FMP lags a release); checking on the free reads too (a miss there charges the next opener 20 credits, and 1.04 silently falls through); the full display patch in report chat (it remaps a "critical" severity); a serve-time "as of" label |
 | 2026-12-24 | Apps before 1.06 get no Health Check rating from a partial build ("Apps before 1.06, Health Check", beside the Signal of Confidence gate): whenever the build lost a data leg or the company profile, 1.01–1.05 get a copy that scores nothing and whose `degraded` names `rating_withheld`, which they read as an outage (no rating, the Financials tab's retry notice) | Owner: "Fix Health Check". Every shipped build, and the 1.05 in review, drew a partial rating ("[2/2] Excellent" where the whole build reads "[2/7] Caution") as complete and repeated it to Cay AI; only the app on `main` labels it | Hiding the card the Signal of Confidence way (after a profile loss alone those builds would clear the card saved on the phone and offer no retry); a typed error (a build that answered is not a failed load); gating 1.0 (no empty-card guard: it would draw "[0/0] Mix") |
+| 2026-12-24 | A partial Financial Health card carries no rating (§7.1 "A partial Financial Health card carries no rating"): a build whose status names a failed FMP leg, on the Health Check's path or the card's own fallback, is served with rating 0 and no `weighted_score`, its rows unchanged (`health_snapshot_service.rating_withheld_reasons`, fail closed: only `health_check`, the two `benchmarks` reasons and the two no-values reasons keep it); Cay AI's snapshot line reads the build status and says the rating could not be checked; the portfolio Health band reads the card Not rated | Financial tab data integrity review: a missing Altman Z voted a neutral 3, so a build that had lost its balance-sheet or income leg read 4/5 where the whole build read 3/5 (measured offline on the real builders), on every app build, in chat and in the portfolio band; a failed key-metrics leg did the same to a two-currency filer | Labelling the card "partial" (needs an app build; every shipped build already draws rating 0 as "--"); hiding the card; rating the rows that loaded with the Z left out of the blend (still a verdict on partial data); withholding only when the Z is missing (repeats the currency check and trusts that no shown row comes from key metrics); treating a failed peer lookup as partial (no row is missing for it) |
 
 ---
 

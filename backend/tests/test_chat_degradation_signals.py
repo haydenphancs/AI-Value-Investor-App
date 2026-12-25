@@ -51,8 +51,10 @@ async def test_missing_snapshots_are_named_not_dropped(monkeypatch):
         })
 
     def _boom(cat):
+        mock = AsyncMock(side_effect=RuntimeError("upstream 503"))
+        # Financial Health is read WITH its build status (2026-12-24); both reads fail here.
         return lambda: SimpleNamespace(**{
-            f"get_{cat}_snapshot": AsyncMock(side_effect=RuntimeError("upstream 503"))
+            f"get_{cat}_snapshot": mock, f"get_{cat}_snapshot_with_status": mock,
         })
 
     monkeypatch.setattr(prof, "get_profitability_snapshot_service", _ok("profitability"))
@@ -76,8 +78,10 @@ async def test_all_snapshots_missing_still_tells_the_model(monkeypatch):
     import app.services.ownership_snapshot_service as own
 
     def _boom(cat):
+        mock = AsyncMock(side_effect=RuntimeError("down"))
+        # Financial Health is read WITH its build status (2026-12-24); both reads fail here.
         return lambda: SimpleNamespace(**{
-            f"get_{cat}_snapshot": AsyncMock(side_effect=RuntimeError("down"))
+            f"get_{cat}_snapshot": mock, f"get_{cat}_snapshot_with_status": mock,
         })
 
     for mod, name, cat in (

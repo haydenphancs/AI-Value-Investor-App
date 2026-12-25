@@ -65,7 +65,11 @@ def _patch_snapshots(monkeypatch, snaps):
             if isinstance(value, Exception):
                 raise value
             return value
-        return lambda: SimpleNamespace(**{method: _get})
+
+        async def _get_with_status(_t):
+            # Financial Health is read WITH its build status (2026-12-24): a clean build.
+            return await _get(_t), []
+        return lambda: SimpleNamespace(**{method: _get, f"{method}_with_status": _get_with_status})
 
     monkeypatch.setattr(ps, "get_profitability_snapshot_service",
                         _svc_for("profitability", "get_profitability_snapshot"))

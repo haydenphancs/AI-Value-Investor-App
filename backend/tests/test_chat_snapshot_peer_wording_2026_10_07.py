@@ -60,7 +60,12 @@ async def test_an_unrated_bank_health_card_is_not_rated_and_still_counts_as_data
     def _svc(key, method):
         async def _get(_t):
             return snaps[key]
-        return lambda: SimpleNamespace(**{method: _get})
+
+        async def _get_with_status(_t):
+            # Financial Health is read WITH its build status (2026-12-24): a clean build, so
+            # the bank's card is unrated for its own reason (too few comparable metrics).
+            return snaps[key], []
+        return lambda: SimpleNamespace(**{method: _get, f"{method}_with_status": _get_with_status})
 
     import app.services.growth_snapshot_service as g
     import app.services.health_snapshot_service as h

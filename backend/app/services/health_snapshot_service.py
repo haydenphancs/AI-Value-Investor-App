@@ -295,6 +295,55 @@ _SECTOR_RATING_TYPES = {
 # verdict.) Same rule on the local fallback path.
 _MIN_SCORED_FOR_RATING = 2
 
+# A PARTIAL build carries no card-level verdict either (2026-12-24). A Health Check build
+# that names a failed FMP leg (`profile`, `ratios`, `key_metrics`, `balance_sheet`, `income`)
+# is served from memory for 5 minutes and never stored, and this card used to rate it all
+# the same: a missing Altman Z scores the blend's neutral 3 (`_zscore_rating(None)`), so a
+# company whose whole build read Z 1.00 and 3/5 read 4/5 while its balance sheet or income
+# leg had failed — a partial card rated HIGHER than the whole one, on the Overview of every
+# app build, in Cay AI's snapshot line and in the portfolio's Financial Health band. Such a
+# card is served UNRATED, exactly as a card with too few scored rows: rating 0, no
+# `weighted_score` (every iOS build draws it "--" with grey stars; chat says its rating
+# could not be checked). Its rows keep their values and scores: each is a real reading from
+# a leg that answered. Fail closed: the rating stands only when EVERY reason is one of these:
+#   * "health_check": the Health Check raised and this card's local fallback stood in; that
+#     card is whole on its own legs (a fallback leg that fails adds its own reason);
+#   * "benchmarks" / "health_check:benchmarks": the peer lookup failed, and no row is
+#     missing for it. The Health Check judges each row on its absolute bands; a fallback
+#     row left without a median scores nothing, which leaves that card unrated already
+#     unless two rows still score;
+#   * "health_check:no_metrics" / "no_values": nothing was measured (a fund), so no row
+#     scores and the card is rated 0 already.
+# Any other reason withholds it: a failed leg on either path (the fallback's own are
+# `balance_sheet`, `income`, `profile`, `key_metrics`), a reason added later,
+# "status_unknown". Key metrics reach the card only through a two-currency filer's Altman Z
+# cap, and there a failure drops the Z exactly as a failed balance sheet does (measured on a
+# distressed Z: one star higher with the leg down, on both paths). A same-currency filer's
+# card does not move, and it is withheld anyway, for at most those 5 minutes: telling the
+# two apart would repeat the currency check here and trust that no shown row ever comes
+# from that leg. Not a payload change: a degraded build is never written to
+# snapshot_cache, so no stored row can be one of these cards.
+_RATING_WHOLE_REASONS = frozenset({
+    "health_check",
+    "benchmarks",
+    "health_check:benchmarks",
+    "health_check:no_metrics",
+    "no_values",
+})
+
+
+def rating_withheld_reasons(degraded: Any) -> List[str]:
+    """The reasons in a Financial Health build status that withhold the card's rating
+    (`_RATING_WHOLE_REASONS`), ``[]`` when the rating stands. A status that is not a list is
+    ``["status_unknown"]`` and an entry that is not a string is withheld (fail closed). Read
+    by this card's build and by Cay AI's snapshot line (`chat_service._get_snapshot_summary`)."""
+    if not isinstance(degraded, (list, tuple)):
+        return [_STATUS_UNKNOWN]
+    return [
+        str(reason) for reason in degraded
+        if not (isinstance(reason, str) and reason in _RATING_WHOLE_REASONS)
+    ]
+
 # Metrics where the value is a percentage (ROE)
 _PCT_METRICS = {"roe"}
 
@@ -774,7 +823,8 @@ class HealthSnapshotService:
         card carries a value, which includes a health check that
         returned no metrics (the build it refuses to persist itself). A permanent
         `FMPNotEntitledException` is not degradation — that slice will not come back on
-        retry.
+        retry. A build whose list names a failed leg (`rating_withheld_reasons`) is returned
+        UNRATED — rating 0, no `weighted_score` — whatever its rows would blend to.
 
         The next-earnings stamp of the health check build it copied is noted for the
         returned snapshot (`_note_build_stamp`; CALENDAR_UNKNOWN on the fallback) — it is
@@ -1320,6 +1370,20 @@ class HealthSnapshotService:
             degraded.append("no_values")
         if not metrics:
             metrics.append(SnapshotMetricResponse(name="Financial Health", value="—"))
+
+        # A PARTIAL build is served unrated (`rating_withheld_reasons`, 2026-12-24): the blend
+        # above rated what loaded, and a missing Altman Z voted the neutral 3.
+        withheld = rating_withheld_reasons(degraded)
+        if withheld and (rating != 0 or weighted is not None):
+            logger.info(
+                "[health-rating-withheld] ticker=%s rating=%s weighted=%s reasons=%s — a "
+                "partial build carries no card verdict; served unrated (rating 0, no "
+                "weighted_score)",
+                ticker, rating, None if weighted is None else round(weighted, 3),
+                ",".join(withheld),
+            )
+            weighted = None
+            rating = 0
 
         snapshot = SnapshotItemResponse(
             category="Financial Health",

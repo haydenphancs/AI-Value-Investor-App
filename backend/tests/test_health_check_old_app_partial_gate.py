@@ -308,7 +308,8 @@ def test_only_the_route_reads_the_gate_never_the_shared_services():
     """The service, its caches, the Financial Health snapshot, the report and chat keep the
     full answer: the gate is a response-time view for old apps only. (The report refuses a
     partial build and chat's financials tool labels it; the Overview's Financial Health card
-    and chat's summary of it do not, on any app: an older gap this gate does not cover.)"""
+    and chat's summary of it carry no rating for one on any app, at the snapshot's build since
+    2026-12-24: `health_snapshot_service.rating_withheld_reasons`.)"""
     for rel in ("app/services/health_check_service.py",
                 "app/services/health_snapshot_service.py",
                 "app/services/chat_financials_tool.py",

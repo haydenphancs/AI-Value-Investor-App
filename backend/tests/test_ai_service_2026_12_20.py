@@ -680,8 +680,12 @@ async def test_the_snapshot_text_dates_each_growth_figure(monkeypatch):
                                         period_label="FY2025")])
     for mod, key, value in ((gs, "growth", growth), (hs, "health", None), (ps, "profitability", None),
                             (vs, "valuation", None), (os_, "ownership", None)):
+        # Financial Health is read WITH its build status (2026-12-24): no card, a clean status.
         monkeypatch.setattr(mod, f"get_{key}_snapshot_service", lambda key=key, value=value:
-                            SimpleNamespace(**{f"get_{key}_snapshot": AsyncMock(return_value=value)}))
+                            SimpleNamespace(**{
+                                f"get_{key}_snapshot": AsyncMock(return_value=value),
+                                f"get_{key}_snapshot_with_status": AsyncMock(return_value=(value, [])),
+                            }))
     svc = object.__new__(ChatService)
     out = await svc._get_snapshot_summary("AAPL")
     assert "Revenue Growth: 6.1% (FY2025)." in out

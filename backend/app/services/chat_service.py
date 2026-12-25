@@ -436,6 +436,15 @@ def _upstream_error(e: BaseException) -> Dict[str, Any]:
 # How an unrated (rating 0) snapshot category is introduced to the model; the summary guard
 # `_snapshot_summary_has_data` also reads it.
 _UNRATED_SNAPSHOT_MARK = ": not rated ("
+# Why a Financial Health card is not rated when its build status names a failed data leg or
+# cannot be read (`health_snapshot_service.rating_withheld_reasons`, 2026-12-24). Its figures
+# are real readings of the legs that answered; what is missing is the verdict, and a missing
+# verdict is not a low one. "or could not be confirmed" keeps the line true for an unreadable
+# status, whose card may be whole.
+_UNRATED_PARTIAL_BUILD_REASON = (
+    "part of this card's data did not load or could not be confirmed just now; this is not a "
+    "low rating: say its rating could not be checked, and do not infer one from the figures"
+)
 
 # Shared with the paid report's model context (`app/utils/peer_wording.py`).
 from app.utils.peer_wording import peer_worded_metric_name as _peer_worded_metric_name  # noqa: E402
@@ -3525,18 +3534,36 @@ class ChatService:
             from app.services.profitability_snapshot_service import get_profitability_snapshot_service
             from app.services.growth_snapshot_service import get_growth_snapshot_service
             from app.services.valuation_snapshot_service import get_valuation_snapshot_service
-            from app.services.health_snapshot_service import get_health_snapshot_service
+            from app.services.health_snapshot_service import (
+                get_health_snapshot_service,
+                rating_withheld_reasons,
+            )
             from app.services.ownership_snapshot_service import get_ownership_snapshot_service
             from app.utils.earnings_yield import with_derived_earnings_yield
 
-            results = await asyncio.gather(
+            results = list(await asyncio.gather(
                 get_profitability_snapshot_service().get_profitability_snapshot(ticker),
                 get_growth_snapshot_service().get_growth_snapshot(ticker),
                 get_valuation_snapshot_service().get_valuation_snapshot(ticker),
-                get_health_snapshot_service().get_health_snapshot(ticker),
+                # WITH its build status (2026-12-24): a card copied from a partial Health
+                # Check build is served unrated, and only the status says that is why.
+                get_health_snapshot_service().get_health_snapshot_with_status(ticker),
                 get_ownership_snapshot_service().get_ownership_snapshot(ticker),
                 return_exceptions=True,
-            )
+            ))
+            # Category name → the reasons its rating is withheld (Financial Health only).
+            withheld_by_name: Dict[str, List[str]] = {}
+            health = results[3]
+            if not isinstance(health, BaseException):
+                if isinstance(health, tuple) and len(health) == 2:
+                    results[3], health_status = health
+                    withheld_by_name["Financial Health"] = rating_withheld_reasons(health_status)
+                else:
+                    logger.warning(
+                        "Snapshot Financial Health for %s: the status read answered %s, not "
+                        "(card, status) — treated as unavailable", ticker, type(health).__name__,
+                    )
+                    results[3] = None
 
             rating_labels = {5: "High", 4: "Solid", 3: "Moderate", 2: "Soft", 1: "Low"}
             # The exact `category` each service renders, so a missing entry is named the
@@ -3571,10 +3598,19 @@ class ChatService:
                 # (priced at build time) can be told apart from a live one. Appended AFTER the
                 # metrics: the "<category>: <label> (n/5)." lead is what the rest reads.
                 basis = _snapshot_basis_note(category, getattr(snap, "computed_at", None))
-                if (snap.rating or 0) > 0:
+                withheld = withheld_by_name.get(name)
+                if (snap.rating or 0) > 0 and not withheld:
                     label = rating_labels.get(snap.rating, "Unknown")
                     parts.append(
                         f"{snap.category}: {label} ({snap.rating}/5). {metrics_str}.{basis}"
+                    )
+                elif withheld:
+                    # A partial build (a failed data leg, or a status that cannot be read):
+                    # never "too few comparable metrics", which is a company's standing answer
+                    # (a bank), and never a rating, even one the card arrived with.
+                    parts.append(
+                        f"{snap.category}{_UNRATED_SNAPSHOT_MARK}{_UNRATED_PARTIAL_BUILD_REASON}). "
+                        f"{metrics_str}.{basis}"
                     )
                 else:
                     # Rating 0 = NOT rated (e.g. a bank's Financial Health card: only D/E is

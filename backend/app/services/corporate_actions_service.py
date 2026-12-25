@@ -93,8 +93,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import statistics
 import time
-from dataclasses import dataclass, field
+from bisect import bisect_left
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from fractions import Fraction
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -130,11 +132,24 @@ _FACTOR_EPS = 0.005
 #: ⚠️ KNOWN FLOOR: a token dividend is undetectable this way. NVDA yields ~0.02% and only
 #: ONE of its payments (1.16e-03) clears the noise; the rest sit at ~8e-05, indistinguishable
 #: from price rounding. Ex-dividend dates are therefore best-effort for very low yielders.
-#: AMOUNTS are an ESTIMATE only (`estimated_dividend_amount`): measured +0.9% .. +2.7% high
-#: against SOXX's published distributions. They are printed only on the ETF dividend
-#: history, always marked "≈" (owner decision 2026-11-14) — never as an exact figure, and
-#: never for a stock (Signal of Confidence takes its amounts from `ratios`).
+#: AMOUNTS read off one step are an ESTIMATE only (`estimated_dividend_amount`): measured
+#: +0.9% .. +2.7% high against SOXX's published distributions. They are printed only on the ETF
+#: dividend history, always marked "≈" (owner decision 2026-11-14) — never as an exact figure,
+#: and never for a stock (Signal of Confidence prints its amounts from `ratios`; since
+#: 2026-12-25 its dividend YIELD rests on `AdjustmentEvent.amount`, which is far closer).
 _DIVIDEND_FACTOR_EPS = 4e-4
+
+#: A dividend step of at most this much money is taken for rounding: both series carry prices to
+#: the cent, and four rounded prices make one step (two cents, a little more once later dividends
+#: have lowered the old prices). Ford showed 11 such steps beside its 14 payments of 15 cents. A
+#: real payment this small is left without an ``amount``.
+_ROUNDING_STEP = 0.02
+
+#: How many sessions on each side of a payment tell its amount. Over the whole stretch between two
+#: payments, the ones too small to show as a step (NVIDIA's cent, Howmet's two) added up in the next
+#: one that does; over these, a quarterly one between them is outvoted. As close to FMP's own
+#: figure as the whole stretch; over 60 sessions half-yearly payers were up to 1.1% off.
+_FACTOR_SESSIONS = 90
 
 #: Relative error allowed when snapping an observed factor to a rational.
 #: Chosen from measurement, not taste. Over 36 real splits and 13 spin-offs the two
@@ -297,6 +312,9 @@ class AdjustmentEvent:
     #: stored event reads back ``None`` and its amount is "unknown", never guessed.
     #: ``compare=False`` keeps equality on the event itself (stored vs derived rows).
     prev_close: Optional[float] = field(default=None, compare=False)
+    #: What a dividend payment paid per share, on today's share basis (`with_dividend_amounts`).
+    #: ``None`` for any other step. In-memory only, like ``prev_close``.
+    amount: Optional[float] = field(default=None, compare=False)
 
     @property
     def is_split(self) -> bool:
@@ -458,6 +476,41 @@ def estimated_dividend_amount(event: AdjustmentEvent) -> Optional[float]:
     if amount >= prev * _MAX_DIVIDEND_SHARE_OF_PRICE:
         return None
     return amount
+
+
+def with_dividend_amounts(
+    events: List[AdjustmentEvent],
+    full_rows: Optional[Iterable[Dict[str, Any]]],
+    dividend_rows: Optional[Iterable[Dict[str, Any]]],
+) -> List[AdjustmentEvent]:
+    """``events`` with the ``amount`` of every step that is a dividend payment.
+
+    One day's step keeps the rounding of four prices in it, so a 5-cent payment can read 3 or 7.
+    Between two payments the factor moves only by that rounding, and by any payment too small to
+    show (`_FACTOR_SESSIONS`), so its median over the sessions before and after averages it out.
+    Measured against FMP's own trailing-year figure (2026-12-25, 204 payers): all agree within
+    0.5%, against 166 on one day's step."""
+    payments = sorted(
+        (ev for ev in dividend_steps(events)
+         if (estimated_dividend_amount(ev) or 0) > _ROUNDING_STEP),
+        key=lambda ev: ev.date,
+    )
+    if not payments:
+        return events
+    closes = _rows_by_date(full_rows, "close", "adjClose", "price")
+    lowered = _rows_by_date(dividend_rows, "adjClose", "close", "price")
+    days = sorted(set(closes) & set(lowered))
+    factors = [lowered[day] / closes[day] for day in days]
+    cuts = [0, *(bisect_left(days, ev.date) for ev in payments), len(days)]
+    amounts = {}
+    for ev, previous, cut, following in zip(payments, cuts, cuts[1:], cuts[2:]):
+        before = statistics.median(factors[max(previous, cut - _FACTOR_SESSIONS):cut])
+        after = statistics.median(factors[cut:min(following, cut + _FACTOR_SESSIONS)])
+        amounts[ev.date] = ev.prev_close * (1 - before / after)
+    return [
+        replace(ev, amount=amounts[ev.date]) if amounts.get(ev.date, 0) > _ROUNDING_STEP else ev
+        for ev in events
+    ]
 
 
 # ── Windows ─────────────────────────────────────────────────────────────────────────────
@@ -798,6 +851,8 @@ class CorporateActionsService:
             eps=_DIVIDEND_FACTOR_EPS if is_dividend else _FACTOR_EPS,
             classify=not is_dividend,
         )
+        if is_dividend:
+            return with_dividend_amounts(events, *legs)
         for ev in events:
             if not ev.is_split and kind == "split":
                 logger.info(
@@ -1136,22 +1191,20 @@ class CorporateActionsService:
         Each event carries ``prev_close`` so :func:`estimated_dividend_amount` can put an
         ESTIMATED amount on it — the ETF dividend history prints that with "≈" (owner
         decision 2026-11-14). Stocks never print one: KO's half-cent dividends do not round
-        to the declared value, and Signal of Confidence takes exact per-share amounts from
+        to the declared value, and Signal of Confidence prints exact per-share amounts from
         ``ratios`` (period=annual).
         """
-        events = await self.get_adjustment_events(
-            symbol, from_date, to_date, kind="dividend"
-        )
-        return dividend_steps(events)
+        return (await self.get_dividend_events_or_none(symbol, from_date, to_date)) or []
 
-    async def get_ex_dividend_dates(
+    async def get_dividend_events_or_none(
         self, symbol: str, from_date: Optional[str] = None, to_date: Optional[str] = None
-    ) -> List[str]:
-        """Ex-dividend dates, newest first. Verified exact on AAPL (11/11) and SOXX (5/5).
+    ) -> Optional[List[AdjustmentEvent]]:
+        """As :meth:`get_dividend_events`, but ``None`` when the price series could not be read,
+        for a caller that must not take that for "pays no dividend" (Signal of Confidence).
 
-        Dates only — see :meth:`get_dividend_events` for why no amount rides with them here.
-        """
-        return [ev.date for ev in await self.get_dividend_events(symbol, from_date, to_date)]
+        The dates are ex-dividend dates, verified exact on AAPL (11/11) and SOXX (5/5)."""
+        events = await self._events_or_none(symbol, from_date, to_date, kind="dividend")
+        return None if events is None else dividend_steps(events)
 
 
 _service: Optional[CorporateActionsService] = None

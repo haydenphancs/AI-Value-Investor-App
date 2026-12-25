@@ -22,7 +22,9 @@ class SignalOfConfidenceDataPointSchema(BaseModel):
     # quarter x4, which turned cash-settlement timing into fake swings — KO's unchanged
     # dividend read 0.12% / 2.92% / 2.92% / 5.85% on a 2.95% yield, and one ASR quarter
     # flattened every other bar. A quarter whose four-quarter window is not consecutive
-    # falls back to x4 (logged `[soc-ttm-fallback]`).
+    # falls back to x4 (logged `[soc-ttm-fallback]`). Since 2026-12-25 the DIVIDEND yield is
+    # the year's payments per share over the close at that period end, wherever they can be
+    # checked (`SignalOfConfidenceSummarySchema.dividend_yield_basis`).
     dividend_yield: float = Field(
         0.0, description="Trailing-12-month dividend yield at this quarter's end, % (1.3 = 1.3%)"
     )
@@ -97,6 +99,13 @@ class SignalOfConfidenceSummarySchema(BaseModel):
 
     total_yield: float = Field(0.0, description="T12M total shareholder yield %")
     dividend_yield: float = Field(0.0, description="T12M dividend yield %")
+    # 2026-12-25: how EVERY dividend yield of this response is counted. "per_share": the last
+    # twelve months' dividends per share over the share price. None: dividend cash over market
+    # cap (also any payload built before the field). "unread": cash as well, but only because
+    # this build could not read the price series; such a build is never stored for a day.
+    # Buyback yields are always cash.
+    dividend_yield_basis: Optional[str] = Field(
+        None, description='"per_share", or None / "unread" when counted from dividend cash')
     buyback_yield: float = Field(0.0, description="T12M buyback yield %")
     share_count_change: float = Field(0.0, description="Share count change % (negative = shrinking)")
     # Lives here, NOT only on DividendInfoSchema. That schema is Optional and is None

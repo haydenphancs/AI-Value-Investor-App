@@ -141,6 +141,13 @@ _RETURNS_YIELDS_UNKNOWN_NOTE = (
     "Dividend and buyback yields are unknown for this company: its amounts and its market cap "
     "could not be put in one currency. Unknown is not zero: state no yield."
 )
+# 2026-12-25: the card's dividend yield is per share wherever it can be checked, while the
+# quarters above it are cash, and four of them can hold three or five quarterly payments.
+_RETURNS_YIELD_PER_SHARE_NOTE = (
+    "dividend_yield_pct is the last twelve months' dividends per share over the share price. The "
+    "quarterly dividends_paid are cash and need not add up to it, because four quarters can hold "
+    "three or five payments: never work out a yield from them, or call the two a contradiction."
+)
 # 2026-12-22: a company that changed its reporting currency inside the quarters handed over
 # (the build's `currency_mixed`). The fetched rows' one code can name only some of them.
 _RETURNS_TWO_CURRENCIES = (
@@ -270,6 +277,8 @@ def shareholder_returns_block(soc: Any, currency: Optional[str]) -> Dict[str, An
             block["yields_note"] = _RETURNS_NON_USD_NOTE.format(
                 cur=currency or "an unknown reporting currency"
             )
+        elif getattr(s, "dividend_yield_basis", None) == "per_share":
+            block["yields_note"] = _RETURNS_YIELD_PER_SHARE_NOTE
         return block
     except Exception as e:  # a malformed build must cost the figures, never the tool
         logger.warning(

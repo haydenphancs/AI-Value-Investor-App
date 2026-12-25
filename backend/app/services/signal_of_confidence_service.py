@@ -1,6 +1,6 @@
 """
 Signal of Confidence service — fetches cash flow, income, key metrics, and
-dividend history from FMP, computes per-quarter shareholder yield data
+price history from FMP, computes per-quarter shareholder yield data
 (dividends, buybacks, shares outstanding), and returns a response matching
 the iOS SignalOfConfidenceSectionData struct.
 
@@ -71,9 +71,11 @@ from app.schemas.signal_of_confidence import (
 )
 from app.services.asset_class import profile_is_fund
 from app.services.corporate_actions_service import (
+    AdjustmentEvent,
     corporate_actions_source,
     window_for_range,
 )
+from app.services.per_share_dividend_yield import PerShareYields, per_share_yields
 from app.services.price_service import price_source
 
 logger = logging.getLogger(__name__)
@@ -234,7 +236,11 @@ logger = logging.getLogger(__name__)
 #:     bars of every quarter FMP's market-cap history struck on one (1.4x too high for five
 #:     Canadian banks, `_recounted_market_caps`), and a second broken quarter in a row, which
 #:     would have shown the 30% fall again. Values change; the shape does not.
-_PAYLOAD_VERSION = 23
+#: 24 → (2026-12-25, owner) every dividend yield on the card (headline, bars, average, status) is
+#:     counted per share where the payments can be checked (`per_share_dividend_yield`), and the
+#:     summary says so (`dividend_yield_basis`). A v23 row holds cash yields: four quarters can
+#:     hold three or five payments (TD read 2.37% for 2.85%, KO 2.78% for 2.26%).
+_PAYLOAD_VERSION = 24
 
 #: A verdict whose yield is unknown (`yields_known` False). Not "Low": that is a reading.
 _VERDICT_UNKNOWN = "N/A"
@@ -397,10 +403,10 @@ _MCAP_MEDIAN_MIN_POINTS = 3
 _WRONG_COUNT = 0.15
 #: Counts this many times apart are in other terms (an ADR's, a split restated in one place first).
 _OTHER_TERMS = 1.5
-#: How far back the closes behind the market caps are read. The oldest of a quarterly filer's eight
-#: charted quarters ended at most 816 days ago (322 companies); a half-year filer's older halves are
-#: not checked.
-_CLOSES_LOOKBACK_DAYS = 900
+#: How far back the price series is read. A half-year filer's oldest charted half ended up to 1,540
+#: days ago (seven halves, and a report within 80 days of the next one's end), and the year of
+#: dividends behind it opens a year and 45 days earlier (`per_share_dividend_yield`).
+_CLOSES_LOOKBACK_DAYS = 1950
 #: A year's four quarters each hold one dividend payment when none paid more than this times
 #: another.
 _EVEN_PAYMENTS = 1.5
@@ -767,6 +773,8 @@ class _QuarterDiagnostics:
     ttm_fallback_periods: List[str] = field(default_factory=list)
     #: Period end (yyyy-MM-dd) of the oldest displayed quarter, or None.
     oldest_period_end: Optional[str] = None
+    #: Period end of every displayed point, in their order.
+    period_ends: List[str] = field(default_factory=list)
     #: False when NO displayed quarter has a cash-flow row: the statement is missing, not
     #: lagging, and every point is an unknown (`cash_flow_reported=False`, 0.0
     #: placeholders) with nothing measured to show. The builder flags
@@ -805,6 +813,12 @@ class _QuarterDiagnostics:
 
 # ── Service ───────────────────────────────────────────────────────
 
+def _payments_unread(response: Any) -> bool:
+    """True for a payer's build on cash yields only because its price series could not be read
+    (`_per_share_yields`): never stored for a day, and never instead of a good stored card."""
+    return getattr(getattr(response, "summary", None), "dividend_yield_basis", None) == "unread"
+
+
 # ── Stale-while-revalidate (the detail route only; `_stale_while_revalidate`) ──
 # PRICE-BEARING section (the yields divide by market cap): a stored row is served stale only
 # while it was built in the current or the previous close cycle, never across a reported
@@ -815,11 +829,11 @@ _SWR = StaleWhileRevalidate(
         service="signal_of_confidence",
         kind=KIND_PRICED,
         is_degraded=lambda v: bool(getattr(v, "degraded", None))
-        or not getattr(v, "data_points", None),
+        or not getattr(v, "data_points", None) or _payments_unread(v),
         # Look past a Tier-1 build only for a FAILED leg, never for an empty one: a fund's
         # empty build is its standing answer, and bypassing it cost every request a
         # Supabase read for the same object.
-        tier1_bypass=lambda v: bool(getattr(v, "degraded", None)),
+        tier1_bypass=lambda v: bool(getattr(v, "degraded", None)) or _payments_unread(v),
     ),
     lambda: _inflight,
 )
@@ -950,6 +964,14 @@ class SignalOfConfidenceService:
                 logger.warning(
                     "Signal of confidence NOT persisted for %s (earnings calendar "
                     "unavailable — no report-day bound for the 24h row); served from memory",
+                    ticker,
+                )
+            elif _payments_unread(result):
+                # Complete values, on the card's other way of counting: a day of them would move a
+                # payer's yields there and back. Not degraded, as above.
+                logger.warning(
+                    "Signal of confidence NOT persisted for %s (its dividend yields are from cash "
+                    "only because the price series could not be read); served from memory",
                     ticker,
                 )
             else:
@@ -1195,7 +1217,7 @@ class SignalOfConfidenceService:
             annual_ratios,
             ec_raw,
             hist_mcap_raw,
-            ex_dividend_dates,
+            dividend_events,
             profile_raw,
             annual_cashflow,
             closes_by_date,
@@ -1215,12 +1237,15 @@ class SignalOfConfidenceService:
             self.fmp.get_historical_market_cap(
                 ticker, from_date=mcap_from, to_date=mcap_to, limit=2000
             ),
-            # Ex-dividend DATES, derived from entitled price series. `/dividends` is 402,
-            # so this row read a permanent "N/A" on every dividend payer in the market.
-            # Dates come back exact (AAPL 6/6, KO / MSFT / JNJ 6/6 each); AMOUNTS do not
-            # and are taken from `annual_ratios` above instead. Asked over the closes' window
-            # (last leg below), so the two reads of the price series are ONE call.
-            corporate_actions_source(self).get_ex_dividend_dates(ticker, closes_from, mcap_to),
+            # The dividend payments, derived from entitled price series. `/dividends` is 402,
+            # so the ex-dividend row read a permanent "N/A" on every payer in the market. The
+            # dates come back exact (AAPL 6/6, KO / MSFT / JNJ 6/6 each); the amounts go into
+            # the dividend yields (`_per_share_yields`) and are never printed: those are
+            # `annual_ratios` above. Asked over the closes' window (last leg below), so the two
+            # reads of the price series are ONE call.
+            corporate_actions_source(self).get_dividend_events_or_none(
+                ticker, closes_from, mcap_to
+            ),
             # `/stable/profile` carries `lastDividend` (the TTM per-share total, see
             # `etf_service`), the one live per-share signal a company that INITIATED a
             # dividend this fiscal year has before `ratios` (completed FYs only) catches
@@ -1285,17 +1310,17 @@ class SignalOfConfidenceService:
             ec_raw, ticker=ticker, service="signal_of_confidence"
         )
         ec_raw = []
-        if isinstance(ex_dividend_dates, Exception):
+        if isinstance(dividend_events, Exception):
             logger.warning(
                 "Ex-dividend date derivation failed for %s (%s: %s) — the date row is "
                 "hidden rather than guessed",
-                ticker, type(ex_dividend_dates).__name__, ex_dividend_dates,
+                ticker, type(dividend_events).__name__, dividend_events,
             )
-            ex_dividend_dates = []
+            dividend_events = None
         # The closes' window is the longer one: a payment older than the dates' own window is not
         # the last one of a company that still pays.
         dates_from = window_for_range(None, mcap_to)[0]
-        ex_dividend_dates = [d for d in ex_dividend_dates or [] if str(d)[:10] > dates_from]
+        ex_dividend_dates = [ev.date for ev in dividend_events or [] if ev.date > dates_from]
         if isinstance(hist_mcap_raw, Exception):
             logger.warning(
                 f"Historical market cap fetch failed for {ticker}: {hist_mcap_raw} "
@@ -1497,6 +1522,7 @@ class SignalOfConfidenceService:
         reporting_currency = self._reporting_currency(ticker, quarterly_cashflow)
         currency_mixed = self._currency_mixed(quarterly_cashflow)
         yields_known = cap_rate is not None
+        traded_closes = closes_by_date      # in the shares' own currency, as the dividends are
         if cap_rate_failed:
             degraded.append("market_cap")
         if cap_rate is None:
@@ -1683,6 +1709,19 @@ class SignalOfConfidenceService:
             yields_known=yields_known,
             trailing_cash=diag.trailing_cash,
         )
+        # Every dividend yield per share where the payments can be checked, else every one stays
+        # cash over market cap (owner, 2026-12-25). A point with no cash-flow row stays unknown.
+        per_share, summary.dividend_yield_basis = self._per_share_yields(
+            ticker, profile, quote_data, dividend_events, traded_closes,
+            [end for end, dp in zip(diag.period_ends, data_points) if _cash_known(dp, missing_cf)]
+            if yields_known else [],
+        )
+        if per_share is not None:
+            for end, dp in zip(diag.period_ends, data_points):
+                dp.dividend_yield = per_share.by_end.get(end, dp.dividend_yield)
+            summary.dividend_yield = per_share.now
+            summary.total_yield = round(per_share.now + summary.buyback_yield, 2)
+            fallback_x4 = set()             # its year of payments is whole: nothing is a quarter x4
         # How many of the newest points make up that trailing year (two half-years).
         trailing_points = (
             len(diag.trailing_cash.periods) if diag.trailing_cash is not None
@@ -1695,13 +1734,15 @@ class SignalOfConfidenceService:
         # when the RELATIVE verdict can run at all (the same inputs `_build_dividend_info`
         # uses): a trailing-twelve-month newest point and a positive baseline of enough
         # trailing-twelve-month points. Anything else runs the absolute ladder anyway, and
-        # an unknown answer would degrade the build for nothing.
+        # an unknown answer would degrade the build for nothing. Per share there is nothing to
+        # ask: FMP lowers the old closes for a spin-off, and the payments are read from them.
         spinoff_in_window = False
         newest, baseline = self._verdict_points(
             data_points, missing_cf, fallback_x4, trailing_points
         )
         if (
-            diag.oldest_period_end
+            per_share is None
+            and diag.oldest_period_end
             and newest is not None
             and newest.period not in fallback_x4
             and len(baseline) >= _MIN_BASELINE_POINTS
@@ -1791,6 +1832,52 @@ class SignalOfConfidenceService:
                 ticker, type(e).__name__, e,
             )
             return {}
+
+    @staticmethod
+    def _per_share_yields(
+        ticker: str,
+        profile: Dict[str, Any],
+        quote: Dict[str, Any],
+        events: Optional[List[AdjustmentEvent]],
+        closes: Dict[str, float],
+        ends: List[str],
+    ) -> Tuple[Optional[PerShareYields], Optional[str]]:
+        """``(the dividend yields per share, basis)``: today's and at each of ``ends``, or None when
+        they cannot be checked (`per_share_dividend_yield`). ``basis`` is the summary's
+        ``dividend_yield_basis``: "unread" when that is only because the price series of a payer
+        could not be read this time."""
+        paid = _positive_finite(profile, "lastDividend")
+        if paid is None or not ends:
+            return None, None
+        if events is None or (events and not closes):
+            logger.warning(
+                "[soc-dividend-payments-unavailable] ticker=%s step=dividend_yield: the price "
+                "series could not be read — every dividend yield is cash over market cap for "
+                "this build, which is served from memory only, not persisted", ticker,
+            )
+            return None, "unread"
+        price, before = _positive_finite(quote, "price"), _positive_finite(quote, "previousClose")
+        if before is None:
+            # The quote hides the day's change of a listing FMP marks inactive, and with it the close
+            # before, until a trade shows (`price_service.profile_change_is_current`). FMP marks some
+            # that trade on, and their card would change its way of counting with the hour it was
+            # built. The profile row the quote is made from has both.
+            price, change = _positive_finite(profile, "price"), _safe_float(profile, "change")
+            before = max(price - change, 0.0) if price and change is not None else None
+        try:
+            yields, why = per_share_yields(
+                events, closes,
+                {end: _robust_market_cap_on(end, closes, ticker, what="close") for end in ends},
+                paid, price, before,
+            )
+        except ValueError as e:             # a date in another shape: never the whole card
+            yields, why = None, f"a date could not be read ({e})"
+        if yields is None:
+            logger.info(
+                "[soc-dividend-yield-cash] ticker=%s step=dividend_yield: %s — every dividend "
+                "yield is cash over market cap", ticker, why,
+            )
+        return yields, "per_share" if yields else None
 
     @staticmethod
     def _shares_behind(row: Any) -> Optional[float]:
@@ -3137,6 +3224,7 @@ class SignalOfConfidenceService:
 
         # Take the most recent 8 DISTINCT quarters.
         recent = quarters[-8:]
+        diag.period_ends = [d for d, _lbl, _r in recent]
         if recent:
             diag.oldest_period_end = recent[0][0]
         diag.cash_flow_rows_found = any(
@@ -4085,9 +4173,9 @@ class SignalOfConfidenceService:
         card off for EVERY ticker on 2026-09-03: FMP's `/dividends` went outside the signed
         Order Form and answers 402, so `dividend_history` is now permanently `[]` — while
         every number this card renders is still perfectly available. `five_year_avg_yield`
-        and `status` come from `data_points[].dividend_yield`, which
-        `_build_data_points` computes from cash-flow `dividendsPaid` over historical market
-        cap, and has never touched `/dividends` at all.
+        and `status` come from `data_points[].dividend_yield`, which is counted per share
+        (`_per_share_yields`) or by `_build_data_points` from cash-flow `dividendsPaid` over
+        historical market cap, and has never touched `/dividends` at all.
 
         So the gate is "does this company pay a dividend", answered by the yield. The one
         genuine loss is the per-payment metadata: the ex-dividend and payment dates below

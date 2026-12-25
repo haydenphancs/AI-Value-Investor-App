@@ -2222,7 +2222,26 @@ EPS, measured from the last sound quarter (`_judge_share_counts`); a quarter-end
 cap ÷ close is not the company's count (`_recounted_market_caps`; the closes are the series the
 ex-dividend dates read anyway, so no added FMP call); a year's dividend per share divided by such a
 count (`_dividends_on_sound_counts`), left out where its quarters do not hold four like payments.
-A repair, not degradation. The deep door's research tools never
+A repair, not degradation. Its dividend yields (headline, bars, average, status) are counted per
+share wherever they can be checked (2026-12-25, `per_share_dividend_yield.py`): cash settles by
+the calendar, so four reported quarters can hold three or five quarterly payments (TD read 2.37%
+for 2.85%, KO 2.78% for 2.26%). The payments come from the same price series: between two of them
+the dividend-adjustment factor moves only by rounding and by payments too small to show, so its
+median over the 90 sessions on each side gives the amount without the cents of rounding in one day's
+step (`with_dividend_amounts`; never printed). The headline is FMP's trailing dividend per share
+over today's price, as on the Overview; a bar is the payments that count at its period end over that
+day's close. A payment counts until the one that repeats it a year on (within 45 days of the same
+date), and for exactly a year when none does: each counts once however the dates move, as in FMP's
+own figure, and what only a later payment could settle (a one-off or an early payment, overdue or
+stopped) that figure settles. All of it only when the company pays to a steady rhythm, every year
+drawn is whole, the newest one agrees with FMP's figure within 2% or a cent, no payment is above 15%
+of the price (a spin-off FMP adjusted one of its two series for) and the close behind the quote's
+day change is one of the last closes (no split between the two). Otherwise the WHOLE card keeps
+dividend cash over market cap: one card never mixes the two, and `summary.dividend_yield_basis`
+("per_share" or null) tells Cay AI and the report's research agent which they read. Buyback yields
+are always cash over market cap. A payer's build whose price series could not be read says "unread"
+there: it is cash too, served from memory only, and never replaces the stored card, so a failed read
+never moves its yields for a day. The deep door's research tools never
 hand the model FMP's raw dividend or buyback lines either (`fmp_tools`, 2026-10-22: INTC's
 Q2 2026 −$14.3B "dividend" was a payment to a minority partner): a cash-flow tool result for
 the report's own ticker carries its Signal of Confidence figures (`shareholder_returns_block`,
@@ -12155,6 +12174,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-24 | Four Financials follow-ups (§7.3 "Rules the ticker report's figures follow"; §9b.11): suffixed catch-all segments ("Other [member]") are the catch-all (Revenue Breakdown 8); Cay AI's segments block reads the tab's own rows; apps before 1.05 get no Signal of Confidence series and no report capital-allocation block when the yields are unknown; a PAID report run (either door) collects again, and the deep door's reuse runs a fresh report at the same price, when the earnings feed reports a quarter at least 45 days newer than the stored data | Owner: "use your best judgement and do research first to make decision". 1.04 showed "Fair" beside 0.00%; a buyer on a release day paid for a report built before the release | A date-passed staleness test (loops while FMP lags a release); checking on the free reads too (a miss there charges the next opener 20 credits, and 1.04 silently falls through); the full display patch in report chat (it remaps a "critical" severity); a serve-time "as of" label |
 | 2026-12-24 | Apps before 1.06 get no Health Check rating from a partial build ("Apps before 1.06, Health Check", beside the Signal of Confidence gate): whenever the build lost a data leg or the company profile, 1.01–1.05 get a copy that scores nothing and whose `degraded` names `rating_withheld`, which they read as an outage (no rating, the Financials tab's retry notice) | Owner: "Fix Health Check". Every shipped build, and the 1.05 in review, drew a partial rating ("[2/2] Excellent" where the whole build reads "[2/7] Caution") as complete and repeated it to Cay AI; only the app on `main` labels it | Hiding the card the Signal of Confidence way (after a profile loss alone those builds would clear the card saved on the phone and offer no retry); a typed error (a build that answered is not a failed load); gating 1.0 (no empty-card guard: it would draw "[0/0] Mix") |
 | 2026-12-24 | A partial Financial Health card carries no rating (§7.1 "A partial Financial Health card carries no rating"): a build whose status names a failed FMP leg, on the Health Check's path or the card's own fallback, is served with rating 0 and no `weighted_score`, its rows unchanged (`health_snapshot_service.rating_withheld_reasons`, fail closed: only `health_check`, the two `benchmarks` reasons and the two no-values reasons keep it); Cay AI's snapshot line reads the build status and says the rating could not be checked; the portfolio Health band reads the card Not rated | Financial tab data integrity review: a missing Altman Z voted a neutral 3, so a build that had lost its balance-sheet or income leg read 4/5 where the whole build read 3/5 (measured offline on the real builders), on every app build, in chat and in the portfolio band; a failed key-metrics leg did the same to a two-currency filer | Labelling the card "partial" (needs an app build; every shipped build already draws rating 0 as "--"); hiding the card; rating the rows that loaded with the Z left out of the blend (still a verdict on partial data); withholding only when the Z is missing (repeats the currency check and trusts that no shown row comes from key metrics); treating a failed peer lookup as partial (no row is missing for it) |
+| 2026-12-25 | The payout card (Signal of Confidence, payload 24) counts its dividend yields per share wherever the payments read from the price series agree with FMP's own trailing figure, else the whole card keeps cash over market cap (§7.1, the passage on its share counts; `per_share_dividend_yield.py`) | Owner: "Build it", after research on why TD read 2.37% on this card and 2.85% on the Overview: 31 October 2026 was a Saturday, so the year's fourth payment left the bank in November. On the recorded rows of 322 companies 199 cards switch, 62 headlines move by 0.10 points or more and 24 statuses change; the other 123 cards are identical. No added FMP call | Per share for everyone (FMP's figure is wrong for HDFC Bank and ING); per share in the headline alone (two ways of counting on one card); the ETF rule (derived total only when FMP is more than 25% off: it changes no stock); printing the payments (owner 2026-09-07: "Dates only") |
 
 ---
 

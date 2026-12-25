@@ -107,9 +107,12 @@ def test_known_yields_are_never_gated(known, header, app_version):
     JSONResponse(status_code=503, content={"error_code": "FMP_UNAVAILABLE"}),
     None, "x", 5,
 ])
-def test_anything_that_is_not_the_model_passes_as_is(answer, app_version):
+def test_anything_that_is_not_the_model_passes_as_is(answer, app_version, caplog):
+    """Quietly: a failed load answered to an old app is not a fault in the gate."""
     app_version("1.04")
-    assert stocks._soc_for_old_app(answer, "TSMX") is answer
+    with caplog.at_level(logging.INFO, logger=stocks.logger.name):
+        assert stocks._soc_for_old_app(answer, "TSMX") is answer
+    assert "soc-old-app" not in caplog.text
 
 
 def test_the_shared_tier_one_instance_is_never_changed(app_version):

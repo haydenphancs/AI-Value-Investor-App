@@ -16,6 +16,8 @@ import math
 import re
 
 from app.core.client_app_version import (
+    HEALTH_CHECK_EMPTY_CARD_GUARD_MIN_APP_VERSION,
+    HEALTH_CHECK_PARTIAL_LABEL_MIN_APP_VERSION,
     SOC_EMPTY_CARD_GUARD_MIN_APP_VERSION,
     SOC_UNKNOWN_YIELDS_MIN_APP_VERSION,
     capture_client_app_version,
@@ -1471,12 +1473,78 @@ async def get_health_check(
     ticker = ticker.upper()
     try:
         service = get_health_check_service()
-        return await service.get_health_check(ticker, allow_stale=_detail_allow_stale())
+        resp = await service.get_health_check(ticker, allow_stale=_detail_allow_stale())
     except HTTPException:
         raise
     except Exception as e:
         # An invalid symbol (ValueError from `_validate_ticker`) answers a typed 400 inside.
         return _financials_error_response(e, ticker=ticker, step="health_check")
+    # Outside the try: a fault in the old-app gate must never pass for a failed data load.
+    return _health_check_for_old_app(resp, ticker)
+
+
+# The `degraded` reasons that leave a Health Check's rating WHOLE, as the app reads them (iOS
+# `TickerDetailViewModel.nonDataLegReasons` without "profile"): a failed peer lookup (the rows are
+# judged on absolute bands, and every build says "Peer comparison temporarily unavailable."),
+# nothing scored, or a statement the company never filed. Any OTHER reason — a failed data leg, or
+# "profile" (the industry gate and every peer median are lost) — leaves a rating over the rows
+# that survived, which only 1.06 and later label partial (`healthCheckIsDegraded`).
+_HC_WHOLE_RATING_REASONS = frozenset({
+    "benchmarks", "no_metrics", "cash_flow_row", "cash_flow_statement_missing",
+})
+
+# Added to an old app's copy: 1.01 to 1.05 read every reason outside their own five as a failed
+# data leg, so a copy that scores nothing reads to them as an OUTAGE (no card, or 1.05's earlier
+# card from the phone; the tab's "couldn't load" retry notice) — never as the company's own empty
+# answer, which would also clear that earlier card and offer no retry.
+HC_OLD_APP_WITHHELD_REASON = "rating_withheld"
+
+
+def _health_check_for_old_app(resp: Any, ticker: str) -> Any:
+    """``resp`` as an app build before `HEALTH_CHECK_PARTIAL_LABEL_MIN_APP_VERSION` may see it (2026-12-24).
+
+    1.01 to 1.05 never read `degraded` for the rating: a build that lost a data leg or its profile
+    (served from memory for minutes, never stored) rates only the rows it still has, and they draw
+    "[2/2] Excellent" as the company's complete rating — where the whole build reads "[2/7]
+    Caution" — and repeat it to Cay AI as the screen's context. No payload lets them keep the card
+    and stay honest, so a caller from 1.01 up to (not including) 1.06 whose `degraded` names any
+    reason outside `_HC_WHOLE_RATING_REASONS` gets a COPY that scores nothing (no metrics, 0 of 0,
+    "mix": what the service answers for nothing scored) and whose `degraded` also names
+    `HC_OLD_APP_WITHHELD_REASON`, so those builds show their retry notice and draw no rating (it
+    goes by `degraded` alone, as the app on main labels it, even where a failed leg fed no row).
+    1.0
+    has no empty-card guard (`HEALTH_CHECK_EMPTY_CARD_GUARD_MIN_APP_VERSION`) and is left alone; a
+    missing or unreadable header is not an old app. Response time only: the service, its two cache
+    tiers, the Financial Health snapshot, the report collector and chat keep the full answer, and
+    the Tier-1 instance is never changed (`model_copy`). A non-model answer (a typed error
+    response) passes as is.
+
+    Never raises: a fault here logs at ERROR and answers ungated, today's answer."""
+    try:
+        if not isinstance(resp, HealthCheckResponse):
+            return resp
+        if not (client_is_older_than(HEALTH_CHECK_PARTIAL_LABEL_MIN_APP_VERSION)
+                and client_is_at_least(HEALTH_CHECK_EMPTY_CARD_GUARD_MIN_APP_VERSION)):
+            return resp
+        reasons = list(resp.degraded or [])
+        if all(reason in _HC_WHOLE_RATING_REASONS for reason in reasons):
+            return resp
+        withheld = resp.model_copy(update={
+            "metrics": [], "passed_count": 0, "total_count": 0, "overall_rating": "mix",
+            "degraded": reasons + [HC_OLD_APP_WITHHELD_REASON],
+        })
+    except Exception as e:  # noqa: BLE001 — a display gate never costs the caller the card
+        logger.exception(
+            "[hc-old-app-gate-failed] ticker=%s: %s: %s — answering ungated",
+            ticker.upper(), type(e).__name__, e,
+        )
+        return resp
+    logger.info(
+        "[hc-old-app-partial-withheld] ticker=%s app=%s degraded=%s — no Health Check rating "
+        "for an app that cannot label a partial one",
+        ticker.upper(), client_app_version(), reasons,
+    )
+    return withheld
 
 
 # ── Revenue breakdown endpoint ───────────────────────────────────

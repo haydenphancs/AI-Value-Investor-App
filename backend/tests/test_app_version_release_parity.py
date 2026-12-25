@@ -19,6 +19,7 @@ import re
 from pathlib import Path
 
 from app.core.client_app_version import (
+    HEALTH_CHECK_EMPTY_CARD_GUARD_MIN_APP_VERSION,
     SOC_EMPTY_CARD_GUARD_MIN_APP_VERSION,
     SOC_UNKNOWN_YIELDS_MIN_APP_VERSION,
     parse_app_version,
@@ -59,6 +60,8 @@ def test_the_shipped_version_passes_every_server_gate():
     # unknown, and both report doors drop the capital block — the shipped build must draw "—".
     assert parsed >= SOC_UNKNOWN_YIELDS_MIN_APP_VERSION, (shipped, parsed)
     assert parsed >= SOC_EMPTY_CARD_GUARD_MIN_APP_VERSION, (shipped, parsed)
+    # 2026-12-24: the Health Check gate leaves a build below this alone (no empty-card guard).
+    assert parsed >= HEALTH_CHECK_EMPTY_CARD_GUARD_MIN_APP_VERSION, (shipped, parsed)
 
 
 def test_one_point_oh_one_reads_as_one_point_one_and_a_patch_name_would_not():

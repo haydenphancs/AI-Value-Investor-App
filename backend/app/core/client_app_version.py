@@ -121,6 +121,26 @@ SOC_UNKNOWN_YIELDS_MIN_APP_VERSION: AppVersion = (1, 5, 0)  # "1.05"
 # closed: no header is not a build that can hide the card).
 SOC_EMPTY_CARD_GUARD_MIN_APP_VERSION: AppVersion = (1, 1, 0)  # "1.01"
 
+# The first marketing version that LABELS a partial Health Check (2026-12-22, HC-IOS-1/-2:
+# `TickerDetailViewModel.healthCheckIsDegraded`, set when `degraded` names a failed data leg or
+# "profile"). 1.0 to 1.05 — every shipped build and the 1.05 in review — never read it: a build
+# that lost a data leg or its profile rates only the rows it still has ("[2/2] Excellent" where
+# the whole build reads "[2/7] Caution"), and they draw that as the company's complete rating and
+# repeat it to Cay AI. So for a caller BELOW this whose build is partial, the Health Check route
+# sends no rating (`stocks._health_check_for_old_app`: 1.01 to 1.05 then show their "couldn't
+# load" retry notice). Read with `client_is_older_than`, so no header or an unreadable one gets
+# the full answer. Inert once `MIN_SUPPORTED_APP_VERSION` is 1.06: older builds then get 403
+# APP_UPDATE_REQUIRED on the route. A TUPLE, as above. ⚠️ Archive the build that carries the
+# label as 1.06 or later: archived as 1.05 it only loses a partial card while one is served.
+HEALTH_CHECK_PARTIAL_LABEL_MIN_APP_VERSION: AppVersion = (1, 6, 0)  # "1.06"
+
+# The first marketing version that HIDES a Health Check with nothing scored, and reads one whose
+# `degraded` names a failed data leg as an outage (no card, the tab's retry notice), instead of
+# drawing "[0/0] Mix" (`TickerDetailViewModel`, "1.01" parses as (1, 1, 0)). 1.0 has neither, so
+# the Health Check gate above leaves 1.0 callers alone. Read with `client_is_at_least` (fail
+# closed: no header is not a build that can hide the card).
+HEALTH_CHECK_EMPTY_CARD_GUARD_MIN_APP_VERSION: AppVersion = (1, 1, 0)  # "1.01"
+
 
 def _as_minimum(minimum: object) -> Optional[AppVersion]:
     """A minimum given as `"1.04"` or `(1, 4, 0)`, or None when it is neither."""

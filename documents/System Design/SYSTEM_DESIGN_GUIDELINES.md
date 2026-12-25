@@ -2214,7 +2214,15 @@ it runs only when a row the chart can read carries a buyback. When SEC fails or 
 and no cached filing data of at most 30 days is left — or the cached data ends before a quarter
 it left unchecked — the build keeps FMP's figures and is degraded `buyback_check` (blocking for
 the report, and chat states no buyback figure); a company SEC has no data for, no CIK, or the
-check switched off is a steady state, not degradation. The deep door's research tools never
+check switched off is a steady state, not degradation. Its share counts are checked as well
+(2026-12-25): FMP multiplied some counts of the big Canadian banks by the CAD to USD rate, and it
+never corrects its market-cap history (each day's split-adjusted close × the count it held that
+day). Rebuilt from the company's own quarters: a quarterly count that collapsed against its own
+EPS, measured from the last sound quarter (`_judge_share_counts`); a quarter-end market cap whose
+cap ÷ close is not the company's count (`_recounted_market_caps`; the closes are the series the
+ex-dividend dates read anyway, so no added FMP call); a year's dividend per share divided by such a
+count (`_dividends_on_sound_counts`), left out where its quarters do not hold four like payments.
+A repair, not degradation. The deep door's research tools never
 hand the model FMP's raw dividend or buyback lines either (`fmp_tools`, 2026-10-22: INTC's
 Q2 2026 −$14.3B "dividend" was a payment to a minority partner): a cash-flow tool result for
 the report's own ticker carries its Signal of Confidence figures (`shareholder_returns_block`,

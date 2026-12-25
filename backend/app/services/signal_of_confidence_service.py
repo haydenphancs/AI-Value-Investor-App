@@ -227,9 +227,14 @@ logger = logging.getLogger(__name__)
 #:     Same release: each annual dividend names its own `currency`, and `dividend_growth_pct`
 #:     is measured within the newest currency's years (a v20 row compared TWD with USD).
 #: 22 → (2026-12-25) a newest share count that collapsed while its own EPS did not is refused
-#:     (`_newest_collapse_like`): a v21 row of BNS or TD shows shares down 30% and 33%. The count
+#:     (now `_collapse_like`): a v21 row of BNS or TD shows shares down 30% and 33%. The count
 #:     put in its place reads income after preferred dividends, as EPS does.
-_PAYLOAD_VERSION = 22
+#: 23 → (2026-12-25) the same wrong share counts reached three more places in a v22 row: a year's
+#:     dividend per share (BNS 2026 read 6.66 for 4.77, `_dividends_on_sound_counts`), the yield
+#:     bars of every quarter FMP's market-cap history struck on one (1.4x too high for five
+#:     Canadian banks, `_recounted_market_caps`), and a second broken quarter in a row, which
+#:     would have shown the 30% fall again. Values change; the shape does not.
+_PAYLOAD_VERSION = 23
 
 #: A verdict whose yield is unknown (`yields_known` False). Not "Low": that is a reading.
 _VERDICT_UNKNOWN = "N/A"
@@ -271,12 +276,15 @@ _ANNUAL_COPY_TOLERANCE = 0.002
 #: rows whose |EPS| is at least this: cent rounding then moves it by at most 5%
 #: (0.005 / 0.10) — at 0.06 it was 5.7%, enough on its own to replace a real +6% move.
 _SHARES_EPS_ESTIMATE_MIN = 0.10
-#: A newest count this far under the quarter before is a broken row when its own EPS still puts it
-#: within `_SHARES_GLITCH_CONFIRMED` of that quarter: FMP multiplied the October 2026 counts of Bank of
+#: A count this far under the last sound one is a broken row when its own EPS still puts it
+#: within `_SHARES_GLITCH_CONFIRMED` of that one: FMP multiplied the October 2026 counts of Bank of
 #: Nova Scotia and Toronto-Dominion by the CAD to USD rate (1,223M to 870M; EPS 1,207M), charted as a
-#: 30% fall. Of 20,753 pairs of quarters (322 companies, from 2005) five fell so and none was a
+#: 30% fall. Of 21,376 quarters (322 companies, from 2005) five fell so and none was a
 #: buyback. Falls only: all fourteen rises of that kind were still there a quarter later.
 _SHARES_COLLAPSE = 0.15
+#: A SOUND count: the row's own EPS puts it within this fraction of the reported one. Without this
+#: an inflated count becomes the reference, and the right ones after it read as a collapse.
+_SHARES_SOUND_SLACK = 0.10
 #: …and only when it lands within this fraction of the quarter it is anchored on.
 _SHARES_ESTIMATE_BAND = 0.10
 #: The anchor for a missing newest count may sit at most two quarters back.
@@ -380,6 +388,22 @@ _CF_DATE_TOLERANCE_DAYS = 7
 _MCAP_OUTLIER_FRACTION = 0.5
 #: Neighbours needed before the median above means anything.
 _MCAP_MEDIAN_MIN_POINTS = 3
+
+#: A share count this far outside the quarterly counts of its own time is not the company's: the
+#: one behind a historical market cap (`_recounted_market_caps`), or the one a year's dividend per
+#: share is divided by (`_dividends_on_sound_counts`). FMP multiplies some by an exchange rate (0.72
+#: for the Canadian banks) and corrects only the quarterly rows later. Measured 2026-12-25 over 322
+#: companies: 12 have such a cap in their chart (the same 12 at 10%, 15% and 20%), 3 such a year.
+_WRONG_COUNT = 0.15
+#: Counts this many times apart are in other terms (an ADR's, a split restated in one place first).
+_OTHER_TERMS = 1.5
+#: How far back the closes behind the market caps are read. The oldest of a quarterly filer's eight
+#: charted quarters ended at most 816 days ago (322 companies); a half-year filer's older halves are
+#: not checked.
+_CLOSES_LOOKBACK_DAYS = 900
+#: A year's four quarters each hold one dividend payment when none paid more than this times
+#: another.
+_EVEN_PAYMENTS = 1.5
 
 #: An ex-dividend date derived from the price series within this many days counts as
 #: "currently paying" when neither the per-share record nor the profile is available.
@@ -551,9 +575,10 @@ def _as_list(payload: Any) -> List[Dict[str, Any]]:
 
 
 def _build_market_cap_lookup(
-    records: List[Dict[str, Any]], ticker: str = "",
+    records: List[Dict[str, Any]], ticker: str = "", field: str = "marketCap",
 ) -> Dict[str, float]:
-    """``{yyyy-MM-dd: marketCap}`` from FMP's historical-market-capitalization.
+    """``{yyyy-MM-dd: marketCap}`` from FMP's historical-market-capitalization, or another
+    ``field`` of a daily series (``close``).
 
     A row whose date is not a string (an epoch int, a list) is skipped and counted
     (2026-12-21, SOC-B-5): slicing it raised TypeError and failed the whole build, though
@@ -570,13 +595,13 @@ def _build_market_cap_lookup(
             bad_dates += 1
             continue
         d = raw[:10]
-        mc = _safe_float(rec, "marketCap")
+        mc = _safe_float(rec, field)
         if d and mc is not None and mc > 0:
             lookup[d] = mc
     if bad_dates:
         logger.warning(
             "[soc-mcap-bad-date] ticker=%s step=historical_market_cap: %d row(s) with a "
-            "non-string date skipped", ticker or "?", bad_dates,
+            "non-string date skipped (%s)", ticker or "?", bad_dates, field,
         )
     return lookup
 
@@ -624,9 +649,9 @@ def _market_cap_on(date_str: str, lookup: Dict[str, float]) -> Optional[float]:
 
 
 def _robust_market_cap_on(
-    date_str: str, lookup: Dict[str, float], ticker: str = ""
+    date_str: str, lookup: Dict[str, float], ticker: str = "", what: str = "market cap",
 ) -> Optional[float]:
-    """`_market_cap_on`, refusing a single-day vendor glitch.
+    """`_market_cap_on`, refusing a single-day vendor glitch (``what`` names the series in the log).
 
     `_build_market_cap_lookup` takes every positive value at face value, so one dropped
     digit on a period-end day (the AVGO class) moved that quarter's yield x10. When at
@@ -651,10 +676,10 @@ def _robust_market_cap_on(
     median = statistics.median(window)
     if median > 0 and abs(nearest - median) / median > _MCAP_OUTLIER_FRACTION:
         logger.warning(
-            "[soc-mcap-outlier] %s %s: market cap %.0f is %.0f%% off the ±5-day median "
+            "[soc-mcap-outlier] %s %s: %s %.0f is %.0f%% off the ±5-day median "
             "%.0f over %d days — using the median (a one-day vendor glitch would move this "
             "quarter's yield by the same factor)",
-            ticker or "?", date_str[:10], nearest,
+            ticker or "?", date_str[:10], what, nearest,
             abs(nearest - median) / median * 100, median, len(window),
         )
         return median
@@ -771,6 +796,11 @@ class _QuarterDiagnostics:
     #: rows "the last four points" would add up. None → the summary sums its last four
     #: quarters, as for every quarterly filer.
     trailing_cash: Optional["_TrailingCash"] = None
+    #: ``{fiscal_year: [(share count as judged, dividends paid)]}`` over the whole income history,
+    #: for `_dividends_on_sound_counts`: a refused count is its own estimate, or None.
+    quarters_by_year: Dict[str, List[Tuple[Optional[float], Optional[float]]]] = field(
+        default_factory=dict
+    )
 
 
 # ── Service ───────────────────────────────────────────────────────
@@ -1156,6 +1186,7 @@ class SignalOfConfidenceService:
         today = datetime.now(timezone.utc).date()
         mcap_from = (today - timedelta(days=6 * 365)).strftime("%Y-%m-%d")
         mcap_to = today.strftime("%Y-%m-%d")
+        closes_from = (today - timedelta(days=_CLOSES_LOOKBACK_DAYS)).strftime("%Y-%m-%d")
 
         (
             quarterly_cashflow,
@@ -1167,6 +1198,7 @@ class SignalOfConfidenceService:
             ex_dividend_dates,
             profile_raw,
             annual_cashflow,
+            closes_by_date,
         ) = await asyncio.gather(
             self.fmp.get_cash_flow_statement(ticker, period="quarter", limit=20),
             self.fmp.get_income_statement(ticker, period="quarter", limit=20),
@@ -1186,10 +1218,9 @@ class SignalOfConfidenceService:
             # Ex-dividend DATES, derived from entitled price series. `/dividends` is 402,
             # so this row read a permanent "N/A" on every dividend payer in the market.
             # Dates come back exact (AAPL 6/6, KO / MSFT / JNJ 6/6 each); AMOUNTS do not
-            # and are taken from `annual_ratios` above instead.
-            corporate_actions_source(self).get_ex_dividend_dates(
-                ticker, *window_for_range(None, mcap_to)
-            ),
+            # and are taken from `annual_ratios` above instead. Asked over the closes' window
+            # (last leg below), so the two reads of the price series are ONE call.
+            corporate_actions_source(self).get_ex_dividend_dates(ticker, closes_from, mcap_to),
             # `/stable/profile` carries `lastDividend` (the TTM per-share total, see
             # `etf_service`), the one live per-share signal a company that INITIATED a
             # dividend this fiscal year has before `ratios` (completed FYs only) catches
@@ -1204,6 +1235,10 @@ class SignalOfConfidenceService:
             self.fmp.get_cash_flow_statement(
                 ticker, period="annual", limit=_ANNUAL_DIVIDEND_YEARS
             ),
+            # The closes the historical market caps were struck on, which give back the share
+            # count behind each (`_recounted_market_caps`). No extra call: the ex-dividend leg
+            # asks for the same series and window, and the client merges the two.
+            self._closes_by_date(ticker, closes_from, mcap_to),
             return_exceptions=True,
         )
 
@@ -1257,6 +1292,10 @@ class SignalOfConfidenceService:
                 ticker, type(ex_dividend_dates).__name__, ex_dividend_dates,
             )
             ex_dividend_dates = []
+        # The closes' window is the longer one: a payment older than the dates' own window is not
+        # the last one of a company that still pays.
+        dates_from = window_for_range(None, mcap_to)[0]
+        ex_dividend_dates = [d for d in ex_dividend_dates or [] if str(d)[:10] > dates_from]
         if isinstance(hist_mcap_raw, Exception):
             logger.warning(
                 f"Historical market cap fetch failed for {ticker}: {hist_mcap_raw} "
@@ -1461,12 +1500,13 @@ class SignalOfConfidenceService:
         if cap_rate_failed:
             degraded.append("market_cap")
         if cap_rate is None:
-            current_market_cap, mcap_by_date = None, {}
+            current_market_cap, mcap_by_date, closes_by_date = None, {}, {}
         elif cap_rate != 1.0:
             current_market_cap = (
                 current_market_cap * cap_rate if current_market_cap is not None else None
             )
             mcap_by_date = {d: cap * cap_rate for d, cap in mcap_by_date.items()}
+            closes_by_date = {d: close * cap_rate for d, close in closes_by_date.items()}
 
         # ONE payer verdict, shared by the bars and the card below, so the two can never
         # disagree again (the card said "no dividend" while the bars charted 1.75%).
@@ -1483,6 +1523,10 @@ class SignalOfConfidenceService:
         if buyback_check_failed:
             degraded.append("buyback_check")
 
+        # The FY annual weighted averages the annual statements already fetched imply: what
+        # recognises FMP's copy in the newest fiscal-Q4 row, and the count each year's dividend
+        # per share was divided by (no extra call).
+        annual_share_counts = self._annual_share_counts(annual_ratios, _as_list(annual_cashflow))
         data_points, diag = self._build_quarters(
             quarterly_cashflow,
             quarterly_income,
@@ -1492,12 +1536,10 @@ class SignalOfConfidenceService:
             pays_common_dividend=pays_common_dividend,
             dividend_by_year=self._annual_dividend_map(annual_ratios),
             buyback_override=buyback_override,
-            # The FY annual weighted averages the annual statements already fetched imply:
-            # what recognises FMP's copy in the newest fiscal-Q4 row (no extra call).
-            annual_share_counts=self._annual_share_counts(
-                annual_ratios, _as_list(annual_cashflow)
-            ),
+            annual_share_counts=annual_share_counts,
             annual_cashflow=_as_list(annual_cashflow),
+            closes_by_date=closes_by_date,
+            shares_now=self._shares_behind(profile) or self._shares_behind(quote_data),
         )
 
         # Only the newest fiscal-Q4 quarter's missing annual weighted average stood between it
@@ -1679,7 +1721,9 @@ class SignalOfConfidenceService:
             summary.buyback_yield,
             summary.share_count_change,
             data_points=data_points,
-            annual_ratios=annual_ratios,
+            annual_ratios=self._dividends_on_sound_counts(
+                annual_ratios, annual_share_counts, diag.quarters_by_year, ticker
+            ),
             ex_dividend_dates=ex_dividend_dates,
             pays_common_dividend=pays_common_dividend,
             missing_cash_flow_periods=missing_cf,
@@ -1729,6 +1773,31 @@ class SignalOfConfidenceService:
             degraded=degraded,
             fund_shape=fund_shape,
         )
+
+    async def _closes_by_date(
+        self, ticker: str, from_date: str, to_date: str
+    ) -> Dict[str, float]:
+        """``{yyyy-MM-dd: split-adjusted close}``, or ``{}`` when the read failed: the historical
+        market caps then stand as FMP sent them. Never raises, never a degraded reason."""
+        try:
+            rows = await self.fmp.get_historical_prices(ticker, from_date, to_date)
+            if isinstance(rows, dict):
+                rows = rows.get("historical")
+            return _build_market_cap_lookup(_as_list(rows), ticker=ticker, field="close")
+        except Exception as e:
+            logger.warning(
+                "[soc-closes-unavailable] ticker=%s step=closes: %s: %s — the share counts behind "
+                "the historical market caps are not checked for this build",
+                ticker, type(e).__name__, e,
+            )
+            return {}
+
+    @staticmethod
+    def _shares_behind(row: Any) -> Optional[float]:
+        """The share count behind a quote or profile row's own market cap and price."""
+        cap = _positive_finite(row, "marketCap", "mktCap")
+        price = _positive_finite(row, "price")
+        return cap / price if cap is not None and price is not None else None
 
     @staticmethod
     def _newest_currency_run(ticker: str, quarterly_cashflow: List[Any]) -> List[Any]:
@@ -2548,8 +2617,12 @@ class SignalOfConfidenceService:
           ~0.5% a year), and like for like is noise of its own — cent rounding on two rows
           (up to ~10% at |EPS| 0.10) and a preferred share that shifts with net income
           (round-5 review 2026-10-08: a flat 3% repurchaser read "Diluting"). FMP's copy of
-          a year that moved does all three; a count that stayed put never moves. Or on a
-          collapse its own EPS does not know of (`_newest_collapse_like`, any quarter).
+          a year that moved does all three; a count that stayed put never moves.
+        * **Any quarter** is refused on a collapse its own EPS does not know of
+          (`_collapse_like`), measured in date order from the last SOUND count: one its own EPS
+          agrees with (`_SHARES_SOUND_SLACK`), not refused above, with no quarter missing in
+          between. The quarter before is not enough: FMP can break two in a row (the second then
+          looks flat), and the right count after a broken or an inflated one must stand.
         * **A refusal on the neighbours alone is withdrawn beside a confirmed one**: the
           confirmed artifact is the likelier cause of the V.
 
@@ -2620,37 +2693,44 @@ class SignalOfConfidenceService:
                 estimate,
             )
 
+        # A collapse, against the last sound count.
+        sound: Optional[int] = None
+        for i, (date, label, rec) in enumerate(quarters):
+            if i and not consecutive(i - 1, i):
+                sound = None   # a move may span the gap
+            cur = counts[i]
+            if cur is None:
+                continue
+            if i not in candidates and cls._agrees_with_own_eps(rec, cur):
+                sound = i
+                continue
+            base = counts[sound] if sound is not None else None
+            if sound is None or base is None:
+                continue
+            like = cls._collapse_like(cur, base, rec, quarters[sound][2])
+            if like is not None:
+                candidates[i] = (
+                    1.0 - cur / base,
+                    True,
+                    f"{label} {date} {millions(cur)} against {millions(base)} in "
+                    f"{quarters[sound][1]} (like-for-like EPS puts it at {millions(like)})",
+                    like,
+                )
+
         # The newest quarter: refused only on the annual copy's own signature, and only once
         # every precondition that does NOT need the annual figure holds
         # (`_newest_q4_copy_like`). When they hold and the year has no annual figure, that
         # year is the answer's second half: the one case the annual statements could change.
         annual_year_needed: Optional[str] = None
-        if n >= 2:
+        if n >= 2 and (n - 1) not in candidates:
             i = n - 1
             date, label, rec = quarters[i]
             cur, prev = counts[i], counts[i - 1]
-            follows = consecutive(i - 1, i)
-            # Any doubt about the quarter before clears the newest one of a collapse: a count too
-            # high there falls just as far, and the right one after it must stand.
-            like = cls._newest_collapse_like(
-                cur, prev, rec, quarters[i - 1][2],
-                prev_is_artifact=(i - 1) in candidates, consecutive=follows,
+            like = cls._newest_q4_copy_like(
+                label, cur, prev, rec, quarters[i - 1][2],
+                prev_is_artifact=(i - 1) in candidates and candidates[i - 1][1],
+                consecutive=consecutive(i - 1, i),
             )
-            if like is not None and cur is not None and prev is not None:
-                candidates[i] = (
-                    1.0 - cur / prev,
-                    True,
-                    f"{label} {date} {millions(cur)} beside {millions(prev)} (newest quarter; "
-                    f"like-for-like EPS puts it at {millions(like)})",
-                    like,
-                )
-                like = None
-            else:
-                like = cls._newest_q4_copy_like(
-                    label, cur, prev, rec, quarters[i - 1][2],
-                    prev_is_artifact=(i - 1) in candidates and candidates[i - 1][1],
-                    consecutive=follows,
-                )
             if like is not None and cur is not None and prev is not None:
                 year = annual_fiscal_year(rec)
                 annual = (annual_share_counts or {}).get(year)
@@ -2686,27 +2766,28 @@ class SignalOfConfidenceService:
         return cls._judge_share_counts(quarters, annual_share_counts)[0]
 
     @classmethod
-    def _newest_collapse_like(
-        cls,
-        cur: Optional[float],
-        prev: Optional[float],
-        rec: Any,
-        prev_rec: Any,
-        *,
-        prev_is_artifact: bool,
-        consecutive: bool,
+    def _collapse_like(
+        cls, cur: float, sound: float, rec: Any, sound_rec: Any
     ) -> Optional[float]:
-        """The newest quarter's like-for-like count when its reported one collapsed
-        (`_SHARES_COLLAPSE`) and its own EPS says the shares are still there, else None. A real
-        tender is in its EPS too (GameStop's -18% and -20% of 2019), so it is never refused."""
-        if cur is None or prev is None or prev_is_artifact or not consecutive:
+        """A quarter's like-for-like count when its reported one collapsed (`_SHARES_COLLAPSE`)
+        and its own EPS says the shares are still there, else None. A real tender is in its EPS
+        too (GameStop's -18% and -20% of 2019), so it is never refused."""
+        if cur >= sound * (1.0 - _SHARES_COLLAPSE):
             return None
-        if cur >= prev * (1.0 - _SHARES_COLLAPSE):
-            return None
-        like = cls._like_for_like_count(rec, prev_rec, prev)
-        if like is None or abs(like / prev - 1.0) > _SHARES_GLITCH_CONFIRMED:
+        like = cls._like_for_like_count(rec, sound_rec, sound)
+        if like is None or abs(like / sound - 1.0) > _SHARES_GLITCH_CONFIRMED:
             return None
         return like
+
+    @classmethod
+    def _agrees_with_own_eps(cls, rec: Any, count: float) -> bool:
+        """True when the row's EPS puts its share count within `_SHARES_SOUND_SLACK` of ``count``
+        (income after preferred dividends where the row gives it, as EPS is struck)."""
+        for income in ("bottomLineNetIncome", "netIncome"):
+            implied = cls._eps_implied_shares(rec, _SHARES_EPS_ESTIMATE_MIN, income)
+            if implied is not None:
+                return abs(implied / count - 1.0) <= _SHARES_SOUND_SLACK
+        return False
 
     @classmethod
     def _newest_q4_copy_like(
@@ -2745,6 +2826,64 @@ class SignalOfConfidenceService:
             return None
         return like
 
+    @staticmethod
+    def _recounted_market_caps(
+        caps: Dict[str, Optional[float]],
+        counts: Dict[str, Optional[float]],
+        closes_by_date: Dict[str, float],
+        shares_now: Optional[float],
+        ticker: str = "",
+    ) -> Dict[str, Optional[float]]:
+        """``caps`` (``{period end: market cap}`` of the displayed quarters), with every cap FMP
+        struck on a wrong share count replaced by that day's close x the quarter's own count.
+
+        FMP's cap history is the adjusted close x the share count it held THAT day, and it is never
+        corrected. Toronto-Dominion's count was multiplied by the CAD to USD rate from 2025-10-31 on,
+        so its yields charted 1.4x too high; the ±5-day median cannot see a level that lasts for
+        months. Cap / close gives the count back, and it is wrong when it lies more than
+        `_WRONG_COUNT` outside the counts of the quarter and the ones beside it (``counts``: every
+        quarter as judged, oldest first).
+
+        Judged only while the newest count is also the one behind TODAY's cap (``shares_now``): with
+        an ADR's terms, a second share class or a split that one side has not restated, the two are
+        on different bases and neither is wrong. For the same reason a quarter whose counts are
+        `_OTHER_TERMS` times apart from the newest is left alone.
+
+        Measured 2026-12-25 on the eight charted quarters of 322 companies: 12 companies, each a
+        vendor error (five Canadian banks x0.72, UBS x1.22, GSK x0.5 for a quarter, BRK-B x1.73,
+        and stale or partial counts at GGAL, IREN, CRML and MLGO)."""
+        newest = next((c for c in reversed(list(counts.values())) if c), None)
+        if (
+            not closes_by_date or newest is None or shares_now is None
+            or abs(shares_now / newest - 1.0) > _WRONG_COUNT
+        ):
+            return caps
+        ends = list(counts)
+        out = dict(caps)
+        rebuilt: List[str] = []
+        for end, cap in caps.items():
+            i = ends.index(end)
+            near = [c for c in (counts[d] for d in ends[max(0, i - 1): i + 2]) if c]
+            close = _robust_market_cap_on(end, closes_by_date, ticker, what="close")
+            if cap is None or close is None or not near:
+                continue
+            if max(near) > newest * _OTHER_TERMS or min(near) * _OTHER_TERMS < newest:
+                continue
+            behind = cap / close
+            if min(near) * (1.0 - _WRONG_COUNT) <= behind <= max(near) * (1.0 + _WRONG_COUNT):
+                continue
+            count = counts[end] or sum(near) / len(near)
+            out[end] = close * count
+            rebuilt.append(f"{end} {behind / 1e6:,.1f}M -> {count / 1e6:,.1f}M")
+        if rebuilt:
+            logger.warning(
+                "[soc-mcap-count] ticker=%s step=market_cap: FMP struck %d displayed quarter(s)' "
+                "market cap on a share count the statements contradict (%s) — rebuilt as that "
+                "day's close x the quarter's own count",
+                ticker or "?", len(rebuilt), "; ".join(rebuilt),
+            )
+        return out
+
     def _build_quarters(
         self,
         cashflow_records: List[Dict[str, Any]],
@@ -2757,6 +2896,8 @@ class SignalOfConfidenceService:
         annual_share_counts: Optional[Dict[str, float]] = None,
         buyback_override: Optional[Dict[str, float]] = None,
         annual_cashflow: Optional[List[Dict[str, Any]]] = None,
+        closes_by_date: Optional[Dict[str, float]] = None,
+        shares_now: Optional[float] = None,
     ) -> Tuple[List[SignalOfConfidenceDataPointSchema], _QuarterDiagnostics]:
         """Build per-quarter data points from FMP data, plus what could not be measured.
 
@@ -2767,6 +2908,10 @@ class SignalOfConfidenceService:
         ``annual_share_counts`` (`_annual_share_counts`, ``{fiscal_year: annual weighted
         average}``) lets `_share_count_glitches` recognise FMP's annual copy in the NEWEST
         fiscal-Q4 row; without it that row is never refused.
+
+        ``closes_by_date`` (in the caps' currency) and ``shares_now`` (the count behind today's
+        cap) let `_recounted_market_caps` replace a cap FMP struck on a wrong share count;
+        without them every cap stands.
 
         **Yields are TRAILING TWELVE MONTHS** (owner decision, 2026-09-30): the gated cash
         of this quarter and the three before it, over the market cap at THIS quarter's
@@ -2867,6 +3012,14 @@ class SignalOfConfidenceService:
                 "quarter is handled apart below",
                 tag, len(share_glitches), "; ".join(g.detail for g in share_glitches.values()),
             )
+        # Each quarter's count as judged: reported, a refusal's own estimate, or None.
+        counts: Dict[str, Optional[float]] = {}
+        for date, _label, rec in quarters:
+            reported = _safe_float(rec, "weightedAverageShsOut")
+            counts[date] = (
+                share_glitches[date].estimate if date in share_glitches
+                else reported if reported is not None and reported > 0 else None
+            )
         if dup_cf or dup_income or dup_label:
             logger.warning(
                 "[soc-dup-label] %s: collapsed %d duplicate cash-flow date(s), %d duplicate "
@@ -2904,6 +3057,12 @@ class SignalOfConfidenceService:
                     )
             cf_match[income_date] = matched
             return matched
+
+        for date, _label, rec in quarters:
+            net = _safe_float(cf_by_date.get(cash_flow_date_for(date) or "", {}), "netDividendsPaid")
+            diag.quarters_by_year.setdefault(annual_fiscal_year(rec), []).append(
+                (counts[date], None if net is None else -net)
+            )
 
         # The NEWEST edge without a cash-flow row is trimmed BEFORE the window is taken
         # (round-2 R47): the cash-flow statement lags the income statement, so the newest
@@ -3071,6 +3230,11 @@ class SignalOfConfidenceService:
             return gated_by_date[date]
 
         half_dates = self._half_year_dates(cf_by_date, income_by_date, annual_cashflow)
+        # Market cap AT EACH QUARTER'S PERIOD END (point-in-time).
+        caps = self._recounted_market_caps(
+            {d: _robust_market_cap_on(d, mcap_by_date, ticker) for d, _lbl, _r in recent},
+            counts, closes_by_date or {}, shares_now, tag,
+        )
         label_by_cf: Dict[str, str] = {}
         results: List[SignalOfConfidenceDataPointSchema] = []
         interior_missing: List[str] = []
@@ -3123,9 +3287,8 @@ class SignalOfConfidenceService:
             dividend_amount = round(dividend / 1_000_000, 2) if dividend else 0.0
             buyback_amount = round(buyback / 1_000_000, 2) if buyback else 0.0
 
-            # Market cap AT THIS QUARTER'S PERIOD END (point-in-time). Fall back to the
-            # current cap only when the historical series doesn't reach this period.
-            period_mcap = _robust_market_cap_on(date, mcap_by_date, ticker)
+            # The current cap only when the historical series doesn't reach this period.
+            period_mcap = caps[date]
             if period_mcap is None:
                 period_mcap = current_market_cap
                 fell_back_to_current += 1
@@ -3694,6 +3857,64 @@ class SignalOfConfidenceService:
                 ticker or "?", "; ".join(changed),
             )
         return corrected
+
+    @staticmethod
+    def _dividends_on_sound_counts(
+        annual_ratios: List[Dict[str, Any]],
+        annual_share_counts: Dict[str, float],
+        quarters_by_year: Dict[str, List[Tuple[Optional[float], Optional[float]]]],
+        ticker: str = "",
+    ) -> List[Dict[str, Any]]:
+        """`annual_ratios` without a dividend per share FMP divided by a wrong annual share count.
+
+        Bank of Nova Scotia's 2026 was divided by 876.8M (the CAD to USD rate) where its quarters hold
+        1,207M to 1,235M: 6.66 for 4.77, and "growth 75.7% over 5 years". A year is refused when its
+        annual count (``annual_share_counts``) lies more than `_WRONG_COUNT` outside the counts of its
+        four quarters (``quarters_by_year``, three of them known) while the last year that stood lies
+        inside. When that one is outside too, the two statements are on different bases (a split
+        restated in one of them first) and every year must stay on the same one.
+
+        A refused year is put on its quarters' average count, but only when each quarter holds one
+        like payment. Otherwise it is LEFT OUT: Toronto-Dominion pays on the last day of January, April,
+        July and October, a weekend moves a payment into the next quarter, and its 2026 holds three.
+        Over the right count that reads as a cut of 23% that never happened.
+
+        For the card alone. The payer verdict and the bars' per-year gate read the whole record."""
+        average: Dict[str, Optional[float]] = {}
+        stood: Optional[float] = None
+        for year in sorted(annual_share_counts):
+            annual = annual_share_counts[year]
+            rows = quarters_by_year.get(year, [])
+            known = [count for count, _paid in rows if count]
+            if len(rows) == 4 and len(known) >= 3 and stood is not None:
+                low, high = min(known) * (1.0 - _WRONG_COUNT), max(known) * (1.0 + _WRONG_COUNT)
+                if low <= stood <= high and not low <= annual <= high:
+                    paid = [p or 0.0 for _count, p in rows]
+                    even = min(paid) > 0 and max(paid) <= _EVEN_PAYMENTS * min(paid)
+                    average[year] = sum(known) / len(known) if even else None
+                    continue
+            stood = annual
+        out: List[Dict[str, Any]] = []
+        said: List[str] = []
+        for row in annual_ratios:
+            year = annual_fiscal_year(row)
+            dps = _safe_float(row, "dividendPerShare")
+            if year not in average or dps is None or dps <= 0:
+                out.append(row)
+                continue
+            annual, count = annual_share_counts[year], average[year]
+            detail = f"FY{year} {dps:.4f} over {annual / 1e6:,.1f}M shares"
+            if count is None:
+                said.append(f"{detail} left out: its quarters do not hold four like payments")
+                continue
+            out.append({**row, "dividendPerShare": dps * annual / count})
+            said.append(f"{detail} -> {dps * annual / count:.4f} over {count / 1e6:,.1f}M")
+        if said:
+            logger.warning(
+                "[soc-dividend-count] ticker=%s step=annual_dividends: the annual share count is "
+                "contradicted by the year's own quarters: %s", ticker or "?", "; ".join(said),
+            )
+        return out
 
     @staticmethod
     def _initiation_observed(rows: Any, series: List[AnnualDividendSchema]) -> bool:

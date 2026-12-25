@@ -1591,11 +1591,12 @@ def test_a_collapse_is_a_fall_of_more_than_fifteen_percent(left, refused):
     assert set(flagged) == ({"2026-10-31"} if refused else set())
 
 
-def test_a_collapse_is_not_judged_beside_a_broken_quarter():
-    rows = _after_a_year(*_NOVA_SCOTIA)
-    rows[2] = _q("2026-07-31", 1_900e6, ni=2_909.469e6, eps=2.27, label="Q3 '26")
-    assert S._newest_collapse_like(
-        869.7e6, 1_900e6, rows[3][2], rows[2][2], prev_is_artifact=True, consecutive=True) is None
+def test_a_collapse_beside_a_broken_quarter_is_measured_from_the_last_sound_one():
+    rows = _after_a_year((1_000e6, 2_000e6, 2.00), (720e6, 1_980e6, 2.00))
+    rows[2] = _q("2026-07-31", 1_390e6, ni=2_000e6, eps=2.00, label="Q3 '26")
+    flagged, _ = S._judge_share_counts(rows)
+    assert set(flagged) == {"2026-07-31", "2026-10-31"}
+    assert "against 1,020.0M in Q1 '26" in flagged["2026-10-31"].detail
 
 
 @pytest.mark.parametrize("newest, why", [

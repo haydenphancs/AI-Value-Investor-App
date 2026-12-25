@@ -59,7 +59,9 @@ _FILES = {
 }
 
 _RESTORE = "private func performRestore(trigger: String) async"
-_WINDOW = "private func enterRestoringWindow(generation: UInt64) async"
+# Synchronous (review 2026-12-24 #3, R4-HOLD-1): one main-actor turn the compiler enforces, and the
+# synchronous `endSignInHold` settles through it.
+_WINDOW = "private func enterRestoringWindow(generation: UInt64)"
 _RESTORE_SESSION = "func restoreSession(trigger: String) async"
 _BACKOFF = "private func scheduleRestoreBackoff()"
 _HANDLE_AUTH_FAILURE = "func handleAuthFailure(_ failure: AuthFailure) async"
@@ -236,6 +238,16 @@ def _check_dead_refresh_branch_is_guarded_first(src: str) -> None:
                 f"`{token}` runs before the dead-refresh branch's generation guard — the "
                 "teardown reaches a session the restore no longer owns"
             )
+    # Round 5 item H, pinned (review 2026-12-24 #3, R45T-1): the teardown disarms synchronously,
+    # and nothing between its guard and `.unauthenticated` suspends or defers, so a fan-out
+    # suspended in `onAuthenticated` cannot resume for the session being ended.
+    assert re.search(r"^[ \t]*_ = apiClient\.disarmAuthToken\(\)$", dead, re.M), (
+        "the dead-refresh teardown no longer disarms the client synchronously"
+    )
+    end = dead.find("auth.status = .unauthenticated", m.end())
+    assert end != -1 and not re.search(r"\bawait\b|\bTask\s*\{", dead[m.end():end]), (
+        "the dead-refresh teardown suspends or defers between its generation guard and `.unauthenticated`"
+    )
 
 
 def _check_every_effect_after_a_network_await_is_guarded(src: str) -> None:
@@ -265,6 +277,10 @@ def _check_every_effect_after_a_network_await_is_guarded(src: str) -> None:
 
 def _check_restoring_window_is_guarded(src: str) -> None:
     """The transient exits rely on `enterRestoringWindow` checking the CAPTURED generation."""
+    assert re.search(re.escape(_WINDOW) + r"\s*\{", src), (
+        "enterRestoringWindow is no longer synchronous — a suspension can split its generation "
+        "check from the identity bump, and the synchronous endSignInHold cannot settle through it"
+    )
     window = _block(src, _WINDOW)
     m = _GEN_GUARD.search(window)
     # A statement of its own: in a `Task { … }` the disarm runs in a later turn, as the hop did.
@@ -428,17 +444,36 @@ def _check_the_hold_ends_once_the_last_sign_in_returns(src: str) -> None:
     rest = end[others.end():]
     held, reset = rest.find("let held = restoreHeldForSignIn"), rest.find("restoreHeldForSignIn = false")
     assert -1 < held < reset, "endSignInHold does not take the held restore exactly once"
-    signed_in = re.search(r"guard\s+auth\.status\s*!=\s*\.authenticated\s+else\s*\{[^{}]*\breturn\s*\}", rest)
+    signed_in = re.search(r"guard\s+auth\.status\s*!=\s*\.authenticated\s+else\s*\{", rest)
     disarm = rest.find("if apiClient.disarmAuthToken() != nil {")
-    assert signed_in and reset < signed_in.start() and (disarm == -1 or signed_in.end() < disarm), (
+    signed = _block_at(rest, signed_in.start()) if signed_in else ""
+    assert signed_in and reset < signed_in.start() and (disarm == -1 or _block_end(rest, signed_in.start()) < disarm) \
+            and re.search(r"\breturn\s*\}$", signed) and "disarmAuthToken" not in signed, (
         "endSignInHold can reach a signed-in session — it would disarm the token it was just "
         "signed in with"
+    )
+    # Review 2026-12-24 #3, R4-HOLD-1: signed in, but the client carries no token (a credential
+    # refused during the sign-in is cleared from the client before the handler holds it). Every
+    # heal trigger skips a signed-in session, so it is settled here, as the publish backstop does.
+    unarmed = re.search(r"guard\s+apiClient\.isArmed\s+else\s*\{", signed)
+    assert unarmed, "endSignInHold keeps a signed-in session that carries no token — nothing heals it"
+    settle = _block_at(signed, unarmed.start())
+    stored_branch = re.search(r"if\s+authService\.hasStoredToken\s*\{", settle)
+    nothing = stored_branch and re.compile(r"\s*else\s*\{").match(settle, _block_end(settle, stored_branch.start()))
+    assert stored_branch and "enterRestoringWindow(generation: credentialGeneration)" in _block_at(
+        settle, stored_branch.start()), (
+        "endSignInHold leaves a signed-in session with no token and a stored credential unchecked"
+    )
+    assert nothing and "endSessionForDeadCredential()" in _block_at(settle, nothing.start()) \
+            and re.search(r"\breturn\s*\}$", settle), (
+        "endSignInHold leaves a signed-in session with no token and nothing stored signed in"
     )
     assert disarm != -1 and all(step in _block_at(rest, disarm) for step in (
         "noteCredentialDisarmed()", "didWriteAsGuestWhileRestoring = true")), (
         "endSignInHold leaves a token on the client under a UI that is not signed in"
     )
-    stored = rest.find("if authService.hasStoredToken {")
+    # After the disarm: the signed-in branch above has its own stored-credential check.
+    stored = rest.find("if authService.hasStoredToken {", disarm)
     assert stored != -1 and disarm < stored, "endSignInHold no longer looks at the stored credential"
     chain = rest[stored:]
     held_branch = re.search(r"else\s+if\s+held\s*\{", chain)
@@ -480,11 +515,14 @@ def _check_restore_fresh_never_joins_a_superseded_restore(src: str) -> None:
 def _check_a_join_during_a_sign_in_is_recorded(src: str) -> None:
     session = _block(src, _RESTORE_SESSION)
     join = _block_at(session, session.index("if let inFlight = restoreTask"))
-    m = re.search(r"if\s+!signInsInFlight\.isEmpty\s*\{\s*restoreHeldForSignIn\s*=\s*true\s*\}", join)
+    m = re.search(r"if\s+!signInsInFlight\.isEmpty\s*\{\s*restoreHeldForSignIn\s*=\s*true\s*"
+                  r"(Self\.signInHoldLog\.notice\(\"[^\"\n]*\"\)\s*)?\}", join)
     assert m and m.end() < join.find("await inFlight.value"), (
         "restoreSession drops a trigger that joins a restore a running sign-in has superseded "
         "(review 2026-12-24, item 3)"
     )
+    # Review 2026-12-25 #4, C5: the log line is the only trace of a trigger a sign-in held.
+    assert m.group(1), "restoreSession holds a trigger during a sign-in without logging it"
 
 
 def _check_the_restore_clears_its_own_slot(src: str) -> None:
@@ -544,12 +582,17 @@ def _check_nothing_is_published_over_a_client_with_no_token(src: str) -> None:
     assert not re.search(r"\bawait\b", between), (
         "establishAuthenticatedSession suspends between its fence, the token check and the publish"
     )
-    assert re.search(r"if\s+authService\.hasStoredToken\s*\{[^{}]*await\s+enterRestoringWindow\("
+    assert re.search(r"if\s+authService\.hasStoredToken\s*\{[^{}]*\benterRestoringWindow\("
                      r"generation:\s*credentialGeneration\)[^{}]*\}\s*else\s*\{[^{}]*"
                      r"endSessionForDeadCredential\(\)[^{}]*\}", settle) \
-            and re.search(r"\breturn\s*\}$", settle) and "noteSettleRefused()" in settle, (
+            and re.search(r"\breturn\s*\}$", settle), (
         "the no-token backstop does not settle the session: a stored credential → .restoring, "
         "none → ended"
+    )
+    # Its own log line says what happened. The widget's line says the identity moved, which here it
+    # did not (review 2026-12-24 #3).
+    assert "noteSettleRefused()" not in settle, (
+        "the no-token backstop logs that the identity moved — it did not; the token is missing"
     )
 
 
@@ -666,7 +709,7 @@ def _check_an_adoption_overtaken_during_its_profile_read_is_undone(src: str) -> 
     tail = body[_block_end(body, catch.end() - 1):]
     undo, done = tail.find("try undoIfSuperseded(attempt, epoch: epoch)"), tail.find("return profile")
     assert -1 < undo < done, "adoptedSessionProfile returns the profile of a sign-in overtaken during the read"
-    steps = ("guard isSuperseded(attempt) else { return }", "discardAdoptedSession(epoch: epoch)",
+    steps = ("guard isSuperseded(attempt) else { return }", "discardAdoptedSession(epoch: epoch, endProviderSessions: false)",
              "throw CancellationError()")
     undo_body = _block(src, _UNDO_IF_SUPERSEDED)
     idx = [undo_body.find(step) for step in steps]
@@ -797,6 +840,19 @@ MUTATIONS: list[tuple[str, str, Callable[[str], str], str]] = [
     ("dead-disarm-before-guard", "dead_refresh_guarded_first",
      _in(_RESTORE, _sub_once(r"(isAuthError\s*\{\s*)(" + _G + r")", r"\1_ = apiClient.disarmAuthToken()\n                \2")),
      "`apiClient.disarmAuthToken()` runs before the dead-refresh branch's generation guard"),
+    # Review 2026-12-24 #3, R45T-1: the a4c59e23 actor-hop disarm, and a deferred one.
+    ("dead-hop-disarm", "dead_refresh_guarded_first",
+     _in(_RESTORE, _sub_once(r"(authService\.clearToken\(\)\s*)_ = apiClient\.disarmAuthToken\(\)",
+                             r"\1await apiClient.setAuthToken(nil)")),
+     "the dead-refresh teardown no longer disarms the client synchronously"),
+    ("dead-deferred-disarm", "dead_refresh_guarded_first",
+     _in(_RESTORE, _sub_once(r"(authService\.clearToken\(\)\s*)_ = apiClient\.disarmAuthToken\(\)",
+                             r"\1Task { _ = apiClient.disarmAuthToken() }")),
+     "the dead-refresh teardown no longer disarms the client synchronously"),
+    ("dead-discard-deferred", "dead_refresh_guarded_first",
+     _in(_RESTORE, _sub_once(r"discardDataForEndedSession\(\)\s*invalidateIdentity\(nil\)",
+                             "Task { self.discardDataForEndedSession() }\n                invalidateIdentity(nil)")),
+     "the dead-refresh teardown suspends or defers between its generation guard and `.unauthenticated`"),
     ("dead-no-reset", "dead_refresh_guarded_first",
      _in(_RESTORE, _sub_once(r"(refreshToken\(\).*?)lastAuthenticatedUserId = nil", r"\1")),
      "`lastAuthenticatedUserId = nil` is gone from the dead-refresh branch"),
@@ -823,6 +879,10 @@ MUTATIONS: list[tuple[str, str, Callable[[str], str], str]] = [
      "enterRestoringWindow suspends between its generation check and the identity bump"),
     ("window-no-bump", "restoring_window_guarded", _in(_WINDOW, _sub_once(r"noteCredentialDisarmed\(\)", "")),
      "enterRestoringWindow no longer disarms, then moves the identity"),
+    ("window-async-again", "restoring_window_guarded",
+     _sub_once(r"private func enterRestoringWindow\(generation: UInt64\) \{",
+               "private func enterRestoringWindow(generation: UInt64) async {"),
+     "enterRestoringWindow is no longer synchronous"),
     ("window-live-arg", "restoring_window_guarded",
      _in(_RESTORE, _sub_once(r"enterRestoringWindow\(generation: generation\)",
                              "enterRestoringWindow(generation: credentialGeneration)")),
@@ -885,7 +945,20 @@ MUTATIONS: list[tuple[str, str, Callable[[str], str], str]] = [
      _in(_HOLD_END, _sub_once(r"restoreHeldForSignIn = false", "")),
      "endSignInHold does not take the held restore exactly once"),
     ("hold-end-disarms-a-signed-in-session", "hold_ends_with_the_last_sign_in",
-     _in(_HOLD_END, _sub_once(r"guard auth\.status != \.authenticated else \{[^{}]*\breturn\s*\}", "")),
+     _in(_HOLD_END, _drop_block("guard auth.status != .authenticated else {")),
+     "endSignInHold can reach a signed-in session"),
+    # Review 2026-12-24 #3, R4-HOLD-1: a signed-in session with no token is settled, never kept.
+    ("hold-end-keeps-an-unarmed-session", "hold_ends_with_the_last_sign_in",
+     _in(_HOLD_END, _drop_block("guard apiClient.isArmed else {")),
+     "endSignInHold keeps a signed-in session that carries no token"),
+    ("hold-end-unarmed-never-restores", "hold_ends_with_the_last_sign_in",
+     _in(_HOLD_END, _sub_once(r"enterRestoringWindow\(generation: credentialGeneration\)", "")),
+     "with no token and a stored credential unchecked"),
+    ("hold-end-unarmed-never-ends", "hold_ends_with_the_last_sign_in",
+     _in(_HOLD_END, _sub_once(r"endSessionForDeadCredential\(\)", "")),
+     "with no token and nothing stored signed in"),
+    ("hold-end-unarmed-disarms", "hold_ends_with_the_last_sign_in",
+     _in(_HOLD_END, _sub_once(r"(guard apiClient\.isArmed else \{)", r"_ = apiClient.disarmAuthToken()\n            \1")),
      "endSignInHold can reach a signed-in session"),
     ("hold-end-keeps-the-token", "hold_ends_with_the_last_sign_in",
      _in(_HOLD_END, _drop_block("if apiClient.disarmAuthToken() != nil {")),
@@ -910,8 +983,12 @@ MUTATIONS: list[tuple[str, str, Callable[[str], str], str]] = [
      _in(_FRESH, _sub_once(r"guard auth\.status != \.authenticated else \{ return \}", "")),
      "restoreFresh restores a session that is already signed in"),
     ("join-drops-the-trigger", "join_during_sign_in_recorded",
-     _in(_RESTORE_SESSION, _sub_once(r"if !signInsInFlight\.isEmpty \{\s*restoreHeldForSignIn = true\s*\}", "")),
+     _in(_RESTORE_SESSION, _sub_once(r"if !signInsInFlight\.isEmpty \{\s*restoreHeldForSignIn = true\s*"
+                                     r"Self\.signInHoldLog\.notice\([^\n]*\)\s*\}", "")),
      "restoreSession drops a trigger that joins"),
+    ("join-hold-unlogged", "join_during_sign_in_recorded",
+     _in(_RESTORE_SESSION, _sub_once(r"(restoreHeldForSignIn = true)\s*Self\.signInHoldLog\.notice\([^\n]*\)", r"\1")),
+     "restoreSession holds a trigger during a sign-in without logging it"),
     ("slot-cleared-after-the-await", "restore_clears_its_slot",
      _in(_RESTORE_SESSION, _sub_once(r"(await self\.performRestore\(trigger: trigger\))\s*self\.restoreTask = nil",
                                      r"\1")),
@@ -934,6 +1011,9 @@ MUTATIONS: list[tuple[str, str, Callable[[str], str], str]] = [
      "publishes .authenticated without checking the client carries a token"),
     ("backstop-after-publish", "no_publish_without_token", _in(_ESTABLISH, _backstop_after_publish),
      "publishes .authenticated without checking the client carries a token"),
+    ("backstop-says-identity-moved", "no_publish_without_token",
+     _in(_ESTABLISH, _sub_once(r"(guard apiClient\.isArmed else \{)", r"\1\n            WidgetRefreshService.shared.noteSettleRefused()")),
+     "the no-token backstop logs that the identity moved"),
     ("backstop-never-ends", "no_publish_without_token",
      _in(_ESTABLISH, _sub_once(r"(guard apiClient\.isArmed else \{.*?)endSessionForDeadCredential\(\)", r"\1")),
      "the no-token backstop does not settle the session"),
@@ -995,10 +1075,10 @@ MUTATIONS: list[tuple[str, str, Callable[[str], str], str]] = [
      _in(_ADOPT_PROFILE, _sub_once(r"(\}\s*catch\s*\{\s*)try undoIfSuperseded\(attempt, epoch: epoch\)", r"\1")),
      "hands AppState the failed read of an overtaken sign-in"),
     ("auth-read-not-undone", "overtaken_adoption_undone",
-     _in(_ADOPT_PROFILE, _sub_once(r"(\}\s*)try undoIfSuperseded\(attempt, epoch: epoch\)(\s*return profile)", r"\1\2")),
+     _in(_ADOPT_PROFILE, _sub_once(r"(\}\s*)try undoIfSuperseded\(attempt, epoch: epoch\)(\s*if let accountId)", r"\1\2")),
      "returns the profile of a sign-in overtaken during the read"),
     ("auth-undo-keeps-the-tokens", "overtaken_adoption_undone",
-     _in(_UNDO_IF_SUPERSEDED, _sub_once(r"discardAdoptedSession\(epoch: epoch\)", "true")),
+     _in(_UNDO_IF_SUPERSEDED, _sub_once(r"discardAdoptedSession\(epoch: epoch, endProviderSessions: false\)", "true")),
      "undoIfSuperseded no longer undoes and ends an overtaken sign-in"),
 ]
 

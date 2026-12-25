@@ -871,10 +871,18 @@ def test_the_refresher_rejects_only_on_a_genuine_auth_failure():  # T7
         "classifies THAT error, so a converted or swallowed one makes a 429/5xx refresh answer "
         ".credentialRejected (or the session be cleared on a refresh that may be transient). The "
         f"one catch allowed, around the request, is `{_SUPERSEDED_CATCH}`")
-    throws = [t.strip() for t in re.findall(r"\bthrow\b[^\n}]*", body)]
-    assert throws == ["throw APIError.unauthorized", "throw CancellationError()", "throw error"] and re.search(
-            r"guard let refreshToken = await loadStoredRefreshToken\(\) else \{\s*throw APIError\.unauthorized\s*\}",
+    # The no-refresh-token guard: nothing stored after a session change during the read is no
+    # verdict on the session this refresh was for, so it is a cancellation there, and a refusal
+    # only while the session is the one the refresh started for (review 2026-12-24 #3, F3).
+    assert re.search(
+            r"guard let refreshToken = await loadStoredRefreshToken\(\) else \{\s*"
+            r"if epoch != sessionEpoch \{ throw CancellationError\(\) \}\s*throw APIError\.unauthorized\s*\}",
             body), (
+        "AuthService.refreshToken answers a refresh token read empty after a session change as a "
+        "refusal (.credentialRejected) — or no longer refuses a missing refresh token")
+    throws = [t.strip() for t in re.findall(r"\bthrow\b[^\n}]*", body)]
+    assert throws == ["throw CancellationError()", "throw APIError.unauthorized", "throw CancellationError()",
+                      "throw error"], (
         f"AuthService.refreshToken throws {throws} beyond the no-refresh-token guard — a client-made "
         "auth error for anything but a missing refresh token is answered .credentialRejected")
     enders = [e for e in ("clearToken(", "signOut(", "keychain.delete(") if e in body] + [
@@ -887,13 +895,18 @@ def test_the_refresher_rejects_only_on_a_genuine_auth_failure():  # T7
 # ── The mutations above, re-run in memory on every pass ─────────────────────
 
 _I16, _I20 = " " * 16, " " * 20
+# Each `.refreshed` arm first refuses a resend across an account change (review 2026-12-24 #3, F1).
+_SAME_ACCOUNT = "try ensureSameAccount(as: account(of: Self.bearer(of: request)))\n" + _I20
 _AFTER = {
-    "request<T>": "if case .refreshed = outcome {\n" + _I20 + "return try await self.request(\n",
-    "request(void)": "if case .refreshed = outcome {\n" + _I20
+    "request<T>": "if case .refreshed = outcome {\n" + _I20 + _SAME_ACCOUNT + "return try await self.request(\n",
+    "request(void)": "if case .refreshed = outcome {\n" + _I20 + _SAME_ACCOUNT
     + "return try await self.request(endpoint: endpoint, allowAuthRetry: false)",
-    "downloadData": "if case .refreshed = outcome {\n" + _I20 + "return try await downloadData(",
-    "openStream": "if case .refreshed = outcome {\n" + _I20 + "return try await openStreamOnce(",
+    "downloadData": "if case .refreshed = outcome {\n" + _I20 + _SAME_ACCOUNT + "return try await downloadData(",
+    "openStream": "if case .refreshed = outcome {\n" + _I20
+    + "try ensureSameAccount(as: account(of: carried))\n" + _I20 + "return try await openStreamOnce(",
 }
+# The same line, for the regex anchors below.
+_SAME_ACCOUNT_RX = r"\n\s*try ensureSameAccount\(as: account\(of: (?:Self\.bearer\(of: request\)|carried)\)\)"
 
 
 def _tail(name: str, throw: str = _THROW) -> str:
@@ -904,7 +917,8 @@ def _tail(name: str, throw: str = _THROW) -> str:
 _MSG_RETHROW = "a transient refresh failure re-throws the original 401"
 _MSG_OUTSIDE = "a refresh call site outside the four guarded transports"
 _COPY_RX = re.compile(r'(code: "AUTH_UNAVAILABLE",\s*message: )"[^"]*"')
-_VOID_DEAD = "if await handleUnrecoverableAuthFailure(apiError, endpoint: endpoint) {"
+_VOID_DEAD = ("if try await handleUnrecoverableAuthFailure(apiError, endpoint: endpoint, "
+              "carried: Self.bearer(of: request)) {")
 _MARK = "    // MARK: - Request Methods\n"
 
 
@@ -1130,7 +1144,7 @@ _MUTATIONS = [
     # 7: the arm is deleted (the transient outcome falls through to the dead-credential path).
     ("m07-downloadData-arm-deleted", _CLIENT,
      re.compile(r"if case \.transientFailure = outcome \{[^{}]*\}\n\s*"
-                r"(?=if case \.refreshed = outcome \{\n\s*return try await downloadData\()"),
+                r"(?=if case \.refreshed = outcome \{" + _SAME_ACCOUNT_RX + r"\n\s*return try await downloadData\()"),
      "", _T2, "downloadData: expected exactly one `.transientFailure` arm"),
     # 8: a fifth refresh call site.
     ("m08-fifth-refresh-call-site", _CLIENT, "    // MARK: - Request Methods\n",
@@ -1195,8 +1209,8 @@ _MUTATIONS = [
     # 22: the transient arm moved AFTER the dead-credential path (it would never run first).
     ("m22-request(void)-arm-after-dead-path", _CLIENT,
      re.compile(r"(if case \.transientFailure = outcome \{[^{}]*\}\n\s*)"
-                r"(if case \.refreshed = outcome \{\n\s*return try await self\.request\(endpoint: endpoint, "
-                r"allowAuthRetry: false\)\n\s*\}\n\s*" + re.escape(_VOID_DEAD)
+                r"(if case \.refreshed = outcome \{" + _SAME_ACCOUNT_RX + r"\n\s*return try await self\.request\(endpoint: endpoint, "
+                r"allowAuthRetry: false\)\n\s*\}\n\s*" + re.escape(_VOID_DEAD) + _SAME_ACCOUNT_RX
                 + r"\n\s*return try await self\.request\(endpoint: endpoint, allowAuthRetry: false\)\n\s*\}\n\s*)"),
      r"\2\1", _T2, "request(void): the `.transientFailure` arm must run before handleUnrecoverableAuthFailure"),
     # 23: handleError's default arm signs out (`.authUnavailable` falls into it).
@@ -1242,7 +1256,7 @@ _MUTATIONS = [
     ("m30-second-call-in-an-interceptor", _CLIENT,
      re.compile(
          r"let outcome = await refreshTokenSingleFlight\(\)(?=\n\s*if case \.transientFailure = outcome \{[^{}]*\}"
-         r"\n\s*if case \.refreshed = outcome \{\n\s*return try await self\.request\(endpoint: endpoint, "
+         r"\n\s*if case \.refreshed = outcome \{" + _SAME_ACCOUNT_RX + r"\n\s*return try await self\.request\(endpoint: endpoint, "
          r"allowAuthRetry: false\))"),
      "_ = await refreshTokenSingleFlight()\n" + _I16 + "let outcome = await refreshTokenSingleFlight()",
      _T1, "request(void): expected exactly one refresh call in its 401 interceptor, found 2"),
@@ -1302,14 +1316,14 @@ _MUTATIONS = [
     # 44 (G2): a CONDITIONAL transient arm — false condition = fall through to the dead path.
     ("m44-request<T>-arm-conditional", _CLIENT,
      re.compile(r"if case \.transientFailure = outcome \{(?=[^{}]*\}\n\s*if case \.refreshed = outcome \{"
-                r"\n\s*return try await self\.request\(\n)"),
+                + _SAME_ACCOUNT_RX + r"\n\s*return try await self\.request\(\n)"),
      "if case .transientFailure = outcome, retryCount > 0 {",
      _T2, "request<T>: the `.transientFailure` arm is conditional"),
     # 45: code between the refresh and the arm runs on a transient outcome too.
     ("m45-openStream-acts-before-the-arm", _CLIENT,
      re.compile(r"(let outcome = await refreshTokenSingleFlight\(\)\n)(\s*)"
                 r"(?=if case \.transientFailure = outcome \{[^{}]*\}\n\s*if case \.refreshed = outcome \{"
-                r"\n\s*return try await openStreamOnce\()"),
+                + _SAME_ACCOUNT_RX + r"\n\s*return try await openStreamOnce\()"),
      r"\1\2await authFailureHandler?(.credentialRejected)\n\2",
      _T2, "openStream: the `.transientFailure` arm is not the first thing done with the refresh outcome"),
     # 46-48 (G10): the single-flight itself.
@@ -1486,12 +1500,18 @@ _MUTATIONS = [
      "            return\n        }\n\n        // Store new tokens\n",
      "            throw APIError.unauthorized\n        }\n\n        // Store new tokens\n",
      test_the_refresher_rejects_only_on_a_genuine_auth_failure,
-     "AuthService.refreshToken throws ['throw APIError.unauthorized', 'throw CancellationError()', "
-     "'throw error', 'throw APIError.unauthorized'] beyond the no-refresh-token guard"),
+     "AuthService.refreshToken throws ['throw CancellationError()', 'throw APIError.unauthorized', "
+     "'throw CancellationError()', 'throw error', 'throw APIError.unauthorized'] beyond the no-refresh-token guard"),
+    # 75b (review 2026-12-24 #3, F3): the empty read refuses whatever the session now is.
+    ("m75b-refreshToken-empty-read-refuses-a-changed-session", _AUTH_SERVICE,
+     "            if epoch != sessionEpoch { throw CancellationError() }\n            throw APIError.unauthorized\n",
+     "            throw APIError.unauthorized\n",
+     test_the_refresher_rejects_only_on_a_genuine_auth_failure,
+     "answers a refresh token read empty after a session change as a refusal"),
     ("m76-refreshToken-defer-clears-on-failure", _AUTH_SERVICE, _replace_each(
-        ("        guard let refreshToken = await loadStoredRefreshToken() else {\n"
+        ("            if epoch != sessionEpoch { throw CancellationError() }\n"
          "            throw APIError.unauthorized\n        }\n",
-         "        guard let refreshToken = await loadStoredRefreshToken() else {\n"
+         "            if epoch != sessionEpoch { throw CancellationError() }\n"
          "            throw APIError.unauthorized\n        }\n"
          "        var refreshed = false\n"
          "        defer { if !refreshed { clearToken() } }\n"),

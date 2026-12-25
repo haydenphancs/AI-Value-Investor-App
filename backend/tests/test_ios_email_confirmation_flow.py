@@ -74,7 +74,7 @@ _AUTH_SIGN_IN = "func signIn(email: String, password: String) async throws -> Us
 _AUTH_CONFIRM = "func confirmEmail(email: String, code: String, password: String) async throws -> UserProfile"
 # Its parameter list spans lines since the sign-in fence (`attempt:`, review 2026-12-24).
 _AUTH_ADOPT = "private func adoptedSessionProfile("
-_AUTH_DISCARD = "func discardAdoptedSession(epoch: Int) -> Bool"
+_AUTH_DISCARD = "func discardAdoptedSession(epoch: Int, endProviderSessions: Bool = true) -> Bool"
 _AUTH_PURGE = "func purgeSessionLeftByAnEarlierInstall() async"
 _APP_SIGN_IN = "func signIn(email: String, password: String) async throws"
 _APP_SIGN_UP = "func signUp("
@@ -177,6 +177,81 @@ def test_sign_in_view_routes_email_not_confirmed_to_the_code_screen():
         "the code screen is not handed the captured address and the in-memory password")
     for gone in ("confirmationPrompt", "pendingConfirmationMessage", "didResendConfirmation"):
         assert gone not in view, f"the old link-only overlay is back (`{gone}`)"
+
+
+# ── 2b. Another account's session never closes the code screen ───────────────────────
+
+def test_another_accounts_session_never_closes_the_code_screen():
+    """Review 2026-12-24 #3, R4-HOLD-2. The sheet opened in `.restoring` over credential A, the
+    user signed up as B, and the code screen came up; about two seconds later the restore healed
+    A, and SignInView's close-on-arrival took the sheet away, code screen and all, leaving the
+    user signed in as A with B's confirmation out of reach. With the code screen up, only the
+    session of ITS address closes the view; that address arriving over the restored account
+    keeps `isAuthenticated` true, so the profile's address is watched too.
+
+    Review 2026-12-25 #4, A2: watched over the FORM as well. The form can sit over a restored
+    session (the user left the code screen), and a sign-in there switched accounts with the
+    filled-in form left up. C2: the address compare is pinned whole, so an empty address can
+    never compare equal to another."""
+    view = _code(_SIGN_IN)
+    body = _block(view, "var body: some View")
+    assert re.search(r"\.onChange\(of: appState\.auth\.isAuthenticated\) \{ _, isAuthenticated in\s*"
+                     r"if isAuthenticated, sessionClosesThisView\(\) \{ dismiss\(\) \}\s*\}", body), (
+        "SignInView closes for any session that arrives, even another account's over the code screen")
+    assert re.search(r"\.onChange\(of: appState\.user\.profile\?\.email\) \{ _, _ in\s*"
+                     r"if appState\.auth\.isAuthenticated, sessionClosesThisView\(\) "
+                     r"\{ dismiss\(\) \}\s*\}", body), (
+        "the code screen's address arriving over a restored account no longer closes SignInView "
+        "(nor does an account signed in from the form over one)")
+    decide = " ".join(_block(view, "private func sessionClosesThisView() -> Bool").split())
+    assert re.fullmatch(r"\{ guard let pending = pendingConfirmation else \{ return true \} "
+                        r"guard Self\.comparableAddress\(appState\.user\.profile\?\.email\) == "
+                        r"Self\.comparableAddress\(pending\.email\) else \{ Self\.log\.notice\(\"[^\"]*\"\) "
+                        r"return false \} return true \}", decide), (
+        "SignInView closes for any session that arrives, even another account's over the code screen")
+    compare = " ".join(_block(view, "private static func comparableAddress(_ address: String?) -> String?").split())
+    assert "trimmingCharacters(in: .whitespacesAndNewlines)" in compare and "return trimmed.lowercased()" in compare, (
+        "two spellings of one address no longer compare equal, so the code screen's own session "
+        "would not close it")
+    assert compare == ("{ guard let trimmed = address?.trimmingCharacters(in: .whitespacesAndNewlines), "
+                       "!trimmed.isEmpty else { return nil } return trimmed.lowercased() }"), (
+        "comparableAddress no longer answers nil for an empty address, so two missing addresses "
+        "compare equal and close the code screen")
+
+
+# ── 2c. An overtaken sign-in is not a failure; an overtaken confirm offers Sign in ─────
+
+def test_an_overtaken_sign_in_shows_no_failure_and_a_spent_code_offers_sign_in():
+    """Review 2026-12-24 #3, R4-HOLD-5. A sign-in overtaken by a newer sign-in or a sign-out
+    ends in `CancellationError`. On the form it showed "Sign in failed" (and the social
+    handlers logged it as a failure) for a password the server accepted; on the code screen it
+    showed "Something went wrong. Please try again." after the server had SPENT the code, so the
+    retry could only fail as AUTH_CODE_INVALID. Now: no message on the form, and the code screen
+    locks its code step and offers Sign in."""
+    view = _code(_SIGN_IN)
+    for header, name in (("private func handleApple(", "the Apple handler"),
+                         ("private func signInWithGoogle()", "the Google handler"),
+                         ("private func submit()", "submit()")):
+        body = _block(view, header)
+        arm, generic = body.find("} catch is CancellationError {"), body.rfind("} catch {")
+        assert -1 < arm < generic and "errorMessage" not in body[arm:generic] \
+            and "logFailure" not in body[arm:generic], (
+            f"SignInView's {name} shows or logs an overtaken sign-in as a failure")
+    cv = _code(_CONFIRM)
+    for header, step, verb in (("private func confirm()", "confirm", "lockAfterConfirmation(notice: Self.overtakenConfirmNote)"),
+                               ("private func signInWithPassword()", "sign-in", None)):
+        body = _block(cv, header)
+        catch = body[body.index("} catch {"):]
+        m = re.search(r"if error is CancellationError \{(.*?)\n\s*\}", catch, re.S)
+        ok = bool(m) and re.search(r"\breturn\b", m.group(1)) is not None \
+            and catch.index("if error is CancellationError") < catch.index(f'report(error, during: "{step}")')
+        if verb:
+            assert ok and verb in m.group(1), (
+                "ConfirmEmailView answers a confirm overtaken after the server spent the code with "
+                "'try again' — a retry can only fail as AUTH_CODE_INVALID")
+        else:
+            assert ok and "errorMessage" not in m.group(1), (
+                "ConfirmEmailView shows an overtaken sign-in as a failure")
 
 
 # ── 3. The code screen ────────────────────────────────────────────────────────────────
@@ -444,7 +519,7 @@ def test_a_sign_in_that_loses_its_profile_read_is_settled_not_half_signed_in():
         and "throw SignedInProfileUnavailable(underlying: error, epoch: epoch, accountId: accountId)" in adopt, (
         "AuthService reads the profile without wrapping its failure")
     discard = _block(auth, _AUTH_DISCARD)
-    assert _in_order(discard, ("guard epoch == sessionEpoch else { return false }", "clearToken()",
+    assert _in_order(discard, ("guard epoch == sessionEpoch else { return false }", "clearToken(endProviderSessions: endProviderSessions)",
                                "apiClient.disarmAuthToken()")), (
         "discardAdoptedSession undoes a session without checking the epoch — a newer sign-in is wiped")
     assert "DeviceProofStore" not in discard, "discardAdoptedSession clears the device proof (auth.md §3a)"
@@ -757,6 +832,8 @@ _I8, _I12, _I16, _I20, _I24 = " " * 8, " " * 12, " " * 16, " " * 20, " " * 24
 
 _T_RESEND = test_sign_in_rethrows_email_not_confirmed_without_resending
 _T_ROUTE = test_sign_in_view_routes_email_not_confirmed_to_the_code_screen
+_T_OTHER_SESSION = test_another_accounts_session_never_closes_the_code_screen
+_T_OVERTAKEN = test_an_overtaken_sign_in_shows_no_failure_and_a_spent_code_offers_sign_in
 _T_CODE = test_the_code_screen_takes_a_one_time_code_and_confirms_with_it
 _T_RESEND_UI = test_resend_is_explicit_guarded_cooled_down_and_never_claims_a_send
 _T_ADOPT = test_confirm_email_adopts_tokens_exactly_like_sign_in
@@ -939,8 +1016,8 @@ _MUTATIONS = [
        f"{_I8}if AppError.from(failure.underlying).isAuthError {{\n"),),
      _T_HALF, "settleSessionWithoutProfile acts without checking the generation"),
     ("discard-unguarded", _AUTH,
-     ((f"{_I8}guard epoch == sessionEpoch else {{ return false }}\n{_I8}sessionEpoch += 1\n{_I8}self.clearToken()\n",
-       f"{_I8}sessionEpoch += 1\n{_I8}self.clearToken()\n"),),
+     ((f"{_I8}guard epoch == sessionEpoch else {{ return false }}\n{_I8}sessionEpoch += 1\n{_I8}self.clearToken(endProviderSessions: endProviderSessions)\n",
+       f"{_I8}sessionEpoch += 1\n{_I8}self.clearToken(endProviderSessions: endProviderSessions)\n"),),
      _T_HALF, "discardAdoptedSession undoes a session without checking the epoch"),
     ("social-forces-signed-out", _APP,
      ((f"{_I16}if !authService.hasStoredToken {{\n{_I20}auth.status = .unauthenticated\n{_I16}}}\n",
@@ -1040,6 +1117,44 @@ _MUTATIONS = [
      _T_A11Y, "SignInView's errors appear silently to VoiceOver"),
     ("code-field-unnamed", _CONFIRM, (('.accessibilityLabel("Code from email")', ""),),
      _T_A11Y, "ConfirmEmailView's code field has no name"),
+    # Review 2026-12-24 #3, R4-HOLD-2: another account's session over the code screen.
+    # Review 2026-12-24 #3, R4-HOLD-5: an overtaken sign-in / confirm.
+    ("overtaken-apple-logged-as-failure", _SIGN_IN, (("            } catch is CancellationError {\n                // Overtaken by a newer sign-in or a sign-out (review 2026-12-24 #3, R4-HOLD-5):\n                // no failure to show or log — the attempt that overtook it owns the outcome.\n                Self.log.notice(\"Apple sign-in overtaken by a newer sign-in or a sign-out — no message\")\n", ""),),
+     _T_OVERTAKEN, "SignInView's the Apple handler shows or logs an overtaken sign-in as a failure"),
+    ("overtaken-google-logged-as-failure", _SIGN_IN, (("            } catch is CancellationError {\n                // Overtaken by a newer sign-in or a sign-out (review 2026-12-24 #3, R4-HOLD-5):\n                // no failure to show or log — the attempt that overtook it owns the outcome.\n                Self.log.notice(\"Google sign-in overtaken by a newer sign-in or a sign-out — no message\")\n", ""),),
+     _T_OVERTAKEN, "SignInView's the Google handler shows or logs an overtaken sign-in as a failure"),
+    ("overtaken-email-shown-as-failure", _SIGN_IN, (("            } catch is CancellationError {\n                // Overtaken by a newer sign-in or a sign-out (review 2026-12-24 #3, R4-HOLD-5):\n                // no failure to show or log — the attempt that overtook it owns the outcome.\n                Self.log.notice(\"email sign-in overtaken by a newer sign-in or a sign-out — no message\")\n", ""),),
+     _T_OVERTAKEN, "SignInView's submit() shows or logs an overtaken sign-in as a failure"),
+    ("overtaken-confirm-says-try-again", _CONFIRM,
+     (("lockAfterConfirmation(notice: Self.overtakenConfirmNote)", "errorMessage = Self.message(for: .cancelled)"),),
+     _T_OVERTAKEN, "ConfirmEmailView answers a confirm overtaken after the server spent the code"),
+    ("overtaken-code-screen-sign-in-shown", _CONFIRM,
+     (('Self.log.notice("confirm-email screen: sign-in overtaken by another sign-in or a sign-out — no message")',
+       "errorMessage = Self.message(for: .cancelled)"),),
+     _T_OVERTAKEN, "ConfirmEmailView shows an overtaken sign-in as a failure"),
+    ("code-screen-closes-for-anyone", _SIGN_IN,
+     (("if isAuthenticated, sessionClosesThisView() { dismiss() }", "if isAuthenticated { dismiss() }"),),
+     _T_OTHER_SESSION, "SignInView closes for any session that arrives"),
+    ("code-screen-decider-ignores-the-address", _SIGN_IN,
+     (("guard Self.comparableAddress(appState.user.profile?.email) == Self.comparableAddress(pending.email) else {",
+       "guard Self.comparableAddress(appState.user.profile?.email) != nil || pending.email.isEmpty else {"),),
+     _T_OTHER_SESSION, "SignInView closes for any session that arrives"),
+    ("code-screen-switch-never-closes", _SIGN_IN,
+     (("        .onChange(of: appState.user.profile?.email) { _, _ in\n"
+       "            if appState.auth.isAuthenticated, sessionClosesThisView() { dismiss() }\n"
+       "        }\n", ""),),
+     _T_OTHER_SESSION, "the code screen's address arriving over a restored account no longer closes SignInView"),
+    # Review 2026-12-25 #4, A2: the round-6 condition, watching only while the code screen is up.
+    ("form-switch-never-closes", _SIGN_IN,
+     (("if appState.auth.isAuthenticated, sessionClosesThisView() { dismiss() }",
+       "if appState.auth.isAuthenticated, pendingConfirmation != nil, sessionClosesThisView() { dismiss() }"),),
+     _T_OTHER_SESSION, "nor does an account signed in from the form over one"),
+    ("empty-addresses-compare-equal", _SIGN_IN,
+     ((", !trimmed.isEmpty else {", " else {"),),
+     _T_OTHER_SESSION, "comparableAddress no longer answers nil for an empty address"),
+    ("code-screen-address-case-sensitive", _SIGN_IN,
+     (("        return trimmed.lowercased()\n", "        return trimmed\n"),),
+     _T_OTHER_SESSION, "two spellings of one address no longer compare equal"),
     ("stale-code-error", _CONFIRM,
      (("                        errorMessage = nil\n                    }\n                }", "                    }\n                }"),),
      _T_CODE, "typing a new code no longer clears the previous code's error"),
@@ -1071,7 +1186,7 @@ def test_each_mutation_is_killed(monkeypatch, name, path, edits, guard, message)
 
 def test_the_mutation_table_covers_every_guard():
     covered = {m[3] for m in _MUTATIONS}
-    for guard in (_T_RESEND, _T_ROUTE, _T_CODE, _T_RESEND_UI, _T_ADOPT, _T_APP_CONFIRM, _T_HALF,
+    for guard in (_T_RESEND, _T_ROUTE, _T_OTHER_SESSION, _T_OVERTAKEN, _T_CODE, _T_RESEND_UI, _T_ADOPT, _T_APP_CONFIRM, _T_HALF,
                   _T_APPERR, _T_429, _T_FRIENDLY, _T_NONCE, _T_SOCIAL, _T_PURGE, _T_REDACT,
                   _T_PROOFS, _T_A11Y, _T_SPENT, _T_UNANSWERED, _T_SIGNUP_MSG, _T_404,
                   _T_POST_VERIFY, _T_PAIR, _T_EYE):

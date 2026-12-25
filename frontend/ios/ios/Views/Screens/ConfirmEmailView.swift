@@ -66,6 +66,9 @@ struct ConfirmEmailView: View {
     /// After a confirm whose answer never arrived, AUTH_CODE_INVALID may mean "spent by the try
     /// you never heard back from" — the one path where no server copy says "confirmed".
     static let maybeConfirmedNote = "Your last try may have gone through. If it did, your email is already confirmed: use Sign in below."
+    /// A confirm overtaken by another sign-in or a sign-out: the server answered (the code is
+    /// spent), but this screen's sign-in adopted nothing (review 2026-12-24 #3, R4-HOLD-5).
+    static let overtakenConfirmNote = "Another sign-in started while your code was being checked. Your email is probably confirmed already: use Sign in below."
     /// The neutral sign-in link. It serves a user who confirmed with an older app's link, or one
     /// whose address got confirmed some other way (Forgot password) while this screen was open.
     static let signInLinkTitle = "Already confirmed, or have an account? Sign in"
@@ -384,6 +387,14 @@ struct ConfirmEmailView: View {
                 }
             } catch {
                 guard !Task.isCancelled else { return }
+                // Overtaken after the server answered: the code is spent, so the code step is
+                // locked and Sign in finishes the job (a sign-in that finds the address still
+                // unconfirmed unlocks it again, `signInWithPassword`).
+                if error is CancellationError {
+                    Self.log.notice("confirm-email screen: confirm overtaken by another sign-in or a sign-out — offering Sign in")
+                    lockAfterConfirmation(notice: Self.overtakenConfirmNote)
+                    return
+                }
                 report(error, during: "confirm")
                 let appError = AppError.from(error)
                 let unanswered = lastConfirmUnanswered
@@ -462,6 +473,11 @@ struct ConfirmEmailView: View {
                 try await appState.signIn(email: email, password: password)
             } catch {
                 guard !Task.isCancelled else { return }
+                // Overtaken by a newer sign-in or a sign-out: nothing to show (R4-HOLD-5).
+                if error is CancellationError {
+                    Self.log.notice("confirm-email screen: sign-in overtaken by another sign-in or a sign-out — no message")
+                    return
+                }
                 report(error, during: "sign-in")
                 let appError = AppError.from(error)
                 if case .emailNotConfirmed = appError {

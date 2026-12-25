@@ -625,6 +625,7 @@ final class AppState {
             // runs it once no sign-in is left (review 2026-12-24, items 3 and 5).
             if !signInsInFlight.isEmpty {
                 restoreHeldForSignIn = true
+                Self.signInHoldLog.notice("restore trigger \(trigger, privacy: .public) found a restore running during a sign-in (it settles nothing) — held for when the sign-in returns")
             }
             await inFlight.value
             return
@@ -682,8 +683,11 @@ final class AppState {
             // While a sign-in runs, the credential that failed may be the PREVIOUS one, and the
             // Keychain may already hold the new one: ending "the session" here deleted the new
             // account's tokens, and the sign-in then published `.authenticated` with none (review
-            // 2026-12-24, item 6). The sign-in settles the session itself. Once none is left, a
-            // restore re-checks whatever is stored (`endSignInHold`).
+            // 2026-12-24, item 6). The sign-in settles the session itself. Once none is left,
+            // `endSignInHold` re-checks whatever is stored when the session is not signed in, or
+            // is signed in but the client no longer carries a token (the client cleared the
+            // refused one before calling here, review #3). A signed-in session that still carries
+            // a token drops this: the refusal was for a credential it no longer uses.
             guard signInsInFlight.isEmpty else {
                 restoreHeldForSignIn = true
                 Self.signInHoldLog.notice("a refused credential during a sign-in — not ending the session; a restore re-checks it once the sign-in returns")
@@ -829,7 +833,7 @@ final class AppState {
                 // we know, we just could not reach the server. Labelling this as signed-out is
                 // what made a single flaky launch cost the user their whole session — the UI
                 // said "Sign In" and nothing ever tried again.
-                await enterRestoringWindow(generation: generation)
+                enterRestoringWindow(generation: generation)
                 return
             }
             // Access token rejected → fall through to an explicit refresh.
@@ -888,10 +892,16 @@ final class AppState {
                 invalidateIdentity(nil)
                 auth.status = .unauthenticated
                 cancelRestoreBackoff()
+                // Said only for a session that looked signed in a moment ago (`deadCredentialNoticeOwed`):
+                // a launch that finds an expired credential goes to the sign-in wall as before.
+                if deadCredentialNoticeOwed == generation {
+                    currentError = .sessionEnded(message: "")
+                }
+                deadCredentialNoticeOwed = nil
                 return
             }
             // Transient refresh outage: token preserved, keep trying.
-            await enterRestoringWindow(generation: generation)
+            enterRestoringWindow(generation: generation)
             return
         }
 
@@ -911,7 +921,7 @@ final class AppState {
             // token so a later attempt can restore, but disarm the client one so the wire
             // identity matches the guest-equivalent UI we are about to present (same reasoning
             // as above), and keep retrying.
-            await enterRestoringWindow(generation: generation)
+            enterRestoringWindow(generation: generation)
         }
     }
 
@@ -926,7 +936,9 @@ final class AppState {
     /// created while the app said "Reconnecting" silently vanished.
     ///
     /// Funnelled into one method so a future `.restoring` branch cannot forget to record it.
-    private func enterRestoringWindow(generation: UInt64) async {
+    /// Synchronous, so the compiler keeps it to one main-actor turn (below), and so the
+    /// synchronous `endSignInHold` can settle through it.
+    private func enterRestoringWindow(generation: UInt64) {
         guard generation == credentialGeneration else {
             // A sign-in began, or a sign-out ran, while this restore was in flight, and it owns the
             // session now, whether it has stored its credential yet, settles its own `.restoring`
@@ -1070,11 +1082,13 @@ final class AppState {
         // the review found to reach it (overlapping sign-ins, a sign-out or a refused older
         // credential during one) went through here (review 2026-12-24, items 1, 2 and 6).
         guard apiClient.isArmed else {
-            WidgetRefreshService.shared.noteSettleRefused()
+            // Not `WidgetRefreshService.noteSettleRefused()`: that line says the identity moved,
+            // and here it did not; the line below says what happened.
             if authService.hasStoredToken {
                 // A stored credential the client is not carrying: let a restore check it.
                 Self.signInHoldLog.warning("session settled with no token on the client — not publishing .authenticated; re-checking the stored credential")
-                await enterRestoringWindow(generation: credentialGeneration)
+                deadCredentialNoticeOwed = credentialGeneration
+                enterRestoringWindow(generation: credentialGeneration)
             } else {
                 // Nothing stored either: this session is over, so end it the way a dead one ends.
                 Self.signInHoldLog.error("session settled with no token on the client and none stored — not publishing .authenticated; ending it")
@@ -1082,6 +1096,7 @@ final class AppState {
             }
             return
         }
+        deadCredentialNoticeOwed = nil
         auth.status = .authenticated
         cancelRestoreBackoff()
         await onAuthenticated(userId: userId, identity: identity)
@@ -1367,10 +1382,12 @@ final class AppState {
     /// which the system keeps.
     private static let fanOutLog = Logger(subsystem: "com.phan.caydex", category: "auth")
 
-    /// The sign-in hold's lines (`performRestore`, `restoreSession`, `handleAuthFailure`,
-    /// `endSignInHold`, the backstop in `establishAuthenticatedSession`): a held restore, how each
-    /// hold ended, and what the session was left with. Before, these went to `print`, which the
-    /// unified log does not keep (review 2026-12-24, item 10).
+    /// The sign-in hold's lines (`performRestore`'s hold and its pre-refresh guard, a join in
+    /// `restoreSession`, `handleAuthFailure`'s hold, `handleError`'s session-ended gate,
+    /// `disarmForSignIn`, `ensureSignInIsCurrent`, `endSignInHold`, the backstop in
+    /// `establishAuthenticatedSession`): a held restore, how each hold ended, and what the session
+    /// was left with. Before, these went to `print`, which the unified log does not keep (review
+    /// 2026-12-24, item 10; the join's line and this list: review #3).
     private static let signInHoldLog = Logger(subsystem: "com.phan.caydex", category: "auth")
 
     /// What a cut fan-out skipped, or ran while its calls were refused, that the same-account
@@ -1590,9 +1607,26 @@ final class AppState {
     private var signInsInFlight: Set<UInt64> = []
 
     /// A restore that `signInsInFlight` held back: a trigger that found a sign-in running
-    /// (`performRestore`, `restoreSession`) or a credential refused during one (`handleAuthFailure`).
-    /// Once no sign-in is left, the restore runs if the session still needs one (`endSignInHold`).
+    /// (`performRestore`, `restoreSession`), a credential refused during one (`handleAuthFailure`)
+    /// or an auth error held during one (`handleError`). Once no sign-in is left, the restore runs
+    /// if the session still needs one (`endSignInHold`).
     private var restoreHeldForSignIn = false
+
+    /// An auth error `handleError` held while a sign-in ran: no sign-out and no toast, since it
+    /// may be about the session the sign-in replaces, and the sign-in settles the session itself.
+    /// A session still signed in, with a token, once none is left is re-checked
+    /// (`endSignInHold`): the client clears a token only for a refused refresh, so an error the
+    /// server answered for an account it no longer has (AUTH_ACCOUNT_NOT_FOUND) left the token
+    /// armed and every request refused, with nothing to re-check it (review 2026-12-25 #4, A3).
+    private var authErrorHeldForSignIn = false
+
+    /// Owed when a session that looked signed in was sent to re-check its stored credential
+    /// instead of being ended on the spot (`endSignInHold`'s no-token branch, the publish
+    /// backstop): the `credentialGeneration` it was owed in. If the re-check finds the credential
+    /// dead, the teardown says so, as `endSessionForDeadCredential` would have; it put the user
+    /// on the sign-in wall with no word (review 2026-12-25 #4, A4). A sign-in or a sign-out moves
+    /// the generation and voids it; publishing `.authenticated` clears it.
+    private var deadCredentialNoticeOwed: UInt64?
 
     /// The `sub` of the credential this launch's one Keychain read found (the same value the
     /// launch binds the account snapshots to), or nil. Read, never trusted (auth.md §8): it
@@ -2292,13 +2326,21 @@ final class AppState {
     /// End the hold a sign-in put on restores when that sign-in returns (its `defer`). Restores
     /// stay held while any other sign-in still runs. When the last one returns, the session is
     /// left in a state that heals by itself:
-    ///  • `.authenticated`: a sign-in settled it, and a held restore is not needed.
-    ///  • otherwise no token stays on the client. A restore that armed one before a sign-in began,
-    ///    or a refresh still in flight then, can leave one, carried under a UI that says not
-    ///    signed in. A stored credential then gets ONE pending retry: the one its own `.restoring`
-    ///    window scheduled, the restore this hold kept back (run now), or a fresh backoff. Each
-    ///    sign-in cancels the pending backoff when it begins, and a sign-in that stored nothing
-    ///    left the session with no retry at all (review 2026-12-24, item 4).
+    ///  • `.authenticated` with a token on the client: a sign-in settled it, and a held restore
+    ///    is dropped (not needed). An auth error `handleError` held during the sign-in has the
+    ///    session re-checked once (`recheckSessionAfterHeldAuthError`, review 2026-12-25 #4, A3).
+    ///  • `.authenticated` with NO token on the client: a credential refused during the sign-in
+    ///    took it (the refused request's token was cleared, and its restore held). A stored
+    ///    credential is re-checked (`.restoring` and a retry), and if it is dead the teardown says
+    ///    the session ended (`deadCredentialNoticeOwed`, A4); with nothing stored the session
+    ///    ends (review 2026-12-24 #3, R4-HOLD-1).
+    ///  • otherwise the sign-in leaves no token on the client (it disarms it here). A refresh
+    ///    already in flight can re-arm it afterwards, carried under a UI that says not signed in
+    ///    until the pending retry heals (review #3, R4-HOLD-4). A stored credential then gets ONE
+    ///    pending retry: the one its own `.restoring` window scheduled, the restore this hold kept
+    ///    back (run now), or a fresh backoff. Each sign-in cancels the pending backoff when it
+    ///    begins, and a sign-in that stored nothing left the session with no retry at all (review
+    ///    2026-12-24, item 4).
     ///  • with nothing stored, a `.restoring` session is resolved to signed out by a restore
     ///    (`performRestore`'s no-token branch): an overtaken sign-in may have undone the
     ///    credential it had stored over the earlier one.
@@ -2310,7 +2352,31 @@ final class AppState {
         }
         let held = restoreHeldForSignIn
         restoreHeldForSignIn = false
+        let heldAuthError = authErrorHeldForSignIn
+        authErrorHeldForSignIn = false
         guard auth.status != .authenticated else {
+            // Signed in, yet the client may carry no token: a credential refused while the sign-in
+            // ran is cleared from the client before its handler is told (`APIClient`'s
+            // `handleUnrecoverableAuthFailure`), and the handler held it. Returning then left
+            // `.authenticated` with no token and dead tokens stored, which nothing heals: every
+            // trigger skips a signed-in session (review 2026-12-24 #3, R4-HOLD-1). Settled the way
+            // the publish backstop settles it.
+            guard apiClient.isArmed else {
+                if authService.hasStoredToken {
+                    Self.signInHoldLog.warning("sign-in hold ended: signed in with no token on the client — re-checking the stored credential")
+                    deadCredentialNoticeOwed = credentialGeneration
+                    enterRestoringWindow(generation: credentialGeneration)
+                } else {
+                    Self.signInHoldLog.error("sign-in hold ended: signed in with no token on the client and none stored — ending the session")
+                    endSessionForDeadCredential()
+                }
+                return
+            }
+            if heldAuthError {
+                Self.signInHoldLog.notice("sign-in hold ended: signed in, with an auth error held during the sign-in — re-checking the session")
+                Task { await self.recheckSessionAfterHeldAuthError() }
+                return
+            }
             Self.signInHoldLog.notice("sign-in hold ended: the session is signed in (a restore was held: \(held, privacy: .public))")
             return
         }
@@ -2338,15 +2404,41 @@ final class AppState {
         }
     }
 
-    /// A restore that never joins the one in flight. Any restore still running here began before a
-    /// sign-in that has since returned, so that sign-in superseded it and it settles nothing:
-    /// joined, this trigger was dropped too (review 2026-12-24, item 3).
+    /// A restore that never joins the one in flight. A restore still running here MAY have begun
+    /// before a sign-in that has since returned, and then it settles nothing: joined, this trigger
+    /// was dropped too (review 2026-12-24, item 3). One a trigger started after the sign-in
+    /// returned is valid; waiting for it and running one more is harmless (review #3, R4-HOLD-4).
     private func restoreFresh(trigger: String) async {
         if let inFlight = restoreTask {
             await inFlight.value
         }
         guard auth.status != .authenticated else { return }
         await restoreSession(trigger: trigger)
+    }
+
+    /// Re-check a signed-in session once after `handleError` held an auth error during a sign-in
+    /// (`endSignInHold`). Through the client's own 401 path, never `fetchCurrentUserNoRetry`: an
+    /// access token that merely expired is refreshed, and a refused refresh ends the session there
+    /// (`handleAuthFailure`). An auth error that still comes back here was not a refresh's (an
+    /// account the server no longer has): it is handled as it would have been with no sign-in
+    /// running (`handleError`: a sign-out, which takes the token off the client first, and its
+    /// message), unless the session moved meanwhile (a sign-in or a sign-out moves
+    /// `credentialGeneration`, an account change `identityGeneration`). Never
+    /// `endSessionForDeadCredential` here: it leaves the client's token armed, which only the
+    /// refused-refresh path has already cleared. Anything else (offline, 5xx, a refresh that could
+    /// not complete) leaves the session as it is (review 2026-12-25 #4, A3).
+    private func recheckSessionAfterHeldAuthError() async {
+        let generation = credentialGeneration
+        let identity = identityGeneration
+        do {
+            _ = try await authService.fetchCurrentUser()
+        } catch {
+            guard AppError.from(error).isAuthError, generation == credentialGeneration,
+                  identity == identityGeneration, auth.status == .authenticated,
+                  signInsInFlight.isEmpty else { return }
+            Self.signInHoldLog.notice("the held auth error is confirmed: the session is refused — handling it now")
+            handleError(error)
+        }
     }
 
     /// At a sign-in's start, while the session is not signed in: no token stays on the client
@@ -2546,7 +2638,7 @@ final class AppState {
         if adoptedSessionOwner == nil, let account = failure.accountId, !account.isEmpty {
             adoptedSessionOwner = account
         }
-        await enterRestoringWindow(generation: generation)
+        enterRestoringWindow(generation: generation)
         return true
     }
 
@@ -2626,8 +2718,25 @@ final class AppState {
         // "signed out", wiping the device-global Learn stores and the synced settings with it.
         // Sign-out is reserved for a credential we KNOW is dead; a missing one asks for
         // sign-in, and a stored-but-unvalidated one heals.
+        //
+        // Not while a sign-in runs, for any auth error: the refusal may be about the PREVIOUS
+        // session's stale request, and a sign-out there overtook the running sign-in (a spent
+        // email code with it), then blamed "another sign-in" for it. The client hands a refusal it
+        // does not carry over as a cancellation, but one decided before the sign-in armed
+        // anything still arrives here. No sign-out and no toast: the sign-in settles the session,
+        // a restore re-checks a session left unsigned, and a signed-in one is re-checked once
+        // (`endSignInHold`). `reportMutationFailure` still says the user's action did not land
+        // (review 2026-12-24 #3, F4; review 2026-12-25 #4, A3).
+        if appError.isAuthError, !signInsInFlight.isEmpty {
+            authErrorHeldForSignIn = true
+            restoreHeldForSignIn = true
+            Self.signInHoldLog.notice("an auth error during a sign-in — not signing out; the session is re-checked when the sign-in returns")
+            return
+        }
         switch appError {
         case .sessionEnded:
+            // Not with no session to end (review 2026-12-24 #3, F4).
+            guard auth.status == .authenticated || authService?.hasStoredToken == true else { return }
             signOut()
             currentError = appError
             return
@@ -2704,7 +2813,11 @@ final class AppState {
             requestSignIn(for: signInFeature ?? action)
         case .unauthorized, .tokenExpired, .sessionEnded:
             // Let the session logic decide between healing and ending, then still tell the user
-            // their action didn't land.
+            // their action didn't land. While a sign-in runs `handleError` holds the error and
+            // shows nothing, so the toast is this one's (auth.md §6; review 2026-12-25 #4, A3).
+            if !signInsInFlight.isEmpty {
+                showToast("Couldn't \(action). Please try again.", type: .error)
+            }
             handleError(error)
         default:
             showToast("Couldn't \(action). \(appError.message)", type: .error)

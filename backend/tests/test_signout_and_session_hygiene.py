@@ -176,6 +176,14 @@ _DISARM_DECL = "nonisolated func disarmAuthToken() -> String?"
 _ARM_DECL = "nonisolated func armAuthToken(_ token: String)"
 _IS_ARMED_DECL = "nonisolated var isArmed: Bool"
 _SLOT_DECL = "nonisolated private let armedToken = Mutex<String?>(nil)"
+# The fourth: the 401 dead path clears ONLY the token the refused request carried, or one rotated
+# from it in the same session (`isSameSession`, review 2026-12-25 #4, A1), in one swap, before the
+# session handler runs (review 2026-12-24 #3, F2).
+_HUAF_DECL = "private func handleUnrecoverableAuthFailure("
+_HUAF_SWAP = ("let carriedStillArmed = armedToken.withLock { slot -> Bool in "
+              "guard let current = slot else { return true } "
+              "guard current == carried || Self.isSameSession(current, carried) else { return false } "
+              "slot = nil return true }")
 _TOKEN_PROP = "private var authToken: String? {"
 _SEND_DECL = "private func sendAuthenticated(as token: String, endpoint: APIEndpoint) async throws -> Data"
 _BUILD_DECL = "private func buildRequest(for endpoint: APIEndpoint"
@@ -327,13 +335,20 @@ def test_the_token_lives_behind_one_lock_only_the_accessors_and_disarm_touch():
     assert re.search(r"get\s*\{\s*armedToken\.withLock\s*\{\s*\$0\s*\}\s*\}", prop), lock_msg
     assert re.search(r"set\s*\{\s*armedToken\.withLock\s*\{\s*\$0\s*=\s*newValue\s*\}\s*\}", prop), lock_msg
     allowed = [_span(client, _TOKEN_PROP), _span(client, _DISARM_DECL),
-               _span(client, _ARM_DECL), _span(client, _IS_ARMED_DECL)]
+               _span(client, _ARM_DECL), _span(client, _IS_ARMED_DECL), _span(client, _HUAF_DECL)]
     decl_at = client.index(_SLOT_DECL) + len("nonisolated private let ")
     stray = [_line_of(client, m.start()) for m in re.finditer(r"\barmedToken\b", client)
              if m.start() != decl_at and not any(a <= m.start() < b for a, b in allowed)]
     assert not stray, (
-        f"armedToken is touched outside the authToken accessors, disarmAuthToken, armAuthToken and "
-        f"isArmed: {stray} — a second path writes the token without the actor's or sign-out's rules")
+        f"armedToken is touched outside the authToken accessors, disarmAuthToken, armAuthToken, "
+        f"isArmed and handleUnrecoverableAuthFailure: {stray} — a second path writes the token "
+        f"without the actor's or sign-out's rules")
+    # The dead path's one use is the compare-and-clear: never an unconditional clear, which removed
+    # a token a sign-in had armed during the handler's hop.
+    huaf = " ".join(_block(client, _HUAF_DECL).split())
+    assert huaf.count("armedToken") == 1 and _HUAF_SWAP in huaf, (
+        "APIClient.handleUnrecoverableAuthFailure no longer clears only the token the refused "
+        "request carried (or a rotation of it in the same session), in one swap under the lock")
     # Each of the two newer helpers is the one line it is for: the arm only stores the token it is
     # handed, and `isArmed` only reads.
     arm = " ".join(_block(client, _ARM_DECL).split())
@@ -445,7 +460,7 @@ def test_the_explicit_token_transport_never_touches_the_shared_session():
     for banned, what in (
         ("refreshArmedTokenIfExpired", "runs the pre-flight refresh (re-arms the client)"),
         ("refreshTokenSingleFlight", "refreshes the shared session (re-arms the client)"),
-        ("handleUnrecoverableAuthFailure", "disarms whatever is armed — a newer session's token"),
+        ("handleUnrecoverableAuthFailure", "ends the armed session for a credential that is no longer the session's"),
         ("authFailureHandler", "reports an auth failure for a session that already ended"),
         ("setAuthToken", "arms the client"),
         ("authToken", "reads or writes the armed token"),
@@ -760,12 +775,25 @@ _MUTATIONS = [
     ("token-off-the-lock", _CLIENT, ((_C_PROP, "    private var authToken: String?\n"),),
      _T_SLOT, "authToken is no longer kept behind the armedToken lock"),
     ("second-slot-writer", _CLIENT, ((_C_SETTER, f"{_I8}armedToken.withLock {{ $0 = token }}\n"),),
-     _T_SLOT, "armedToken is touched outside the authToken accessors, disarmAuthToken, armAuthToken and isArmed"),
+     _T_SLOT, "armedToken is touched outside the authToken accessors, disarmAuthToken, armAuthToken, isArmed and handleUnrecoverableAuthFailure"),
     # Review 2026-12-24: the two synchronous helpers do only their one thing, and the arm keeps
     # its one caller, in the generation check's turn.
     ("arm-keeps-an-older-token", _CLIENT,
      ((f"{_I8}armedToken.withLock {{ $0 = token }}\n", f"{_I8}armedToken.withLock {{ $0 = $0 ?? token }}\n"),),
      _T_SLOT, "APIClient.armAuthToken does more than store the token it is handed"),
+    # Review 2026-12-24 #3 (F2): the dead path clears only the token the refused request carried.
+    ("dead-path-clears-any-token", _CLIENT,
+     ((f"{_I12}guard current == carried || Self.isSameSession(current, carried) else {{ return false }}\n", ""),),
+     _T_SLOT, "no longer clears only the token the refused request carried"),
+    # Review 2026-12-25 #4, A1: a rotation of the refused request's own session is that session.
+    ("dead-path-ignores-a-rotation", _CLIENT,
+     ((f"{_I12}guard current == carried || Self.isSameSession(current, carried) else {{ return false }}\n",
+       f"{_I12}guard current == carried else {{ return false }}\n"),),
+     _T_SLOT, "no longer clears only the token the refused request carried"),
+    ("dead-path-second-lock-use", _CLIENT,
+     ((f"{_I8}await authFailureHandler?(.credentialRejected)\n",
+       f"{_I8}await authFailureHandler?(.credentialRejected)\n{_I8}armedToken.withLock {{ $0 = nil }}\n"),),
+     _T_SLOT, "no longer clears only the token the refused request carried"),
     ("is-armed-clears", _CLIENT,
      ((f"{_I8}armedToken.withLock {{ $0 != nil }}\n",
        f"{_I8}armedToken.withLock {{ token in defer {{ token = nil }}; return token != nil }}\n"),),
@@ -816,7 +844,7 @@ _MUTATIONS = [
      _T_TRANSPORT, "runs the pre-flight refresh"),
     ("explicit-transport-ends-session-on-401", _CLIENT,
      ((_C_SEND_BUILD, f"{_C_SEND_BUILD}{_I8}_ = await handleUnrecoverableAuthFailure(.unauthorized, endpoint: endpoint)\n"),),
-     _T_TRANSPORT, "disarms whatever is armed"),
+     _T_TRANSPORT, "ends the armed session for a credential that is no longer the session's"),
     ("explicit-falls-back-to-armed", _CLIENT,
      ((_C_EXPLICIT_ARM, f"{_I12}bearer = token.isEmpty ? authToken : token\n"),),
      _T_TRANSPORT, "falls back to the armed token"),

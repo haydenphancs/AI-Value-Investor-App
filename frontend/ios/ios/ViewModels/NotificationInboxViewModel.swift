@@ -91,11 +91,12 @@ final class NotificationInboxViewModel: ObservableObject {
     /// (`askForTheCountTheLoadOwed`). Before, a failed load after a reset left the badge on the
     /// count from before the reset (review 2026-12-24, item E).
     private var countAwaitsLoad = false
-    /// Moves when read state moves under a count: an optimistic read, a reset, and every answer
-    /// that writes a count of its own (a load, an in-app read, a tapped push's read, a mark-all).
-    /// A count read, a page, an in-app read and a tapped push's read capture it before their
-    /// await, and an answer that finds it moved writes no count: it was counted before whatever
-    /// moved it. A count read's and a page's own writes do not move it.
+    /// Moves when read state moves under a count: an optimistic read, a reset, a load's or a
+    /// mark-all's answer, and every APPLIED answer to an in-app or a tapped push's read, written
+    /// or not (a stale one moves it too). A count read, a page, an in-app read and a tapped push's
+    /// read capture it before their await, and an answer that finds it moved writes no count: it
+    /// was counted before whatever moved it. A count read's and a page's own writes do not move
+    /// it (review 2026-12-24 #3, INBOX-K1).
     private var readEpoch = 0
 
     /// Optional + nil-coalesce, matching the codebase's injection idiom (`SearchViewModel`,
@@ -643,8 +644,10 @@ final class NotificationInboxViewModel: ObservableObject {
     /// stamp is applied by rebuilding the affected rows through a lightweight wrapper the
     /// view reads instead of mutating the DTO.
     ///
-    /// The count moves only for rows of the loaded list that were still unread: that list is what
-    /// the count was loaded with. A push's detail screen marks a row fetched on its own, and after
+    /// The count moves only for DELIVERED rows of the loaded list that were still unread: the
+    /// count came with that list, and it counts only rows whose push went out (the server's
+    /// unread count is `push_state = 'sent'`; a held, failed or no-device row was never in it —
+    /// review 2026-12-24 #3, INBOX-F1). A push's detail screen marks a row fetched on its own, and after
     /// a reset (or before any load) the count is the reset's 0, not the badge's: taking one off it
     /// published 0 and wiped the badge until the answer came back, the bug
     /// `markReadFromNotificationAction` documents (review 2026-12-24, item F). The answer is the
@@ -652,7 +655,7 @@ final class NotificationInboxViewModel: ObservableObject {
     private func applyOptimisticRead(ids: [String]) {
         guard !ids.isEmpty else { return }
         let marked = Set(ids)
-        let counted = items.filter { marked.contains($0.id) && !isRead($0) }.count
+        let counted = items.filter { marked.contains($0.id) && !isRead($0) && $0.wasDelivered }.count
         readEpoch &+= 1
         locallyRead.formUnion(marked)
         guard counted > 0 else { return }

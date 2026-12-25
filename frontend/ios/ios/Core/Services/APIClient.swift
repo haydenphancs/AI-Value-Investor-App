@@ -35,9 +35,10 @@ actor APIClient {
     /// changes the identity. Through an actor hop, the reloads that change sets off could be built
     /// first and go out with the ended account's token.
     ///
-    /// Touched only by the `authToken` accessors and the three synchronous main-actor helpers
-    /// (`disarmAuthToken()`, `armAuthToken(_:)`, `isArmed`); every read and write inside the actor
-    /// goes through `authToken`.
+    /// Touched only by the `authToken` accessors, the three synchronous main-actor helpers
+    /// (`disarmAuthToken()`, `armAuthToken(_:)`, `isArmed`) and the one compare-and-clear in
+    /// `handleUnrecoverableAuthFailure`, which must not clear a token armed since the request it
+    /// judges was built; every other read and write inside the actor goes through `authToken`.
     nonisolated private let armedToken = Mutex<String?>(nil)
 
     private var authToken: String? {
@@ -128,11 +129,13 @@ actor APIClient {
     /// carrying the ended session's credential before `AppState.signOut()` changes the identity,
     /// yet still needs that credential for its own last two calls (see
     /// `requestAuthenticated(as:endpoint:)`). Also for undoing a sign-in adopted without its
-    /// profile (`AuthService.discardAdoptedSession`) and for entering the `.restoring` window
-    /// (`AppState.enterRestoringWindow`), which disarms and moves the identity in one main-actor
-    /// turn, and for a sign-in that starts while the session is not signed in, and its end
-    /// (`AppState.disarmForSignIn`, `AppState.endSignInHold`). It only ever clears; arming is
-    /// `setAuthToken`'s, and `armAuthToken(_:)`'s for the one restore that needs it synchronous.
+    /// profile, or one overtaken during its profile read (`AuthService.discardAdoptedSession`),
+    /// for entering the `.restoring` window (`AppState.enterRestoringWindow`), which disarms and
+    /// moves the identity in one main-actor turn, for a restore's dead-refresh teardown
+    /// (`AppState.performRestore`), and for a sign-in that starts while the session is not signed
+    /// in, and its end (`AppState.disarmForSignIn`, `AppState.endSignInHold`). It only ever
+    /// clears; arming is `setAuthToken`'s, and `armAuthToken(_:)`'s for the one restore that needs
+    /// it synchronous.
     nonisolated func disarmAuthToken() -> String? {
         armedToken.withLock { token in
             let endedToken = token
@@ -224,9 +227,15 @@ actor APIClient {
     /// Returns true when the caller should retry the request WITHOUT a credential. That is the
     /// self-heal for a dead session on a guest-capable surface: rather than showing an error for
     /// a screen that works fine signed-out, drop the dead token and render guest content.
+    ///
+    /// `carried` is the token the failed request went out with (`bearer(of:)`). A rejected
+    /// refresh is about the session that was STORED when the refresh ran: the carried token's,
+    /// or a rotation of it (`isSameSession`). A sign-in may have armed a newer session's token
+    /// since: then this throws `CancellationError` and touches nothing (review 2026-12-24 #3, F2
+    /// and F4; review 2026-12-25 #4, A1).
     private func handleUnrecoverableAuthFailure(
-        _ error: APIError, endpoint: APIEndpoint
-    ) async -> Bool {
+        _ error: APIError, endpoint: APIEndpoint, carried: String?
+    ) async throws -> Bool {
         if error.isSignInRequired {
             // No credential was sent. If we nonetheless hold a stored one, the client is running
             // tokenless when it shouldn't be — that is the self-heal trigger, not a sign-out.
@@ -234,11 +243,93 @@ actor APIClient {
             return false
         }
 
-        // The refresh already ran and failed: the credential is genuinely dead.
+        // The refresh already ran and failed: the credential is genuinely dead. Cleared in ONE
+        // swap, BEFORE the handler runs, and only while the client still carries that session:
+        //  • cleared after the handler, as it was, it removed a token a sign-in had armed during
+        //    the hop (F2), and it could land after the sign-in's hold had ended: `.authenticated`
+        //    with no token, which nothing heals (R4-HOLD-1);
+        //  • the session is the carried token, or one rotated from it since (the same `sid`). On
+        //    the carried token alone, a rotation between the send and the refusal (another
+        //    request's pre-flight, a widget-grant refresh) read as another session: a revoked
+        //    session stayed signed in, and this request's action failed with no word (A1);
+        //  • ANOTHER session's token on the client means the refusal is about a session that is
+        //    gone, and ending "the session" for it ended the newer one. Nothing armed is this
+        //    request's own session, already disarmed (a sibling 401 cleared it, `.restoring`):
+        //    told, as before.
+        let carriedStillArmed = armedToken.withLock { slot -> Bool in
+            guard let current = slot else { return true }
+            guard current == carried || Self.isSameSession(current, carried) else { return false }
+            slot = nil
+            return true
+        }
+        guard carriedStillArmed else {
+            Self.accountLog.notice("a refused credential the client no longer carries — not ending the session for it")
+            throw CancellationError()
+        }
         await authFailureHandler?(.credentialRejected)
-        authToken = nil
 
         return endpoint.authPolicy.isUsableWithoutCredential
+    }
+
+    // MARK: - Which account a send is for (review 2026-12-24 #3, F1)
+
+    nonisolated private static let accountLog = Logger(subsystem: "com.phan.caydex", category: "auth")
+
+    /// The account of the last token read (its `sub`), so a burst of requests on one token decodes
+    /// it once. nil `account` = unreadable.
+    private var accountMemo: (token: String, account: String?)?
+
+    /// The account a token was signed for (its `sub`, lowercased: a casing difference between two
+    /// issuers must never read as another account), nil when there is none or it is unreadable.
+    private func account(of token: String?) -> String? {
+        guard let token else { return nil }
+        if let memo = accountMemo, memo.token == token { return memo.account }
+        let account = WidgetJWT.subject(of: token)?.lowercased()
+        accountMemo = (token, account)
+        return account
+    }
+
+    /// Never send a request started for one account with ANOTHER account's token. A request waits
+    /// (the pre-flight's refresh, a 401's refresh, a 5xx retry's pause) and the session can change
+    /// meanwhile: a sign-out, then a different sign-in. The request then went out with whatever
+    /// token was armed, so a write started for A (a report's precharge, a profile save) could land
+    /// in B's account. A refresh answers for the session STORED when it ran, so after a sign-in its
+    /// `.refreshed` is the new account's while the request was built for the old one. Refused as
+    /// a CANCELLATION: the screen that sent it belongs to the ended session, and a cancellation
+    /// means nobody is waiting (`handleError` and `reportMutationFailure` show nothing and sign
+    /// nobody out; the chat stream drops the turn without reconciling, review 2026-12-25 #4, A5).
+    /// A sink that acts on a failure must skip a cancellation the same way. Only a READABLE change
+    /// refuses; no token, or one that cannot be read, is left to `buildRequest`'s gate and to the
+    /// server, as before.
+    private func ensureSameAccount(as startedFor: String?) throws {
+        guard let startedFor, let now = account(of: authToken), now != startedFor else { return }
+        Self.accountLog.notice("a request waited across an account change — not sending it with the new account's token")
+        throw CancellationError()
+    }
+
+    /// The token a built request carries (nil: sent without one), read back from the request, so
+    /// it is exactly what went out.
+    nonisolated private static func bearer(of request: URLRequest) -> String? {
+        guard let header = request.value(forHTTPHeaderField: "Authorization") else { return nil }
+        let prefix = "Bearer "
+        guard header.hasPrefix(prefix) else { return nil }
+        return String(header.dropFirst(prefix.count))
+    }
+
+    /// Whether `token` belongs to the server session `carried` was sent in: the same 214 session
+    /// family (`sid`, compared case-insensitively). A refresh rotation keeps it and every sign-in
+    /// starts a new one, so a re-sign-in of the same account is ANOTHER session here. A token
+    /// with no readable `sid` (an untracked session start) matches only itself. Reads claims,
+    /// verifies nothing (review 2026-12-25 #4, A1).
+    nonisolated private static func isSameSession(_ token: String, _ carried: String?) -> Bool {
+        guard let carried, let session = sessionFamily(of: token) else { return false }
+        return session == sessionFamily(of: carried)
+    }
+
+    /// The `sid` claim of a token, lowercased, or nil when it has none.
+    nonisolated private static func sessionFamily(of token: String) -> String? {
+        guard let sid = WidgetJWT.claims(of: token)?["sid"] as? String, !sid.isEmpty else { return nil }
+        return sid.lowercased()
     }
 
     /// What a 401 becomes when the refresh it triggered could not be COMPLETED
@@ -379,7 +470,9 @@ actor APIClient {
         retryCount: Int = 2,
         allowAuthRetry: Bool = true
     ) async throws -> T {
+        let startedFor = account(of: authToken)
         await refreshArmedTokenIfExpired(for: endpoint)
+        try ensureSameAccount(as: startedFor)
         let request = try buildRequest(for: endpoint)
 
         logRequest(request, endpoint: endpoint)
@@ -419,6 +512,7 @@ actor APIClient {
                     throw Self.transientRefreshError()
                 }
                 if case .refreshed = outcome {
+                    try ensureSameAccount(as: account(of: Self.bearer(of: request)))
                     return try await self.request(
                         endpoint: endpoint, responseType: responseType,
                         retryCount: retryCount, allowAuthRetry: false
@@ -426,14 +520,17 @@ actor APIClient {
                 }
                 // Refresh failed: the credential is dead. On a guest-capable endpoint, retry
                 // tokenless so the screen renders guest content instead of an error.
-                if await handleUnrecoverableAuthFailure(error, endpoint: endpoint) {
+                if try await handleUnrecoverableAuthFailure(error, endpoint: endpoint, carried: Self.bearer(of: request)) {
+                    // Tokenless only while nothing is armed: a sign-in can arm its token during
+                    // the handler's hop, and this re-send must not go out with it (review #4, D2).
+                    try ensureSameAccount(as: account(of: Self.bearer(of: request)))
                     return try await self.request(
                         endpoint: endpoint, responseType: responseType,
                         retryCount: retryCount, allowAuthRetry: false
                     )
                 }
             } else if error.isSignInRequired, allowAuthRetry {
-                _ = await handleUnrecoverableAuthFailure(error, endpoint: endpoint)
+                _ = try await handleUnrecoverableAuthFailure(error, endpoint: endpoint, carried: nil)
             }
             // Retry on server errors — GET ONLY.
             //
@@ -449,6 +546,7 @@ actor APIClient {
                endpoint.method.isSafeToRetryAfterServerError,
                !endpoint.isBillableRead {
                 try await Task.sleep(nanoseconds: 1_000_000_000) // 1 second
+                try ensureSameAccount(as: account(of: Self.bearer(of: request)))
                 return try await self.request(endpoint: endpoint, responseType: responseType, retryCount: retryCount - 1, allowAuthRetry: allowAuthRetry)
             }
             throw error
@@ -470,7 +568,9 @@ actor APIClient {
 
     /// Make a request without expecting a response body
     func request(endpoint: APIEndpoint, allowAuthRetry: Bool = true) async throws {
+        let startedFor = account(of: authToken)
         await refreshArmedTokenIfExpired(for: endpoint)
+        try ensureSameAccount(as: startedFor)
         let request = try buildRequest(for: endpoint)
 
         logRequest(request, endpoint: endpoint)
@@ -503,13 +603,15 @@ actor APIClient {
                     throw Self.transientRefreshError()
                 }
                 if case .refreshed = outcome {
+                    try ensureSameAccount(as: account(of: Self.bearer(of: request)))
                     return try await self.request(endpoint: endpoint, allowAuthRetry: false)
                 }
-                if await handleUnrecoverableAuthFailure(apiError, endpoint: endpoint) {
+                if try await handleUnrecoverableAuthFailure(apiError, endpoint: endpoint, carried: Self.bearer(of: request)) {
+                    try ensureSameAccount(as: account(of: Self.bearer(of: request)))
                     return try await self.request(endpoint: endpoint, allowAuthRetry: false)
                 }
             } else if apiError.isSignInRequired, allowAuthRetry {
-                _ = await handleUnrecoverableAuthFailure(apiError, endpoint: endpoint)
+                _ = try await handleUnrecoverableAuthFailure(apiError, endpoint: endpoint, carried: nil)
             }
             throw apiError
         } catch {
@@ -531,7 +633,9 @@ actor APIClient {
     /// `request` — on a non-2xx status `validateResponse` still decodes the
     /// backend's APIError body (e.g. REPORT_NOT_READY) into an `APIError`.
     func downloadData(endpoint: APIEndpoint, retryCount: Int = 1, allowAuthRetry: Bool = true) async throws -> Data {
+        let startedFor = account(of: authToken)
         await refreshArmedTokenIfExpired(for: endpoint)
+        try ensureSameAccount(as: startedFor)
         let request = try buildRequest(for: endpoint)
         logRequest(request, endpoint: endpoint)
 
@@ -566,13 +670,15 @@ actor APIClient {
                     throw Self.transientRefreshError()
                 }
                 if case .refreshed = outcome {
+                    try ensureSameAccount(as: account(of: Self.bearer(of: request)))
                     return try await downloadData(endpoint: endpoint, retryCount: retryCount, allowAuthRetry: false)
                 }
-                if await handleUnrecoverableAuthFailure(error, endpoint: endpoint) {
+                if try await handleUnrecoverableAuthFailure(error, endpoint: endpoint, carried: Self.bearer(of: request)) {
+                    try ensureSameAccount(as: account(of: Self.bearer(of: request)))
                     return try await downloadData(endpoint: endpoint, retryCount: retryCount, allowAuthRetry: false)
                 }
             } else if error.isSignInRequired, allowAuthRetry {
-                _ = await handleUnrecoverableAuthFailure(error, endpoint: endpoint)
+                _ = try await handleUnrecoverableAuthFailure(error, endpoint: endpoint, carried: nil)
             }
             // GET only, and never a billable GET — same rule as `request<T>` above.
             if retryCount > 0,
@@ -580,6 +686,7 @@ actor APIClient {
                endpoint.method.isSafeToRetryAfterServerError,
                !endpoint.isBillableRead {
                 try await Task.sleep(nanoseconds: 1_000_000_000) // 1 second
+                try ensureSameAccount(as: account(of: Self.bearer(of: request)))
                 return try await downloadData(endpoint: endpoint, retryCount: retryCount - 1, allowAuthRetry: allowAuthRetry)
             }
             throw error
@@ -655,9 +762,9 @@ actor APIClient {
     ///
     /// One attempt, nothing else: no pre-flight refresh, no 401 → refresh → retry, no 5xx retry, no
     /// failover. Each of those acts on the SHARED session — a refresh rewrites the Keychain and
-    /// re-arms the client, `handleUnrecoverableAuthFailure` disarms whatever is armed by then (a
-    /// newer session's token after a quick re-sign-in) — for a credential that is no longer the
-    /// session's. A failure is the caller's to log.
+    /// re-arms the client, `handleUnrecoverableAuthFailure` clears the armed session's token and
+    /// reports it dead, ending the session — for a credential that is no longer the session's. A
+    /// failure is the caller's to log.
     func requestAuthenticated<T: Decodable>(
         as token: String,
         endpoint: APIEndpoint,
@@ -735,9 +842,13 @@ actor APIClient {
     /// every other request in the app silently recovered — the same session working everywhere
     /// except the one screen the user was typing into.
     private func openStream(endpoint: APIEndpoint, allowAuthRetry: Bool = true) async throws -> URLSession.AsyncBytes {
+        let startedFor = account(of: authToken)
         await refreshArmedTokenIfExpired(for: endpoint)
+        try ensureSameAccount(as: startedFor)
+        // The token each open went out with, set by `openStreamOnce` from the request it built.
+        var carried: String?
         do {
-            return try await openStreamOnce(endpoint: endpoint)
+            return try await openStreamOnce(endpoint: endpoint, carried: &carried)
         } catch let error as APIError {
             if error.triggersTokenRefresh,
                allowAuthRetry,
@@ -752,21 +863,24 @@ actor APIClient {
                     throw Self.transientRefreshError()
                 }
                 if case .refreshed = outcome {
-                    return try await openStreamOnce(endpoint: endpoint)
+                    try ensureSameAccount(as: account(of: carried))
+                    return try await openStreamOnce(endpoint: endpoint, carried: &carried)
                 }
-                if await handleUnrecoverableAuthFailure(error, endpoint: endpoint) {
-                    return try await openStreamOnce(endpoint: endpoint)
+                if try await handleUnrecoverableAuthFailure(error, endpoint: endpoint, carried: carried) {
+                    try ensureSameAccount(as: account(of: carried))
+                    return try await openStreamOnce(endpoint: endpoint, carried: &carried)
                 }
             } else if error.isSignInRequired, allowAuthRetry {
-                _ = await handleUnrecoverableAuthFailure(error, endpoint: endpoint)
+                _ = try await handleUnrecoverableAuthFailure(error, endpoint: endpoint, carried: nil)
             }
             throw error
         }
     }
 
-    private func openStreamOnce(endpoint: APIEndpoint) async throws -> URLSession.AsyncBytes {
+    private func openStreamOnce(endpoint: APIEndpoint, carried: inout String?) async throws -> URLSession.AsyncBytes {
         var request = try buildRequest(for: endpoint)
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        carried = Self.bearer(of: request)
 
         logRequest(request, endpoint: endpoint)
         let (bytes, response) = try await session.bytes(for: request)

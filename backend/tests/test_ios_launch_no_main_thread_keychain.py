@@ -82,7 +82,7 @@ _HELPER = "private func keychainValueOffMain(forKey key: String) async -> String
 _AUTH_CLASS = "final class AuthService"
 _HAS_STORED = "var hasStoredToken: Bool"
 _SAVE = "private func saveTokens(accessToken: String, refreshToken: String)"
-_CLEAR = "func clearToken()"
+_CLEAR = "func clearToken(endProviderSessions: Bool = true)"
 _REFRESH = "func refreshToken() async throws"
 _UNUSED = "var hasUnusedStoredCredential: Bool"
 _REFRESHER = "await apiClient.setTokenRefresher"
@@ -551,7 +551,7 @@ MUTATIONS: list[tuple] = [
      _sub(r"guard let token = await authService\.loadStoredToken\(\)", "guard let token = await authService.getStoredToken()"),
      "iosApp.swift reads the Keychain synchronously"),
     ("refresh-late-epoch", "heal_refresh_off_main", "auth",
-     _sub(r"let epoch = sessionEpoch\n(\s*)(guard let refreshToken = await loadStoredRefreshToken\(\) else \{\n\s*throw APIError\.unauthorized\n\s*\}\n)",
+     _sub(r"let epoch = sessionEpoch\n(\s*)(guard let refreshToken = await loadStoredRefreshToken\(\) else \{\n(?:[^\n]*\n)*?\s*throw APIError\.unauthorized\n\s*\}\n)",
           r"\2\1let epoch = sessionEpoch\n"),
      "refreshToken captures `sessionEpoch` after its off-main read"),
     ("refresh-unfenced", "heal_refresh_off_main", "auth",

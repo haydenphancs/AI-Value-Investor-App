@@ -1055,11 +1055,17 @@ _MUTATIONS = [
     # Re-derived 2026-10-01: request<T> now opens with the proactive pre-flight token refresh
     # (which never ends a session, and returns at once with no token armed), so the anchor
     # carries that line; the mutant keeps it and moves only buildRequest into the do.
+    # Re-derived 2026-12-24 (review #3, F1): the account capture and the same-account check
+    # bracket the pre-flight; the mutant keeps both.
     ("M23-build-inside-do", _API,
-     ((") async throws -> T {\n        await refreshArmedTokenIfExpired(for: endpoint)\n"
+     ((") async throws -> T {\n        let startedFor = account(of: authToken)\n"
+       "        await refreshArmedTokenIfExpired(for: endpoint)\n"
+       "        try ensureSameAccount(as: startedFor)\n"
        "        let request = try buildRequest(for: endpoint)\n\n"
        "        logRequest(request, endpoint: endpoint)\n\n        do {",
-       ") async throws -> T {\n        await refreshArmedTokenIfExpired(for: endpoint)\n"
+       ") async throws -> T {\n        let startedFor = account(of: authToken)\n"
+       "        await refreshArmedTokenIfExpired(for: endpoint)\n"
+       "        try ensureSameAccount(as: startedFor)\n"
        "        do {\n"
        "            let request = try buildRequest(for: endpoint)\n"
        "            logRequest(request, endpoint: endpoint)"),),

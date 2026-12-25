@@ -1401,7 +1401,11 @@ def _single_verify_violations(service_src: str, models_src: str, settings_src: s
 
 
 def _sv_sources() -> dict[str, str]:
-    return {"service": _read(_SERVICE), "models": _read(_MODELS), "settings": _read(_SETTINGS)}
+    """Fails, never skips, on a missing file: a moved file must re-point this money-path check,
+    not switch it off with a green run (review 2026-12-24 #3, R45T-2)."""
+    for path in (_SERVICE, _MODELS, _SETTINGS):
+        assert path.exists(), f"{path} moved — re-point the single-verify check"
+    return {"service": _SERVICE.read_text(), "models": _MODELS.read_text(), "settings": _SETTINGS.read_text()}
 
 
 def _move_after(src: str, line: str, anchor: str) -> str:
@@ -1502,3 +1506,23 @@ def test_the_single_verify_check_ignores_comments_and_wording(case):
     srcs[which] = mutated
     assert _single_verify_violations(srcs["service"], srcs["models"], srcs["settings"]) == [], (
         f"{case} is not a change of behaviour, but the check flagged it")
+
+
+def test_the_single_verify_check_fails_rather_than_skips_when_a_file_moves(monkeypatch):
+    """R45T-2 (review 2026-12-24 #3): `_read` skips a missing file, which turned the whole
+    single-verify section into a green run of skips the day a file moved."""
+    import sys
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "_MODELS", _MODELS.with_name("Moved" + _MODELS.name))
+    # Not `pytest.raises`: a reader that SKIPS raises pytest's `Skipped`, which is no `Exception`,
+    # passes through `pytest.raises(AssertionError)` and reports this very test as a skip, the
+    # green-by-skip it pins (review 2026-12-25 #4, C4).
+    try:
+        _sv_sources()
+    except AssertionError as exc:
+        assert "re-point the single-verify check" in str(exc), (
+            f"a moved file fails the single-verify check with another message: {exc}")
+    except (pytest.skip.Exception, Exception) as exc:
+        pytest.fail(f"a moved file ends the single-verify check with {type(exc).__name__}, not a failure: {exc}")
+    else:
+        pytest.fail("a moved file no longer fails the single-verify check")

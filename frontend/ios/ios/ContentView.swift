@@ -124,9 +124,13 @@ struct ContentView: View {
             viewModel: chatViewModel
         )
         // auth.md §7 — clear UNCONDITIONALLY on a real identity change, and before anything that
-        // could gate on the active tab. `chatViewModel` is a `@StateObject` on a view that never
-        // leaves the hierarchy, so without this the next account to sign in on this device reads
-        // the previous user's messages and history titles. `identityGeneration` bumps on a real
+        // could gate on the active tab. `chatViewModel` is a `@StateObject` on a view that stays
+        // in the hierarchy through `.restoring` and through an account switch that never shows
+        // the sign-in wall, so without this the next account to sign in on this device reads the
+        // previous user's messages and history titles. The wall itself (`.unauthenticated`)
+        // removes this view and its view model before this runs, so a chat turn still in flight
+        // then finishes on an orphaned view model, unseen (its failure path skips a cancellation,
+        // review 2026-12-25 #4, A5). `identityGeneration` bumps on a real
         // change and NOT on the first resolution of a process, so a cold launch never wipes the
         // thread. Dismiss first: leaving the cover up would show the new identity an empty chat
         // it never opened.

@@ -263,7 +263,7 @@ def test_sse_event_is_declared_once_and_the_parser_stays_standalone():
 
 def _open_stream_once_body() -> str:
     code = _strip_comments(_API_CLIENT.read_text(encoding="utf-8"))
-    return re.sub(r"\s+", " ", _decl_block(code, "private func openStreamOnce(endpoint: APIEndpoint)"))
+    return re.sub(r"\s+", " ", _decl_block(code, "private func openStreamOnce(endpoint: APIEndpoint, carried: inout String?)"))
 
 
 def test_a_2xx_that_is_not_an_event_stream_is_refused_as_a_transport_failure():

@@ -1016,10 +1016,10 @@ def a_new_account_never_inherits_the_last_ones_device_data(s):
     _order(_block(state, "private func settleSessionWithoutProfile("),
            "discardAdoptedSession(epoch: failure.epoch)", "return false",
            "if adoptedSessionOwner == nil, let account = failure.accountId, !account.isEmpty {",
-           "adoptedSessionOwner = account", "await enterRestoringWindow(generation: generation)",
+           "adoptedSessionOwner = account", "enterRestoringWindow(generation: generation)",
            why="a sign-in adopted without its profile names no owner (its lessons are kept for an account whose "
                "session ended before it), a later one renames stores holding the first one's work, or it is named "
-               "only after the await a session end can land in")
+               "only after the restoring window is entered")
     _order(_block(state, "private func discardDataForEndedSession() {"),
            "EndedLearnProgress.keep(for: lastAuthenticatedUserId ?? endingSessionOwner)", "endingSessionOwner = nil",
            "launchCredentialRead = nil", "adoptedSessionOwner = nil",

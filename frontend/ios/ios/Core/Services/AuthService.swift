@@ -477,6 +477,14 @@ final class AuthService {
     /// Either way, a sign-in that a newer sign-in or a sign-out overtook during the read is undone
     /// first and ends with `CancellationError` (`undoIfSuperseded`): its profile is not published,
     /// and its tokens are not left stored and armed while the newer one runs.
+    ///
+    /// A profile of ANOTHER account than the one the server signed in is never published either.
+    /// A refresh of the earlier session that finished during this sign-in can land its token on
+    /// the client after this sign-in's (`APIClient.refreshTokenSingleFlight` assigns it
+    /// unconditionally), and the read then went out with it: the earlier account's profile was
+    /// published over this sign-in's Keychain, and later refreshes rotated the new account's pair
+    /// under the old account's screens (review 2026-12-25 #4, B1). Settled as a profile read that
+    /// failed (`.restoring`; the restore arms what the Keychain holds, this sign-in's tokens).
     private func adoptedSessionProfile(
         epoch: Int, accountId: String?, attempt: UInt64?
     ) async throws -> UserProfile {
@@ -488,6 +496,10 @@ final class AuthService {
             throw SignedInProfileUnavailable(underlying: error, epoch: epoch, accountId: accountId)
         }
         try undoIfSuperseded(attempt, epoch: epoch)
+        if let accountId, !accountId.isEmpty, profile.id.lowercased() != accountId.lowercased() {
+            Self.log.error("sign-in: the profile read answered for another account than the one signed in — not publishing it; the session is re-checked from the stored credential")
+            throw SignedInProfileUnavailable(underlying: CancellationError(), epoch: epoch, accountId: accountId)
+        }
         return profile
     }
 
@@ -515,10 +527,11 @@ final class AuthService {
 
     /// After a sign-in's profile read: if it was overtaken meanwhile, undo what it adopted
     /// (`discardAdoptedSession`, which leaves a NEWER adoption or a sign-out's clear alone) and
-    /// end it with `CancellationError`.
+    /// end it with `CancellationError`. GoogleSignIn's state is left alone here: the sign-in that
+    /// overtook this one may already hold it (see `clearToken(endProviderSessions:)`).
     private func undoIfSuperseded(_ attempt: UInt64?, epoch: Int) throws {
         guard isSuperseded(attempt) else { return }
-        if discardAdoptedSession(epoch: epoch) {
+        if discardAdoptedSession(epoch: epoch, endProviderSessions: false) {
             Self.log.notice("sign-in overtaken during its profile read — the session it adopted is undone")
         } else {
             Self.log.notice("sign-in overtaken during its profile read — a newer session owns the Keychain, nothing undone")
@@ -532,10 +545,12 @@ final class AuthService {
     /// newer session transition (a sign-out, another sign-in) moved the epoch since, in which
     /// case that session owns the Keychain and nothing is touched. The device proof is NOT
     /// cleared: a verified password earned it (auth.md §3a). Returns whether it undid anything.
-    func discardAdoptedSession(epoch: Int) -> Bool {
+    /// Also undoes a sign-in overtaken during its profile read (`undoIfSuperseded`, which passes
+    /// `endProviderSessions: false`).
+    func discardAdoptedSession(epoch: Int, endProviderSessions: Bool = true) -> Bool {
         guard epoch == sessionEpoch else { return false }
         sessionEpoch += 1
-        self.clearToken()
+        self.clearToken(endProviderSessions: endProviderSessions)
         _ = apiClient.disarmAuthToken()
         return true
     }
@@ -681,6 +696,11 @@ final class AuthService {
         // sign-out may land meanwhile.
         let epoch = sessionEpoch
         guard let refreshToken = await loadStoredRefreshToken() else {
+            // Read empty after a sign-out or a sign-in changed the session: that is no verdict on
+            // the session this refresh was for. As `unauthorized` the refresher answered
+            // `.credentialRejected` for it (review 2026-12-24 #3, F3); a cancellation is answered
+            // `.transientFailure`, the same as a superseded refresh request below.
+            if epoch != sessionEpoch { throw CancellationError() }
             throw APIError.unauthorized
         }
         // A session that changed during the read owns the Keychain now. Sending what the read
@@ -859,8 +879,16 @@ final class AuthService {
         refreshTokenMirror = refreshToken
     }
 
-    /// Clear stored tokens
-    func clearToken() {
+    /// Clear stored tokens.
+    ///
+    /// `endProviderSessions` is false only for undoing an OVERTAKEN sign-in (`undoIfSuperseded`):
+    /// the sign-in that overtook it may already hold GoogleSignIn's state (its Google handshake
+    /// runs before it moves any epoch), and ending that state would leave the newer account's
+    /// Google grant unrevokable at account deletion (SOC-04; review 2026-12-24 #3, F5). The Apple
+    /// link is cleared either way: every sign-in records its link in the same turn as it saves
+    /// its tokens and moves the epoch, so an undo that finds the epoch unmoved only ever finds
+    /// its own link.
+    func clearToken(endProviderSessions: Bool = true) {
         keychain.delete(Self.accessTokenKey)
         keychain.delete(Self.refreshTokenKey)
         keychainWrites &+= 1
@@ -871,7 +899,7 @@ final class AuthService {
         // undone adoption, the fresh-install purge), which reach only this funnel (review
         // 2026-11-27). Local and synchronous; a no-op when nobody signed in with Google here.
         // After an account deletion `disconnectGoogleGrant()` has already read its token.
-        SocialSignInService.endGoogleSession()
+        if endProviderSessions { SocialSignInService.endGoogleSession() }
         // The Apple account link describes THIS session, so it ends with it (SOC-04) — on every
         // path that ends one: sign-out, a dead credential, an undone adoption, the fresh-install
         // purge (a link an earlier install left would otherwise outlive its session).

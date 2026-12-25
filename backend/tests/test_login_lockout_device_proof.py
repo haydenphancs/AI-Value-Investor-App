@@ -205,7 +205,7 @@ def test_ios_stores_the_proof_after_every_verified_sign_in_and_sends_it_on_the_t
     assert "DeviceProofStore.remember(response.deviceToken, for: profile.email)" in \
         body(auth, "func exchangeSupabaseSession(")
     # Sign-out clears the SESSION tokens only — the proof must survive it.
-    assert "DeviceProofStore" not in body(auth, "func clearToken()")
+    assert "DeviceProofStore" not in body(auth, "func clearToken(endProviderSessions: Bool = true)")
 
     store = code("Core/Services/DeviceProofStore.swift")
     assert "KeychainService.shared" in store and "kSecAttrAccessibleAfterFirstUnlock" not in store

@@ -1077,9 +1077,12 @@ class ChatViewModel: ObservableObject {
     /// (`AppState.discardDataForEndedSession`) — a device-global store outliving its session —
     /// and a fetch landing later does not excuse showing it in the meantime.
     ///
-    /// Called from `ContentView` on a real identity change. It matters more since the chat view
-    /// model was hoisted there: it is a `@StateObject` on a permanently opacity-mounted view, so
-    /// nothing tears it down between accounts.
+    /// Called from `ContentView` on a real identity change while it stays mounted (`.restoring`,
+    /// an account switch that never shows the sign-in wall). It matters more since the chat view
+    /// model was hoisted there: it is a `@StateObject` on an opacity-mounted view, so such a
+    /// switch does not tear it down. The wall removes ContentView first, so this never runs for a
+    /// sign-out: the view model is dropped instead, and a turn still in flight finishes on it
+    /// unseen (review 2026-12-25 #4, A5).
     func resetForIdentityChange() {
         resetConversation()
         // A send held for the consent sheet belongs to the account that typed it. Left in place,
@@ -1582,6 +1585,18 @@ class ChatViewModel: ObservableObject {
             if let id = liveId { messages.removeAll { $0.id == id } }  // drop the partial bubble
             streamingMessageId = nil
             isStreaming = false
+
+            // A cancellation this Task did not see: the client refused to send or re-send the turn
+            // across an account change (`APIClient.ensureSameAccount`), or judged a refusal to be
+            // about a session that is gone. Nothing went out for the new account, and nobody is
+            // waiting: this view model belongs to the ended session (the sign-in wall removes
+            // ContentView before its identity reset can cancel the turn). Reconciling read the
+            // old session's history with the new account's token (a 404) and told the new account
+            // its answer might not have been saved (review 2026-12-25 #4, A5).
+            if AppError.from(error).isCancellation {
+                isAITyping = false
+                return
+            }
 
             // A PRE-FLIGHT refusal is terminal: the server rejected the turn before starting
             // generation, so nothing was persisted and nothing is recoverable. Reconciling

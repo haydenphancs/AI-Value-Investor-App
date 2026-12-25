@@ -55,7 +55,9 @@ _AUTH_SIGN_IN = "func signIn(email: String, password: String) async throws -> Us
 _AUTH_CONFIRM = "func confirmEmail(email: String, code: String, password: String) async throws -> UserProfile"
 _AUTH_SIGN_UP = "func signUp("
 _AUTH_EXCHANGE = "func exchangeSupabaseSession(accessToken supabaseToken: String) async throws -> UserProfile"
-_AUTH_CLEAR = "func clearToken()"
+_AUTH_CLEAR = "func clearToken(endProviderSessions: Bool = true)"
+_AUTH_UNDO = "private func undoIfSuperseded(_ attempt: UInt64?, epoch: Int) throws"
+_AUTH_DISCARD = "func discardAdoptedSession(epoch: Int, endProviderSessions: Bool = true) -> Bool"
 _AUTH_FINISH = "func finishSignOut(_ handoff: SignOutHandoff) async"
 _AUTH_RECORD = "private func recordAppleIdentity(_ appleUserID: String?, accountId: String?)"
 _APP_SOCIAL = "func completeSocialSignIn(_ result: SocialSignInResult) async throws"
@@ -248,6 +250,17 @@ def test_a_revoked_apple_credential_signs_out_through_sign_out():
 
 # ── SOC-04: GoogleSignIn ends with the session; deletion revokes its grant ───────────
 
+def _provider_session_opt_outs() -> int:
+    """`endProviderSessions: false` in comment-stripped code, over every Swift file of the app.
+    Read through `Path.read_text`, so the mutation runner's patched read applies."""
+    total = 0
+    for path in sorted(_IOS.rglob("*.swift")):
+        raw = path.read_text(encoding="utf-8")
+        if "endProviderSessions" in raw:
+            total += _strip_swift_comments(raw).count("endProviderSessions: false")
+    return total
+
+
 def _t_google_session_end() -> None:
     social = _code(_SOCIAL)
     assert "GIDSignIn.sharedInstance.signOut()" in _block(social, _END_GOOGLE)
@@ -256,9 +269,30 @@ def _t_google_session_end() -> None:
     assert _in_order(finish, ("SocialSignInService.endGoogleSession()", "if let endedToken")), (
         "finishSignOut no longer signs GoogleSignIn out (first, before the round trips a kill can cut)")
     # Review 2026-11-27: a session the SERVER ended (dead credential, undone adoption, the
-    # fresh-install purge) reaches only clearToken, so the Google SDK must end there too.
+    # fresh-install purge) reaches only clearToken, so the Google SDK must end there too —
+    # by default (review 2026-12-24 #3, F5: only the undo of an overtaken sign-in opts out).
+    assert f"{_AUTH_CLEAR} {{" in _code(_AUTH), "clearToken no longer signs GoogleSignIn out by default"
     assert "SocialSignInService.endGoogleSession()" in _block(_code(_AUTH), _AUTH_CLEAR), (
         "clearToken no longer signs GoogleSignIn out, so a server-ended session leaves it signed in")
+    # Review 2026-12-24 #3, F5: ONLY the undo of an overtaken sign-in keeps GoogleSignIn's state
+    # (the sign-in that overtook it may already hold it); every real session end still ends it.
+    auth = _code(_AUTH)
+    clear = _block(auth, _AUTH_CLEAR)
+    assert re.search(r"\bif endProviderSessions \{ SocialSignInService\.endGoogleSession\(\) \}", clear), (
+        "clearToken no longer signs GoogleSignIn out whenever a session really ends")
+    # Review 2026-12-25 #4, C3: counted over EVERY Swift file of the app, not AuthService alone —
+    # an opt-out added in AppState (its dead-credential end, say) passed the old count.
+    opt_outs = _provider_session_opt_outs()
+    assert opt_outs <= 1, (
+        f"{opt_outs} calls opt out of ending GoogleSignIn (`endProviderSessions: false`) — only the "
+        "undo of an overtaken sign-in may; every real session end must end it (SOC-04)")
+    assert opt_outs == 1 \
+        and "discardAdoptedSession(epoch: epoch, endProviderSessions: false)" in _block(auth, _AUTH_UNDO), (
+        "the undo of an overtaken sign-in ends GoogleSignIn's state, which a newer Google sign-in may "
+        "already hold — its grant then cannot be revoked at account deletion (SOC-04)")
+    assert "self.clearToken(endProviderSessions: endProviderSessions)" in _block(auth, _AUTH_DISCARD), (
+        "the undo of an overtaken sign-in ends GoogleSignIn's state, which a newer Google sign-in may "
+        "already hold — its grant then cannot be revoked at account deletion (SOC-04)")
     after = _block(_code(_APP), _APP_AFTER_DELETE)
     assert _in_order(after, ("SocialSignInService.disconnectGoogleGrant()", "signOut()")), (
         "account deletion no longer disconnects Google BEFORE signing out — the sign-out clears "
@@ -359,7 +393,27 @@ _MUTATIONS = [
      (("authorizationCode: isApple ? authorizationCode : nil", "authorizationCode: authorizationCode"),),
      _t_apple_code, "signInWithProvider no longer sends the authorization code for Apple only"),
     ("google-outlives-server-ended-session", _AUTH,
-     (("        SocialSignInService.endGoogleSession()\n        // The Apple account link", "        // The Apple account link"),),
+     (("        if endProviderSessions { SocialSignInService.endGoogleSession() }\n        // The Apple account link",
+       "        // The Apple account link"),),
+     _t_google_session_end, "clearToken no longer signs GoogleSignIn out"),
+    # Review 2026-12-24 #3, F5: the undo of an overtaken sign-in keeps GoogleSignIn's state.
+    ("undo-ends-newer-google-session", _AUTH,
+     (("discardAdoptedSession(epoch: epoch, endProviderSessions: false)", "discardAdoptedSession(epoch: epoch)"),),
+     _t_google_session_end, "the undo of an overtaken sign-in ends GoogleSignIn's state"),
+    # Review 2026-12-25 #4, C3: an opt-out outside AuthService.
+    ("dead-end-keeps-google", _APP,
+     (("    private func endSessionForDeadCredential() {\n        authService?.clearToken()\n",
+       "    private func endSessionForDeadCredential() {\n        authService?.clearToken(endProviderSessions: false)\n"),),
+     _t_google_session_end, "only the undo of an overtaken sign-in may"),
+    ("discard-drops-its-flag", _AUTH,
+     (("self.clearToken(endProviderSessions: endProviderSessions)", "self.clearToken()"),),
+     _t_google_session_end, "the undo of an overtaken sign-in ends GoogleSignIn's state"),
+    ("google-end-condition-inverted", _AUTH,
+     (("if endProviderSessions { SocialSignInService.endGoogleSession() }",
+       "if !endProviderSessions { SocialSignInService.endGoogleSession() }"),),
+     _t_google_session_end, "clearToken no longer signs GoogleSignIn out whenever a session really ends"),
+    ("server-end-keeps-google", _AUTH,
+     (("func clearToken(endProviderSessions: Bool = true) {", "func clearToken(endProviderSessions: Bool = false) {"),),
      _t_google_session_end, "clearToken no longer signs GoogleSignIn out"),
     ("link-outlives-session", _AUTH,
      (("        AppleSignInStore.clearAccountLink(keychain: keychain)\n    }\n}", "    }\n}"),),

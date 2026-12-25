@@ -273,8 +273,24 @@ struct SignInView: View {
         // An address that still needs confirming deliberately does NOT dismiss — there is no
         // session yet, so `isAuthenticated` stays false and the code screen above remains.
         // Confirming there signs the user in, which is what closes this view.
+        //
+        // Nor does ANOTHER account arriving while the code screen is up (review 2026-12-24 #3,
+        // R4-HOLD-2): the credential stored before this sheet opened is restored about two seconds
+        // after a sign-up returns, and closing then took the new address's code screen away,
+        // usually before the code was read, leaving the user signed in as someone else. With the
+        // code screen up, only that address's session closes this view.
+        //
+        // A session arriving over one already signed in keeps `isAuthenticated` true, so the
+        // profile's address is watched too, in BOTH states: the code screen's own address arriving
+        // over the restored account, and, over the form, any account signed in from it. The form
+        // can sit over a restored session (the user left the code screen, or closed Forgot
+        // password from it), and a sign-in there switched accounts and left the user on a
+        // filled-in form (review 2026-12-25 #4, A2).
         .onChange(of: appState.auth.isAuthenticated) { _, isAuthenticated in
-            if isAuthenticated { dismiss() }
+            if isAuthenticated, sessionClosesThisView() { dismiss() }
+        }
+        .onChange(of: appState.user.profile?.email) { _, _ in
+            if appState.auth.isAuthenticated, sessionClosesThisView() { dismiss() }
         }
     }
 
@@ -427,6 +443,26 @@ struct SignInView: View {
         )
     }
 
+    /// Whether the signed-in session closes this view: always over the form; over the code
+    /// screen only when it is the session of the address the code screen is for (see the
+    /// `.onChange` pair at the end of `body`).
+    private func sessionClosesThisView() -> Bool {
+        guard let pending = pendingConfirmation else { return true }
+        guard Self.comparableAddress(appState.user.profile?.email) == Self.comparableAddress(pending.email) else {
+            Self.log.notice("sign-in sheet: another account's session arrived while the code screen is up — keeping the code screen")
+            return false
+        }
+        return true
+    }
+
+    /// An address as two spellings of one mailbox compare: trimmed, case folded. nil for none.
+    private static func comparableAddress(_ address: String?) -> String? {
+        guard let trimmed = address?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed.lowercased()
+    }
+
     /// "Use a different email": back to the form in the mode it was left in, fields kept so a
     /// mistyped address can be corrected in place.
     private func leaveConfirmation() {
@@ -462,6 +498,10 @@ struct SignInView: View {
                 try await appState.completeSocialSignIn(handshake)
             } catch SocialSignInError.cancelled {
                 // User backed out — not an error.
+            } catch is CancellationError {
+                // Overtaken by a newer sign-in or a sign-out (review 2026-12-24 #3, R4-HOLD-5):
+                // no failure to show or log — the attempt that overtook it owns the outcome.
+                Self.log.notice("Apple sign-in overtaken by a newer sign-in or a sign-out — no message")
             } catch {
                 SocialSignInService.logFailure(error, provider: "apple")
                 errorMessage = friendlyError(error)
@@ -483,6 +523,10 @@ struct SignInView: View {
                 try await appState.completeSocialSignIn(handshake)
             } catch SocialSignInError.cancelled {
                 // User backed out — not an error.
+            } catch is CancellationError {
+                // Overtaken by a newer sign-in or a sign-out (review 2026-12-24 #3, R4-HOLD-5):
+                // no failure to show or log — the attempt that overtook it owns the outcome.
+                Self.log.notice("Google sign-in overtaken by a newer sign-in or a sign-out — no message")
             } catch {
                 SocialSignInService.logFailure(error, provider: "google")
                 errorMessage = friendlyError(error)
@@ -542,6 +586,10 @@ struct SignInView: View {
                         showConfirmation(for: address, codeJustSent: true, signUpMessage: message)
                     }
                 }
+            } catch is CancellationError {
+                // Overtaken by a newer sign-in or a sign-out (review 2026-12-24 #3, R4-HOLD-5):
+                // no failure to show or log — the attempt that overtook it owns the outcome.
+                Self.log.notice("email sign-in overtaken by a newer sign-in or a sign-out — no message")
             } catch {
                 // The password checked out and only the ADDRESS is unconfirmed: the user needs
                 // the code screen, not a red line. Nothing is emailed from here — the old

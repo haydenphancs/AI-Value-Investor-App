@@ -140,11 +140,14 @@ final class StoreKitService: ObservableObject {
     private var reportedByPurchase: Set<UInt64> = []
 
     /// A purchase left unfinished because no session could send its verify: refused before it
-    /// was sent (the `.restoring` window holds no token), or a caller skipped its drain for that
-    /// reason. Apple redelivers it only at the next launch, and a session that heals for the
-    /// same account runs no drain of its own, so it sat unapplied until then (review 2026-12-24,
-    /// item C). The heal pays it (`payOwedDrain`), and any drain clears it: a drain reads every
-    /// unfinished transaction.
+    /// was sent (between restore attempts the `.restoring` window holds no token), or a caller
+    /// skipped its drain for that reason. Apple redelivers it only at the next launch, and a
+    /// session that heals for the same account runs no drain of its own, so it sat unapplied
+    /// until then (review 2026-12-24, item C). The same-account heal pays it (`payOwedDrain`),
+    /// and any drain clears it: a drain reads every unfinished transaction. A verify whose
+    /// refresh could not complete (`.authUnavailable`) sets it too, but that one fails while
+    /// signed in, where no heal follows: the next drain (a Buy Credits visit, Restore Purchases,
+    /// a sign-in) or Apple's redelivery at the next launch sends it (review #3, PUR-2).
     private(set) var drainOwed = false
 
     private init() {}
@@ -557,7 +560,7 @@ final class StoreKitService: ObservableObject {
     /// drain because no session could send it (`drainOwed`).
     func noteDrainOwed() {
         drainOwed = true
-        Self.log.notice("a drain was skipped for want of a session; the next heal runs it")
+        Self.log.notice("a drain was skipped for want of a session; the next heal or sign-in runs it")
     }
 
     /// Run the drain owed to this heal (`drainOwed`). Called by `AppState.onAuthenticated`'s
@@ -572,8 +575,9 @@ final class StoreKitService: ObservableObject {
     }
 
     /// A verify that failed for want of a usable session: refused before it was sent (no
-    /// token), or the refresh that would have carried it could not complete. The transaction
-    /// is fine; no session could send it.
+    /// token), or the refresh that would have carried it could not complete (that one while
+    /// signed in: no heal pays it, see `drainOwed`). The transaction is fine; no session could
+    /// send it.
     private static func owesDrain(_ error: Error) -> Bool {
         switch AppError.from(error) {
         case .signInRequired, .authUnavailable: return true
@@ -585,21 +589,25 @@ final class StoreKitService: ObservableObject {
 
     /// `handle`, ONE verify at a time per transaction (review 2026-12-24, item D).
     ///
-    /// Four callers send transactions here, and nothing stopped two sending the same one: a
-    /// Buy Credits load's drain, a sign-in's drain and the purchase itself all read a pack that
-    /// is still unfinished. Both verifies reached the server, which grants a transaction once
-    /// and answers the second "replay". When the drain's landed first, the purchase told the
-    /// user the pack was "already applied" and their balance "unchanged", over a balance that
-    /// had just gone up. A caller that finds a verify in flight for the same transaction waits
-    /// for that one and is told what it did, and `finish()` (in `handle`, after the verify) runs
-    /// once. Only the purchase reports a grant: a sweep that joined one, or led one a purchase
-    /// joined, counts it as recorded earlier, so the grant is announced once.
+    /// Every send comes here: the purchase, Restore Purchases, the updates listener, and every
+    /// drain (a sign-in's fan-out, a cut fan-out, an owed drain, Buy Credits, Manage
+    /// Subscription, the restore flow). Nothing stopped two sending the same transaction: a Buy
+    /// Credits load's drain, a sign-in's drain and the purchase itself all read a pack that is
+    /// still unfinished. Both verifies reached the server, which grants a transaction once and
+    /// answers the second "replay". When the drain's landed first, the purchase told the user
+    /// the pack was "already applied" and their balance "unchanged", over a balance that had
+    /// just gone up. A caller that finds a verify in flight for the same transaction waits for
+    /// that one and is told what it did, and `finish()` (in `handle`, after the verify) runs
+    /// once. When a purchase takes part, only the purchase reports the grant: a sweep that
+    /// joined it, or led a verify it joined, counts it as recorded earlier. Otherwise the
+    /// caller whose verify went out reports it, and every caller that waited counts it as
+    /// recorded earlier, so the grant is announced once (review #3, PUR-3).
     ///
     /// Not covered: a drain that finishes the transaction before the purchase returns from
     /// Apple's sheet. The purchase then sends its own verify and is told "replay".
     ///
-    /// A verify refused for want of a usable session leaves the transaction unfinished, and owes
-    /// the next heal a drain (`drainOwed`).
+    /// A verify refused for want of a usable session leaves the transaction unfinished and owes
+    /// a drain (`drainOwed`, which says who pays it).
     @discardableResult
     private func handleOnce(
         verificationResult: VerificationResult<Transaction>, origin: String
@@ -625,7 +633,7 @@ final class StoreKitService: ObservableObject {
         let joinedByPurchase = reportedByPurchase.remove(id) != nil
         if case .failure(let error) = outcome, Self.owesDrain(error) {
             drainOwed = true
-            Self.log.notice("a purchase stays unfinished (\(origin, privacy: .public)): no session could send it, so the next heal drains it")
+            Self.log.notice("a purchase stays unfinished (\(origin, privacy: .public)): no session could send it; the next heal or drain sends it")
         }
         let applied = try outcome.get()
         return joinedByPurchase && !interactive ? applied.recordedEarlier : applied

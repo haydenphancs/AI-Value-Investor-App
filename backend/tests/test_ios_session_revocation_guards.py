@@ -97,7 +97,7 @@ def test_the_refresh_token_mirror_follows_every_keychain_write():
     a synchronous Keychain read (`test_ios_launch_no_main_thread_keychain.py`)."""
     code = _code(_AUTH_SERVICE)
     save = _block(code, "private func saveTokens(accessToken: String, refreshToken: String)")
-    clear = _block(code, "func clearToken()")
+    clear = _block(code, "func clearToken(endProviderSessions: Bool = true)")
     load = _block(code, "private func loadStoredRefreshToken() async -> String?")
     assert "refreshTokenMirror = refreshToken" in save, (
         "saveTokens no longer updates the refresh-token mirror — sign-out would name a stale session")

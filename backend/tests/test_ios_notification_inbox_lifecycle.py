@@ -230,6 +230,14 @@ def _a_late_read_answer_asks_again(src: str) -> None:
         "a late answer is written over the badge, or dropped with nothing asking for the count again")
     assert "refreshUnreadCount" not in body and "Task {" not in body, (
         "a tapped read asks for the count itself: in a task nothing awaits, or round through the held reads")
+    # A written answer and a failed send owe nothing: `true` there made every lock-screen tap wait
+    # for a full recount before returning (review 2026-12-24 #3, INBOX-T1).
+    assert re.search(r"unreadCount = result\.unreadCount\s*AppState\.notificationUnreadDidChange\(unreadCount\)\s*"
+                     r"return false\s*\} catch \{", body), (
+        "a written answer owes the caller a recount, or a failed send does")
+    failed = body[body.index("} catch {"):]
+    assert re.findall(r"\breturn\b[^\n]*", failed) == ["return false"], (
+        "a written answer owes the caller a recount, or a failed send does")
 
 
 def _a_count_a_reset_dropped_is_asked_again(src: str) -> None:
@@ -237,8 +245,11 @@ def _a_count_a_reset_dropped_is_asked_again(src: str) -> None:
     A count read in flight then was dropped, and with the tab off screen nothing asked again: the
     badge kept its old number until the next foreground (review 2026-12-24)."""
     body = _block(src, "func refreshUnreadCount() async")
+    # The held reads go out FIRST: the retry's "count owed" is thrown away (`_ =`) only because
+    # the epoch is read after them, so a stale held answer cannot strand this count read
+    # (review 2026-12-24 #3, INBOX-T1).
     _ordered(
-        body, "let epoch = readEpoch", "let session = sessionEpoch",
+        body, "_ = await retryHeldReads()", "let epoch = readEpoch", "let session = sessionEpoch",
         "try await repository.fetchNotifications(limit: 1, before: nil)",
         "guard epoch == readEpoch, !isFullLoadInFlight else {", "unreadCount = page.unreadCount",
     )
@@ -294,7 +305,7 @@ def _an_optimistic_read_counts_only_what_the_list_counted(src: str) -> None:
     state still moves, so a count read already out is not written over it."""
     assert re.fullmatch(
         r"\{\s*guard !ids\.isEmpty else \{ return \}\s*let marked = Set\(ids\)\s*"
-        r"let counted = items\.filter \{ marked\.contains\(\$0\.id\) && !isRead\(\$0\) \}\.count\s*"
+        r"let counted = items\.filter \{ marked\.contains\(\$0\.id\) && !isRead\(\$0\) && \$0\.wasDelivered \}\.count\s*"
         r"readEpoch &\+= 1\s*locallyRead\.formUnion\(marked\)\s*guard counted > 0 else \{ return \}\s*"
         r"unreadCount = max\(0, unreadCount - counted\)\s*AppState\.notificationUnreadDidChange\(unreadCount\)\s*\}",
         _block(src, "private func applyOptimisticRead("),
@@ -706,6 +717,13 @@ _CASES = [
         ("        sessionEpoch &+= 1\n        readEpoch &+= 1\n", "        sessionEpoch &+= 1\n"),
     ]),
     (_a_late_read_answer_asks_again, _VM, [
+        # INBOX-T1: a written answer, or a failed send, owing the caller a recount.
+        ("            unreadCount = result.unreadCount\n            AppState.notificationUnreadDidChange(unreadCount)\n"
+         "            return false\n        } catch {",
+         "            unreadCount = result.unreadCount\n            AppState.notificationUnreadDidChange(unreadCount)\n"
+         "            return true\n        } catch {"),
+        ("            holdRead(dedupKey, sentTo: sentTo, session: session)\n            return false\n        }\n    }\n",
+         "            holdRead(dedupKey, sentTo: sentTo, session: session)\n            return true\n        }\n    }\n"),
         # The answer written whatever moved meanwhile: what 430ff5cf allowed after a same-account reset.
         ("\n            let current = reads == readEpoch\n", "\n            let current = true\n"),
         # Dropped with nothing owed, the count the caller asks for never asked (item A).
@@ -758,8 +776,10 @@ _CASES = [
          "                guard current else {\n\n                    return\n"),
     ]),
     (_an_optimistic_read_counts_only_what_the_list_counted, _VM, [
-        ("let counted = items.filter { marked.contains($0.id) && !isRead($0) }.count", "let counted = marked.count"),
-        (" && !isRead($0) }.count", " }.count"),
+        ("let counted = items.filter { marked.contains($0.id) && !isRead($0) && $0.wasDelivered }.count", "let counted = marked.count"),
+        (" && !isRead($0) && $0.wasDelivered }.count", " && $0.wasDelivered }.count"),
+        # Review 2026-12-24 #3, INBOX-F1: a row whose push never went out was never in the count.
+        (" && !isRead($0) && $0.wasDelivered }.count", " && !isRead($0) }.count"),
         ("        guard counted > 0 else { return }\n", ""),
         ("        readEpoch &+= 1\n        locallyRead.formUnion(marked)\n        guard counted > 0 else { return }\n",
          "        locallyRead.formUnion(marked)\n        guard counted > 0 else { return }\n        readEpoch &+= 1\n"),
@@ -770,6 +790,9 @@ _CASES = [
          "                heldReadKeys.subtract(heldAtSend)\n\n"),
     ]),
     (_a_count_a_reset_dropped_is_asked_again, _VM, [
+        # INBOX-T1: the epoch read before the held reads go out (their stale answer then strands it).
+        ("        _ = await retryHeldReads()\n\n        let epoch = readEpoch\n",
+         "        let epoch = readEpoch\n        _ = await retryHeldReads()\n\n"),
         ("} else if session != sessionEpoch {", "} else if false {"),
         # A count a load overtook, left to nobody (item E).
         ("                if isFullLoadInFlight {\n\n                    countAwaitsLoad = true\n                } else if",

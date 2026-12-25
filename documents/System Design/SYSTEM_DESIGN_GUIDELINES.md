@@ -3550,17 +3550,38 @@ rather than collapsing it into `.unauthenticated`.
 
 **A running sign-in holds restores back (2026-12-24).** Every sign-in (password, sign-up, the
 email code, Apple / Google) moves `AppState.credentialGeneration` when it BEGINS, and sign-out moves
-it too. While any sign-in runs, no restore starts: a trigger that arrives meanwhile is recorded and
-run once the last sign-in returns, and a restore that began earlier is fenced by the generation and
-settles nothing. A sign-in that a newer sign-in or a sign-out overtook adopts nothing, and one
-overtaken during its profile read undoes what it stored (`AuthService` reads the same generation).
-When the last sign-in returns, the session is signed in, or the client carries no token and a
-stored credential has one retry pending. `.authenticated` is never published while the client holds
-no token. *Why:* a restore that started while a sign-in waited on the network took that sign-in's
+it too. While any sign-in runs, no restore starts, and a restore that began earlier is fenced by
+the generation and settles nothing. A trigger that arrives meanwhile (a restore, a join, a
+credential refused during the sign-in) is recorded. If the last sign-in returns with the session
+signed in and a token on the client, that trigger is dropped; signed in with NO token (a refusal
+cleared it), a stored credential is re-checked and nothing stored ends the session. Otherwise the
+client is disarmed (a refresh still in flight can re-arm it afterwards), a stored credential gets
+one retry (that trigger, the backoff already pending, or a new one), and a `.restoring` window with
+nothing stored is resolved to signed out. A sign-in that a newer sign-in or a sign-out overtook
+stores nothing; one overtaken during its profile read clears what it stored, unless a newer sign-in
+or the sign-out already replaced or cleared it, and leaves GoogleSignIn's state to the newer
+sign-in. Neither publishes (`AuthService` reads the same generation). `.authenticated` is never
+published while the client holds no token at that moment (`APIClient.isArmed`). A refused
+request clears only its own session's token, the one it carried or one rotated from it (the same
+`sid`), never another session's (a compare-and-clear under the client's lock). A request that
+started under one account and waited across a change (the pre-flight refresh, the 401 refresh,
+the 5xx pause, the refused-credential path) is refused, silently, as a cancellation once the armed
+token readably belongs to another account: each of those sends is checked against the account the
+request started for (2026-12-24 review #3, widened 2026-12-25 review #4). Two narrow ways stay
+unchecked: a re-send that found no token armed starts over untied, and DEBUG builds' GET-only
+server failover re-sends without the check. An auth error that arrives while a sign-in runs signs
+nobody out and shows nothing (the sign-in settles the session; an action that failed still says
+so); a session still signed in once the sign-in returns is re-checked once, and a session sent to
+re-check its stored credential instead of being ended on the spot is told if that credential is
+dead. A sign-in never publishes the profile of another account than the one the server signed in;
+it settles to `.restoring`, and the restore arms what the Keychain holds. *Why:* a restore that started while a sign-in waited on the network took that sign-in's
 generation as its own; its transient failure disarmed the client, the sign-in then published
 `.authenticated` with no token, and nothing healed that for the rest of the app run. Two sign-ins
 at once (a sign-in sheet swiped away mid-request, then a second sign-in) could also publish one
-account over the other's tokens, and a sign-out during a sign-in could be undone by it.
+account over the other's tokens, and a sign-out during a sign-in could be undone by it. A refresh
+of the earlier session that finished during a sign-in could land its token over the sign-in's and
+publish the earlier account's profile, and a rotation read as another session left a revoked
+session signed in while the refused action failed with no word.
 
 **An expiring access token is refreshed before it is sent (2026-10-01).** The first statement of
 each `APIClient` transport (`request<T>`, the no-body `request`, `downloadData`, `openStream`) is
@@ -4198,16 +4219,22 @@ because that key was already granted.)
 - **A replay returns SUCCESS.** That is what lets iOS call `Transaction.finish()`; an error there
   strands the transaction forever (the failure `PURCHASE_ALREADY_LINKED` / 409 exists to end).
   `credits_granted` is 0 on a replay so the client never claims credits the user can't find.
-- **One verify per transaction on the device (2026-12-24).** The purchase, a sign-in's drain, a Buy
-  Credits drain and the updates listener can each hold the same unfinished pack. They all send it
-  through `StoreKitService.handleOnce`: a caller that finds a verify in flight for that transaction
-  waits for it, and only the purchase reports the grant (any other caller counts it as recorded
-  earlier). Before, a drain that landed first took the grant and the purchase got the replay, so it
-  told the user "already applied, balance unchanged" over a balance that had just gone up. Not
-  covered: a drain that finishes the transaction before the purchase returns from Apple's sheet.
-  A verify refused for want of a session (no token while `.restoring`, or a refresh that could not
-  complete) leaves the purchase unfinished and owes the next heal a drain (`drainOwed`): the
-  same-account heal runs none of its own, and Apple redelivers only at the next launch.
+- **One verify per transaction on the device (2026-12-24).** Every send goes through
+  `StoreKitService.handleOnce`: the purchase, Restore Purchases, the updates listener, and every
+  drain (a sign-in's fan-out, a cut fan-out, an owed drain, Buy Credits, Manage Subscription, the
+  restore flow). A caller that finds a verify in flight for the same transaction waits for it and
+  gets its outcome. When a purchase takes part, only the purchase reports the grant and the other
+  callers count it as recorded earlier; otherwise the caller that sent the verify reports it.
+  Before, a drain that landed first took the grant and the purchase got the replay, so it told the
+  user "already applied, balance unchanged" over a balance that had just gone up. Not covered: a
+  drain that finishes the transaction before the purchase returns from Apple's sheet (the purchase
+  then hears "replay", and `.creditPackPurchased` is not tracked). A verify refused before it was
+  sent for want of a token (the `.restoring` window) leaves the purchase unfinished and owes a
+  drain (`drainOwed`): the same-account heal pays it (`payOwedDrain`; it runs no drain of its own,
+  and Apple redelivers only at the next launch), and any other heal or sign-in drains everything
+  anyway. A verify whose refresh could not complete (`.authUnavailable`) is owed too, but it fails
+  while signed in, so no heal pays it: the next drain does (a Buy Credits visit, Restore), or
+  Apple's redelivery at the next launch.
 - Routing is by product-id **prefix** (`IAP_CREDIT_PACK_PREFIX`), so a pack retired from the
   catalog is still diagnosed as a pack. `tier_for_product` is untouched and still raises
   `UnknownProduct` for anything unmapped. Consumables got a **sibling**,
@@ -8217,13 +8244,16 @@ the "there is no notification but it still shows 1" report.
   discloses the 10 PM to 7 AM earnings hold. It never writes the key to do so: storing it ends the hold.
 - *Inbox.* Everything is marked read only after the first page landed while the reader is still
   there; it is sent when the badge is above 0 OR a loaded unread row is not `deferred`, and a held
-  row keeps its dot. Dots last one visit. Page fetches are fenced by a list generation. Read
-  confirmations are fenced by a session epoch and by a read epoch that moves with every optimistic
-  read, every reset and every answer that writes a count: an answer counted before such a move is
-  not written, and the count is asked for again, awaited by the lock-screen Mark as Read (iOS may
-  suspend the app as soon as it returns). A mark-all clears only the held reads it was sent with,
-  and a count read that stood aside for a full load is asked for if that load publishes no count
-  (2026-12-24). Under a filter, three pages in a row that add nothing visible stop the automatic
+  row keeps its dot. Dots last one visit. Page fetches are fenced by a list generation. Count
+  reads, and the answers of an in-app read and of a tapped push's read, are fenced by a read epoch.
+  It moves with every optimistic read, every reset, every load or mark-all that lands, and every
+  read answer that applies, written or not. An answer counted before such a move is not written,
+  and the count is asked for again; the lock-screen Mark as Read awaits that (iOS may suspend the
+  app as soon as it returns). In-app reads, untagged push reads and mark-alls are also fenced by a
+  session epoch; a tagged push's read applies only while the account it was sent to is signed in.
+  An optimistic read takes off the badge only delivered rows (the server counts `sent` pushes
+  only). A mark-all clears only the held reads it was sent with, and a count read that stood aside
+  for a full load is asked for if that load publishes no count (2026-12-24). Under a filter, three pages in a row that add nothing visible stop the automatic
   paging and offer "Load more". Rows fold by kind, ticker and `whale_id`.
 - *Taps and sign-out.* Session end removes delivered notifications from Notification Center. A
   parked tap is dropped after 10 minutes, or when a known different account signs in. A mark-read

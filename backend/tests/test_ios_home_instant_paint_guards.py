@@ -515,6 +515,9 @@ _TRANSPORTS = {
 }
 _PREFLIGHT_HEADER = "private func refreshArmedTokenIfExpired(for endpoint: APIEndpoint) async"
 _PREFLIGHT_CALL = "await refreshArmedTokenIfExpired(for: endpoint)"
+# Read before the pre-flight: the account the request is started for (no I/O, nothing sent). Pinned
+# in test_ios_request_account_tie.py (review 2026-12-24 #3, F1).
+_ACCOUNT_CAPTURE = "let startedFor = account(of: authToken)"
 _SINGLE_FLIGHT_CALL = re.compile(r"\brefreshTokenSingleFlight\s*\(")
 
 
@@ -531,7 +534,10 @@ def _check_preflight_runs_first_in_every_transport(s):
     api = s["api"]
     for name, header in _TRANSPORTS.items():
         body = _block(api, header)
-        assert body[1:].lstrip().startswith(_PREFLIGHT_CALL + "\n"), (
+        first = body[1:].lstrip()
+        if first.startswith(_ACCOUNT_CAPTURE + "\n"):
+            first = first[len(_ACCOUNT_CAPTURE):].lstrip()
+        assert first.startswith(_PREFLIGHT_CALL + "\n"), (
             f"{name}: the pre-flight refresh is not the transport's first statement — an expired "
             "token is sent, 401s, and costs a second round trip"
         )
@@ -1241,15 +1247,18 @@ MUTATIONS: list[tuple[str, str, str, Callable[[str], str]]] = [
     ("skeleton-no-shimmer", "skeleton_inert", "skeleton", _rm(".shimmer()")),
     # ── A3 (5th field: the assertion message the guard must fail WITH) ──
     ("preflight-missing-in-downloadData", "preflight_first_everywhere", "api",
-     _sub(r"(allowAuthRetry: Bool = true\) async throws -> Data \{\n)\s*await refreshArmedTokenIfExpired\(for: endpoint\)\n",
-          r"\1"),
+     _sub(r"(allowAuthRetry: Bool = true\) async throws -> Data \{\n\s*let startedFor = account\(of: authToken\)\n)"
+          r"\s*await refreshArmedTokenIfExpired\(for: endpoint\)\n", r"\1"),
      "downloadData: the pre-flight refresh is not the transport's first statement"),
     ("preflight-after-buildRequest", "preflight_first_everywhere", "api",
-     _sub(r"(\) async throws -> T \{\n)(\s*await refreshArmedTokenIfExpired\(for: endpoint\)\n)"
-          r"(\s*let request = try buildRequest\(for: endpoint\)\n)", r"\1\3\2"),
+     _sub(r"(\) async throws -> T \{\n\s*let startedFor = account\(of: authToken\)\n)"
+          r"(\s*await refreshArmedTokenIfExpired\(for: endpoint\)\n)"
+          r"(\s*try ensureSameAccount\(as: startedFor\)\n\s*let request = try buildRequest\(for: endpoint\)\n)",
+          r"\1\3\2"),
      "request<T>: the pre-flight refresh is not the transport's first statement"),
     ("preflight-missing-in-openStream", "preflight_first_everywhere", "api",
-     _sub(r"(-> URLSession\.AsyncBytes \{\n)\s*await refreshArmedTokenIfExpired\(for: endpoint\)\n(\s*do \{)", r"\1\2"),
+     _sub(r"(-> URLSession\.AsyncBytes \{\n\s*let startedFor = account\(of: authToken\)\n)"
+          r"\s*await refreshArmedTokenIfExpired\(for: endpoint\)\n", r"\1"),
      "openStream: the pre-flight refresh is not the transport's first statement"),
     ("preflight-clears-token", "preflight_never_ends_session", "api",
      _sub(r"(case \.transientFailure, \.credentialRejected:)", r"\1\n            authToken = nil"),

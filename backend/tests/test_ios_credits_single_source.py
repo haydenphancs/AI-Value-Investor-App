@@ -729,6 +729,7 @@ _RETRY_COND = (
     "               endpoint.method.isSafeToRetryAfterServerError,\n"
     "               !endpoint.isBillableRead {\n"
     "                try await Task.sleep(nanoseconds: 1_000_000_000) // 1 second\n"
+    "                try ensureSameAccount(as: account(of: Self.bearer(of: request)))\n"
     "                return try await self.request(")
 _BODY_FAILOVER = "        guard !endpoint.isBillableRead else { throw originalError }\n"
 _STALE_AUTH = "        guard auth.isAuthenticated else { return }\n        guard creditsReadSeq > 0 else { return }\n"

@@ -3548,6 +3548,20 @@ flaky launch left a signed-in user running as a guest — with a perfectly good 
 Keychain — for the entire app run. `AuthStatus.restoring` exists to represent that state honestly
 rather than collapsing it into `.unauthenticated`.
 
+**A running sign-in holds restores back (2026-12-24).** Every sign-in (password, sign-up, the
+email code, Apple / Google) moves `AppState.credentialGeneration` when it BEGINS, and sign-out moves
+it too. While any sign-in runs, no restore starts: a trigger that arrives meanwhile is recorded and
+run once the last sign-in returns, and a restore that began earlier is fenced by the generation and
+settles nothing. A sign-in that a newer sign-in or a sign-out overtook adopts nothing, and one
+overtaken during its profile read undoes what it stored (`AuthService` reads the same generation).
+When the last sign-in returns, the session is signed in, or the client carries no token and a
+stored credential has one retry pending. `.authenticated` is never published while the client holds
+no token. *Why:* a restore that started while a sign-in waited on the network took that sign-in's
+generation as its own; its transient failure disarmed the client, the sign-in then published
+`.authenticated` with no token, and nothing healed that for the rest of the app run. Two sign-ins
+at once (a sign-in sheet swiped away mid-request, then a second sign-in) could also publish one
+account over the other's tokens, and a sign-out during a sign-in could be undone by it.
+
 **An expiring access token is refreshed before it is sent (2026-10-01).** The first statement of
 each `APIClient` transport (`request<T>`, the no-body `request`, `downloadData`, `openStream`) is
 `refreshArmedTokenIfExpired(for:)`. When the armed token's `exp` (read with `WidgetJWT.expiry`) is
@@ -4184,6 +4198,16 @@ because that key was already granted.)
 - **A replay returns SUCCESS.** That is what lets iOS call `Transaction.finish()`; an error there
   strands the transaction forever (the failure `PURCHASE_ALREADY_LINKED` / 409 exists to end).
   `credits_granted` is 0 on a replay so the client never claims credits the user can't find.
+- **One verify per transaction on the device (2026-12-24).** The purchase, a sign-in's drain, a Buy
+  Credits drain and the updates listener can each hold the same unfinished pack. They all send it
+  through `StoreKitService.handleOnce`: a caller that finds a verify in flight for that transaction
+  waits for it, and only the purchase reports the grant (any other caller counts it as recorded
+  earlier). Before, a drain that landed first took the grant and the purchase got the replay, so it
+  told the user "already applied, balance unchanged" over a balance that had just gone up. Not
+  covered: a drain that finishes the transaction before the purchase returns from Apple's sheet.
+  A verify refused for want of a session (no token while `.restoring`, or a refresh that could not
+  complete) leaves the purchase unfinished and owes the next heal a drain (`drainOwed`): the
+  same-account heal runs none of its own, and Apple redelivers only at the next launch.
 - Routing is by product-id **prefix** (`IAP_CREDIT_PACK_PREFIX`), so a pack retired from the
   catalog is still diagnosed as a pack. `tier_for_product` is untouched and still raises
   `UnknownProduct` for anything unmapped. Consumables got a **sibling**,
@@ -8193,9 +8217,14 @@ the "there is no notification but it still shows 1" report.
   discloses the 10 PM to 7 AM earnings hold. It never writes the key to do so: storing it ends the hold.
 - *Inbox.* Everything is marked read only after the first page landed while the reader is still
   there; it is sent when the badge is above 0 OR a loaded unread row is not `deferred`, and a held
-  row keeps its dot. Dots last one visit. Page fetches are fenced by a list generation and read
-  confirmations by a session epoch. Under a filter, three pages in a row that add nothing visible
-  stop the automatic paging and offer "Load more". Rows fold by kind, ticker and `whale_id`.
+  row keeps its dot. Dots last one visit. Page fetches are fenced by a list generation. Read
+  confirmations are fenced by a session epoch and by a read epoch that moves with every optimistic
+  read, every reset and every answer that writes a count: an answer counted before such a move is
+  not written, and the count is asked for again, awaited by the lock-screen Mark as Read (iOS may
+  suspend the app as soon as it returns). A mark-all clears only the held reads it was sent with,
+  and a count read that stood aside for a full load is asked for if that load publishes no count
+  (2026-12-24). Under a filter, three pages in a row that add nothing visible stop the automatic
+  paging and offer "Load more". Rows fold by kind, ticker and `whale_id`.
 - *Taps and sign-out.* Session end removes delivered notifications from Notification Center. A
   parked tap is dropped after 10 minutes, or when a known different account signs in. A mark-read
   that did not reach the server is retried on sign-in, session heal and foreground.

@@ -376,6 +376,9 @@ final class AppState {
     func configure(apiClient: APIClient, authService: AuthService) {
         self.apiClient = apiClient
         self.authService = authService
+        // A sign-in that a newer one or a sign-out overtook adopts nothing (`AuthService`), and this
+        // is how it knows: the generation each sign-in and `signOut` move when they begin.
+        authService.signInGeneration = { [weak self] in self?.credentialGeneration ?? 0 }
 
         // Adopt a purchase as soon as the backend records it. StoreKitService posts this from
         // the single funnel that covers interactive purchases AND Transaction.updates replays;
@@ -617,15 +620,24 @@ final class AppState {
     /// `@MainActor`, so this check-and-set cannot interleave.
     func restoreSession(trigger: String) async {
         if let inFlight = restoreTask {
+            // While a sign-in runs, the restore in flight began before it and is superseded by it:
+            // it settles nothing, so this trigger would be lost. Recorded instead; `endSignInHold`
+            // runs it once no sign-in is left (review 2026-12-24, items 3 and 5).
+            if !signInsInFlight.isEmpty {
+                restoreHeldForSignIn = true
+            }
             await inFlight.value
             return
         }
         let task = Task { @MainActor in
             await self.performRestore(trigger: trigger)
+            // Cleared by the restore itself, before anything awaiting it resumes. Cleared after
+            // `await task.value` instead, a trigger arriving in between joined a restore that had
+            // already finished, and nothing ran for it.
+            self.restoreTask = nil
         }
         restoreTask = task
         await task.value
-        restoreTask = nil
     }
 
     /// Schedule the next bounded backoff attempt after a TRANSIENT failure.
@@ -642,6 +654,9 @@ final class AppState {
         restoreBackoffTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
             guard !Task.isCancelled else { return }
+            // It has fired, so no retry is pending any more. `endSignInHold` reads this to decide
+            // whether a session needs one; left set, a fired retry looked pending (item 7).
+            self?.restoreBackoffTask = nil
             await self?.restoreSessionIfNeeded(trigger: "backoff")
         }
     }
@@ -664,6 +679,16 @@ final class AppState {
             await restoreSessionIfNeeded(trigger: "auth-required-response")
 
         case .credentialRejected:
+            // While a sign-in runs, the credential that failed may be the PREVIOUS one, and the
+            // Keychain may already hold the new one: ending "the session" here deleted the new
+            // account's tokens, and the sign-in then published `.authenticated` with none (review
+            // 2026-12-24, item 6). The sign-in settles the session itself. Once none is left, a
+            // restore re-checks whatever is stored (`endSignInHold`).
+            guard signInsInFlight.isEmpty else {
+                restoreHeldForSignIn = true
+                Self.signInHoldLog.notice("a refused credential during a sign-in — not ending the session; a restore re-checks it once the sign-in returns")
+                return
+            }
             // Presented, rejected, refresh failed. The session is genuinely over.
             guard auth.status == .authenticated || authService?.hasStoredToken == true else { return }
             endSessionForDeadCredential()
@@ -704,17 +729,20 @@ final class AppState {
     ///    `.authenticated`. On a 401 (expired), try ONE refresh then retry.
     ///  - Any hard failure  → drop to guest (never a login wall).
     private func performRestore(trigger: String) async {
-        // A sign-in that is still running settles the session itself (`signInInFlight`). Checked
-        // before the capture below, with nothing in between: a restore started now would take the
-        // sign-in's own generation and pass every guard in this method.
-        guard signInInFlight != credentialGeneration else {
+        // While ANY sign-in runs, no restore starts (`signInsInFlight`). It is this method's first
+        // statement, checked before the capture below with nothing in between: a restore started
+        // now would take a running sign-in's generation as its own and pass every guard in this
+        // method. Every sign-in counts, not only the newest one, and a sign-out does not end the
+        // hold (review 2026-12-24, item 1).
+        guard signInsInFlight.isEmpty else {
             restoreHeldForSignIn = true
-            print("ℹ️ [AppState] restore (\(trigger)) held — a sign-in is running and settles the session itself")
+            Self.signInHoldLog.notice("restore (\(trigger, privacy: .public)) held — a sign-in is running and settles the session itself")
             return
         }
-        // Captured BEFORE the first await. Any interactive sign-in that lands while this is
-        // suspended bumps it, and `enterRestoringWindow` then refuses to disarm a token that
-        // is no longer the one this restore was validating.
+        // Captured BEFORE the first await. A sign-in that BEGINS while this is suspended, or a
+        // sign-out, bumps it; every exit below then leaves the session alone. That covers a
+        // sign-in that has not stored its credential yet, or never will: the sign-in, not this
+        // restore, decides what the session is now.
         let generation = credentialGeneration
         // Read OFF the main thread (`loadStoredToken`): at launch this runs while the splash is
         // up, and a stalled securityd must not freeze it. A fresh read, not the launch Task's
@@ -764,7 +792,10 @@ final class AppState {
             auth.status = .restoring
         }
 
-        await apiClient.setAuthToken(token)
+        // Synchronous, so it lands in the turn of the generation check above. Through an actor hop,
+        // a sign-in that began in between disarmed the client first, and this restore's older token
+        // then landed on top of it, carried by every request the sign-in's wait let through (item 5).
+        apiClient.armAuthToken(token)
 
         // Own the refresh decision here (allowAuthRetry:false bypasses the APIClient
         // interceptor) so a TRANSIENT failure is never mistaken for a dead session.
@@ -804,6 +835,13 @@ final class AppState {
             // Access token rejected → fall through to an explicit refresh.
         }
 
+        // A sign-in or sign-out that landed during the profile read owns the session now. A refresh
+        // from here would spend THIS credential's refresh token and save and arm the rotated pair
+        // while the sign-in runs (review 2026-12-24, item 5).
+        guard generation == credentialGeneration else {
+            Self.signInHoldLog.notice("restore superseded before its refresh — the newer credential owns the session")
+            return
+        }
         do {
             try await authService.refreshToken()
         } catch {
@@ -818,15 +856,18 @@ final class AppState {
                 // user straight back out and wiped their device-global state. A sign-out that
                 // landed instead has already done this teardown itself.
                 //
-                // One check is enough although `setAuthToken(nil)` below suspends again: a
-                // sign-in bumps the counter BEFORE its own network round-trip, so one that
-                // could complete during that hop has already failed this guard.
+                // One check, and nothing after it suspends: the disarm is the synchronous one, so
+                // from here to `.unauthenticated` is one main-actor turn. Through the actor hop it
+                // had (`await apiClient.setAuthToken(nil)`), a fan-out suspended in
+                // `onAuthenticated` could resume before the identity moved, pass its fence and run
+                // its hydrates and the widget's settle for the session ending here (review
+                // 2026-12-24, item H; the same window `enterRestoringWindow` closed).
                 guard generation == credentialGeneration else {
                     print("ℹ️ [AppState] restore superseded mid-refresh — not ending the newer session")
                     return
                 }
                 authService.clearToken()
-                await apiClient.setAuthToken(nil)
+                _ = apiClient.disarmAuthToken()
                 user = UserState()
                 // The session is definitively over (the refresh token itself is dead), so this is
                 // a sign-out in everything but name — drop the Learn data with it, exactly as
@@ -887,15 +928,18 @@ final class AppState {
     /// Funnelled into one method so a future `.restoring` branch cannot forget to record it.
     private func enterRestoringWindow(generation: UInt64) async {
         guard generation == credentialGeneration else {
-            // A newer credential was installed while this restore was in flight — the user
-            // signed in. Disarming now would strip a good token off the client while the UI
-            // says authenticated, and nothing would ever put it back.
+            // A sign-in began, or a sign-out ran, while this restore was in flight, and it owns the
+            // session now, whether it has stored its credential yet, settles its own `.restoring`
+            // window or fails and leaves the old one (`endSignInHold` then gives that a retry).
+            // Disarming here stripped a token a sign-in had just armed, under a UI that says
+            // authenticated, and nothing ever put it back.
             return
         }
         // All of it in this one turn of the main actor, the check above included: the disarm is
         // the synchronous one (`disarmAuthToken`). Through an actor hop, a fan-out suspended in
         // `onAuthenticated` could resume between the check and the identity bump, pass its fence
-        // and send its calls with no token, owing nothing (review 2026-12-24).
+        // and have its calls refused before they were sent (no token), owing nothing (review
+        // 2026-12-24).
         _ = apiClient.disarmAuthToken()
         noteCredentialDisarmed()
         didWriteAsGuestWhileRestoring = true
@@ -1018,6 +1062,24 @@ final class AppState {
         guard identity == identityGeneration else {
             WidgetRefreshService.shared.noteSettleRefused()
             print("[AppState] session ended while its guest claim was in flight — not publishing .authenticated")
+            return
+        }
+        // The backstop, in the same turn as the fence above and the publish below: never
+        // `.authenticated` over a client with no token. Nothing heals that state (every trigger
+        // goes through `restoreSessionIfNeeded`, which skips a signed-in session), and each way
+        // the review found to reach it (overlapping sign-ins, a sign-out or a refused older
+        // credential during one) went through here (review 2026-12-24, items 1, 2 and 6).
+        guard apiClient.isArmed else {
+            WidgetRefreshService.shared.noteSettleRefused()
+            if authService.hasStoredToken {
+                // A stored credential the client is not carrying: let a restore check it.
+                Self.signInHoldLog.warning("session settled with no token on the client — not publishing .authenticated; re-checking the stored credential")
+                await enterRestoringWindow(generation: credentialGeneration)
+            } else {
+                // Nothing stored either: this session is over, so end it the way a dead one ends.
+                Self.signInHoldLog.error("session settled with no token on the client and none stored — not publishing .authenticated; ending it")
+                endSessionForDeadCredential()
+            }
             return
         }
         auth.status = .authenticated
@@ -1158,8 +1220,16 @@ final class AppState {
             // Self-gating: a no-op when there is no pending token, so a healthy reconnect
             // still performs zero network calls.
             PushNotificationManager.shared.flushPendingToken()
-            // A read of a tapped push that the `.restoring` window refused. Self-gating too.
-            Task { await NotificationInboxViewModel.shared.retryHeldReads() }
+            // A purchase whose verify was refused before it was sent, for want of a session (the
+            // `.restoring` window): Apple delivers it again only at the next launch, and this
+            // branch runs no drain of its own. Self-gating (review 2026-12-24, item C).
+            StoreKitService.shared.payOwedDrain()
+            // A read of a tapped push that the `.restoring` window refused. Self-gating too. A
+            // read whose answer was counted before read state moved asks for the count again.
+            Task {
+                let inbox = NotificationInboxViewModel.shared
+                if await inbox.retryHeldReads() { await inbox.refreshUnreadCount() }
+            }
             // This account's last fan-out stopped at its identity fence while the account stayed
             // signed in (`noteCutFanOut`), so the work below that fence never ran. Once, here.
             if fanOutOwedTo == userId {
@@ -1273,11 +1343,17 @@ final class AppState {
     /// left is a disarm that kept the account (`enterRestoringWindow`). Every heal from there takes
     /// `onAuthenticated`'s same-account branch, which never did the work below the fence, so it
     /// waited for the next launch (2026-12-24). It is owed to this account and runs once: here when
-    /// the session has already healed, else at the heal. The one known cause, a restore of a
-    /// sign-in's own credential failing for a transient reason while that sign-in's fan-out ran, is
-    /// closed now (a running sign-in holds restores back, `signInInFlight`): this is a backstop.
+    /// the session has already healed, else at the heal. The first cause found was a restore of a
+    /// sign-in's own credential failing for a transient reason while that sign-in's fan-out ran.
+    /// A running sign-in now holds every restore back (`signInsInFlight`), so no path is known to
+    /// reach this any more. "Closed" was claimed once before and was wrong (review 2026-12-24), so
+    /// this stays as a backstop for a path nobody has found.
     private func noteCutFanOut(userId: String?, fanOut: Int) {
-        guard let userId, userId == lastAuthenticatedUserId, fanOut == fanOutsStarted else { return }
+        guard let userId, userId == lastAuthenticatedUserId, fanOut == fanOutsStarted else {
+            // Said too: nothing else records that a fan-out was cut (review 2026-12-24, item I).
+            Self.fanOutLog.notice("fan-out cut at its identity fence; nothing owed: the session ended, or a newer fan-out runs")
+            return
+        }
         if auth.status == .authenticated, user.profile?.id == userId {
             Self.fanOutLog.notice("fan-out cut at its identity fence; the session has healed already, so it is finished now")
             finishCutFanOut(userId: userId)
@@ -1291,15 +1367,22 @@ final class AppState {
     /// which the system keeps.
     private static let fanOutLog = Logger(subsystem: "com.phan.caydex", category: "auth")
 
+    /// The sign-in hold's lines (`performRestore`, `restoreSession`, `handleAuthFailure`,
+    /// `endSignInHold`, the backstop in `establishAuthenticatedSession`): a held restore, how each
+    /// hold ended, and what the session was left with. Before, these went to `print`, which the
+    /// unified log does not keep (review 2026-12-24, item 10).
+    private static let signInHoldLog = Logger(subsystem: "com.phan.caydex", category: "auth")
+
     /// What a cut fan-out skipped, or ran while its calls were refused, that the same-account
     /// branch does not do itself. The unfinished-purchase drain and the credits read sit above the
-    /// fence, but the disarm that cut it landed during them, so their calls may have gone out
-    /// without a token; both are safe to repeat (a recorded transaction answers "replay"), drain
-    /// first so the balance read counts what it applied, as in the fan-out. Then the Learn progress
-    /// kept at the last session end (restored before the Learn stores hydrate, as in the fan-out),
-    /// the Learn stores, and the unread badge. The settings hydrate (`resumeSyncIfNeeded` hydrates a
-    /// process that never did), the push token, the Saturday summary and the widget are that
-    /// branch's own calls, so they are not repeated here.
+    /// fence, but the disarm that cut it landed during them, so their calls may have been refused
+    /// before they were sent (no token: `APIClient.buildRequest` refuses a `.signInRequired` call).
+    /// Both are safe to repeat (a recorded transaction answers "replay"), the drain first so the
+    /// balance read counts what it applied, as in the fan-out. Then the Learn progress kept at the
+    /// last session end (restored before the Learn stores hydrate, as in the fan-out), the Learn
+    /// stores, and the unread badge. The settings hydrate (`resumeSyncIfNeeded` hydrates a process
+    /// that never did), the push token, the Saturday summary, the drain a refused purchase owes
+    /// (`payOwedDrain`) and the widget are that branch's own calls, so they are not repeated here.
     private func finishCutFanOut(userId: String) {
         Task { [weak self] in
             await StoreKitService.shared.drainUnfinishedTransactions()
@@ -1468,7 +1551,10 @@ final class AppState {
     /// `enterRestoringWindow()`. Consumed by the next successful `onAuthenticated`.
     private var didWriteAsGuestWhileRestoring = false
 
-    /// Bumped whenever a NEWER credential is installed — any interactive sign-in.
+    /// Bumped when a sign-in BEGINS (`signIn`, `signUp`, `confirmEmail`, `completeSocialSignIn`),
+    /// before its network round trip and whether or not it ever stores a credential, and by
+    /// `signOut`. Nothing else moves it: `AuthService.refreshToken()` stores a rotated pair without
+    /// a bump, and a dead credential's teardown does not bump it either.
     ///
     /// `restoreSession` is single-flight only against ITSELF: an interactive `signIn` runs
     /// outside `restoreTask`, so a backoff retry can be suspended mid-flight while the user
@@ -1479,24 +1565,33 @@ final class AppState {
     /// `restoreSessionIfNeeded`, whose guard is `auth.status != .authenticated`. Terminal for
     /// the app run, with every `.guestAllowed` write silently going to the guest partition.
     /// A restore that starts AFTER the bump, while that sign-in is still running, would take the
-    /// new value as its own, so it does not start at all (`signInInFlight`).
+    /// new value as its own, so it does not start at all (`signInsInFlight`). `AuthService` reads
+    /// it too: a sign-in that a newer bump overtook adopts nothing (`AuthService.signInGeneration`).
     private var credentialGeneration: UInt64 = 0
 
-    /// The `credentialGeneration` of a sign-in that is still running (`signIn`, `signUp`,
-    /// `confirmEmail`, `completeSocialSignIn`), from its bump until it returns, else nil. While it
-    /// is the current value, no restore starts (`performRestore`).
+    /// The `credentialGeneration` of every sign-in still running, from its bump until it returns.
+    /// While the set is non-empty, no restore starts (`performRestore`). A set rather than the one
+    /// newest value: with one slot, a newer sign-in returning first, or a `signOut` moving the
+    /// generation, ended the hold while an older sign-in still ran (review 2026-12-24, item 1).
+    /// Each sign-in inserts its own value and removes it (`endSignInHold`); nothing else writes it.
     ///
     /// The bump fences off a restore that was ALREADY running. One that starts after it, while the
     /// sign-in waits on the network (a foreground, the network coming back, a refused request),
     /// took the sign-in's own value, so none of its guards could tell the two apart. It read the
     /// token the sign-in had just stored, and its transient failure disarmed the client. The
     /// sign-in then published `.authenticated` over a client with no token, and nothing healed that
-    /// for the rest of the app run. The sign-in settles the session itself: `.authenticated`, its
-    /// own `.restoring` window with a retry (`settleSessionWithoutProfile`), or signed out.
-    private var signInInFlight: UInt64?
+    /// for the rest of the app run.
+    ///
+    /// How a sign-in leaves the session: `.authenticated`, or its own `.restoring` window with a
+    /// retry (`settleSessionWithoutProfile`), or signed out after a refused credential. One that
+    /// fails before it stores anything, one that ends in `.needsEmailConfirmation`, and one a newer
+    /// sign-in or a sign-out overtook leave the status as it was. `endSignInHold` then gives a
+    /// stored credential its retry.
+    private var signInsInFlight: Set<UInt64> = []
 
-    /// A restore that `signInInFlight` held back. When that sign-in returns, the restore runs if
-    /// the session still needs one (`endSignInHold`).
+    /// A restore that `signInsInFlight` held back: a trigger that found a sign-in running
+    /// (`performRestore`, `restoreSession`) or a credential refused during one (`handleAuthFailure`).
+    /// Once no sign-in is left, the restore runs if the session still needs one (`endSignInHold`).
     private var restoreHeldForSignIn = false
 
     /// The `sub` of the credential this launch's one Keychain read found (the same value the
@@ -2194,20 +2289,90 @@ final class AppState {
         GuestIdentity.rotateForEndedSession()
     }
 
-    /// End the hold a sign-in put on restores (`signInInFlight`) when that sign-in returns, and run
-    /// a restore it held back if the session still needs one. A sign-in that ended
-    /// `.authenticated` needs none, and one that ended in its own `.restoring` window scheduled its
-    /// own retry. What is left is a sign-in that failed before it stored anything, with an earlier
-    /// credential still unused.
+    /// End the hold a sign-in put on restores when that sign-in returns (its `defer`). Restores
+    /// stay held while any other sign-in still runs. When the last one returns, the session is
+    /// left in a state that heals by itself:
+    ///  • `.authenticated`: a sign-in settled it, and a held restore is not needed.
+    ///  • otherwise no token stays on the client. A restore that armed one before a sign-in began,
+    ///    or a refresh still in flight then, can leave one, carried under a UI that says not
+    ///    signed in. A stored credential then gets ONE pending retry: the one its own `.restoring`
+    ///    window scheduled, the restore this hold kept back (run now), or a fresh backoff. Each
+    ///    sign-in cancels the pending backoff when it begins, and a sign-in that stored nothing
+    ///    left the session with no retry at all (review 2026-12-24, item 4).
+    ///  • with nothing stored, a `.restoring` session is resolved to signed out by a restore
+    ///    (`performRestore`'s no-token branch): an overtaken sign-in may have undone the
+    ///    credential it had stored over the earlier one.
     private func endSignInHold(_ generation: UInt64) {
-        guard signInInFlight == generation else { return }
-        signInInFlight = nil
-        guard restoreHeldForSignIn else { return }
+        guard signInsInFlight.remove(generation) != nil else { return }
+        guard signInsInFlight.isEmpty else {
+            Self.signInHoldLog.notice("a sign-in returned; restores stay held for the \(self.signInsInFlight.count, privacy: .public) still running")
+            return
+        }
+        let held = restoreHeldForSignIn
         restoreHeldForSignIn = false
-        // `restoreBackoffTask` was nil when the sign-in began (`cancelRestoreBackoff`), and while
-        // restores were held only the sign-in's own `.restoring` window could schedule a retry.
-        guard hasUnusedStoredCredential, restoreBackoffTask == nil else { return }
-        Task { await restoreSessionIfNeeded(trigger: "held-for-sign-in") }
+        guard auth.status != .authenticated else {
+            Self.signInHoldLog.notice("sign-in hold ended: the session is signed in (a restore was held: \(held, privacy: .public))")
+            return
+        }
+        if apiClient.disarmAuthToken() != nil {
+            noteCredentialDisarmed()
+            // As `enterRestoringWindow` records it: requests go out tokenless until the heal.
+            didWriteAsGuestWhileRestoring = true
+            Self.signInHoldLog.notice("sign-in hold ended with a token on the client and the session not signed in — disarmed")
+        }
+        if authService.hasStoredToken {
+            if restoreBackoffTask != nil {
+                Self.signInHoldLog.notice("sign-in hold ended: a stored credential, its retry already scheduled")
+            } else if held {
+                Self.signInHoldLog.notice("sign-in hold ended: running the restore it held back")
+                Task { await self.restoreFresh(trigger: "held-for-sign-in") }
+            } else {
+                Self.signInHoldLog.notice("sign-in hold ended: a stored credential with no retry pending — scheduling one")
+                scheduleRestoreBackoff()
+            }
+        } else if auth.status == .restoring {
+            Self.signInHoldLog.notice("sign-in hold ended: .restoring with nothing stored — resolving it")
+            Task { await self.restoreFresh(trigger: "sign-in-left-nothing") }
+        } else {
+            Self.signInHoldLog.notice("sign-in hold ended: nothing stored, nothing to restore")
+        }
+    }
+
+    /// A restore that never joins the one in flight. Any restore still running here began before a
+    /// sign-in that has since returned, so that sign-in superseded it and it settles nothing:
+    /// joined, this trigger was dropped too (review 2026-12-24, item 3).
+    private func restoreFresh(trigger: String) async {
+        if let inFlight = restoreTask {
+            await inFlight.value
+        }
+        guard auth.status != .authenticated else { return }
+        await restoreSession(trigger: trigger)
+    }
+
+    /// At a sign-in's start, while the session is not signed in: no token stays on the client
+    /// while it runs. A restore that armed the earlier credential before the bump would keep it on
+    /// every request the sign-in's wait lets through, and that restore is superseded and will not
+    /// disarm it (review 2026-12-24, item 5). The Keychain copy is kept; `endSignInHold` gives it
+    /// its retry if the sign-in stores nothing.
+    private func disarmForSignIn() {
+        guard auth.status != .authenticated, apiClient.disarmAuthToken() != nil else { return }
+        noteCredentialDisarmed()
+        // As `enterRestoringWindow` records it: what goes out while this runs goes out tokenless,
+        // so a heal of the same account claims the guest partition too.
+        didWriteAsGuestWhileRestoring = true
+        Self.signInHoldLog.notice("sign-in began while a restore held the client armed — disarmed until the sign-in settles")
+    }
+
+    /// After a sign-in's `AuthService` call returns its profile: if a newer sign-in or a sign-out
+    /// began meanwhile, that one owns the session, and this one publishes nothing. Without it, a
+    /// late answer published its account over the newer one's tokens (review 2026-12-24, item 1).
+    /// `AuthService` already adopts nothing for an overtaken sign-in and undoes one overtaken during
+    /// its profile read; this is the backstop, at the step where the profile would be published.
+    private func ensureSignInIsCurrent(_ generation: UInt64) throws {
+        guard generation == credentialGeneration else {
+            Self.signInHoldLog.notice("a sign-in returned after a newer sign-in or a sign-out began — not publishing its profile")
+            throw CancellationError()
+        }
     }
 
     /// Sign in. Throws on failure so the SignInView can render the error inline.
@@ -2217,10 +2382,11 @@ final class AppState {
         credentialGeneration &+= 1
         let generation = credentialGeneration
         // Hold back any restore that starts while this runs, too: it would take this generation as
-        // its own (`signInInFlight`). Every exit ends the hold, a thrown one included.
-        signInInFlight = generation
+        // its own (`signInsInFlight`). Every exit ends the hold, a thrown one included.
+        signInsInFlight.insert(generation)
         defer { endSignInHold(generation) }
         cancelRestoreBackoff()
+        disarmForSignIn()
         // NO `auth.status = .loading` here. `iosApp.swift` renders `SplashView()` for
         // `.loading`, so setting it swapped the ROOT view out mid-request — tearing down the
         // Account sheet, the SignInView presented on top of it, and the `errorMessage` the
@@ -2237,6 +2403,7 @@ final class AppState {
             // disarmed BOTH guards inside it: the account-switch discard never ran, and the
             // next restore re-ran the whole fan-out. See `onAuthenticated` for the leak.
             let profile = try await authService.signIn(email: email, password: password)
+            try ensureSignInIsCurrent(generation)
             applyProfile(profile)
             await establishAuthenticatedSession(userId: profile.id)
         } catch let adopted as SignedInProfileUnavailable {
@@ -2265,10 +2432,11 @@ final class AppState {
         // mid-flight, and stop a scheduled backoff firing into the middle of this.
         credentialGeneration &+= 1
         let generation = credentialGeneration
-        // No restore starts until this returns (`signInInFlight`, see `signIn`).
-        signInInFlight = generation
+        // No restore starts until this returns (`signInsInFlight`, see `signIn`).
+        signInsInFlight.insert(generation)
         defer { endSignInHold(generation) }
         cancelRestoreBackoff()
+        disarmForSignIn()
         // NO `auth.status = .loading` here. `iosApp.swift` renders `SplashView()` for
         // `.loading`, so setting it swapped the ROOT view out mid-request — tearing down the
         // Account sheet, the SignInView presented on top of it, and the `errorMessage` the
@@ -2287,6 +2455,7 @@ final class AppState {
             case .needsEmailConfirmation:
                 break   // no session yet; leave the status exactly as it was
             case .signedIn(let profile):
+                try ensureSignInIsCurrent(generation)
                 applyProfile(profile)
                 await establishAuthenticatedSession(userId: profile.id)
             }
@@ -2314,12 +2483,14 @@ final class AppState {
     ) async throws -> EmailConfirmationOutcome {
         credentialGeneration &+= 1
         let generation = credentialGeneration
-        // No restore starts until this returns (`signInInFlight`, see `signIn`).
-        signInInFlight = generation
+        // No restore starts until this returns (`signInsInFlight`, see `signIn`).
+        signInsInFlight.insert(generation)
         defer { endSignInHold(generation) }
         cancelRestoreBackoff()
+        disarmForSignIn()
         do {
             let profile = try await authService.confirmEmail(email: email, code: code, password: password)
+            try ensureSignInIsCurrent(generation)
             applyProfile(profile)
             await establishAuthenticatedSession(userId: profile.id)
             return .signedIn
@@ -2353,6 +2524,9 @@ final class AppState {
     /// Guarded by the generation captured when the sign-in began: a sign-out or another sign-in
     /// that landed during the profile read owns the session now, and this must not touch it.
     /// (`enterRestoringWindow` re-checks it, and `discardAdoptedSession` checks the epoch too.)
+    /// Such a sign-in's own adoption is not left stored and armed (review 2026-12-24, item 1):
+    /// `AuthService.undoIfSuperseded` undoes it and throws `CancellationError` instead of this
+    /// failure, in the same main-actor turn as this guard, so the guard below is the backstop.
     @discardableResult
     private func settleSessionWithoutProfile(
         _ failure: SignedInProfileUnavailable, generation: UInt64
@@ -2366,7 +2540,9 @@ final class AppState {
         }
         // No fan-out ran, and none will until a restore reads the profile: name the account whose
         // session this now is, so what its user finishes meanwhile is kept for it at a session end
-        // (`deviceStoresOwner`). Before the await: a session end landing in it clears the name.
+        // (`deviceStoresOwner`). Named before the window opens, in the same main-actor turn
+        // (`enterRestoringWindow` does not suspend), so any session end comes after it and clears
+        // the name with the rest.
         if adoptedSessionOwner == nil, let account = failure.accountId, !account.isEmpty {
             adoptedSessionOwner = account
         }
@@ -2383,10 +2559,11 @@ final class AppState {
         // mid-flight, and stop a scheduled backoff firing into the middle of this.
         credentialGeneration &+= 1
         let generation = credentialGeneration
-        // No restore starts until this returns (`signInInFlight`, see `signIn`).
-        signInInFlight = generation
+        // No restore starts until this returns (`signInsInFlight`, see `signIn`).
+        signInsInFlight.insert(generation)
         defer { endSignInHold(generation) }
         cancelRestoreBackoff()
+        disarmForSignIn()
         // NO `auth.status = .loading` here. `iosApp.swift` renders `SplashView()` for
         // `.loading`, so setting it swapped the ROOT view out mid-request — tearing down the
         // Account sheet, the SignInView presented on top of it, and the `errorMessage` the
@@ -2408,6 +2585,7 @@ final class AppState {
             case let .supabaseSession(accessToken):
                 profile = try await authService.exchangeSupabaseSession(accessToken: accessToken)
             }
+            try ensureSignInIsCurrent(generation)
             applyProfile(profile)
             await establishAuthenticatedSession(userId: profile.id)
         } catch let adopted as SignedInProfileUnavailable {
@@ -2419,8 +2597,14 @@ final class AppState {
             // every failure, which also discarded a `.restoring` user's still-good credential
             // (the Keychain kept it, the UI forgot it). Like `signIn`: only a caller holding no
             // credential at all is signed out here — which is what it already was.
-            if !authService.hasStoredToken {
-                auth.status = .unauthenticated
+            //
+            // Not for a sign-in a newer one or a sign-out overtook (`CancellationError`): that one
+            // decides the status. Moving it to `.unauthenticated` here swapped the root view and
+            // took the newer sign-in's sheet with it.
+            if generation == credentialGeneration {
+                if !authService.hasStoredToken {
+                    auth.status = .unauthenticated
+                }
             }
             throw error
         }

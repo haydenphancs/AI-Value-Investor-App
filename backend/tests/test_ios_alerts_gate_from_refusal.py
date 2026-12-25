@@ -461,7 +461,7 @@ _I_ARM_RETURN = ("                // bug documented in `AlertsTabContent` wearin
                  "                return\n")
 _I_ROWS = "                items = []\n                nextCursor = nil\n"
 _I_CATCH_HEAD = ("        } catch {\n            guard !Task.isCancelled else { return }\n"
-                 "            // ⚠️ `catch is CancellationError`")
+                 "            // Neither branch below publishes a count")
 _I_ARM_HEAD = "            let appError = AppError.from(error)\n            if case .signInRequired = appError {"
 _I_LOAD = "    func load() {\n        loadTask?.cancel()\n"
 _I_LOAD_AND_WAIT = "    func loadAndWait() async -> Bool {\n        load()\n"
@@ -554,7 +554,7 @@ _MUTATIONS = [
      ((_I_ARM_RETURN, "                AppState.notificationUnreadDidChange(0)\n" + _I_ARM_RETURN),),
      _T1, "the inbox refusal publishes an unread count"),
     ("I10-cancelled-load-gates", _INBOX,
-     ((_I_CATCH_HEAD, "        } catch {\n            // ⚠️ `catch is CancellationError`"),),
+     ((_I_CATCH_HEAD, "        } catch {\n            // Neither branch below publishes a count"),),
      _T1, "a cancelled inbox load can draw the account gate"),
     ("I11-refusal-logged-as-failure", _INBOX,
      ((_I_ARM_HEAD, "            let appError = AppError.from(error)\n"

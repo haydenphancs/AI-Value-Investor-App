@@ -1284,3 +1284,221 @@ def test_the_paywall_load_still_passes_no_extras_and_buy_credits_still_passes_it
     assert "store.loadProducts()" in paywall
     assert re.search(r"store\.loadProducts\(\s*extraProductIDs:\s*\(catalog\?\.packs \?\? \[\]\)\.map\(\\\.productId\)",
                      credits), "Buy Credits no longer asks for the catalog's pack ids"
+
+
+# ── One verify per transaction, and the drain a session refusal owes (review 2026-12-24, C + D) ──
+#
+# D: a Buy Credits load's drain, a sign-in's drain and the purchase itself could each send the same
+# unfinished pack. The server grants a transaction once and answers the second send "replay", so
+# when a drain landed first the purchase told the user the pack was "already applied" and their
+# balance "unchanged", over a balance that had just gone up. Every caller now goes through
+# `handleOnce`: a caller that finds a verify in flight for the same transaction waits for it, and
+# only the purchase reports a grant.
+#
+# C: a verify refused for want of a session (the `.restoring` window holds no token) leaves the
+# transaction unfinished, and Apple redelivers it only at the next launch. A session that heals for
+# the same account runs no drain of its own, so the purchase sat unapplied. Such a refusal now owes
+# the heal a drain, and the heal pays it (`AppState.onAuthenticated`, pinned by
+# test_ios_notification_inbox_lifecycle.py::_a_healed_session_pays_a_refused_purchase).
+
+_MODELS = _ROOT / "Models/SubscriptionModels.swift"
+_SETTINGS = _ROOT / "Views/Screens/AppSettingsView.swift"
+_HANDLE_ONCE_SIG = "private func handleOnce("
+# A log line may interpolate the origin, nothing else.
+_ORIGIN_LOG = r'"(?:[^"\\\n]|\\\(origin, privacy: \.public\))*"'
+_HANDLE_ONCE_BODY = re.compile(
+    r"\s*guard case \.verified\(let transaction\) = verificationResult else \{\s*"
+    r"return try await handle\(verificationResult: verificationResult, origin: origin\)\s*\}\s*"
+    r"let id = transaction\.id\s*"
+    r'let interactive = origin == "purchase"\s*'
+    # A caller that finds the verify in flight waits for it; only the purchase reports the grant.
+    r"if let inFlight = verifying\[id\] \{\s*"
+    r"Self\.log\.info\(" + _ORIGIN_LOG + r"\)\s*"
+    r"if interactive \{ reportedByPurchase\.insert\(id\) \}\s*"
+    r"let applied = try await inFlight\.value\s*"
+    r"return interactive \? applied : applied\.recordedEarlier\s*\}\s*"
+    # Registered before the first suspension, freed before the join mark is read.
+    r"let verify = Task \{ try await self\.handle\(verificationResult: verificationResult, origin: origin\) \}\s*"
+    r"verifying\[id\] = verify\s*"
+    r"let outcome = await verify\.result\s*"
+    r"verifying\[id\] = nil\s*"
+    r"let joinedByPurchase = reportedByPurchase\.remove\(id\) != nil\s*"
+    r"if case \.failure\(let error\) = outcome, Self\.owesDrain\(error\) \{\s*"
+    r"drainOwed = true\s*"
+    r"Self\.log\.notice\(" + _ORIGIN_LOG + r"\)\s*\}\s*"
+    r"let applied = try outcome\.get\(\)\s*"
+    r"return joinedByPurchase && !interactive \? applied\.recordedEarlier : applied\s*"
+)
+_HANDLE_ONCE_CALLERS = [
+    ("entitlement", "restore"), ("unfinished", "unfinished"), ("update", "updates"), ("verification", "purchase"),
+]
+
+
+def _body_of(code: str, signature: str) -> str | None:
+    at = code.find(signature)
+    if at < 0 or code.count(signature) != 1:
+        return None
+    b0, b1 = _brace_block(code, at + len(signature) - 1)
+    return code[b0:b1]
+
+
+def _single_verify_violations(service_src: str, models_src: str, settings_src: str) -> list[str]:
+    """Why one transaction can be verified twice at once, a sweep can announce a purchase's grant,
+    or a purchase refused for want of a session can sit unapplied until the next launch; empty when
+    it holds. Read on the comment-stripped source (strings kept where their words are the rule)."""
+    code = _code(service_src, blank_strings=False)
+    out = []
+    once_at = code.find(_HANDLE_ONCE_SIG)
+    if once_at < 0:
+        return ["no-handleOnce"]
+    b0, b1 = _brace_block(code, once_at)
+    if not _HANDLE_ONCE_BODY.fullmatch(code[b0:b1]):
+        out.append("handleOnce-is-not-one-verify-per-transaction-reporting-once")
+    callers = sorted(re.findall(r'\bhandleOnce\(verificationResult: (\w+),\s*origin: "(\w+)"\)', code))
+    if callers != _HANDLE_ONCE_CALLERS:
+        out.append(f"handleOnce-callers={callers!r}")
+    sends = [m.start() for m in re.finditer(r"\bhandle\(verificationResult:", code)]
+    if len(sends) != 2 or not all(b0 <= at < b1 for at in sends):
+        out.append(f"handle-sent-outside-handleOnce={len(sends)}")
+    if not re.search(r"^\s*private var verifying: \[UInt64: Task<PurchaseApplied, Error>\] = \[:\]$", code, re.M):
+        out.append("no-verify-slot-per-transaction")
+    if not re.search(r"^\s*private\(set\) var drainOwed = false$", code, re.M):
+        out.append("no-drain-debt")
+    blank = _code(service_src)
+    owes = _body_of(blank, "private static func owesDrain(_ error: Error) -> Bool {")
+    if owes is None or not re.fullmatch(
+        r"\s*switch AppError\.from\(error\) \{\s*case \.signInRequired, \.authUnavailable: return true\s*"
+        r"default: return false\s*\}\s*", owes):
+        out.append("a-drain-is-owed-for-other-than-a-session-refusal")
+    note = _body_of(blank, "func noteDrainOwed() {")
+    if note is None or not re.fullmatch(r'\s*drainOwed = true\s*Self\.log\.notice\(""\)\s*', note):
+        out.append("a-skipped-drain-is-not-owed")
+    pay = _body_of(blank, "func payOwedDrain() {")
+    if pay is None or not re.fullmatch(
+        r'\s*guard drainOwed else \{ return \}\s*drainOwed = false\s*Self\.log\.notice\(""\)\s*'
+        r"Task \{ await drainUnfinishedTransactions\(\) \}\s*", pay):
+        out.append("the-heal-does-not-pay-the-owed-drain-once")
+    drain = _body_of(blank, "func drainUnfinishedTransactions() async -> SweepResult {")
+    # Cleared FIRST: the drain reads every unfinished transaction, and one it is refused again owes
+    # again. Cleared after the loop, that new debt is wiped.
+    if drain is None or not re.match(
+        r"\s*drainOwed = false\s*var result = SweepResult\(\)\s*for await unfinished in Transaction\.unfinished \{",
+        drain):
+        out.append("the-drain-does-not-clear-the-debt-before-it-reads")
+    models = _code(models_src)
+    earlier = _body_of(models, "var recordedEarlier: PurchaseApplied {")
+    if earlier is None or not re.fullmatch(
+        r"\s*PurchaseApplied\(kind: kind, tier: tier, creditsGranted: 0,\s*"
+        r"creditsSpendable: creditsSpendable, wasReplay: true\)\s*", earlier):
+        out.append("a-delivery-recorded-earlier-still-grants")
+    settings = _code(settings_src)
+    if not re.search(
+        r"if appState\.auth\.status == \.authenticated \{\s*await StoreKitService\.shared\.drainUnfinishedTransactions\(\)\s*"
+        r"await appState\.refreshEntitlement\(\)\s*\} else \{\s*StoreKitService\.shared\.noteDrainOwed\(\)\s*\}",
+        settings):
+        out.append("manage-subscriptions-skips-its-drain-without-owing-it")
+    return out
+
+
+def _sv_sources() -> dict[str, str]:
+    return {"service": _read(_SERVICE), "models": _read(_MODELS), "settings": _read(_SETTINGS)}
+
+
+def _move_after(src: str, line: str, anchor: str) -> str:
+    """Cut `line` (once) and put it right after `anchor` (once)."""
+    src = _once(src, line, "")
+    return _once(src, anchor, anchor + line)
+
+
+_SV_MUTANTS = {
+    # D: the double verify, or the grant announced by the wrong caller.
+    "D1 a caller that finds a verify in flight sends its own": ("service", lambda s: _once(
+        s, "        if let inFlight = verifying[id] {", "        if let inFlight = verifying[id], false {")),
+    "D2 the verify registered only after it is awaited": ("service", lambda s: _once(
+        s, "        verifying[id] = verify\n        let outcome = await verify.result\n",
+        "        let outcome = await verify.result\n        verifying[id] = verify\n")),
+    "D3 a joining sweep reports the grant": ("service", lambda s: _once(
+        s, "return interactive ? applied : applied.recordedEarlier", "return applied")),
+    "D4 a leading sweep reports the grant a purchase joined": ("service", lambda s: _once(
+        s, "return joinedByPurchase && !interactive ? applied.recordedEarlier : applied", "return applied")),
+    "D5 the join mark left behind by a failed verify": ("service", lambda s: _move_after(
+        s, "        let joinedByPurchase = reportedByPurchase.remove(id) != nil\n",
+        "        let applied = try outcome.get()\n")),
+    "D6 the slot never freed": ("service", lambda s: _once(s, "        verifying[id] = nil\n", "")),
+    "D7 the purchase not the interactive caller": ("service", lambda s: _once(
+        s, 'let interactive = origin == "purchase"', 'let interactive = origin == "updates"')),
+    "D8 a purchase back on handle": ("service", lambda s: _once(
+        s, 'try await handleOnce(verificationResult: verification, origin: "purchase")',
+        'try await handle(verificationResult: verification, origin: "purchase")')),
+    "D9 a joining purchase not marked": ("service", lambda s: _once(
+        s, "            if interactive { reportedByPurchase.insert(id) }\n", "")),
+    "D10 recorded earlier still grants": ("models", lambda s: _once(
+        s, "PurchaseApplied(kind: kind, tier: tier, creditsGranted: 0,",
+        "PurchaseApplied(kind: kind, tier: tier, creditsGranted: creditsGranted,")),
+    # C: the refusal owes nothing, the heal pays nothing, or the drain wipes a new debt.
+    "C1 a refused verify owes nothing": ("service", lambda s: _once(
+        s, "Self.owesDrain(error) {\n            drainOwed = true\n", "Self.owesDrain(error) {\n")),
+    "C2 every failure owes a drain": ("service", lambda s: _once(
+        s, "        case .signInRequired, .authUnavailable: return true\n        default: return false\n",
+        "        default: return true\n")),
+    "C3 the drain clears the debt after it reads": ("service", lambda s: _once(_once(
+        s, "        drainOwed = false\n        var result = SweepResult()\n", "        var result = SweepResult()\n"),
+        '                result.record(error, id: id, op: "iap_drain_unfinished")\n            }\n        }\n',
+        '                result.record(error, id: id, op: "iap_drain_unfinished")\n            }\n        }\n'
+        "        drainOwed = false\n")),
+    "C4 the heal drains whether or not one is owed": ("service", lambda s: _once(
+        s, "        guard drainOwed else { return }\n        drainOwed = false\n", "        drainOwed = false\n")),
+    "C5 the heal pays without draining": ("service", lambda s: _once(
+        s, "        Task { await drainUnfinishedTransactions() }\n", "")),
+    "C6 the heal's debt never cleared": ("service", lambda s: _once(
+        s, "        guard drainOwed else { return }\n        drainOwed = false\n", "        guard drainOwed else { return }\n")),
+    "C7 a skipped drain not owed": ("service", lambda s: _once(
+        s, "    func noteDrainOwed() {\n        drainOwed = true\n", "    func noteDrainOwed() {\n")),
+    "C8 manage-subscriptions skips its drain silently": ("settings", lambda s: _once(
+        s, "                        StoreKitService.shared.noteDrainOwed()\n", "")),
+}
+
+_SV_BENIGN = {
+    "B1 a comment quoting the old double send": ("service", lambda s: _once(
+        s, '            let applied = try await handleOnce(verificationResult: verification, origin: "purchase")',
+        '            // was: let applied = try await handle(verificationResult: verification, origin: "purchase")\n'
+        '            let applied = try await handleOnce(verificationResult: verification, origin: "purchase")')),
+    "B2 a reworded log line": ("service", lambda s: _once(
+        s, "joins the one in flight for the same transaction", "waits for the verify already running")),
+}
+
+
+def test_one_verify_per_transaction_and_a_refused_purchase_is_owed_a_drain():
+    srcs = _sv_sources()
+    violations = _single_verify_violations(srcs["service"], srcs["models"], srcs["settings"])
+    assert violations == [], (
+        f"{violations}. Every caller sends a transaction through StoreKitService.handleOnce: one verify "
+        "per transaction at a time, a caller that finds one in flight waits for it, and only the "
+        "purchase reports the grant — else a drain that lands first makes the purchase say "
+        "'already applied, balance unchanged' over a balance that just went up. A verify refused for "
+        "want of a session owes the next heal a drain (drainOwed), which the heal pays once."
+    )
+
+
+@pytest.mark.parametrize("case", sorted(_SV_MUTANTS))
+def test_the_single_verify_check_catches_each_mutant(case):
+    srcs = _sv_sources()
+    assert _single_verify_violations(srcs["service"], srcs["models"], srcs["settings"]) == [], (
+        "the real source must pass before a mutant can mean anything")
+    which, mutate = _SV_MUTANTS[case]
+    mutated = mutate(srcs[which])
+    assert mutated != srcs[which]
+    srcs[which] = mutated
+    assert _single_verify_violations(srcs["service"], srcs["models"], srcs["settings"]), (
+        f"{case} slipped past the single-verify check — it is vacuous")
+
+
+@pytest.mark.parametrize("case", sorted(_SV_BENIGN))
+def test_the_single_verify_check_ignores_comments_and_wording(case):
+    srcs = _sv_sources()
+    which, mutate = _SV_BENIGN[case]
+    mutated = mutate(srcs[which])
+    assert mutated != srcs[which]
+    srcs[which] = mutated
+    assert _single_verify_violations(srcs["service"], srcs["models"], srcs["settings"]) == [], (
+        f"{case} is not a change of behaviour, but the check flagged it")

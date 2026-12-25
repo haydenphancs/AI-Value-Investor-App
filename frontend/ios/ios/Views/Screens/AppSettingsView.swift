@@ -940,11 +940,15 @@ struct AppSettingsView: View {
                     // prompt for the Apple Account password, which nobody asked for.
                     //
                     // Only for a live session: both calls are `.signInRequired`, so without one
-                    // they fail before any I/O and log a failure that is not one. A session
-                    // still `.restoring` is drained when it authenticates (`onAuthenticated`).
+                    // they fail before any I/O and log a failure that is not one. Without one
+                    // the drain is owed instead: a session still `.restoring` runs it when it
+                    // heals (`StoreKitService.payOwedDrain`, from `onAuthenticated`), and a
+                    // sign-in runs its own.
                     if appState.auth.status == .authenticated {
                         await StoreKitService.shared.drainUnfinishedTransactions()
                         await appState.refreshEntitlement()
+                    } else {
+                        StoreKitService.shared.noteDrainOwed()
                     }
                     return
                 } catch {

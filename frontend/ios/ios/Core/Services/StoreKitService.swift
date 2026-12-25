@@ -132,6 +132,21 @@ final class StoreKitService: ObservableObject {
 
     private var updatesTask: Task<Void, Never>?
 
+    /// The verify in flight for each transaction, by id: one per transaction, whoever asks for
+    /// it (`handleOnce`).
+    private var verifying: [UInt64: Task<PurchaseApplied, Error>] = [:]
+    /// Transactions whose purchase joined a verify a sweep had started: the purchase reports the
+    /// grant, so the sweep counts it as recorded earlier.
+    private var reportedByPurchase: Set<UInt64> = []
+
+    /// A purchase left unfinished because no session could send its verify: refused before it
+    /// was sent (the `.restoring` window holds no token), or a caller skipped its drain for that
+    /// reason. Apple redelivers it only at the next launch, and a session that heals for the
+    /// same account runs no drain of its own, so it sat unapplied until then (review 2026-12-24,
+    /// item C). The heal pays it (`payOwedDrain`), and any drain clears it: a drain reads every
+    /// unfinished transaction.
+    private(set) var drainOwed = false
+
     private init() {}
 
     // MARK: - Lifecycle
@@ -149,7 +164,7 @@ final class StoreKitService: ObservableObject {
                 // renewal from ever being applied. The transaction is left unfinished, so
                 // Apple redelivers it on the next launch.
                 do {
-                    try await self?.handle(verificationResult: update, origin: "updates")
+                    try await self?.handleOnce(verificationResult: update, origin: "updates")
                 } catch {
                     // Release-VISIBLE, not just a DEBUG print. `.claude/rules/auth.md` §6 bans
                     // `#if DEBUG`-only reporting on a path that moves money, and this listener
@@ -349,7 +364,7 @@ final class StoreKitService: ObservableObject {
             // `.unverified` is a `PurchaseOutcome` the sheet renders with its own copy.
             // Folding it into `.pending` told the user to wait for something never coming.
             guard case .verified = verification else { return .unverified }
-            let applied = try await handle(verificationResult: verification, origin: "purchase")
+            let applied = try await handleOnce(verificationResult: verification, origin: "purchase")
             return .success(applied)
 
         case .userCancelled:
@@ -386,7 +401,7 @@ final class StoreKitService: ObservableObject {
             // entitlements Apple DID return but whose every submission failed — telling
             // someone with an active subscription that they never bought anything.
             do {
-                let applied = try await handle(verificationResult: entitlement, origin: "restore")
+                let applied = try await handleOnce(verificationResult: entitlement, origin: "restore")
                 result.count(applied, id: id)
             } catch {
                 result.record(error, id: id, op: "iap_restore")
@@ -535,6 +550,86 @@ final class StoreKitService: ObservableObject {
     }
 
     private static let log = Logger(subsystem: "com.phan.caydex", category: "storekit")
+
+    // MARK: - A drain owed to the next heal
+
+    /// Record that a purchase may sit unfinished until the session heals: a caller skipped its
+    /// drain because no session could send it (`drainOwed`).
+    func noteDrainOwed() {
+        drainOwed = true
+        Self.log.notice("a drain was skipped for want of a session; the next heal runs it")
+    }
+
+    /// Run the drain owed to this heal (`drainOwed`). Called by `AppState.onAuthenticated`'s
+    /// same-account branch, which runs no drain of its own; a no-op when nothing is owed. A
+    /// recorded purchase announces itself (`.caydexEntitlementChanged`), which re-reads the plan
+    /// and the credits.
+    func payOwedDrain() {
+        guard drainOwed else { return }
+        drainOwed = false
+        Self.log.notice("a purchase left unfinished while no session could send it is sent now, at the heal")
+        Task { await drainUnfinishedTransactions() }
+    }
+
+    /// A verify that failed for want of a usable session: refused before it was sent (no
+    /// token), or the refresh that would have carried it could not complete. The transaction
+    /// is fine; no session could send it.
+    private static func owesDrain(_ error: Error) -> Bool {
+        switch AppError.from(error) {
+        case .signInRequired, .authUnavailable: return true
+        default: return false
+        }
+    }
+
+    // MARK: - One verify per transaction
+
+    /// `handle`, ONE verify at a time per transaction (review 2026-12-24, item D).
+    ///
+    /// Four callers send transactions here, and nothing stopped two sending the same one: a
+    /// Buy Credits load's drain, a sign-in's drain and the purchase itself all read a pack that
+    /// is still unfinished. Both verifies reached the server, which grants a transaction once
+    /// and answers the second "replay". When the drain's landed first, the purchase told the
+    /// user the pack was "already applied" and their balance "unchanged", over a balance that
+    /// had just gone up. A caller that finds a verify in flight for the same transaction waits
+    /// for that one and is told what it did, and `finish()` (in `handle`, after the verify) runs
+    /// once. Only the purchase reports a grant: a sweep that joined one, or led one a purchase
+    /// joined, counts it as recorded earlier, so the grant is announced once.
+    ///
+    /// Not covered: a drain that finishes the transaction before the purchase returns from
+    /// Apple's sheet. The purchase then sends its own verify and is told "replay".
+    ///
+    /// A verify refused for want of a usable session leaves the transaction unfinished, and owes
+    /// the next heal a drain (`drainOwed`).
+    @discardableResult
+    private func handleOnce(
+        verificationResult: VerificationResult<Transaction>, origin: String
+    ) async throws -> PurchaseApplied {
+        // An unverified one is never sent, so there is nothing to share: `handle` throws.
+        guard case .verified(let transaction) = verificationResult else {
+            return try await handle(verificationResult: verificationResult, origin: origin)
+        }
+        let id = transaction.id
+        let interactive = origin == "purchase"
+        if let inFlight = verifying[id] {
+            Self.log.info("verify (\(origin, privacy: .public)) joins the one in flight for the same transaction")
+            if interactive { reportedByPurchase.insert(id) }
+            let applied = try await inFlight.value
+            return interactive ? applied : applied.recordedEarlier
+        }
+        // A task of its own, so a caller that leaves (a dismissed screen) cannot cancel the verify
+        // another caller is waiting for.
+        let verify = Task { try await self.handle(verificationResult: verificationResult, origin: origin) }
+        verifying[id] = verify
+        let outcome = await verify.result
+        verifying[id] = nil
+        let joinedByPurchase = reportedByPurchase.remove(id) != nil
+        if case .failure(let error) = outcome, Self.owesDrain(error) {
+            drainOwed = true
+            Self.log.notice("a purchase stays unfinished (\(origin, privacy: .public)): no session could send it, so the next heal drains it")
+        }
+        let applied = try outcome.get()
+        return joinedByPurchase && !interactive ? applied.recordedEarlier : applied
+    }
 
     // MARK: - Verification hand-off
 
@@ -719,13 +814,17 @@ final class StoreKitService: ObservableObject {
         // One at a time rather than a task group: this runs at sign-in and on every Buy
         // Credits load, and a user with several stranded transactions would otherwise fire
         // that many concurrent `POST /billing/verify` calls at once.
+        //
+        // Reads every unfinished transaction, so whatever a refusal owed is paid by this one; a
+        // verify refused again during it owes again (`handleOnce`).
+        drainOwed = false
         var result = SweepResult()
         for await unfinished in Transaction.unfinished {
             let id = unfinished.unsafePayloadValue.id   // for counting only, never trusted
             result.see(id)
             do {
-                let applied = try await handle(verificationResult: unfinished,
-                                               origin: "unfinished")
+                let applied = try await handleOnce(verificationResult: unfinished,
+                                                   origin: "unfinished")
                 result.count(applied, id: id)
             } catch {
                 result.record(error, id: id, op: "iap_drain_unfinished")

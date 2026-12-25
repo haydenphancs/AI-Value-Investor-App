@@ -753,8 +753,10 @@ def test_auth_unavailable_maps_to_a_retryable_case_that_keeps_the_session():  # 
 
 # What ends a session in AppState. Code OUTSIDE a funnel's switch must reach none of them.
 _SESSION_ENDERS = ("signOut(", "endSessionForDeadCredential(", "discardDataForEndedSession(", "clearToken(")
-# Disarming the credential directly: `apiClient.setAuthToken(nil)` or a nil `authToken` write.
-_NIL_TOKEN_WRITE = re.compile(r"\bsetAuthToken\(\s*nil\s*\)|\bauthToken\s*=\s*nil\b")
+# Disarming the credential directly: `apiClient.setAuthToken(nil)`, a nil `authToken` write, or the
+# synchronous `apiClient.disarmAuthToken()` the restoring window and the dead-refresh teardown use
+# (review 2026-12-24, item T).
+_NIL_TOKEN_WRITE = re.compile(r"\bsetAuthToken\(\s*nil\s*\)|\bauthToken\s*=\s*nil\b|\bdisarmAuthToken\(\)")
 
 
 def _session_enders_in(code: str) -> list[str]:
@@ -855,12 +857,22 @@ def test_the_refresher_rejects_only_on_a_genuine_auth_failure():  # T7
     body = _block(_code(_AUTH_SERVICE), "func refreshToken() async throws")
     assert ("apiClient.request(" in body and ".refreshToken(refreshToken:" in body
             and "saveTokens(" in body), "not AuthService.refreshToken (no refresh request / saveTokens) — re-derive"
-    assert not re.search(r"\bcatch\b|\btry\?", body), (
+    # ONE catch is allowed, and only this one, around the refresh request: it rethrows the error
+    # exactly as the request threw it, unless a sign-in or sign-out adopted a session while the
+    # request was out. That failure is about a session that is gone, and rethrown, a refusal
+    # ended the NEW session; as `CancellationError` (no auth error) the refresher answers
+    # `.transientFailure` instead (review 2026-12-24, item 6).
+    catches = [m.start() for m in re.finditer(r"\bcatch\b", body)]
+    sole_catch = len(catches) == 1 and bool(re.search(
+        r"\bdo \{\s*response = try await apiClient\.request\(\s*endpoint: \.refreshToken\(refreshToken:", body))
+    assert sole_catch and " ".join(_brace_body(body, catches[0]).split()) == _SUPERSEDED_CATCH \
+            and not re.search(r"\btry\?", body), (
         "AuthService.refreshToken catches its refresh error — the refresher (iosApp.swift) "
         "classifies THAT error, so a converted or swallowed one makes a 429/5xx refresh answer "
-        ".credentialRejected (or the session be cleared on a refresh that may be transient)")
+        ".credentialRejected (or the session be cleared on a refresh that may be transient). The "
+        f"one catch allowed, around the request, is `{_SUPERSEDED_CATCH}`")
     throws = [t.strip() for t in re.findall(r"\bthrow\b[^\n}]*", body)]
-    assert throws == ["throw APIError.unauthorized"] and re.search(
+    assert throws == ["throw APIError.unauthorized", "throw CancellationError()", "throw error"] and re.search(
             r"guard let refreshToken = await loadStoredRefreshToken\(\) else \{\s*throw APIError\.unauthorized\s*\}",
             body), (
         f"AuthService.refreshToken throws {throws} beyond the no-refresh-token guard — a client-made "
@@ -959,21 +971,30 @@ _ESCALATE_EXT = (
     "}\n")
 _TASK_REFRESH = "            let outcome = await refresher()\n"
 _IS_AUTH_TRUE = "case .unauthorized, .tokenExpired, .sessionEnded:\n            return true"
-_REFRESH_REQ = (
-    "        let response = try await apiClient.request(\n"
-    "            endpoint: .refreshToken(refreshToken: refreshToken, widgetHoldingsGrant: wantsHoldingsGrant),\n"
-    "            responseType: AuthResponse.self\n"
-    "        )\n")
 
 
-def _refresh_req_caught(catch_body: str) -> str:
-    """`_REFRESH_REQ` wrapped in `do { } catch { <catch_body> }` (12-space indented lines)."""
-    return ("        let response: AuthResponse\n        do {\n"
-            "            response = try await apiClient.request(\n"
-            "                endpoint: .refreshToken(refreshToken: refreshToken, widgetHoldingsGrant: wantsHoldingsGrant),\n"
-            "                responseType: AuthResponse.self\n"
-            "            )\n"
-            f"        }} catch {{\n{catch_body}        }}\n")
+# The refresh request's one allowed catch, whitespace-normalised (T7), and its two code lines as
+# the source has them, the anchor the 73-76 mutations edit.
+_SUPERSEDED_CATCH = "if epoch != sessionEpoch { throw CancellationError() } throw error"
+_REFRESH_CATCH_TAIL = (
+    "            if epoch != sessionEpoch { throw CancellationError() }\n"
+    "            throw error\n"
+    "        }\n")
+
+
+def _brace_body(src: str, at: int) -> str:
+    """What is between the first `{` at or after `at` and its matching `}`."""
+    start = src.index("{", at)
+    depth = 0
+    for i in range(start, len(src)):
+        if src[i] == "{":
+            depth += 1
+        elif src[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start + 1 : i]
+    raise AssertionError("unbalanced braces after the catch")
+
 
 
 _HANDLE_SIGN_IN_ARM = "        case .signInRequired:\n            // Never a sign-out: there was no session to end.\n"
@@ -1438,20 +1459,35 @@ _MUTATIONS = [
      test_auth_unavailable_maps_to_a_retryable_case_that_keeps_the_session,
      "isAuthError's true set is ['.sessionEnded', '.tokenExpired', '.unauthorized', 'default']"),
     # 73-76 (F): AuthService.refreshToken converts, swallows or acts on its own refresh failure.
-    ("m73-refreshToken-clears-keychain-on-failure", _AUTH_SERVICE, _REFRESH_REQ,
-     _refresh_req_caught("            clearToken()\n            throw error\n"),
+    ("m73-refreshToken-clears-keychain-on-failure", _AUTH_SERVICE, _REFRESH_CATCH_TAIL,
+     "            clearToken()\n" + _REFRESH_CATCH_TAIL,
      test_the_refresher_rejects_only_on_a_genuine_auth_failure,
      "AuthService.refreshToken catches its refresh error"),
-    ("m74-refreshToken-normalises-to-unauthorized", _AUTH_SERVICE, _REFRESH_REQ,
-     _refresh_req_caught("            throw APIError.unauthorized\n"),
+    ("m74-refreshToken-normalises-to-unauthorized", _AUTH_SERVICE, _REFRESH_CATCH_TAIL,
+     "            if epoch != sessionEpoch { throw CancellationError() }\n"
+     "            throw APIError.unauthorized\n        }\n",
+     test_the_refresher_rejects_only_on_a_genuine_auth_failure,
+     "AuthService.refreshToken catches its refresh error"),
+    # 73b-73d (review 2026-12-24, item 6): the superseded-refresh catch loses its epoch check,
+    # turns it around, or swallows the failure (the refresher would then retry the stale request).
+    ("m73b-refreshToken-cancels-every-failure", _AUTH_SERVICE, _REFRESH_CATCH_TAIL,
+     "            throw CancellationError()\n        }\n",
+     test_the_refresher_rejects_only_on_a_genuine_auth_failure,
+     "AuthService.refreshToken catches its refresh error"),
+    ("m73c-refreshToken-cancels-on-the-same-session", _AUTH_SERVICE, _REFRESH_CATCH_TAIL,
+     _REFRESH_CATCH_TAIL.replace("epoch != sessionEpoch", "epoch == sessionEpoch"),
+     test_the_refresher_rejects_only_on_a_genuine_auth_failure,
+     "AuthService.refreshToken catches its refresh error"),
+    ("m73d-refreshToken-swallows-a-superseded-failure", _AUTH_SERVICE, _REFRESH_CATCH_TAIL,
+     _REFRESH_CATCH_TAIL.replace("{ throw CancellationError() }", "{ return }"),
      test_the_refresher_rejects_only_on_a_genuine_auth_failure,
      "AuthService.refreshToken catches its refresh error"),
     ("m75-refreshToken-throws-on-session-change", _AUTH_SERVICE,
      "            return\n        }\n\n        // Store new tokens\n",
      "            throw APIError.unauthorized\n        }\n\n        // Store new tokens\n",
      test_the_refresher_rejects_only_on_a_genuine_auth_failure,
-     "AuthService.refreshToken throws ['throw APIError.unauthorized', 'throw APIError.unauthorized'] "
-     "beyond the no-refresh-token guard"),
+     "AuthService.refreshToken throws ['throw APIError.unauthorized', 'throw CancellationError()', "
+     "'throw error', 'throw APIError.unauthorized'] beyond the no-refresh-token guard"),
     ("m76-refreshToken-defer-clears-on-failure", _AUTH_SERVICE, _replace_each(
         ("        guard let refreshToken = await loadStoredRefreshToken() else {\n"
          "            throw APIError.unauthorized\n        }\n",
@@ -1459,7 +1495,7 @@ _MUTATIONS = [
          "            throw APIError.unauthorized\n        }\n"
          "        var refreshed = false\n"
          "        defer { if !refreshed { clearToken() } }\n"),
-        (_REFRESH_REQ, _REFRESH_REQ + "        refreshed = true\n")),
+        (_REFRESH_CATCH_TAIL, _REFRESH_CATCH_TAIL + "        refreshed = true\n")),
      None, test_the_refresher_rejects_only_on_a_genuine_auth_failure,
      "AuthService.refreshToken ends the session itself (['clearToken('])"),
     # 77-79 (B1b/B1): a funnel's own `.authUnavailable` arm ends the session without signOut().
@@ -1475,6 +1511,12 @@ _MUTATIONS = [
      test_app_state_never_signs_out_on_auth_unavailable,
      "AppState.handleError ends the session on .authUnavailable (arm `.authUnavailable`: "
      "['setAuthToken(nil)'])"),
+    ("m78b-handleError-arm-disarms-token-synchronously", _APP_STATE, _HANDLE_SIGN_IN_ARM,
+     "        case .authUnavailable:\n            _ = apiClient.disarmAuthToken()\n"
+     "            currentError = appError\n            return\n" + _HANDLE_SIGN_IN_ARM,
+     test_app_state_never_signs_out_on_auth_unavailable,
+     "AppState.handleError ends the session on .authUnavailable (arm `.authUnavailable`: "
+     "['disarmAuthToken()'])"),
     ("m79-reportMutationFailure-arm-ends-session", _APP_STATE,
      "        case .unauthorized, .tokenExpired, .sessionEnded:\n            // Let the session",
      "        case .authUnavailable:\n            endSessionForDeadCredential()\n"

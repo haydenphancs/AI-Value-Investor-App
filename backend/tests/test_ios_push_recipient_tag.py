@@ -180,7 +180,8 @@ def _a_read_never_crosses_accounts(raw: str) -> None:
         "currentAuthToken()", "repository.markRead(dedupKeys:",
     )
     other = _between(mark, "case .anotherAccount:", "case .unconfirmed:")
-    assert other.rstrip().endswith("return") and "holdRead" not in other, "another account's read"
+    # `return false`: nothing was written, so the caller owes no recount (review 2026-12-24, item A).
+    assert other.rstrip().endswith("return false") and "holdRead" not in other, "another account's read"
     unconfirmed = _between(mark, "case .unconfirmed:", "case .signedInAccount, .untagged:")
     _ordered(unconfirmed, "holdRead(dedupKey, sentTo: sentTo, session: session)", "return")
     held = _block(src, "private struct HeldRead: Hashable")
@@ -273,7 +274,7 @@ _CASES = [
         ("sentTo: PushRecipientTag.tag(in: info)\n", "sentTo: nil\n"),
     ]),
     (_a_read_never_crosses_accounts, _INBOX, [
-        ("the push was sent to another account\")\n            return\n",
+        ("the push was sent to another account\")\n            return false\n",
          "the push was sent to another account\")\n"),
         ("whose push it is is not known yet\")\n            holdRead(dedupKey, sentTo: sentTo, session: session)\n",
          "whose push it is is not known yet\")\n"),

@@ -171,6 +171,10 @@ _APP_SIGN_OUT = "func signOut() {"
 _BEGIN = "func beginSignOut() -> SignOutHandoff"
 _FINISH = "func finishSignOut(_ handoff: SignOutHandoff) async"
 _DISARM_DECL = "nonisolated func disarmAuthToken() -> String?"
+# The two other synchronous main-actor helpers on the lock (review 2026-12-24, items 5 and 1/2/6):
+# `performRestore` arms in the turn of its generation check; the publish backstop reads.
+_ARM_DECL = "nonisolated func armAuthToken(_ token: String)"
+_IS_ARMED_DECL = "nonisolated var isArmed: Bool"
 _SLOT_DECL = "nonisolated private let armedToken = Mutex<String?>(nil)"
 _TOKEN_PROP = "private var authToken: String? {"
 _SEND_DECL = "private func sendAuthenticated(as token: String, endpoint: APIEndpoint) async throws -> Data"
@@ -322,13 +326,67 @@ def test_the_token_lives_behind_one_lock_only_the_accessors_and_disarm_touch():
     prop = _block(client, _TOKEN_PROP) if _TOKEN_PROP in client else ""
     assert re.search(r"get\s*\{\s*armedToken\.withLock\s*\{\s*\$0\s*\}\s*\}", prop), lock_msg
     assert re.search(r"set\s*\{\s*armedToken\.withLock\s*\{\s*\$0\s*=\s*newValue\s*\}\s*\}", prop), lock_msg
-    allowed = [_span(client, _TOKEN_PROP), _span(client, _DISARM_DECL)]
+    allowed = [_span(client, _TOKEN_PROP), _span(client, _DISARM_DECL),
+               _span(client, _ARM_DECL), _span(client, _IS_ARMED_DECL)]
     decl_at = client.index(_SLOT_DECL) + len("nonisolated private let ")
     stray = [_line_of(client, m.start()) for m in re.finditer(r"\barmedToken\b", client)
              if m.start() != decl_at and not any(a <= m.start() < b for a, b in allowed)]
     assert not stray, (
-        f"armedToken is touched outside the authToken accessors and disarmAuthToken: {stray} — "
-        "a second path writes the token without the actor's or sign-out's rules")
+        f"armedToken is touched outside the authToken accessors, disarmAuthToken, armAuthToken and "
+        f"isArmed: {stray} — a second path writes the token without the actor's or sign-out's rules")
+    # Each of the two newer helpers is the one line it is for: the arm only stores the token it is
+    # handed, and `isArmed` only reads.
+    arm = " ".join(_block(client, _ARM_DECL).split())
+    assert arm == "{ armedToken.withLock { $0 = token } }", (
+        f"APIClient.armAuthToken does more than store the token it is handed: `{arm}`")
+    armed = " ".join(_block(client, _IS_ARMED_DECL).split())
+    assert armed == "{ armedToken.withLock { $0 != nil } }", (
+        f"APIClient.isArmed does more than read whether a token is armed: `{armed}`")
+
+
+def test_the_synchronous_arm_has_one_caller_the_restore_in_its_generation_turn():
+    """`armAuthToken` skips the actor, so any caller arms the shared client without the hop's
+    ordering. It exists for ONE caller: `performRestore`, which must arm in the main-actor turn of
+    its generation check, or a sign-in that began in between has its disarm overwritten by the
+    restore's older token (review 2026-12-24, item 5). Every other arm stays `setAuthToken`'s."""
+    callers = []
+    for path in sorted(_IOS.rglob("*.swift")):
+        for m in re.finditer(r"\barmAuthToken\(", _code(path)):
+            callers.append((path.name, m.start()))
+    sites = [name for name, _ in callers if name != "APIClient.swift"]
+    assert sites == ["AppState.swift"], (
+        f"APIClient.armAuthToken is called from {sites} — it is for AppState.performRestore alone")
+    app = _code(_APP_STATE)
+    restore = _span(app, "private func performRestore(trigger: String) async {")
+    calls = [m.start() for m in re.finditer(r"\barmAuthToken\(", app)]
+    assert len(calls) == 1 and restore[0] <= calls[0] < restore[1], (
+        "APIClient.armAuthToken is called outside AppState.performRestore")
+    body = app[restore[0]:restore[1]]
+    # The path from the generation check after the Keychain read to the arm. The no-token branch
+    # between them returns (and awaits inside), so it is not on that path.
+    check = body.index("guard generation == credentialGeneration else {",
+                       body.index("await authService.loadStoredToken()"))
+    check_end = _brace_end(body, body.index("{", check))
+    no_token = body.index("guard let token = storedToken else {", check_end)
+    no_token_end = _brace_end(body, body.index("{", no_token))
+    arm_at = body.index("apiClient.armAuthToken(token)", no_token_end)
+    path = body[check_end:no_token] + body[no_token_end:arm_at]
+    assert "await" not in path and "return" not in body[no_token_end:arm_at], (
+        "an await sits between performRestore's generation check and its synchronous arm — a "
+        "sign-in that begins there has its disarm overwritten by the restore's token")
+
+
+def _brace_end(src: str, open_at: int) -> int:
+    """The index just past the `}` matching the `{` at `open_at`."""
+    depth = 0
+    for i in range(open_at, len(src)):
+        if src[i] == "{":
+            depth += 1
+        elif src[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+    raise AssertionError("unbalanced braces")
 
 
 def test_finish_signout_never_rearms_the_client_or_uses_an_armed_transport():
@@ -644,6 +702,7 @@ _T_APP = test_app_signout_disarms_synchronously_before_the_identity_moves
 _T_BEGIN = test_begin_signout_is_synchronous_and_disarms_the_client
 _T_DISARM = test_disarm_swaps_the_token_out_synchronously
 _T_SLOT = test_the_token_lives_behind_one_lock_only_the_accessors_and_disarm_touch
+_T_ONE_ARM = test_the_synchronous_arm_has_one_caller_the_restore_in_its_generation_turn
 _T_REARM = test_finish_signout_never_rearms_the_client_or_uses_an_armed_transport
 _T_EXPLICIT = test_finish_signout_sends_the_detach_and_logout_with_the_ended_token
 _T_TRANSPORT = test_the_explicit_token_transport_never_touches_the_shared_session
@@ -701,7 +760,32 @@ _MUTATIONS = [
     ("token-off-the-lock", _CLIENT, ((_C_PROP, "    private var authToken: String?\n"),),
      _T_SLOT, "authToken is no longer kept behind the armedToken lock"),
     ("second-slot-writer", _CLIENT, ((_C_SETTER, f"{_I8}armedToken.withLock {{ $0 = token }}\n"),),
-     _T_SLOT, "armedToken is touched outside the authToken accessors and disarmAuthToken"),
+     _T_SLOT, "armedToken is touched outside the authToken accessors, disarmAuthToken, armAuthToken and isArmed"),
+    # Review 2026-12-24: the two synchronous helpers do only their one thing, and the arm keeps
+    # its one caller, in the generation check's turn.
+    ("arm-keeps-an-older-token", _CLIENT,
+     ((f"{_I8}armedToken.withLock {{ $0 = token }}\n", f"{_I8}armedToken.withLock {{ $0 = $0 ?? token }}\n"),),
+     _T_SLOT, "APIClient.armAuthToken does more than store the token it is handed"),
+    ("is-armed-clears", _CLIENT,
+     ((f"{_I8}armedToken.withLock {{ $0 != nil }}\n",
+       f"{_I8}armedToken.withLock {{ token in defer {{ token = nil }}; return token != nil }}\n"),),
+     _T_SLOT, "APIClient.isArmed does more than read whether a token is armed"),
+    ("second-sync-arm-caller", _APP_STATE,
+     ((f"{_I8}_ = apiClient.disarmAuthToken()\n{_I8}noteCredentialDisarmed()\n{_I8}didWriteAsGuestWhileRestoring = true\n"
+       f"{_I8}auth.status = .restoring\n",
+       f"{_I8}_ = apiClient.disarmAuthToken()\n{_I8}noteCredentialDisarmed()\n{_I8}didWriteAsGuestWhileRestoring = true\n"
+       f"{_I8}auth.status = .restoring\n{_I8}if let token = authService.loadStoredTokenSync() {{ apiClient.armAuthToken(token) }}\n"),),
+     _T_ONE_ARM, "APIClient.armAuthToken is called from ['AppState.swift', 'AppState.swift']"),
+    ("sync-arm-moved-out-of-restore", _APP_STATE,
+     ((f"{_I8}apiClient.armAuthToken(token)\n", f"{_I8}await apiClient.setAuthToken(token)\n"),
+      (f"{_I8}_ = apiClient.disarmAuthToken()\n{_I8}noteCredentialDisarmed()\n{_I8}didWriteAsGuestWhileRestoring = true\n"
+       f"{_I8}auth.status = .restoring\n",
+       f"{_I8}_ = apiClient.disarmAuthToken()\n{_I8}noteCredentialDisarmed()\n{_I8}didWriteAsGuestWhileRestoring = true\n"
+       f"{_I8}auth.status = .restoring\n{_I8}if let token = authService.loadStoredTokenSync() {{ apiClient.armAuthToken(token) }}\n")),
+     _T_ONE_ARM, "APIClient.armAuthToken is called outside AppState.performRestore"),
+    ("sync-arm-after-an-await", _APP_STATE,
+     ((f"{_I8}apiClient.armAuthToken(token)\n", f"{_I8}await Task.yield()\n{_I8}apiClient.armAuthToken(token)\n"),),
+     _T_ONE_ARM, "an await sits between performRestore's generation check and its synchronous arm"),
     ("rearm-to-send-logout", _AUTH_SERVICE,
      ((_F_LOGOUT, f"{_I16}await apiClient.setAuthToken(endedToken)\n{_F_LOGOUT}"),),
      _T_REARM, "AuthService.finishSignOut re-arms the client"),
@@ -821,7 +905,7 @@ def test_each_mutation_is_killed(monkeypatch, name, path, edits, guard, message)
 
 def test_the_mutation_table_covers_every_signout_guard():
     covered = {m[3] for m in _MUTATIONS}
-    for guard in (_T_APP, _T_BEGIN, _T_DISARM, _T_SLOT, _T_REARM, _T_EXPLICIT, _T_TRANSPORT,
+    for guard in (_T_APP, _T_BEGIN, _T_DISARM, _T_SLOT, _T_ONE_ARM, _T_REARM, _T_EXPLICIT, _T_TRANSPORT,
                   _T_BACKSTOP, _T_KEYCHAIN, _T_GRANT_MARKER, _T_TICKER_SNAPSHOT, _T_SCORING_SCALE,
                   _T_RESUME_POINTS):
         assert guard in covered, f"{guard.__name__} has no mutation in _MUTATIONS"

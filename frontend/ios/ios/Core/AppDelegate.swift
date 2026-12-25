@@ -185,10 +185,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // what the view model marks read.
         if response.actionIdentifier == Action.markRead {
             // With the account it was sent to: a dedup key is not unique across accounts.
-            await NotificationInboxViewModel.shared.markReadFromNotificationAction(
+            let countOwed = await NotificationInboxViewModel.shared.markReadFromNotificationAction(
                 dedupKey: info["dedup_key"] as? String,
                 sentTo: PushRecipientTag.tag(in: info)
             )
+            // Its answer was counted before read state moved (two taps in the background, a
+            // reset): asked again, and AWAITED, because iOS may suspend the app as soon as this
+            // returns. An unawaited ask left the icon one too high until the next foreground
+            // (review 2026-12-24, item A).
+            if countOwed {
+                await NotificationInboxViewModel.shared.refreshUnreadCount()
+            }
             await MainActor.run {
                 Analytics.shared.track(.pushOpened, ["action": "mark_read"])
             }

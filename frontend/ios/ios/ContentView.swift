@@ -306,9 +306,14 @@ struct ContentView: View {
             ?? AlertDestination.liveResultsDestination(for: pushed.event)
         if direct != nil {
             Task {
-                await NotificationInboxViewModel.shared.markReadFromNotificationAction(
+                let inbox = NotificationInboxViewModel.shared
+                // An answer counted before read state moved is not written: the count is asked for
+                // again (`markReadFromNotificationAction`).
+                if await inbox.markReadFromNotificationAction(
                     dedupKey: pushed.dedupKey, sentTo: pushed.recipientTag
-                )
+                ) {
+                    await inbox.refreshUnreadCount()
+                }
             }
         }
         let present = {

@@ -280,7 +280,7 @@ def test_mark_as_read_never_fires_a_request_without_a_token_in_memory():
     Skipping costs nothing durable: Alerts marks everything read on sight.
     """
     body = _balanced(
-        _read(_INBOX_VM), "func markReadFromNotificationAction(dedupKey: String?, sentTo: String?) async {"
+        _read(_INBOX_VM), "func markReadFromNotificationAction(dedupKey: String?, sentTo: String?) async -> Bool {"
     )
     guard = body.find("currentAuthToken()")
     call = body.find("repository.markRead(")
@@ -350,7 +350,7 @@ def test_mark_as_read_never_decrements_a_count_it_has_not_loaded():
     the badge must be left alone.
     """
     body = _balanced(
-        _read(_INBOX_VM), "func markReadFromNotificationAction(dedupKey: String?, sentTo: String?) async {"
+        _read(_INBOX_VM), "func markReadFromNotificationAction(dedupKey: String?, sentTo: String?) async -> Bool {"
     )
     assert "unreadCount - 1" not in body and "unreadCount-1" not in body, (
         "the optimistic decrement is back — on a background launch it reads 0 and zeroes "

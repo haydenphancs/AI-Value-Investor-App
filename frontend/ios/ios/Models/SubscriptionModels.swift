@@ -775,4 +775,20 @@ struct PurchaseApplied: Sendable, Equatable {
         self.creditsSpendable = response.creditsSpendable
         self.wasReplay = response.wasReplay
     }
+
+    private init(kind: String, tier: String, creditsGranted: Int, creditsSpendable: Int?, wasReplay: Bool) {
+        self.kind = kind
+        self.tier = tier
+        self.creditsGranted = creditsGranted
+        self.creditsSpendable = creditsSpendable
+        self.wasReplay = wasReplay
+    }
+
+    /// This delivery as seen by a caller that did not report it: another caller's verify applied
+    /// it, and that caller announces the grant (`StoreKitService.handleOnce`). The answer the
+    /// server gives a second send of a recorded transaction: a replay that granted nothing.
+    var recordedEarlier: PurchaseApplied {
+        PurchaseApplied(kind: kind, tier: tier, creditsGranted: 0,
+                        creditsSpendable: creditsSpendable, wasReplay: true)
+    }
 }

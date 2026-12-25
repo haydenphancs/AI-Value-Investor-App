@@ -86,9 +86,16 @@ final class NotificationInboxViewModel: ObservableObject {
     /// True for the duration of `performLoad`. `loadTask != nil` cannot answer this — a completed
     /// Task is neither nil nor cancelled, so that test would be true forever after the first load.
     private var isFullLoadInFlight = false
-    /// Bumped by every change to read state. `refreshUnreadCount` and a tapped push's read
-    /// (`markReadFromNotificationAction`) capture it before their await, and an answer that finds
-    /// it moved writes no count — see there for the races.
+    /// A count read stood aside for the full load in flight (`refreshUnreadCount`). The load
+    /// publishes the count when it lands; when it fails or is refused, it asks for it once
+    /// (`askForTheCountTheLoadOwed`). Before, a failed load after a reset left the badge on the
+    /// count from before the reset (review 2026-12-24, item E).
+    private var countAwaitsLoad = false
+    /// Moves when read state moves under a count: an optimistic read, a reset, and every answer
+    /// that writes a count of its own (a load, an in-app read, a tapped push's read, a mark-all).
+    /// A count read, a page, an in-app read and a tapped push's read capture it before their
+    /// await, and an answer that finds it moved writes no count: it was counted before whatever
+    /// moved it. A count read's and a page's own writes do not move it.
     private var readEpoch = 0
 
     /// Optional + nil-coalesce, matching the codebase's injection idiom (`SearchViewModel`,
@@ -155,13 +162,20 @@ final class NotificationInboxViewModel: ObservableObject {
             guard !Task.isCancelled else { return }
             invalidatePaging()
             items = page.items
+            // A tapped push's read answered after this was counted before it (review 2026-12-24,
+            // item G).
+            readEpoch &+= 1
             unreadCount = page.unreadCount
+            countAwaitsLoad = false
             nextCursor = page.nextCursor
             state = page.items.isEmpty ? .empty : .loaded
             AppState.notificationUnreadDidChange(unreadCount)
             lastLoadApplied = true
         } catch {
             guard !Task.isCancelled else { return }
+            // Neither branch below publishes a count, so a count read that stood aside for this
+            // load is asked for now.
+            askForTheCountTheLoadOwed()
             // ⚠️ `catch is CancellationError` does NOT work against APIClient — it wraps
             // anything unknown into `APIError.networkError`, so cancellation arrives
             // nested. `Task.isCancelled` is the reliable check (the same trap
@@ -310,10 +324,14 @@ final class NotificationInboxViewModel: ObservableObject {
         // while the status still reads `.restoring` is skipped, and the fan-out's call a moment
         // later refreshes the badge for the identity that actually settled.
         guard AppActions.shared.isSignedIn else { return }
-        // A full page load is authoritative and already publishes; racing it buys nothing.
-        guard !isFullLoadInFlight else { return }
-        // First, so the count read below already includes them.
-        await retryHeldReads()
+        // A full page load is authoritative and already publishes; racing it buys nothing. It
+        // publishes only when it lands, so it asks for the count itself if it does not.
+        guard !isFullLoadInFlight else {
+            countAwaitsLoad = true
+            return
+        }
+        // First, so the count read below already includes them (what they ask for, too).
+        _ = await retryHeldReads()
 
         let epoch = readEpoch
         let session = sessionEpoch
@@ -322,12 +340,15 @@ final class NotificationInboxViewModel: ObservableObject {
             // The race this closes: a refresh in flight when the user opens Alerts lands AFTER
             // `markAllReadOnView()` and puts the badge back on a list they just read.
             guard epoch == readEpoch, !isFullLoadInFlight else {
-                // A RESET under this read is different: it leaves the badge to whatever asks next,
-                // and with the Alerts tab off screen nothing does. The tab resets on every identity
-                // move, a reconnect of the same account included, so the count a heal asked for was
-                // lost until the next foreground (2026-12-24). Asked again, after the reset; signed
-                // out, that read stops at the guard on top.
-                if session != sessionEpoch, !isFullLoadInFlight {
+                if isFullLoadInFlight {
+                    // The load publishes the count, or asks for it when it fails.
+                    countAwaitsLoad = true
+                } else if session != sessionEpoch {
+                    // A RESET under this read is different: it leaves the badge to whatever asks
+                    // next, and with the Alerts tab off screen nothing does. The tab resets on
+                    // every identity move, a reconnect of the same account included, so the count
+                    // a heal asked for was lost until the next foreground (2026-12-24). Asked
+                    // again, after the reset; signed out, that read stops at the guard on top.
                     Task { await refreshUnreadCount() }
                 }
                 return
@@ -341,6 +362,15 @@ final class NotificationInboxViewModel: ObservableObject {
             let appError = AppError.from(error)
             log.warning("unread count refresh failed (badge may be stale): \(String(describing: type(of: error))): \(appError.message, privacy: .public)")
         }
+    }
+
+    /// A load that published no count (it failed, or was refused) asks once for the count a count
+    /// read stood aside for (`countAwaitsLoad`). After the load has returned: the read must not
+    /// stand aside for the load that is asking.
+    private func askForTheCountTheLoadOwed() {
+        guard countAwaitsLoad else { return }
+        countAwaitsLoad = false
+        Task { await refreshUnreadCount() }
     }
 
     // MARK: - Read state
@@ -357,11 +387,24 @@ final class NotificationInboxViewModel: ObservableObject {
         guard !item.isRead else { return }
         let session = sessionEpoch
         applyOptimisticRead(ids: [item.id])
+        // After the optimistic read, which moves it: what moves it next is not this read.
+        let reads = readEpoch
         // In a Task of its own, so a screen dismissed mid-request cannot abort the read.
         await Task {
             do {
                 let result = try await repository.markRead(ids: [item.id])
                 guard session == sessionEpoch else { return }
+                // As a tapped push's answer: counted before whatever moved read state while it was
+                // out (a mark-all, a load, another read), it can be older than the badge. A push's
+                // detail screen opened during the Alerts tab's mark-all wrote its older count over
+                // it (review 2026-12-24, item F).
+                let current = reads == readEpoch
+                readEpoch &+= 1
+                guard current else {
+                    // Not written: the count is asked for again, after everything that moved it.
+                    await refreshUnreadCount()
+                    return
+                }
                 unreadCount = result.unreadCount
                 AppState.notificationUnreadDidChange(unreadCount)
             } catch {
@@ -417,45 +460,52 @@ final class NotificationInboxViewModel: ObservableObject {
     /// unique across accounts, so another account's push never marks anything here: it could
     /// mark this account's own row read unseen. Before the signed-in account is known, the read
     /// is held with it and judged again when it is sent.
-    func markReadFromNotificationAction(dedupKey: String?, sentTo: String?) async {
+    ///
+    /// Returns whether the count must be asked for again: the answer was counted before read
+    /// state moved while it was out, so it was not written. The CALLER asks
+    /// (`refreshUnreadCount`), and the lock-screen action awaits it before it returns, because iOS
+    /// may suspend the app right after: an unawaited ask left the icon one too high until the
+    /// next foreground (review 2026-12-24, item A). Never asked from here: `refreshUnreadCount`
+    /// sends the held reads through this first, so asking from here would go round.
+    func markReadFromNotificationAction(dedupKey: String?, sentTo: String?) async -> Bool {
         guard let dedupKey, !dedupKey.isEmpty else {
             log.warning("mark-as-read tapped but the payload carried no dedup_key")
-            return
+            return false
         }
         let session = sessionEpoch
         switch AppActions.shared.pushRecipient(sentTo) {
         case .anotherAccount:
             log.info("mark-as-read skipped: the push was sent to another account")
-            return
+            return false
         case .unconfirmed:
             log.info("mark-as-read deferred: whose push it is is not known yet")
             holdRead(dedupKey, sentTo: sentTo, session: session)
-            return
+            return false
         case .signedInAccount, .untagged:
             break
         }
         guard await APIClient.shared.currentAuthToken() != nil else {
             log.info("mark-as-read deferred: no auth token in memory (background launch)")
             holdRead(dedupKey, sentTo: sentTo, session: session)
-            return
+            return false
         }
         let reads = readEpoch
         do {
             let result = try await repository.markRead(dedupKeys: [dedupKey])
-            guard readAnswerApplies(sentTo: sentTo, session: session) else { return }
+            guard readAnswerApplies(sentTo: sentTo, session: session) else { return false }
             // Whether read state moved while this was out: a reset for the same account (and the
-            // Alerts tab's mark-all after it), a mark-all, another read. The server counted this
-            // answer before that, so it can be older than the badge (2026-12-24).
+            // Alerts tab's mark-all after it), a load, a mark-all, another read. The server
+            // counted this answer before that, so it can be older than the badge (2026-12-24).
             let current = reads == readEpoch
             // A tap also starts a count read; one answered before this must not land on top.
             readEpoch &+= 1
             guard current else {
-                // Not written: the count is asked for again, after everything that moved it.
-                Task { await refreshUnreadCount() }
-                return
+                // Not written: the caller asks for the count again, after everything that moved it.
+                return true
             }
             unreadCount = result.unreadCount
             AppState.notificationUnreadDidChange(unreadCount)
+            return false
         } catch {
             // No toast is possible — the app is in the background and this action
             // deliberately does not foreground it. Logged rather than silent, per
@@ -463,6 +513,7 @@ final class NotificationInboxViewModel: ObservableObject {
             let appError = AppError.from(error)
             log.warning("mark-as-read from notification failed: \(appError.message, privacy: .public)")
             holdRead(dedupKey, sentTo: sentTo, session: session)
+            return false
         }
     }
 
@@ -507,19 +558,27 @@ final class NotificationInboxViewModel: ObservableObject {
     /// Send the reads that did not land: on every unread refresh (sign-in, foreground) and when a
     /// session heals. No request when nothing is held. A failure holds the key again, and each
     /// is judged again against the account signed in now (`markReadFromNotificationAction`).
-    /// Each read is judged on its own: a reset during the loop ends only the untagged ones.
-    func retryHeldReads() async {
-        guard !heldReadKeys.isEmpty else { return }
+    /// Each read is judged on its own: a reset during the loop ends only the untagged ones. One
+    /// at a time, each awaited, so a reset or a session end between them is seen by the next.
+    ///
+    /// Returns whether a read's answer asks for the count again. `refreshUnreadCount` reads the
+    /// count right after this anyway; the heal asks for it (`AppState.onAuthenticated`).
+    func retryHeldReads() async -> Bool {
+        guard !heldReadKeys.isEmpty else { return false }
         let held = heldReadKeys
         heldReadKeys = []
         let session = sessionEpoch
+        var countOwed = false
         for read in held {
             guard heldReadIsLive(sentTo: read.sentTo, session: session) else {
                 log.warning("held mark-as-read dropped: it names no account, and the inbox was reset since it was held")
                 continue
             }
-            await markReadFromNotificationAction(dedupKey: read.dedupKey, sentTo: read.sentTo)
+            if await markReadFromNotificationAction(dedupKey: read.dedupKey, sentTo: read.sentTo) {
+                countOwed = true
+            }
         }
+        return countOwed
     }
 
     /// The loaded rows a mark-all changes. A held (`deferred`) one is left unread by the server
@@ -543,15 +602,25 @@ final class NotificationInboxViewModel: ObservableObject {
         applyOptimisticRead(ids: markableItems.map(\.id))
         // In a Task of its own: the caller is a view's `.task`, cancelled when the user leaves.
         await Task {
+            // Before the request goes out: a read held after it may be for a push the server's
+            // update came too early to cover.
+            let heldAtSend = heldReadKeys
             do {
                 let result = try await repository.markAllRead()
                 guard session == sessionEpoch else { return }
-                // Everything this account has is read now, a held read's row with it. One held for
-                // another account is never sent here anyway (`markReadFromNotificationAction`).
-                if !heldReadKeys.isEmpty {
-                    log.info("held mark-as-read cleared by mark-all: \(self.heldReadKeys.count, privacy: .public)")
+                // Every row this account had when the mark-all went out is read now, so the reads
+                // held before it are done. One held while it was out stays held: its push may have
+                // come after the server's update, and the answer clearing it lost that tap until
+                // the next Alerts visit (review 2026-12-24, item B). Sending it again is harmless:
+                // the server marks only a row not read yet. One held for another account is never
+                // sent here anyway (`markReadFromNotificationAction`).
+                let cleared = heldReadKeys.intersection(heldAtSend).count
+                if cleared > 0 {
+                    log.info("held mark-as-read cleared by mark-all: \(cleared, privacy: .public)")
                 }
-                heldReadKeys = []
+                heldReadKeys.subtract(heldAtSend)
+                // A tapped push's read answered after this was counted before it (item G).
+                readEpoch &+= 1
                 unreadCount = result.unreadCount
                 AppState.notificationUnreadDidChange(unreadCount)
                 // Everything is read, so nothing should still be sitting in Notification Center.
@@ -573,12 +642,21 @@ final class NotificationInboxViewModel: ObservableObject {
     /// In-memory only. `NotificationEventDTO` is immutable and decode-only, so the read
     /// stamp is applied by rebuilding the affected rows through a lightweight wrapper the
     /// view reads instead of mutating the DTO.
+    ///
+    /// The count moves only for rows of the loaded list that were still unread: that list is what
+    /// the count was loaded with. A push's detail screen marks a row fetched on its own, and after
+    /// a reset (or before any load) the count is the reset's 0, not the badge's: taking one off it
+    /// published 0 and wiped the badge until the answer came back, the bug
+    /// `markReadFromNotificationAction` documents (review 2026-12-24, item F). The answer is the
+    /// count then.
     private func applyOptimisticRead(ids: [String]) {
         guard !ids.isEmpty else { return }
         let marked = Set(ids)
+        let counted = items.filter { marked.contains($0.id) && !isRead($0) }.count
         readEpoch &+= 1
         locallyRead.formUnion(marked)
-        unreadCount = max(0, unreadCount - marked.count)
+        guard counted > 0 else { return }
+        unreadCount = max(0, unreadCount - counted)
         AppState.notificationUnreadDidChange(unreadCount)
     }
 
@@ -667,5 +745,8 @@ final class NotificationInboxViewModel: ObservableObject {
         locallyRead = []
         unreadOnOpen = []
         state = .loading
+        // A count read stood aside for the load cancelled above, which now publishes nothing:
+        // asked for again, after the reset (signed out, it stops at its first guard).
+        askForTheCountTheLoadOwed()
     }
 }

@@ -176,6 +176,16 @@ final class AuthService {
     /// bearer's `sid` alone, which every 214-minted token carries.
     private var refreshTokenMirror: String?
 
+    /// `AppState`'s credential generation, which every sign-in moves when it BEGINS, and which
+    /// `signOut` moves too. `AppState.configure` installs it; nil (previews) means no check.
+    ///
+    /// Each sign-in below reads it first, before any await (`signInAttempt`). A sign-in that a
+    /// newer sign-in or a sign-out overtook adopts nothing (`ensureNotSuperseded`, before it stores
+    /// anything), and one overtaken during its profile read undoes what it adopted
+    /// (`undoIfSuperseded`). Its tokens would otherwise overwrite the newer session's, or bring
+    /// back one the user had just ended (review 2026-12-24, items 1 and 2).
+    var signInGeneration: (@MainActor () -> UInt64)?
+
     // MARK: - Initialization
 
     init(apiClient: APIClient, keychain: KeychainService? = nil) {
@@ -197,10 +207,12 @@ final class AuthService {
     /// tapped anything. `SignInView` now routes the error to the code screen, which has an
     /// explicit "Send a new code".
     func signIn(email: String, password: String) async throws -> UserProfile {
+        let attempt = signInAttempt()
         let response = try await apiClient.request(
             endpoint: .signIn(email: email, password: password),
             responseType: AuthResponse.self
         )
+        try ensureNotSuperseded(attempt)
 
         // Not an Apple session: drop any Apple account link an earlier session left (SOC-04).
         recordAppleIdentity(nil, accountId: response.userId)
@@ -215,7 +227,7 @@ final class AuthService {
         await apiClient.setAuthToken(response.accessToken)
         TermsAcceptanceRecorder.shared.noteAcceptance(surface: .signIn, accountId: response.userId)
 
-        return try await adoptedSessionProfile(epoch: epoch, accountId: response.userId)
+        return try await adoptedSessionProfile(epoch: epoch, accountId: response.userId, attempt: attempt)
     }
 
     /// Confirm a new account's address with the code from the "Confirm signup" email, and sign
@@ -228,11 +240,13 @@ final class AuthService {
     ///
     /// `retryCount: 0`: the code is single-use. A lost response is not repeated automatically.
     func confirmEmail(email: String, code: String, password: String) async throws -> UserProfile {
+        let attempt = signInAttempt()
         let response = try await apiClient.request(
             endpoint: .confirmEmail(email: email, code: code, password: password),
             responseType: AuthResponse.self,
             retryCount: 0
         )
+        try ensureNotSuperseded(attempt)
 
         recordAppleIdentity(nil, accountId: response.userId)
         saveTokens(accessToken: response.accessToken, refreshToken: response.refreshToken)
@@ -242,7 +256,7 @@ final class AuthService {
         await apiClient.setAuthToken(response.accessToken)
         TermsAcceptanceRecorder.shared.noteAcceptance(surface: .signUp, accountId: response.userId)
 
-        return try await adoptedSessionProfile(epoch: epoch, accountId: response.userId)
+        return try await adoptedSessionProfile(epoch: epoch, accountId: response.userId, attempt: attempt)
     }
 
     /// Sign up with email and password.
@@ -253,6 +267,7 @@ final class AuthService {
     func signUp(
         email: String, password: String, displayName: String
     ) async throws -> SignUpOutcome {
+        let attempt = signInAttempt()
         let response = try await apiClient.request(
             endpoint: .signUp(email: email, password: password, displayName: displayName),
             responseType: SignUpResponseDTO.self
@@ -265,6 +280,8 @@ final class AuthService {
               let refreshToken = response.refreshToken else {
             return .needsEmailConfirmation(message: response.message)
         }
+        // Only a session to adopt is gated: an account that waits for its code adopts nothing.
+        try ensureNotSuperseded(attempt)
 
         recordAppleIdentity(nil, accountId: response.userId)
         saveTokens(accessToken: accessToken, refreshToken: refreshToken)
@@ -272,7 +289,7 @@ final class AuthService {
         let epoch = sessionEpoch
         await apiClient.setAuthToken(accessToken)
         TermsAcceptanceRecorder.shared.noteAcceptance(surface: .signUp, accountId: response.userId)
-        return .signedIn(try await adoptedSessionProfile(epoch: epoch, accountId: response.userId))
+        return .signedIn(try await adoptedSessionProfile(epoch: epoch, accountId: response.userId, attempt: attempt))
     }
 
     /// Change the signed-in user's password AND adopt the credentials the server hands back.
@@ -385,6 +402,8 @@ final class AuthService {
         provider: String, idToken: String, nonce: String?, displayName: String?,
         authorizationCode: String? = nil, appleUserID: String? = nil
     ) async throws -> UserProfile {
+        // Before the name's Keychain read below: that one awaits.
+        let attempt = signInAttempt()
         let isApple = provider == "apple"
         // Both capped at the backend's 64-scalar limit: builds before 1.04 sent a longer
         // provider name as-is and the backend 422'd the whole sign-in.
@@ -400,6 +419,8 @@ final class AuthService {
         )
         // The server has the name now (it persists it before answering): nothing is pending.
         if isApple { AppleSignInStore.clearPendingName(keychain: keychain) }
+        // Before the Apple account link is written: it is the session's, in the Keychain too.
+        try ensureNotSuperseded(attempt)
         recordAppleIdentity(isApple ? appleUserID : nil, accountId: response.userId)
         saveTokens(accessToken: response.accessToken, refreshToken: response.refreshToken)
         sessionEpoch += 1
@@ -408,7 +429,7 @@ final class AuthService {
         TermsAcceptanceRecorder.shared.noteAcceptance(
             surface: isApple ? .apple : .google, accountId: response.userId
         )
-        let profile = try await adoptedSessionProfile(epoch: epoch, accountId: response.userId)
+        let profile = try await adoptedSessionProfile(epoch: epoch, accountId: response.userId, attempt: attempt)
         // The address is only known once the profile is back; the proof is bound to it.
         DeviceProofStore.remember(response.deviceToken, for: profile.email)
         return profile
@@ -416,10 +437,12 @@ final class AuthService {
 
     /// Exchange a Supabase-issued access token for app tokens (web OAuth flow, e.g. Google).
     func exchangeSupabaseSession(accessToken supabaseToken: String) async throws -> UserProfile {
+        let attempt = signInAttempt()
         let response = try await apiClient.request(
             endpoint: .sessionExchange(supabaseAccessToken: supabaseToken),
             responseType: AuthResponse.self
         )
+        try ensureNotSuperseded(attempt)
         recordAppleIdentity(nil, accountId: response.userId)
         saveTokens(accessToken: response.accessToken, refreshToken: response.refreshToken)
         sessionEpoch += 1
@@ -427,7 +450,7 @@ final class AuthService {
         await apiClient.setAuthToken(response.accessToken)
         // The web OAuth flow is Google's (`SocialSignInService`, prompt=select_account).
         TermsAcceptanceRecorder.shared.noteAcceptance(surface: .google, accountId: response.userId)
-        let profile = try await adoptedSessionProfile(epoch: epoch, accountId: response.userId)
+        let profile = try await adoptedSessionProfile(epoch: epoch, accountId: response.userId, attempt: attempt)
         DeviceProofStore.remember(response.deviceToken, for: profile.email)
         return profile
     }
@@ -450,12 +473,57 @@ final class AuthService {
     /// The profile read that completes a sign-in whose tokens were just adopted. A failure is
     /// wrapped in `SignedInProfileUnavailable`, so `AppState` knows a session now exists and
     /// can settle it (`.restoring`, or undo) instead of leaving it half signed in.
-    private func adoptedSessionProfile(epoch: Int, accountId: String?) async throws -> UserProfile {
+    ///
+    /// Either way, a sign-in that a newer sign-in or a sign-out overtook during the read is undone
+    /// first and ends with `CancellationError` (`undoIfSuperseded`): its profile is not published,
+    /// and its tokens are not left stored and armed while the newer one runs.
+    private func adoptedSessionProfile(
+        epoch: Int, accountId: String?, attempt: UInt64?
+    ) async throws -> UserProfile {
+        let profile: UserProfile
         do {
-            return try await fetchCurrentUser()
+            profile = try await fetchCurrentUser()
         } catch {
+            try undoIfSuperseded(attempt, epoch: epoch)
             throw SignedInProfileUnavailable(underlying: error, epoch: epoch, accountId: accountId)
         }
+        try undoIfSuperseded(attempt, epoch: epoch)
+        return profile
+    }
+
+    /// The credential generation this sign-in began under (`signInGeneration`). Read as each
+    /// sign-in's first statement: in the main-actor turn of `AppState`'s bump, before any await.
+    private func signInAttempt() -> UInt64? {
+        signInGeneration?()
+    }
+
+    /// Whether a newer sign-in or a sign-out has begun since this sign-in did.
+    private func isSuperseded(_ attempt: UInt64?) -> Bool {
+        guard let attempt, let current = signInGeneration?() else { return false }
+        return current != attempt
+    }
+
+    /// Before a sign-in adopts the server's answer, in the same turn as the first write. A sign-in
+    /// that was overtaken stores and arms nothing. Its server session is left to expire, with no
+    /// token kept on this device. It throws `CancellationError`: nobody waits for its result any more.
+    private func ensureNotSuperseded(_ attempt: UInt64?) throws {
+        guard !isSuperseded(attempt) else {
+            Self.log.notice("sign-in overtaken by a newer sign-in or a sign-out before it stored anything — its answer is not adopted")
+            throw CancellationError()
+        }
+    }
+
+    /// After a sign-in's profile read: if it was overtaken meanwhile, undo what it adopted
+    /// (`discardAdoptedSession`, which leaves a NEWER adoption or a sign-out's clear alone) and
+    /// end it with `CancellationError`.
+    private func undoIfSuperseded(_ attempt: UInt64?, epoch: Int) throws {
+        guard isSuperseded(attempt) else { return }
+        if discardAdoptedSession(epoch: epoch) {
+            Self.log.notice("sign-in overtaken during its profile read — the session it adopted is undone")
+        } else {
+            Self.log.notice("sign-in overtaken during its profile read — a newer session owns the Keychain, nothing undone")
+        }
+        throw CancellationError()
     }
 
     /// Undo a sign-in whose tokens were adopted but whose profile read was REFUSED (an auth
@@ -625,10 +693,22 @@ final class AuthService {
         // server for the Holdings widget grant (`WidgetRefreshService.assessHoldingsGrant` sets
         // it while a grant is missing, refused or due for renewal; adoption clears it).
         let wantsHoldingsGrant = WidgetHoldingsGrant.requestOnNextRefresh
-        let response = try await apiClient.request(
-            endpoint: .refreshToken(refreshToken: refreshToken, widgetHoldingsGrant: wantsHoldingsGrant),
-            responseType: AuthResponse.self
-        )
+        let response: AuthResponse
+        do {
+            response = try await apiClient.request(
+                endpoint: .refreshToken(refreshToken: refreshToken, widgetHoldingsGrant: wantsHoldingsGrant),
+                responseType: AuthResponse.self
+            )
+        } catch {
+            // The failure, a refusal included, is about the session this refresh read its token
+            // from. If a sign-in or sign-out landed meanwhile, that session is gone: rethrown, a
+            // refusal would make the refresher answer `.credentialRejected`, and the NEW session
+            // would be ended for it (review 2026-12-24, item 6). `CancellationError` is no auth
+            // error, so the refresher answers `.transientFailure` and nothing is touched. Every
+            // other failure is rethrown exactly as the request threw it.
+            if epoch != sessionEpoch { throw CancellationError() }
+            throw error
+        }
 
         // Discard the refreshed tokens if the session changed mid-flight (sign-out
         // or a new sign-in) — otherwise a stale refresh could re-arm a signed-out

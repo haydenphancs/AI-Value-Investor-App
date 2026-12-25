@@ -35,8 +35,9 @@ actor APIClient {
     /// changes the identity. Through an actor hop, the reloads that change sets off could be built
     /// first and go out with the ended account's token.
     ///
-    /// Touched only by the `authToken` accessors and `disarmAuthToken()`; every read and write
-    /// inside the actor goes through `authToken`.
+    /// Touched only by the `authToken` accessors and the three synchronous main-actor helpers
+    /// (`disarmAuthToken()`, `armAuthToken(_:)`, `isArmed`); every read and write inside the actor
+    /// goes through `authToken`.
     nonisolated private let armedToken = Mutex<String?>(nil)
 
     private var authToken: String? {
@@ -129,13 +130,31 @@ actor APIClient {
     /// `requestAuthenticated(as:endpoint:)`). Also for undoing a sign-in adopted without its
     /// profile (`AuthService.discardAdoptedSession`) and for entering the `.restoring` window
     /// (`AppState.enterRestoringWindow`), which disarms and moves the identity in one main-actor
-    /// turn. It only ever clears; arming stays `setAuthToken`'s.
+    /// turn, and for a sign-in that starts while the session is not signed in, and its end
+    /// (`AppState.disarmForSignIn`, `AppState.endSignInHold`). It only ever clears; arming is
+    /// `setAuthToken`'s, and `armAuthToken(_:)`'s for the one restore that needs it synchronous.
     nonisolated func disarmAuthToken() -> String? {
         armedToken.withLock { token in
             let endedToken = token
             token = nil
             return endedToken
         }
+    }
+
+    /// Arm the client SYNCHRONOUSLY, callable from the main actor without a hop. Only for
+    /// `AppState.performRestore`, so that its generation check and the arm happen in one
+    /// main-actor turn. Through `setAuthToken` (an actor hop), a sign-in that began in between had
+    /// already disarmed the client, and the restore's older token then landed on top of that
+    /// (review 2026-12-24, item 5). Every other arm is `setAuthToken`'s.
+    nonisolated func armAuthToken(_ token: String) {
+        armedToken.withLock { $0 = token }
+    }
+
+    /// Whether the client holds a token right now, read synchronously without a hop. For
+    /// `AppState.establishAuthenticatedSession`, which never publishes `.authenticated` over a
+    /// client with no token.
+    nonisolated var isArmed: Bool {
+        armedToken.withLock { $0 != nil }
     }
 
     /// Install the token-refresh hook (called once from the app root after auth is

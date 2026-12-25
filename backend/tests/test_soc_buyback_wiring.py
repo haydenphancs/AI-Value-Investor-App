@@ -378,7 +378,8 @@ def test_the_payload_version_was_bumped_for_the_check():
     # 19: the first half after quarterly reports, before its annual statement.
     # 20 (2026-12-21): currency labels, unmeasured yields unknown, printed-figure verdicts.
     # 21 (2026-12-22): `currency_mixed` — amounts in two currencies, told apart from "no code".
-    assert sos._PAYLOAD_VERSION == 21
+    # 22 (2026-12-25): a newest share count that collapsed against its own EPS is refused.
+    assert sos._PAYLOAD_VERSION == 22
 
 
 def test_the_report_keeps_buyback_check_blocking():

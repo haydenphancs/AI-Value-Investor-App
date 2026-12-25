@@ -1545,6 +1545,107 @@ def test_the_newest_q4_preconditions_live_in_one_helper(args, kwargs, expected, 
         assert got == pytest.approx(expected), why
 
 
+#: FMP's rows of 2026-07-31 and 2026-10-31: (count, net income, EPS).
+_NOVA_SCOTIA = (1_223e6, 2_909.469e6, 2.27), (869.683199e6, 2_755.36216e6, 2.16)
+_TORONTO_DOMINION = (1_646e6, 4_617.332e6, 2.75), (1_166.277e6, 4_206.606e6, 2.45)
+
+
+def _after_a_year(before, newest, label="Q4 '26", day="2026-10-31"):
+    count, income, eps = before
+    return [
+        _q("2026-01-31", count * 1.02, ni=income, eps=eps, label="Q1 '26"),
+        _q("2026-04-30", count * 1.01, ni=income * 1.3, eps=eps, label="Q2 '26"),   # a preferred share in it
+        _q("2026-07-31", count, ni=income, eps=eps, label="Q3 '26"),
+        _q(day, newest[0], ni=newest[1], eps=newest[2], label=label),
+    ]
+
+
+@pytest.mark.parametrize("bank, count", [(_NOVA_SCOTIA, 1_217.2e6), (_TORONTO_DOMINION, 1_683.2e6)])
+@pytest.mark.parametrize("annual", [None, {}, {"2026": 876.8e6}, {"2026": 869.683199e6}])
+@pytest.mark.parametrize("label", ["Q4 '26", "Q1 '27"])
+def test_a_newest_count_in_another_currency_is_no_buyback(bank, count, annual, label):
+    """A paid report said that Bank of Nova Scotia's shares had fallen 30% in a year; they fell 2%."""
+    flagged, needed = S._judge_share_counts(_after_a_year(*bank, label=label), annual)
+    assert set(flagged) == {"2026-10-31"} and needed is None
+    assert flagged["2026-10-31"].estimate == pytest.approx(count, rel=1e-4)
+
+
+@pytest.mark.parametrize("newest, day, why", [
+    ((1_000e6, 2_250e6, 2.25), "2026-10-31", "a tender: its EPS knows the shares are gone"),
+    ((869.7e6, 2_755e6, None), "2026-10-31", "no EPS to say otherwise"),
+    ((869.7e6, 100e6, 0.08), "2026-10-31", "an EPS too small to say"),
+    ((869.7e6, 2_755e6, 2.70), "2026-10-31", "its EPS puts the count 20% lower as well"),
+    ((869.7e6, 2_755e6, 2.29), "2026-10-31", "6% lower: a buyback it could be"),
+    ((1_050e6, 2_755e6, 2.16), "2026-10-31", "14% lower"),
+    ((1_700e6, 2_755e6, 2.16), "2026-10-31", "a rise is often a merger its EPS catches up with"),
+    ((869.7e6, 2_755e6, 2.16), "2027-04-30", "not the quarter after"),
+])
+def test_a_count_that_may_have_fallen_is_left_alone(newest, day, why):
+    flagged, _ = S._judge_share_counts(_after_a_year(_NOVA_SCOTIA[0], newest, day=day), {"2026": 1e9})
+    assert flagged == {}, why
+
+
+@pytest.mark.parametrize("left, refused", [(0.80, True), (0.84, True), (0.86, False), (0.93, False)])
+def test_a_collapse_is_a_fall_of_more_than_fifteen_percent(left, refused):
+    flagged, _ = S._judge_share_counts(_after_a_year((1_000e6, 2_000e6, 2.00), (left * 1_000e6, 1_980e6, 2.00)))
+    assert set(flagged) == ({"2026-10-31"} if refused else set())
+
+
+def test_a_collapse_is_not_judged_beside_a_broken_quarter():
+    rows = _after_a_year(*_NOVA_SCOTIA)
+    rows[2] = _q("2026-07-31", 1_900e6, ni=2_909.469e6, eps=2.27, label="Q3 '26")
+    assert S._newest_collapse_like(
+        869.7e6, 1_900e6, rows[3][2], rows[2][2], prev_is_artifact=True, consecutive=True) is None
+
+
+@pytest.mark.parametrize("newest, why", [
+    ((1_000e6, 2_000e6, 2.40), "the count before is 18% too high, and the newest is where it always was"),
+    ((985e6, 1_970e6, 2.40), "a small buyback after it"),
+])
+def test_the_right_count_after_a_wrong_one_stands(newest, why):
+    """Its EPS is in another currency than its income, so nothing confirms that the count before is the wrong
+    one: it is only 18% above both its neighbours. The newest was refused in its place."""
+    count, income, eps = 1_000e6, 2_000e6, 2.40
+    rows = [
+        _q("2026-01-31", count, ni=income, eps=eps, label="Q1 '26"),
+        _q("2026-04-30", count, ni=income, eps=eps, label="Q2 '26"),
+        _q("2026-07-31", 1.18 * count, ni=income, eps=eps, label="Q3 '26"),
+        _q("2026-10-31", newest[0], ni=newest[1], eps=newest[2], label="Q4 '26"),
+    ]
+    flagged, _ = S._judge_share_counts(rows)
+    assert set(flagged) == {"2026-07-31"} and flagged["2026-07-31"].estimate is None, why
+
+
+#: The same rows' income after preferred dividends, and what the banks reported: 1,216M and 1,631M shares.
+@pytest.mark.parametrize("bank, after_preferred, count", [
+    (_NOVA_SCOTIA, (2_779.404e6, 2_610.237746e6), 1_207.1e6),
+    (_TORONTO_DOMINION, (4_523.284e6, 3_983.415e6), 1_627.0e6),
+])
+def test_the_count_put_in_reads_income_after_preferred_dividends(bank, after_preferred, count):
+    """EPS is struck after them, and Toronto-Dominion's double every second quarter."""
+    rows = _after_a_year(*bank)
+    for row, income in zip(rows[2:], after_preferred):
+        row[2]["bottomLineNetIncome"] = income
+    assert S._judge_share_counts(rows)[0]["2026-10-31"].estimate == pytest.approx(count, rel=1e-4)
+    # Both rows or neither: one kind of income is never measured against the other.
+    for broken in (None, 0.0, "x", float("nan"), -5e9):
+        for row in rows[2:]:
+            whole, row[2]["bottomLineNetIncome"] = row[2]["bottomLineNetIncome"], broken
+            plain = S._judge_share_counts(_after_a_year(*bank))[0]["2026-10-31"].estimate
+            assert S._judge_share_counts(rows)[0]["2026-10-31"].estimate == pytest.approx(plain), broken
+            row[2]["bottomLineNetIncome"] = whole
+
+
+def test_the_payout_card_leaves_the_broken_count_out_of_its_change():
+    rows = _after_a_year(*_NOVA_SCOTIA)
+    income = [dict(r[2], date=r[0], period=r[1][:2], fiscalYear="2026") for r in rows]
+    cash = [{"date": r[0], "period": r[1][:2], "fiscalYear": "2026", "commonDividendsPaid": -1.3e9,
+             "commonStockRepurchased": 0.0} for r in rows]
+    points, diag = S()._build_quarters(cash, income, 100e9, ticker="BNS")
+    assert [p.shares_outstanding for p in points] == [1247.46, 1235.23, 1223.0, pytest.approx(1217.2, abs=0.1)]
+    assert diag.estimated_share_periods == ["Q4 '26"]
+
+
 def test_the_judge_names_the_year_only_the_annual_figure_can_decide():
     crwv = _crwv_quarters(_crwv_until("2025-12-31"))
     flagged, needed = S._judge_share_counts(crwv)                  # no annual statements

@@ -226,7 +226,10 @@ logger = logging.getLogger(__name__)
 #:     the newest bars; every surface now prints those amounts with no currency symbol.
 #:     Same release: each annual dividend names its own `currency`, and `dividend_growth_pct`
 #:     is measured within the newest currency's years (a v20 row compared TWD with USD).
-_PAYLOAD_VERSION = 21
+#: 22 → (2026-12-25) a newest share count that collapsed while its own EPS did not is refused
+#:     (`_newest_collapse_like`): a v21 row of BNS or TD shows shares down 30% and 33%. The count
+#:     put in its place reads income after preferred dividends, as EPS does.
+_PAYLOAD_VERSION = 22
 
 #: A verdict whose yield is unknown (`yields_known` False). Not "Low": that is a reading.
 _VERDICT_UNKNOWN = "N/A"
@@ -268,6 +271,12 @@ _ANNUAL_COPY_TOLERANCE = 0.002
 #: rows whose |EPS| is at least this: cent rounding then moves it by at most 5%
 #: (0.005 / 0.10) — at 0.06 it was 5.7%, enough on its own to replace a real +6% move.
 _SHARES_EPS_ESTIMATE_MIN = 0.10
+#: A newest count this far under the quarter before is a broken row when its own EPS still puts it
+#: within `_SHARES_GLITCH_CONFIRMED` of that quarter: FMP multiplied the October 2026 counts of Bank of
+#: Nova Scotia and Toronto-Dominion by the CAD to USD rate (1,223M to 870M; EPS 1,207M), charted as a
+#: 30% fall. Of 20,753 pairs of quarters (322 companies, from 2005) five fell so and none was a
+#: buyback. Falls only: all fourteen rises of that kind were still there a quarter later.
+_SHARES_COLLAPSE = 0.15
 #: …and only when it lands within this fraction of the quarter it is anchored on.
 _SHARES_ESTIMATE_BAND = 0.10
 #: The anchor for a missing newest count may sit at most two quarters back.
@@ -2321,7 +2330,9 @@ class SignalOfConfidenceService:
         return rows, covered
 
     @staticmethod
-    def _eps_implied_shares(rec: Any, min_eps: float = _SHARES_EPS_MIN) -> Optional[float]:
+    def _eps_implied_shares(
+        rec: Any, min_eps: float = _SHARES_EPS_MIN, income: str = "netIncome",
+    ) -> Optional[float]:
         """``|netIncome / eps|`` — the share count the row's own EPS implies — or None when
         EPS is too coarse to imply one (|EPS| < ``min_eps``), the two disagree in sign, or
         either is missing / zero / non-finite.
@@ -2332,7 +2343,7 @@ class SignalOfConfidenceService:
         the neighbours' range or `_like_for_like_count`."""
         if not isinstance(rec, dict):
             return None
-        net_income = _safe_float(rec, "netIncome")
+        net_income = _safe_float(rec, income)
         eps = _safe_float(rec, "eps")
         if net_income is None or eps is None or net_income == 0 or abs(eps) < min_eps:
             return None
@@ -2350,16 +2361,21 @@ class SignalOfConfidenceService:
         ``implied × anchor_count / implied_anchor``. Whatever sits between net income and
         EPS (preferred dividends, minority income) biases both rows the same way and
         cancels (final review 2026-10-08: the raw implied count turned a real -7% tender
-        into "Diluting" and erased a real +10% issuance).
+        into "Diluting" and erased a real +10% issuance). They do not cancel when they move
+        (TD's preferred dividends double every second quarter: 3% too many shares), so income
+        after them is read where both rows give it (``bottomLineNetIncome``).
 
         None unless both rows' |EPS| is at least `_SHARES_EPS_ESTIMATE_MIN` and the result
         lands within `_SHARES_ESTIMATE_BAND` of ``anchor_count`` — a figure further out is
         not one this ratio can vouch for."""
         if anchor_count is None or not anchor_count > 0 or not math.isfinite(anchor_count):
             return None
-        implied = cls._eps_implied_shares(rec, _SHARES_EPS_ESTIMATE_MIN)
-        implied_anchor = cls._eps_implied_shares(anchor_rec, _SHARES_EPS_ESTIMATE_MIN)
-        if implied is None or implied_anchor is None:
+        for income in ("bottomLineNetIncome", "netIncome"):
+            implied = cls._eps_implied_shares(rec, _SHARES_EPS_ESTIMATE_MIN, income)
+            implied_anchor = cls._eps_implied_shares(anchor_rec, _SHARES_EPS_ESTIMATE_MIN, income)
+            if implied is not None and implied_anchor is not None:
+                break
+        else:
             return None
         estimate = implied * anchor_count / implied_anchor
         if not math.isfinite(estimate) or estimate <= 0:
@@ -2532,7 +2548,8 @@ class SignalOfConfidenceService:
           ~0.5% a year), and like for like is noise of its own — cent rounding on two rows
           (up to ~10% at |EPS| 0.10) and a preferred share that shifts with net income
           (round-5 review 2026-10-08: a flat 3% repurchaser read "Diluting"). FMP's copy of
-          a year that moved does all three; a count that stayed put never moves.
+          a year that moved does all three; a count that stayed put never moves. Or on a
+          collapse its own EPS does not know of (`_newest_collapse_like`, any quarter).
         * **A refusal on the neighbours alone is withdrawn beside a confirmed one**: the
           confirmed artifact is the likelier cause of the V.
 
@@ -2612,11 +2629,28 @@ class SignalOfConfidenceService:
             i = n - 1
             date, label, rec = quarters[i]
             cur, prev = counts[i], counts[i - 1]
-            like = cls._newest_q4_copy_like(
-                label, cur, prev, rec, quarters[i - 1][2],
-                prev_is_artifact=(i - 1) in candidates and candidates[i - 1][1],
-                consecutive=consecutive(i - 1, i),
+            follows = consecutive(i - 1, i)
+            # Any doubt about the quarter before clears the newest one of a collapse: a count too
+            # high there falls just as far, and the right one after it must stand.
+            like = cls._newest_collapse_like(
+                cur, prev, rec, quarters[i - 1][2],
+                prev_is_artifact=(i - 1) in candidates, consecutive=follows,
             )
+            if like is not None and cur is not None and prev is not None:
+                candidates[i] = (
+                    1.0 - cur / prev,
+                    True,
+                    f"{label} {date} {millions(cur)} beside {millions(prev)} (newest quarter; "
+                    f"like-for-like EPS puts it at {millions(like)})",
+                    like,
+                )
+                like = None
+            else:
+                like = cls._newest_q4_copy_like(
+                    label, cur, prev, rec, quarters[i - 1][2],
+                    prev_is_artifact=(i - 1) in candidates and candidates[i - 1][1],
+                    consecutive=follows,
+                )
             if like is not None and cur is not None and prev is not None:
                 year = annual_fiscal_year(rec)
                 annual = (annual_share_counts or {}).get(year)
@@ -2650,6 +2684,29 @@ class SignalOfConfidenceService:
     ) -> Dict[str, _ShareGlitch]:
         """The refusals of `_judge_share_counts` alone (``{period_end: _ShareGlitch}``)."""
         return cls._judge_share_counts(quarters, annual_share_counts)[0]
+
+    @classmethod
+    def _newest_collapse_like(
+        cls,
+        cur: Optional[float],
+        prev: Optional[float],
+        rec: Any,
+        prev_rec: Any,
+        *,
+        prev_is_artifact: bool,
+        consecutive: bool,
+    ) -> Optional[float]:
+        """The newest quarter's like-for-like count when its reported one collapsed
+        (`_SHARES_COLLAPSE`) and its own EPS says the shares are still there, else None. A real
+        tender is in its EPS too (GameStop's -18% and -20% of 2019), so it is never refused."""
+        if cur is None or prev is None or prev_is_artifact or not consecutive:
+            return None
+        if cur >= prev * (1.0 - _SHARES_COLLAPSE):
+            return None
+        like = cls._like_for_like_count(rec, prev_rec, prev)
+        if like is None or abs(like / prev - 1.0) > _SHARES_GLITCH_CONFIRMED:
+            return None
+        return like
 
     @classmethod
     def _newest_q4_copy_like(
@@ -2804,7 +2861,8 @@ class SignalOfConfidenceService:
             logger.warning(
                 "[soc-shares-glitch] ticker=%s step=shares: %d quarter(s) report a weighted-"
                 "average share count their neighbours and/or their own EPS contradict (%s) — "
-                "a vendor artifact (FMP copies the annual average into fiscal-Q4 rows), "
+                "a vendor artifact (FMP copies the annual average into fiscal-Q4 rows, or "
+                "multiplies a count by an exchange rate), "
                 "shipped as not reported (null) rather than charted; the newest displayed "
                 "quarter is handled apart below",
                 tag, len(share_glitches), "; ".join(g.detail for g in share_glitches.values()),

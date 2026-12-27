@@ -40,10 +40,10 @@ def _series(*caps, last=LAST):
     return list(zip(_weekdays_ending(last, len(caps)), caps))
 
 
-def _eval(closes, mode="auto", prior=None, now=AFTER_CLOSE):
+def _eval(closes, mode="auto", prior=None, now=AFTER_CLOSE, **kw):
     return R.evaluate_membership(
         closes, mode=mode, prior=prior, today_et=now.astimezone(ET).date(), now_et=now,
-        log_ctx="test",
+        log_ctx="test", **kw,
     )
 
 
@@ -536,6 +536,58 @@ def test_a_member_keeps_its_stored_date_across_a_short_dip_but_not_across_an_exi
     # A straddling close inside the dip splits it: still no exit, the stored date stands.
     split = _with_dup(_series(*([ABOVE] * 9 + [BELOW] * 25 + [ABOVE] * 226)), 21, ABOVE)
     assert _eval(split, prior=prior).member_since == date(2020, 1, 2)
+
+
+def test_a_replay_from_a_day_starts_there_and_from_the_stored_state():
+    """``replay_from``: the closes before it cannot be trusted, so they decide nothing."""
+    joining = _series(*([BELOW] * 20 + [ABOVE] * 21))
+    for trusted, joined in ((9, False), (10, True)):
+        st = _eval(joining, replay_from=joining[-trusted][0])
+        assert (st.is_member, st.member_since, st.closes_at_or_above) == (joined, LAST if joined else None, trusted)
+    assert _eval(joining).closes_at_or_above == 21, "without it every close counts"
+
+    member = R.MembershipState(True, date(2020, 1, 2), 240, 0, ABOVE, LAST - timedelta(days=1))
+    leaving = _series(*([ABOVE] * 20 + [BELOW] * 40))
+    for trusted, since in ((19, date(2020, 1, 2)), (20, None)):
+        st = _eval(leaving, prior=member, replay_from=leaving[-trusted][0])
+        assert (st.is_member, st.member_since, st.closes_below) == (since is not None, since, trusted)
+    back = _series(*([ABOVE] * 20 + [BELOW] * 20 + [ABOVE] * 10))
+    assert _eval(back, prior=member, replay_from=back[20][0]).member_since == LAST, "out and in again since"
+
+
+def test_without_a_day_to_replay_from_the_stored_state_only_keeps_its_date():
+    """Who is a member and both counters come from the closes alone."""
+    member = R.MembershipState(True, date(2020, 1, 2), 9, 19, ABOVE, LAST - timedelta(days=1))
+    never_ten = _eval(_series(*([ABOVE] * 9 + [BELOW]) * 4), prior=member)
+    assert (never_ten.is_member, never_ten.closes_at_or_above, never_ten.closes_below) == (False, 0, 1)
+    assert _eval(_series(*([BELOW] * 20)), prior=member).closes_below == 20
+    assert _eval(_series(*([ABOVE] * 20)), prior=member).member_since == date(2020, 1, 2)
+
+
+def test_a_replay_from_a_day_goes_on_with_the_stored_streak():
+    """The caller blanks it when the stored close is not the one just before."""
+    closes, since = _series(*([BELOW] * 60)), date(2020, 1, 2)
+    for below, stays in ((16, True), (17, False)):
+        member = R.MembershipState(True, since, 0, below, ABOVE, closes[-4][0])
+        st = _eval(closes, prior=member, replay_from=closes[-3][0])
+        assert (st.is_member, st.member_since, st.closes_below) == (stays, since if stays else None, below + 3)
+    for above, joins in ((6, False), (7, True)):
+        st = _eval(_series(*([ABOVE] * 60)), prior=R.MembershipState(False, None, above, 0, ABOVE, closes[-4][0]),
+                   replay_from=closes[-3][0])
+        assert (st.is_member, st.member_since, st.closes_at_or_above) == (joins, LAST if joins else None, above + 3)
+    # one close on the other side ends it
+    st = _eval(_series(*([BELOW] * 58 + [ABOVE, BELOW])), replay_from=closes[-3][0],
+               prior=R.MembershipState(True, since, 0, 19, ABOVE, closes[-4][0]))
+    assert (st.is_member, st.closes_below) == (False, 1)
+    # and nothing after the stored close leaves the stored state as it was
+    member = R.MembershipState(True, since, 0, 19, ABOVE, LAST)
+    st = _eval(closes, prior=member, replay_from=LAST + timedelta(days=1))
+    assert (st.is_member, st.closes_below, st.last_cap) == (True, 19, BELOW)
+
+
+def test_a_replay_from_a_day_still_needs_twenty_closes_in_all():
+    closes = _series(*([ABOVE] * 20))
+    assert _eval(closes, replay_from=LAST).last_cap == ABOVE and _eval(closes[1:], replay_from=LAST) is None
 
 
 def _easter(year: int) -> date:

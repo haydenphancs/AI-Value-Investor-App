@@ -2,11 +2,12 @@
 
 Runs the SAME code the daily job runs (``rules.evaluate_membership``, through the job's
 stamp rule ``jobs.evaluate_fmp_sized`` for an FMP-sized company, over dated
-``historical-market-capitalization`` closes; ``builder.build_filing`` over FMP's 13F extract
-with the quarter before fetched live) against LIVE FMP, and prints:
+``historical-market-capitalization`` closes; ``jobs.check_share_counts`` on the shares those
+closes count; ``builder.build_filing`` over FMP's 13F extract with the quarter before fetched
+live) against LIVE FMP, and prints:
 
 * membership per company — the newest dated close, the current streak (closes at/above and
-  below $1T), member since;
+  below $1T), member since, and what FMP had sent where its closes counted other shares;
 * per ``use_13f`` company — its newest 13F card (holdings, total, top 3 by weight, dates) and
   the quarter-over-quarter SHARE changes.
 
@@ -27,8 +28,10 @@ positions / $63,439,974,569 with SPCX newly reported and newly listed; Alphabet 
 listed and Ethos -> LIFE; Amazon XE + ALGT newly reported, NAUT no longer reported; AMD SPCX +
 NTNX + CBRS newly reported, MRVL no longer reported) and exits 1 on any miss.
 
-Cost: ~20 history calls + per filer ~1 dates + 2-3 extracts + 1 profile batch (+ a few ISIN
-lookups and split-derivation price series) — about 60-80 FMP calls.
+Cost: ~20 history calls + the share-count check (2 screener pages, a price series per company —
+the app's stored closes are in Supabase, which is refused here — and a statement or two; SEC EDGAR
+is free) + per filer ~1 dates + 2-3 extracts + 1 profile batch (+ a few ISIN lookups and
+split-derivation price series) — about 80-100 FMP calls.
 
 Examples (from backend/):
     ./venv/bin/python -m scripts.preview_trillion_club
@@ -61,12 +64,16 @@ from app.services.trillion_club.builder import (  # noqa: E402
     FilingUnavailable,
     build_filing,
 )
-# The job's history request (so the preview asks FMP exactly what it asks) and its pure
-# stamp rule for an FMP-sized company — never a run, never the store.
+# The job's history request (so the preview asks FMP exactly what it asks), its pure stamp
+# rule and its read-only share-count check for an FMP-sized company — never a run, never the store.
 from app.services.trillion_club.jobs import (  # noqa: E402
     HISTORY_LIMIT,
     HISTORY_LOOKBACK_DAYS,
+    check_share_counts,
+    current_counts,
     evaluate_fmp_sized,
+    norm_symbol,
+    parse_company,
 )
 from app.utils.market_hours import ET, last_completed_close  # noqa: E402
 
@@ -307,15 +314,19 @@ def load_seed(path: Path = SEED_PATH) -> Tuple[List[Dict[str, Any]], List[Dict[s
 
 
 async def preview_membership(companies: Sequence[Mapping[str, Any]], fmp: Any, now: datetime,
-                             secret: Optional[str]) -> List[Dict[str, Any]]:
+                             secret: Optional[str], *, quotes: Any = None,
+                             sec: Any = None) -> List[Dict[str, Any]]:
     now_et = now.astimezone(ET)
     out: List[Dict[str, Any]] = []
+    symbols = sorted({s for c in companies if c.get("cap_source") != "manual"
+                      for s in [norm_symbol(c.get("cap_symbol"))] if s})
+    counts, no_feed = await current_counts(symbols, quotes) if symbols else ({}, frozenset())
     for c in companies:
         slug, mode = c.get("slug"), c.get("membership_mode") or "auto"
         entry: Dict[str, Any] = {"slug": slug, "display_name": c.get("display_name"),
                                  "cap_source": c.get("cap_source"), "cap_symbol": c.get("cap_symbol"),
                                  "mode": mode, "published": c.get("published") is True,
-                                 "rows": 0, "error": None, "state": None}
+                                 "rows": 0, "error": None, "state": None, "recounted": None}
         closes: List[Tuple[Any, Any]] = []
         if c.get("cap_source") != "manual":
             try:
@@ -338,6 +349,20 @@ async def preview_membership(companies: Sequence[Mapping[str, Any]], fmp: Any, n
         evaluate = evaluate_fmp_sized if c.get("cap_source") != "manual" else rules.evaluate_membership
         state = evaluate(closes, mode=mode, prior=None, today_et=now_et.date(),
                          now_et=now_et, log_ctx=f"preview slug={slug}")
+        if state is not None and c.get("cap_source") != "manual":
+            symbol = norm_symbol(c.get("cap_symbol")) or ""
+            try:
+                if symbol in no_feed:
+                    raise RuntimeError("the current quotes could not be read")
+                state, entry["recounted"] = await check_share_counts(
+                    parse_company(c), closes, state, counts.get(symbol), fmp=fmp, sec=sec,
+                    today_et=now_et.date(), now_et=now_et, log_ctx=f"preview slug={slug}",
+                )
+            except Exception as e:
+                entry["error"] = (f"share count: {type(e).__name__}: {safe(e, secret)} — the job "
+                                  f"keeps the stored row")
+                out.append(entry)
+                continue
         if state is None and mode == rules.MODE_AUTO:
             entry["error"] = "no usable answer (fail closed: < 20 usable closes, stale or conflicting)"
         elif state is None:
@@ -387,6 +412,10 @@ def print_membership(rows: Sequence[Mapping[str, Any]], now: datetime) -> None:
               f"{'yes' if s.get('is_member') else 'no':6} {str(s.get('member_since') or '—'):10}  "
               f"{_usd(s.get('last_market_cap')):>12} {str(s.get('last_cap_date') or '—'):10} "
               f"{s.get('closes_at_or_above', 0):>5} {s.get('closes_below', 0):>5} {r.get('rows', 0):>4}")
+        fixed = r.get("recounted")
+        if fixed:
+            print(f"  {'':14} {'':7} ^ FMP sent {_usd(fixed['fmp_cap'])} on {fixed['fmp_count'] / 1e6:,.0f}M shares; "
+                  f"the company has {fixed['count'] / 1e6:,.0f}M ({fixed['by']}) — {fixed['closes']} close(s) recounted")
 
 
 # ── 13F cards ──────────────────────────────────────────────────────────────────────────
@@ -623,7 +652,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
 
 async def run_preview(args: argparse.Namespace, *, fmp: Any, actions: Any, secret: Optional[str],
-                      now: Optional[datetime] = None, seed_path: Path = SEED_PATH) -> int:
+                      now: Optional[datetime] = None, seed_path: Path = SEED_PATH,
+                      quotes: Any = None, sec: Any = None) -> int:
     """Everything after the environment is set up. Returns the exit code (1 = an M1 miss)."""
     companies, stakes, source = load_seed(seed_path)
     if args.slug:
@@ -634,7 +664,7 @@ async def run_preview(args: argparse.Namespace, *, fmp: Any, actions: Any, secre
           f"(live FMP, no Supabase) · companies from {source} ({len(companies)})")
 
     code = 0
-    membership = await preview_membership(companies, fmp, now, secret)
+    membership = await preview_membership(companies, fmp, now, secret, quotes=quotes, sec=sec)
     print_membership(membership, now)
     filings = await preview_filings(companies, fmp, actions, today,
                                     period=args.period or (M1_PERIOD if args.check_m1 else None),
@@ -676,6 +706,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
     install_supabase_tripwire()
     from app.config import settings
     from app.integrations.fmp import close_fmp_client, get_fmp_client
+    from app.integrations.sec_edgar import close_sec_edgar_client
 
     secret = getattr(settings, "FMP_API_KEY", None) or None
     handler = logging.StreamHandler()
@@ -688,6 +719,7 @@ async def main(argv: Optional[Sequence[str]] = None) -> int:
         return await run_preview(args, fmp=fmp, actions=ReadOnlyCorporateActions(), secret=secret)
     finally:
         await close_fmp_client()
+        await close_sec_edgar_client()
 
 
 if __name__ == "__main__":

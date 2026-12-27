@@ -67,6 +67,7 @@ from app.services.trillion_club.builder import (
 )
 from app.services.trillion_club.rules import MembershipState
 from app.utils.market_hours import ET
+from tests._trillion_club_count_fakes import AgreeingShareCounts
 
 BACKEND = Path(__file__).resolve().parents[1]
 PKG = BACKEND / "app" / "services" / "trillion_club"
@@ -141,7 +142,7 @@ def dates_for(*periods):
             for (y, q) in periods]
 
 
-class FakeFMP:
+class FakeFMP(AgreeingShareCounts):
     def __init__(self):
         self.history = {}                    # symbol -> rows | Exception
         self.dates = {}                      # cik -> rows | Exception
@@ -269,7 +270,7 @@ def run(coro):
 
 
 def daily(fmp, store, now=NOW):
-    return run(J.run_daily(now, fmp=fmp, db=store, actions=FakeActions()))
+    return run(J.run_daily(now, fmp=fmp, db=store, actions=FakeActions(), quotes=fmp))
 
 
 def weekly(fmp, store, now=NOW):
@@ -2041,7 +2042,7 @@ def test_run_daily_through_the_real_store_writes_json_safe_rows():
         raise AssertionError(f"unexpected {table} {verb}")
 
     sb = FakeSB(responder)
-    s = run(J.run_daily(NOW, fmp=fmp, db=sb, actions=FakeActions()))
+    s = run(J.run_daily(NOW, fmp=fmp, db=sb, actions=FakeActions(), quotes=fmp))
     assert s["ok"] is True, s["failures"]
     upserts = [next(a[0] for n, a, k in ops if n == "upsert") for t, ops in sb.executed
                if t == "trillion_club_filings" and ops[0][0] == "upsert"]
@@ -2376,10 +2377,11 @@ def test_preview_source_never_writes_and_never_imports_the_job_store():
         if isinstance(n, ast.ImportFrom):
             assert n.module != "app.services.trillion_club.store"
             if n.module == "app.services.trillion_club.jobs":
-                # evaluate_fmp_sized is PURE (the rule + the stamp decision): no FMP, no store.
-                assert {a.name for a in n.names} <= {"HISTORY_LIMIT", "HISTORY_LOOKBACK_DAYS",
-                                                     "evaluate_fmp_sized"}, \
-                    "the preview may borrow the job's constants and pure rule, never its runs"
+                # The rule, the parser and the share-count check read; none of them takes a store.
+                assert {a.name for a in n.names} <= {
+                    "HISTORY_LIMIT", "HISTORY_LOOKBACK_DAYS", "evaluate_fmp_sized", "norm_symbol",
+                    "parse_company", "current_counts", "check_share_counts"}, \
+                    "the preview may borrow the job's constants and read-only steps, never its runs"
             assert not (n.module == "app.database" and any(a.name == "get_supabase" for a in n.names))
     assert _db_write_calls(src) == []
     assert "--apply" not in src and "--write" not in src
@@ -2438,8 +2440,9 @@ async def test_preview_reproduces_the_m1_acceptance_figures_from_the_fixtures(tm
     # owner's Mac, which failed the restore check below on every full run, 2026-12-21): the
     # preview turns it on in memory, so only a known OFF start proves it was put back.
     monkeypatch.setattr(settings, "TRILLION_CLUB_ENABLED", False)
-    code = await P.run_preview(_preview_args(tmp_path), fmp=FixtureFMP(), actions=FakeActions(),
-                               secret="SECRETKEY123", now=NOW)
+    fmp = FixtureFMP()
+    code = await P.run_preview(_preview_args(tmp_path), fmp=fmp, actions=FakeActions(),
+                               secret="SECRETKEY123", now=NOW, quotes=fmp)
     out = capsys.readouterr().out
     assert code == 0, out
     assert out.count("PASS") == len(P.M1_CHECKS) and "FAIL" not in out
@@ -2474,8 +2477,9 @@ async def test_preview_api_reads_the_preview_clock_not_the_wall_clock(tmp_path, 
             return (NOW + timedelta(days=400)).astimezone(tz) if tz else NOW + timedelta(days=400)
 
     monkeypatch.setattr(svc, "datetime", _WallClockAYearOn)
-    code = await P.run_preview(_preview_args(tmp_path), fmp=FixtureFMP(), actions=FakeActions(),
-                               secret=None, now=NOW)
+    fmp = FixtureFMP()
+    code = await P.run_preview(_preview_args(tmp_path), fmp=fmp, actions=FakeActions(),
+                               secret=None, now=NOW, quotes=fmp)
     capsys.readouterr()
     assert code == 0
     payload = json.loads((tmp_path / "preview.json").read_text())
@@ -2487,8 +2491,8 @@ async def test_preview_api_reads_the_preview_clock_not_the_wall_clock(tmp_path, 
 async def test_preview_m1_check_fails_loudly_on_a_mismatch(tmp_path, capsys):
     args = _preview_args(tmp_path, )
     args.json = None
-    code = await P.run_preview(args, fmp=FixtureFMP(drop=("NAUT",)), actions=FakeActions(),
-                               secret=None, now=NOW)
+    fmp = FixtureFMP(drop=("NAUT",))
+    code = await P.run_preview(args, fmp=fmp, actions=FakeActions(), secret=None, now=NOW, quotes=fmp)
     out = capsys.readouterr().out
     assert code == 1 and "FAIL  amazon    NAUT no longer reported" in out
 
@@ -2503,7 +2507,7 @@ async def test_preview_membership_applies_the_jobs_stamp_rule_to_forced_fmp_comp
                  company("nvidia", cap_symbol="NVDA"),
                  company("tesla", cap_symbol="TSLA", mode="force_out"),
                  company("aramco", cap_source="manual", mode="force_in", country="SA")]
-    rows = {r["slug"]: r for r in await P.preview_membership(companies, fmp, NOW, None)}
+    rows = {r["slug"]: r for r in await P.preview_membership(companies, fmp, NOW, None, quotes=fmp)}
     assert rows["eli-lilly"]["state"] is None
     assert "keeps the stored row unstamped" in rows["eli-lilly"]["error"]
     assert rows["nvidia"]["state"]["is_member"] is True and rows["nvidia"]["error"] is None

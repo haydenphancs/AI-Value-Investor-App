@@ -15,6 +15,18 @@
    answering for two or more companies without a single usable close among them (an
    upstream soft outage a same-day retry can fix — one company's structural fail-closed,
    such as a delisted symbol, is not a failed run).
+   FMP's closes do not always count the company's own shares (``share_counts``), so each
+   company's newest one is compared with the count behind the app's own quote (no FMP call:
+   the price service keeps that table warm). Only when the two differ by more than 10%, when the
+   newest cap repeats the one before or moved more than 10% from the stored value, or when the
+   closes would change who is a member or since when, or have begun to (the newest one is on the
+   other side of $1T), does :func:`check_share_counts` read the daily prices and, on a real
+   difference, what the company filed (SEC's cover-page count, free, else its quarterly
+   statements); the wrong closes are then recounted before they are replayed.
+   A count nothing can vouch for keeps the stored row, like any other close that cannot be used,
+   and is an ERROR for a published company: its card is gone after the 7 days above.
+   Cost: 2 FMP calls per disputed company and run (1 when SEC has its count), 1 for a company whose
+   prices alone answer it, 0 for the others.
 2. **13F filings** for ``use_13f`` companies only (the owner's opt-in; joining the club never
    turns ingestion on). Per CIK: ``dates`` fetched STRICTLY; the newest listed quarter every
    run, plus any of the newest ``MAX_QUARTERS`` that is missing or ``degraded``. A quarter
@@ -68,7 +80,8 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Deque, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
-from app.services.trillion_club import rules
+from app.services.price_window import normalize_history
+from app.services.trillion_club import rules, share_counts
 from app.services.trillion_club.builder import (
     BUILD_COMPLETE,
     FilingRefused,
@@ -93,6 +106,11 @@ HISTORY_LIMIT = rules.MAX_REPLAY_ROWS
 #: ``limit=260`` -> 64 rows, 2026-06-24..09-23; with a 400-day window -> 260 rows). 260
 #: sessions span ~378 calendar days, so 400 leaves room for holidays.
 HISTORY_LOOKBACK_DAYS = 400
+#: Quarterly statements read for a disputed share count: two years, which covers that window and
+#: the wait for the newest filing.
+STATEMENT_QUARTERS = 8
+#: The share count on the cover of a 10-Q / 10-K, as SEC publishes it (taxonomy ``dei``).
+SEC_SHARE_COUNT_TAG = "EntityCommonStockSharesOutstanding"
 #: Newest listed 13F quarters per CIK the jobs keep built (the Pro history).
 MAX_QUARTERS = 4
 #: The weekly job re-hashes a quarter for this long after its quarter end.
@@ -379,6 +397,22 @@ def _fmp_for(fmp: Any) -> Any:
     return get_fmp_client()
 
 
+def _quotes_for(quotes: Any) -> Any:
+    if quotes is not None:
+        return quotes
+    from app.services.price_service import get_price_service
+
+    return get_price_service()
+
+
+def _sec_for(sec: Any) -> Any:
+    if sec is not None:
+        return sec
+    from app.integrations.sec_edgar import get_sec_edgar_client
+
+    return get_sec_edgar_client()
+
+
 def _invalidate_read_cache() -> None:
     try:
         from app.services.trillion_club_service import invalidate
@@ -445,6 +479,7 @@ def evaluate_fmp_sized(
     today_et: date,
     now_et: datetime,
     log_ctx: str = "",
+    replay_from: Optional[date] = None,
 ) -> Optional[MembershipState]:
     """``rules.evaluate_membership`` for an FMP-sized company, plus the jobs' STAMP rule:
     ``None`` (keep the stored row, do not advance ``membership_checked_at``) unless the
@@ -470,21 +505,185 @@ def evaluate_fmp_sized(
     probe = replace(base, last_cap=None, last_cap_date=None)
     state = rules.evaluate_membership(
         closes, mode=mode, prior=probe, today_et=today_et, now_et=now_et, log_ctx=log_ctx,
+        replay_from=replay_from,
     )
     if state is None or state.last_cap is None or state.last_cap_date is None:
         return None
     return state
 
 
+async def current_counts(
+    symbols: Sequence[str], quotes: Any,
+) -> Tuple[Dict[str, share_counts.CurrentCount], FrozenSet[str]]:
+    """The share count behind the app's own quote of each symbol, and the symbols whose feed FAILED.
+
+    A symbol in neither has no usable quote. No FMP call while the app is up: the quotes come from
+    the screener table the price service keeps warm for every stock page (a symbol outside it costs
+    one ``profile`` call), the stored closes from Supabase."""
+    source = _quotes_for(quotes)
+    found, failed = await source.get_quotes_checked(symbols)
+    closes = await source.get_close_snapshots(symbols)
+    counts = {s: share_counts.current_count(found.get(s), closes.get(s)) for s in symbols}
+    return {s: count for s, count in counts.items() if count is not None}, frozenset(failed)
+
+
+def _own_rows(rows: Any, symbol: Optional[str]) -> List[Mapping[str, Any]]:
+    """FMP's object rows, less any labelled with another symbol."""
+    return [r for r in (rows if isinstance(rows, list) else ())
+            if isinstance(r, Mapping) and norm_symbol(r.get("symbol")) in (None, symbol)]
+
+
+async def _filed_counts(
+    c: Company, current: float, history: float, *, fmp: Any, sec: Any, today_et: date, log_ctx: str,
+) -> Optional[share_counts.FiledCounts]:
+    """What the company filed: SEC's cover-page counts (free), else its statements (one FMP call).
+
+    The cover page is used only when it backs one of the two counts in dispute."""
+    if c.ciks:
+        from app.integrations.sec_edgar import SECConfigException
+
+        try:
+            payload = await _sec_for(sec).get_company_concept(c.ciks[0], SEC_SHARE_COUNT_TAG, taxonomy="dei")
+        except SECConfigException as e:
+            logger.warning("trillion club membership (%s): SEC's share count was not read (%s) — "
+                           "asking the quarterly statements instead", log_ctx, e)
+            payload = None
+        filed = share_counts.filed_on_cover(payload, today=today_et)
+        if filed is not None and filed.speaks_for(current, history):
+            return filed
+    rows = await fmp.get_income_statement(c.cap_symbol, period="quarter", limit=STATEMENT_QUARTERS)
+    return share_counts.filed_in_statements(_own_rows(rows, c.cap_symbol), today=today_et)
+
+
+async def check_share_counts(
+    c: Company,
+    closes: Sequence[Tuple[Any, Any]],
+    state: MembershipState,
+    now_count: Optional[share_counts.CurrentCount],
+    *,
+    fmp: Any,
+    sec: Any,
+    today_et: date,
+    now_et: datetime,
+    log_ctx: str = "",
+) -> Tuple[MembershipState, Optional[Dict[str, Any]]]:
+    """``(the state to write, what was recounted)`` for one FMP-sized company. Read-only.
+
+    ``state`` is FMP's own closes replayed. It comes back as it is, with None and no FMP call, when its
+    newest close and the app's current cap count the same shares and nothing else asks for a look:
+
+    * the closes would change the membership, or have begun to: the newest one is on the other side of $1T
+      (a wrong stretch in the PAST can make a change or hide one, while the newest close is right);
+    * its newest cap repeats the one before, or moved more than 10% from the stored value (both counts
+      can be wrong together: neither has caught up with a split);
+    * the app has no stored close for that day to read the cap with.
+
+    Otherwise every close is checked against its day's price, and the ones that count other shares are
+    recounted and replayed. Closes nobody can vouch for decide nothing: the stored membership then goes on
+    over the ones after them. (Its streak too, when those begin at the stored close: a company only its
+    stored value can settle has no older ones, and would never complete a streak.)
+
+    Raises ``share_counts.CountUnknown`` when nothing can vouch for today's count; a failed read
+    propagates. The caller keeps the stored row in both cases, but only the second is worth a retry.
+    """
+    if now_count is None:
+        raise share_counts.CountUnknown("the app has no current price and market cap for it")
+    prior, newest = c.prior, state.last_cap_date
+    close = now_count.close_on(newest)
+    if (close is not None and share_counts.same_count(state.last_cap / close, now_count.count)
+            and (state.is_member, state.member_since) == (prior.is_member, prior.member_since)
+            and not (state.closes_below if state.is_member else state.closes_at_or_above)
+            and not share_counts.newest_repeats(closes, until=newest)
+            and not share_counts.jumped(state.last_cap, prior.last_cap)):
+        return state, None
+
+    rows = await fmp.get_historical_prices(
+        c.cap_symbol, from_date=(today_et - timedelta(days=HISTORY_LOOKBACK_DAYS)).isoformat(),
+        to_date=today_et.isoformat(),
+    )
+    prices = share_counts.values_by_day(
+        (r.get("date"), r.get("close")) for r in _own_rows(normalize_history(rows), c.cap_symbol))
+    if close is not None and not share_counts.same_count(prices.setdefault(newest, close), close):
+        # (setdefault: FMP can have the cap of a day before its price)
+        raise share_counts.ClosesUnreadable(
+            f"FMP's price of {newest} is {prices[newest]:,.2f}, the app's own close {close:,.2f}")
+    days = share_counts.cap_days(closes, prices, until=newest)
+    if share_counts.awaiting_restatement(prices, until=newest):
+        raise share_counts.CountUnknown(
+            "its price moved by a stock split's worth in the last sessions, and FMP may not have put the "
+            "closes before that on the new share count yet")
+    current, history = now_count.count, share_counts.history_count(days)
+    stored = share_counts.stored_count(prior.last_cap, prior.last_cap_date, prices, until=newest)
+    filed = None
+    if share_counts.disputed(days, current):
+        filed = await _filed_counts(c, current, history, fmp=fmp, sec=sec, today_et=today_et, log_ctx=log_ctx)
+    count, by = share_counts.settle(current, history, filed, stored)
+    same_as_stored = stored is not None and share_counts.same_count(stored, count)
+    result = share_counts.recount(days, count, filed, prior.last_cap_date if same_as_stored else None)
+    if result.vouched_from is None and result.caps == [(d.day, d.cap) for d in days]:
+        return state, None
+
+    start = result.vouched_from
+    if start is not None:
+        if next(day for day, _cap in result.caps if day >= start) == prior.last_cap_date:
+            start = prior.last_cap_date + timedelta(days=1)
+        else:
+            prior = replace(prior, closes_at_or_above=0, closes_below=0)
+    right = evaluate_fmp_sized(result.caps, mode=c.membership_mode, prior=prior, today_et=today_et,
+                               now_et=now_et, log_ctx=log_ctx, replay_from=start)
+    if right is None:
+        raise share_counts.CountUnknown("the recounted closes cannot be replayed")
+    if result.unvouched:
+        logger.info(
+            "trillion club membership (%s): nothing can vouch for %d older close(s) — they are left as FMP "
+            "sent them and decide nothing; the stored membership goes on over the closes from %s on",
+            log_ctx, result.unvouched, start,
+        )
+    if not result.changed:
+        return right, None
+    fmp_count, repeated = days[-1].count or history, sum(1 for d in days if d.stuck)
+    logger.info(
+        "trillion club membership (%s): FMP's closes count other shares (%.0fM on %s, the company "
+        "has %.0fM: %s) — %d of %d close(s) recounted%s, the last one $%s -> $%s", log_ctx,
+        fmp_count / 1e6, newest, count / 1e6, by, result.changed, len(days),
+        f" ({repeated} repeat an old cap)" if repeated else "",
+        f"{state.last_cap:,.0f}", f"{right.last_cap:,.0f}",
+    )
+    return right, {"fmp_cap": state.last_cap, "cap": right.last_cap, "fmp_count": fmp_count,
+                   "count": count, "by": by, "closes": result.changed, "repeated": repeated,
+                   "unvouched": result.unvouched}
+
+
 async def _membership_stage(
     companies: Sequence[Company], fmp: Any, store: Any, now: datetime, summary: Dict[str, Any],
+    *, quotes: Any = None, sec: Any = None,
 ) -> Dict[str, datetime]:
     stage: Dict[str, Any] = {"ok": True, "evaluated": 0, "written": [], "kept": [],
-                             "changed": [], "manual_cap_stale": [], "errors": [], "outage": []}
+                             "changed": [], "recounted": [], "count_unknown": [],
+                             "manual_cap_stale": [], "errors": [], "outage": []}
     summary["membership"] = stage
     now_et = now.astimezone(ET)
     today_et = now_et.date()
     checked: Dict[str, datetime] = {}
+    symbols = sorted({c.cap_symbol for c in companies if c.cap_source in FMP_CAP_SOURCES and c.cap_symbol})
+    counts: Dict[str, share_counts.CurrentCount] = {}
+    no_feed: FrozenSet[str] = frozenset()
+    if symbols:
+        try:
+            counts, no_feed = await current_counts(symbols, quotes)
+        except Exception as e:
+            logger.warning("trillion club membership: reading the current quotes raised (%s: %s)",
+                           type(e).__name__, e, exc_info=True)
+            no_feed = frozenset(symbols)
+    if not counts and len(symbols) >= MEMBERSHIP_OUTAGE_MIN_ANSWERS:
+        no_feed = frozenset(symbols)        # not one price and market cap among them: an outage too
+    if no_feed:
+        logger.warning(
+            "trillion club membership: the app's quote feed failed for %s — their share counts "
+            "cannot be checked, so the stored states are KEPT and the run is marked FAILED for a "
+            "retry today", ", ".join(sorted(no_feed)),
+        )
+        _fail(summary, stage, f"membership: no current quote for {', '.join(sorted(no_feed))}")
     answered: List[str] = []        # FMP-sized companies whose history call did not raise
     unusable: List[str] = []        # ... of which the evaluation found no usable close
     for c in companies:
@@ -502,6 +701,9 @@ async def _membership_stage(
                     MANUAL_CAP_WARN_DAYS, c.membership_mode,
                 )
                 stage["manual_cap_stale"].append(c.slug)
+        elif c.cap_symbol in no_feed:
+            stage["errors"].append(f"{c.slug}: no quote")       # failed once for all, above
+            continue
         else:
             try:
                 rows = await fmp.get_historical_market_cap(
@@ -544,6 +746,33 @@ async def _membership_stage(
             if fmp_sized:
                 unusable.append(c.slug)
             continue
+        if fmp_sized:
+            try:
+                state, recounted = await check_share_counts(
+                    c, closes, state, counts.get(c.cap_symbol or ""), fmp=fmp, sec=sec,
+                    today_et=today_et, now_et=now_et, log_ctx=ctx,
+                )
+            except share_counts.CountUnknown as e:
+                logger.log(
+                    logging.ERROR if c.published else logging.WARNING,
+                    "trillion club membership (%s): FMP's share count cannot be vouched for (%s) — "
+                    "the stored state is KEPT and membership_checked_at is NOT advanced%s", ctx, e,
+                    "; its card leaves Home 7 days after the last good check, unless a cap entered by hand "
+                    "in Studio (cap_source manual) takes over" if c.published else "",
+                )
+                stage["kept"].append(c.slug)
+                stage["count_unknown"].append(c.slug)
+                continue
+            except Exception as e:
+                logger.warning(
+                    "trillion club membership (%s): checking the share count failed (%s: %s) — "
+                    "keeping the stored state", ctx, type(e).__name__, e, exc_info=True,
+                )
+                stage["errors"].append(f"{c.slug}: share count {type(e).__name__}")
+                _fail(summary, stage, f"membership {c.slug}: share count {type(e).__name__}: {e}")
+                continue
+            if recounted is not None:
+                stage["recounted"].append({"slug": c.slug, **recounted})
         try:
             await store.update_membership(c.slug, state, checked_at=now)
         except Exception as e:
@@ -1158,12 +1387,14 @@ async def _identify_stage(companies: Sequence[Company], fmp: Any, store: Any, su
 # ── Entry points ─────────────────────────────────────────────────────────────────────
 
 
-async def run_daily(now: datetime, *, fmp: Any = None, db: Any = None, actions: Any = None) -> Dict[str, Any]:
+async def run_daily(now: datetime, *, fmp: Any = None, db: Any = None, actions: Any = None,
+                    quotes: Any = None, sec: Any = None) -> Dict[str, Any]:
     """The daily job: membership for every company, then 13F builds for ``use_13f`` ones.
 
     ``fmp`` defaults to the FMP singleton, ``db`` to a :class:`TrillionClubStore` over the
     service-role client (a Supabase client or a store may be passed), ``actions`` to the
-    corporate-actions singleton (the builder's default). Never raises for a data or I/O
+    corporate-actions singleton (the builder's default), ``quotes`` and ``sec`` (both for the
+    share-count check) to the price service and the SEC client. Never raises for a data or I/O
     problem — it is reported in the summary (``ok`` False) and logged; a programming error
     (a naive ``now``) raises ``ValueError``.
     """
@@ -1176,7 +1407,7 @@ async def run_daily(now: datetime, *, fmp: Any = None, db: Any = None, actions: 
     companies, _raw_rows = registry
     checked: Dict[str, datetime] = {}
     try:
-        checked = await _membership_stage(companies, fmp, store, now, summary)
+        checked = await _membership_stage(companies, fmp, store, now, summary, quotes=quotes, sec=sec)
     except Exception as e:
         logger.exception("trillion club daily: membership stage crashed")
         summary.setdefault("membership", {"ok": False})
@@ -1263,11 +1494,13 @@ def failure_text(summary: Mapping[str, Any], limit: int = 480) -> Optional[str]:
 
 
 __all__ = [
-    "FMP_CAP_SOURCES", "CAP_SOURCE_MANUAL", "HISTORY_LIMIT", "HISTORY_LOOKBACK_DAYS", "MAX_QUARTERS",
+    "FMP_CAP_SOURCES", "CAP_SOURCE_MANUAL", "HISTORY_LIMIT", "HISTORY_LOOKBACK_DAYS",
+    "STATEMENT_QUARTERS", "SEC_SHARE_COUNT_TAG", "MAX_QUARTERS",
     "REHASH_WINDOW_DAYS", "STALE_ERROR_AFTER", "MANUAL_CAP_WARN_DAYS", "DISCOVERY_MIN_CAP_USD",
     "DISCOVERY_EXCHANGES", "DISCOVERY_SCREEN_LIMIT", "NEW_FILER_RECENT_DAYS",
     "NON_FILER_CARD_KINDS", "MEMBERSHIP_OUTAGE_MIN_ANSWERS", "DEFERRABLE_OLDER_QUARTER_PROBLEMS",
     "DAILY", "WEEKLY", "Company", "parse_company", "norm_symbol", "evaluate_fmp_sized",
+    "current_counts", "check_share_counts",
     "listed_periods", "select_targets", "company_key", "registry_symbols", "registry_slugs",
     "discovered_row", "run_daily", "run_weekly", "failure_text",
 ]

@@ -196,6 +196,9 @@ Since 2026-10-28 it also serves the Trillion Club stake finder (`app/services/tr
 (`SECEdgarFullTextThrottled`, which stops only the full-text stage) while still honouring the
 shared one. Full-text search is undocumented, so it is used for discovery only: every fact a row
 carries is read from the filing document itself.
+Since 2026-12-25 it also settles the club's disputed share counts (§3 item 5): the count on the cover
+of the newest 10-Q or 10-K (`get_company_concept`, `dei:EntityCommonStockSharesOutstanding`), read by
+`app/services/trillion_club/jobs.py` only for a company whose two counts disagree, and not cached.
 Since 2026-10-29 it also serves live earnings results (§11.8): `app/services/earnings_filing_service.py`
 reads a watched company's submissions record (`get_submissions`) and, for a new 8-K carrying Item 2.02,
 the filing's index page and its EX-99.1 press release (`get_filing_document`, at the default cap), with
@@ -494,7 +497,22 @@ The redesigned Home tab (`HomeDashboardView`) is fed by ONE aggregation endpoint
    once per ET day and then becomes a digest line, never a silent skip.
    Membership is a buffered rule on dated FMP market-cap closes (join after 10 straight
    closes at or above $1T, leave after 20 below; owner overrides; hand-entered caps must be
-   forced). 13F ingestion is an owner opt-in per company (a bank's 13F is client assets).
+   forced). Those closes are checked first (`app/services/trillion_club/share_counts.py`, 2026-12-25):
+   each is a price times a share count FMP never states, and that count is sometimes not the company's
+   (Berkshire 1.74 times its shares, Meta 1.15 times, Tesla 0.82 times). The newest close is compared
+   with the count behind the app's own quote, which adds no FMP call while the price table is warm.
+   Only on a gap over 10%, when the app has no stored close for that day, when the newest cap repeats the
+   one before or moved over 10% since the stored value, when that close is on the other side of $1T than
+   the membership, or when the closes would change a membership or its date, does the job read the daily
+   prices (whose newest one has to be the app's own stored close, else the read is bad and retried) and,
+   if the counts really differ, what the company filed: SEC's cover-page count, else its quarterly
+   statements. The wrong closes are then recounted and replayed: about 2 more FMP calls a day. A filing can
+   be from before a stock split, so a count a split's distance from the stored value's is never written,
+   whoever backs it; a one-day price step as large as a split is waited out for 7 days, and the closes from
+   before it decide nothing. A count nothing settles is never guessed: the stored row is kept, an ERROR says
+   so for a published company, and its card is gone 7 days after the last good check unless its cap is
+   entered by hand. A gap of 10% or less stays as FMP sent it. 13F ingestion is an owner opt-in per company
+   (a bank's 13F is client assets).
    The request path reads Supabase only; the section hides itself when membership is over a
    week stale. Cards are free; the full holdings list and earlier quarters are Pro/Max
    (copy-on-read redaction, like the signals). No notifications, no generated text.
@@ -12225,6 +12243,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-24 | A partial Financial Health card carries no rating (§7.1 "A partial Financial Health card carries no rating"): a build whose status names a failed FMP leg, on the Health Check's path or the card's own fallback, is served with rating 0 and no `weighted_score`, its rows unchanged (`health_snapshot_service.rating_withheld_reasons`, fail closed: only `health_check`, the two `benchmarks` reasons and the two no-values reasons keep it); Cay AI's snapshot line reads the build status and says the rating could not be checked; the portfolio Health band reads the card Not rated | Financial tab data integrity review: a missing Altman Z voted a neutral 3, so a build that had lost its balance-sheet or income leg read 4/5 where the whole build read 3/5 (measured offline on the real builders), on every app build, in chat and in the portfolio band; a failed key-metrics leg did the same to a two-currency filer | Labelling the card "partial" (needs an app build; every shipped build already draws rating 0 as "--"); hiding the card; rating the rows that loaded with the Z left out of the blend (still a verdict on partial data); withholding only when the Z is missing (repeats the currency check and trusts that no shown row comes from key metrics); treating a failed peer lookup as partial (no row is missing for it) |
 | 2026-12-25 | The payout card (Signal of Confidence, payload 24) counts its dividend yields per share wherever the payments read from the price series agree with FMP's own trailing figure, else the whole card keeps cash over market cap (§7.1, the passage on its share counts; `per_share_dividend_yield.py`) | Owner: "Build it", after research on why TD read 2.37% on this card and 2.85% on the Overview: 31 October 2026 was a Saturday, so the year's fourth payment left the bank in November. On the recorded rows of 322 companies 199 cards switch, 62 headlines move by 0.10 points or more and 24 statuses change; the other 123 cards are identical. No added FMP call | Per share for everyone (FMP's figure is wrong for HDFC Bank and ING); per share in the headline alone (two ways of counting on one card); the ETF rule (derived total only when FMP is more than 25% off: it changes no stock); printing the payments (owner 2026-09-07: "Dates only") |
 | 2026-12-25 | The market cap counts every share class (§7.1 "The market cap counts every share class"; migration 226 `share_class_cache`): when FMP's current share count is below the newest statement's, the counts per class are read from the filing's own cover page on SEC. The cap is repaired only when that page explains the gap, left out when a missing class cannot be placed, and otherwise left as FMP sent it. P/S, P/FCF, the EV multiples, the Altman Z and the payout card's buyback yield follow. Payload versions: Price card 15, Financial Health card 15, Health Check 14, Signal of Confidence 26 | Recorded FMP rows of 322 companies: FMP's current cap counts only the listed class for 14 of them (UPS $86.6B for $98.1B; HOOD, APP, NET, ROKU, ROOT, PLTR, …) and an old count for one with a single class (LCID). Read on the filings' cover pages; FMP's own market-cap history counts every class of all 15. The other 306 do not move (the last of the 322 is a fund, with no company profile) | A list of two-class companies (FMP changes its mind from one filing to the next); the statement's average count for everybody (too high after a buyback, wrong for a class with votes only); FMP's market-cap history (wrong for Berkshire, Meta and Tesla); FMP's `shares-float` (class A only for Meta, whose cap is right); SEC's cover-count facts (published as one total only for companies with one class) |
+| 2026-12-25 | The Trillion Club's market values rest on the company's own share count (§3 item 5; §2, the SEC client's readers): a close of FMP's market-cap history that counts other shares is recounted from the daily price and what the company filed before membership is decided, and a count nothing can vouch for keeps the stored row. About 2 more FMP calls a day. | FMP's cap history was trusted as it came: the club showed Berkshire at $2.17T (right: $1.25T, on its own 2,126M shares), Meta at $2.17T ($1.88T) and Tesla at $1.28T ($1.56T), and the same closes order the cards and decide who is a member | Taking the app's current cap as the truth (it was the wrong one in at least 8 of the 20 companies of 321 where the two differ by over 10%); believing a statement that agrees with the history (FMP builds the history from it); reading every company's prices on every run (over 4 more calls a day); correcting a list of named companies |
 
 ---
 

@@ -180,18 +180,17 @@ def _clean_closes(
 
 
 def _replay(
-    rows: Sequence[Tuple[date, Optional[float]]]
+    rows: Sequence[Tuple[date, Optional[float]]], start: MembershipState = NOT_A_MEMBER,
 ) -> Tuple[bool, Optional[date], int, int, int]:
-    """Replay the join/leave rule from "not a member" over ascending ``rows``.
+    """Replay the join/leave rule over ascending ``rows``, from "not a member" unless told otherwise.
 
     Returns ``(is_member, member_since, at_or_above, below, longest_below)``.
     ``longest_below`` is the longest run of consecutive closes below the line anywhere in
     the window: shorter than ``LEAVE_CLOSES`` means the window shows no exit at all. A row
     whose cap is ``None`` (a close known only to straddle the line) breaks every streak.
     """
-    is_member = False
-    member_since: Optional[date] = None
-    above = below = longest_below = 0
+    is_member, member_since = start.is_member, start.member_since
+    above, below, longest_below = start.closes_at_or_above, start.closes_below, 0
     for d, cap in rows:
         if cap is None:
             above = below = 0
@@ -218,6 +217,7 @@ def evaluate_membership(
     today_et: date,
     now_et: datetime,
     log_ctx: str = "",
+    replay_from: Optional[date] = None,
 ) -> Optional[MembershipState]:
     """Club membership from up to ``MAX_REPLAY_ROWS`` dated market-cap closes.
 
@@ -239,7 +239,12 @@ def evaluate_membership(
     ``LEAVE_CLOSES`` closes below the line (so no exit happened inside it), the stored date
     is kept. Otherwise a long-standing member whose window happened to open in a short dip
     would have its date jump forward the day the window slid past the dip's leading edge.
-    ``prior`` only ever changes ``member_since``, never who is a member or the counters.
+    Without ``replay_from``, ``prior`` only ever changes ``member_since``, never who is a member
+    or the counters.
+
+    ``replay_from``: the closes before that day cannot be trusted (``share_counts``), so they decide
+    nothing. The replay then starts there, and goes on from ``prior`` as it stands, its streak included,
+    instead of from "not a member". ``MIN_ROWS`` still counts every close.
     """
     if mode not in MEMBERSHIP_MODES:
         logger.error(
@@ -271,7 +276,12 @@ def evaluate_membership(
     usable = usable[-MAX_REPLAY_ROWS:]
     known = sum(1 for _d, cap in usable if cap is not None)
 
-    replay = _replay(usable) if usable else None
+    if not usable:
+        replay = None
+    elif replay_from is None:
+        replay = _replay(usable)
+    else:
+        replay = _replay([row for row in usable if row[0] >= replay_from], prior)
     last_cap = usable[-1][1] if usable else None
     last_cap_date = usable[-1][0] if usable else None
 

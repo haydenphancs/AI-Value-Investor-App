@@ -54,6 +54,7 @@ from app.services.trillion_club import scheduler as S
 from app.services.trillion_club import store as ST
 from app.services.trillion_club.builder import BUILD_COMPLETE, BUILD_DEGRADED, raw_hash_of
 from app.utils.market_hours import ET
+from tests._trillion_club_count_fakes import AgreeingShareCounts
 
 BACKEND = Path(__file__).resolve().parents[1]
 FIX = BACKEND / "tests" / "fixtures" / "trillion_club"
@@ -141,7 +142,7 @@ def label(yq):
     return rules.period_label(*yq)
 
 
-class FMP:
+class FMP(AgreeingShareCounts):
     """FMP fake. Any value may be an Exception (raised) — or, for history, a coroutine
     function (awaited) so a test can block a call mid-run."""
 
@@ -276,7 +277,7 @@ def written(store):
 
 
 def daily(fmp, store, now=NOW):
-    return asyncio.run(J.run_daily(now, fmp=fmp, db=store, actions=Actions()))
+    return asyncio.run(J.run_daily(now, fmp=fmp, db=store, actions=Actions(), quotes=fmp))
 
 
 def weekly(fmp, store, now=NOW):
@@ -1150,7 +1151,7 @@ async def _spawn_and_cancel_mid_run(ledger, monkeypatch):
                                               company("bbb", cap_symbol="BBB")]
     fmp, reached = _blocking_fmp()
     monkeypatch.setattr(J, "run_daily", functools.partial(J.run_daily, fmp=fmp, db=ledger.sb,
-                                                          actions=Actions()))
+                                                          actions=Actions(), quotes=fmp))
     monkeypatch.setattr(S, "DAILY_BOOT_DELAY_SECONDS", 0)
     monkeypatch.setattr(S, "datetime", frozen_datetime(ledger.clock))
     ledger.clock.t = NOW
@@ -1270,7 +1271,7 @@ def test_fail_closed_never_sends_an_update_and_never_advances_checked_at():
         "DOWN": FMPUnavailableException("503"),
         "JUNK": [{"symbol": "JUNK", "date": "2026-09-23", "marketCap": float("nan")}] * 30,
     }
-    s = asyncio.run(J.run_daily(NOW, fmp=fmp, db=sb, actions=Actions()))
+    s = asyncio.run(J.run_daily(NOW, fmp=fmp, db=sb, actions=Actions(), quotes=fmp))
     patched = [e[2]["slug"] for e in wire.requests("PATCH", "trillion_club_companies")]
     assert patched == ["eq.big"]
     for slug in ("thin", "stale", "down", "junk"):
@@ -1296,7 +1297,7 @@ def test_regression_a_forced_fmp_sized_company_is_stamped_fresh_when_fmp_returne
         company("apple", cap_symbol="AAPL", is_member=True, checked_at=stamp))
     fmp = FMP()
     fmp.history = {"LLY": [], "AAPL": []}                  # FMP answered 200 with no rows
-    s = asyncio.run(J.run_daily(NOW, fmp=fmp, db=sb, actions=Actions()))
+    s = asyncio.run(J.run_daily(NOW, fmp=fmp, db=sb, actions=Actions(), quotes=fmp))
     assert wire.row("trillion_club_companies", slug="apple")["membership_checked_at"] == stamp
     assert wire.row("trillion_club_companies", slug="eli-lilly")["membership_checked_at"] == stamp, \
         "no close was read for LLY, yet its membership is stamped as checked now"
@@ -1321,7 +1322,7 @@ async def test_an_fmp_soft_outage_for_every_company_is_a_failed_daily_retried_th
     fmp.history = {"NVDA": [], "AAPL": history("AAPL", 3 * T, end=date(2026, 8, 3)), "LLY": []}
     real = J.run_daily
     monkeypatch.setattr(J, "run_daily",
-                        lambda now: real(now, fmp=fmp, db=store, actions=Actions()))
+                        lambda now: real(now, fmp=fmp, db=store, actions=Actions(), quotes=fmp))
     counter = {}
     assert await tick_as(ledger, counter, NOW) == S.RETRY_SECONDS
     row = ledger.wire.ledger(S.JOB_TRILLION_CLUB_DAILY)
@@ -1558,14 +1559,15 @@ def test_weekly_rehash_window_boundary_is_365_days_on_the_et_date(now, q3_checke
 def test_the_real_store_round_trips_the_hash_so_a_second_run_writes_nothing():
     fmp, _ = filings_fixture()
     wire, sb = _wire_registry(filer())
-    s1 = asyncio.run(J.run_daily(NOW, fmp=fmp, db=sb, actions=Actions()))
+    s1 = asyncio.run(J.run_daily(NOW, fmp=fmp, db=sb, actions=Actions(), quotes=fmp))
     assert s1["ok"] is True, s1["failures"]
     rows = wire.tables["trillion_club_filings"]
     assert sorted(r["period"] for r in rows) == ["2026-Q1", "2026-Q2"]
     for r in rows:
         assert r["built_at"] == NOW.isoformat() and r["build_status"] == BUILD_COMPLETE
     posts = len(wire.requests("POST", "trillion_club_filings"))
-    s2 = asyncio.run(J.run_daily(NOW + timedelta(days=1), fmp=fmp, db=sb, actions=Actions()))
+    s2 = asyncio.run(J.run_daily(NOW + timedelta(days=1), fmp=fmp, db=sb, actions=Actions(),
+                                 quotes=fmp))
     assert s2["ok"] is True and len(wire.requests("POST", "trillion_club_filings")) == posts
     assert s2["filings"]["unchanged"] == [f"{CIK}:2026-Q2"]
 
@@ -1768,7 +1770,7 @@ def test_daily_and_weekly_through_the_real_store_touch_only_trillion_club_tables
     fmp.batch = {"NEWCO": 1.1 * T}
     wire, sb = _wire_registry(filer(), company("nvidia", cap_symbol="NVDA", is_member=True,
                                                ciks=("0000000099",)))
-    s1 = asyncio.run(J.run_daily(NOW, fmp=fmp, db=sb, actions=Actions()))
+    s1 = asyncio.run(J.run_daily(NOW, fmp=fmp, db=sb, actions=Actions(), quotes=fmp))
     s2 = asyncio.run(J.run_weekly(MONDAY_8, fmp=fmp, db=sb, actions=Actions()))
     assert s1["ok"] is True and s2["ok"] is True, (s1["failures"], s2["failures"])
     assert {p for _, p, _, _ in wire.log} <= {"trillion_club_companies", "trillion_club_filings"}
@@ -1780,6 +1782,7 @@ def test_daily_and_weekly_through_the_real_store_touch_only_trillion_club_tables
 
 _RUNTIME_IMPORT_PROBE = r'''
 import asyncio, copy, json, socket, sys
+from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 
 def _deny(*a, **k):
@@ -1810,7 +1813,11 @@ def xrow(y, q, cusip, sym, shares, value):
             "nameOfIssuer": sym + " CORP", "putCallShare": "", "securityCusip": cusip,
             "shares": shares, "sharesType": "SH", "symbol": sym, "titleOfClass": "COM", "value": value}
 
-class F:
+sys.path.insert(0, "tests")
+from _trillion_club_count_fakes import AgreeingShareCounts
+
+class F(AgreeingShareCounts):
+    history, calls = {"FILR": hist("FILR")}, defaultdict(list)
     async def get_historical_market_cap(self, s, **k): return hist(s)
     async def get_institutional_filing_dates(self, cik, *, strict=False):
         return [{"year": 2026, "quarter": 2}, {"year": 2026, "quarter": 1}]
@@ -1845,7 +1852,8 @@ class St:
     async def insert_discovered(self, rows): return [r["slug"] for r in rows]
 
 st = St()
-d = asyncio.run(J.run_daily(NOW, fmp=F(), db=st, actions=A()))
+J._quotes_for(None), J._sec_for(None)       # the real price service and SEC client: imported lazily
+d = asyncio.run(J.run_daily(NOW, fmp=F(), db=st, actions=A(), quotes=F()))
 w = asyncio.run(J.run_weekly(NOW + timedelta(days=4), fmp=F(), db=st, actions=A()))
 print("RESULT=" + json.dumps({"ok": [d["ok"], w["ok"]], "items": [d["items"], w["items"]],
                               "modules": sorted(m for m in sys.modules if m.startswith("app."))}))
@@ -2038,7 +2046,8 @@ async def test_a_full_preview_never_constructs_a_supabase_client_or_the_job_stor
         monkeypatch.setattr(J, name, no_client)
     args = types.SimpleNamespace(json=str(tmp_path / "p.json"), period=None, quarters=2,
                                  check_m1=True, slug=None)
-    code = await P.run_preview(args, fmp=FixtureFMP(), actions=Actions(), secret=None, now=NOW)
+    fmp = FixtureFMP()
+    code = await P.run_preview(args, fmp=fmp, actions=Actions(), secret=None, now=NOW, quotes=fmp)
     out = capsys.readouterr().out
     payload = json.loads((tmp_path / "p.json").read_text())
     assert code == 0, out

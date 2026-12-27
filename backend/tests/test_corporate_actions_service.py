@@ -50,6 +50,10 @@ def _bars(rows):
     )
 
 
+def _dates(events):
+    return [ev.date for ev in events]
+
+
 TEN_TO_ONE = [
     ("2024-05-01", 100.0, 1000.0),
     ("2024-05-02", 101.0, 1010.0),
@@ -203,7 +207,7 @@ async def test_ex_dividend_dates_exclude_split_sized_steps(svc):
         ("2024-02-09", 100.0, 99.87),     # ~0.13% step — a dividend
         ("2024-06-10", 100.0, 998.7),     # a 10x step — a split, not a dividend
     ]))
-    assert await s.get_ex_dividend_dates("AAA", "2024-01-01", "2024-06-30") == ["2024-02-09"]
+    assert _dates(await s.get_dividend_events("AAA", "2024-01-01", "2024-06-30")) == ["2024-02-09"]
 
 
 # ── Dedup and caching ───────────────────────────────────────────────────────────────────
@@ -344,7 +348,15 @@ async def test_a_small_dividend_is_not_dismissed_as_noise(svc):
         ("2026-02-09", 278.00, 278.00),
         ("2026-02-10", 279.00, 279.00),
     ]))
-    assert await s.get_ex_dividend_dates("AAA", "2026-01-01", "2026-03-31") == ["2026-02-09"]
+    assert _dates(await s.get_dividend_events("AAA", "2026-01-01", "2026-03-31")) == ["2026-02-09"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_price_read_is_told_apart_only_where_it_is_asked_for(svc):
+    """One row is no series. The payout card must not take that for "pays no dividend"; the ETF history reads a list."""
+    s, _ = svc(*_bars([("2026-02-06", 278.00, 277.74)]))
+    assert await s.get_dividend_events_or_none("AAA", "2026-01-01", "2026-03-31") is None
+    assert await s.get_dividend_events("AAA", "2026-01-01", "2026-03-31") == []
 
 
 @pytest.mark.asyncio
@@ -356,7 +368,7 @@ async def test_price_rounding_noise_is_still_rejected(svc):
         ("2026-02-09", 278.00, 278.00),
         ("2026-02-10", 279.00, 279.00),
     ]))
-    assert await s.get_ex_dividend_dates("AAA", "2026-01-01", "2026-03-31") == []
+    assert _dates(await s.get_dividend_events("AAA", "2026-01-01", "2026-03-31")) == []
 
 
 @pytest.mark.asyncio

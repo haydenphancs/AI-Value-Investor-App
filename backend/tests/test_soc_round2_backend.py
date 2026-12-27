@@ -90,7 +90,7 @@ class _SpinFake:
     def __init__(self, answer=False):
         self.answer, self.calls = answer, []
 
-    async def get_ex_dividend_dates(self, symbol, from_date=None, to_date=None):
+    async def get_dividend_events_or_none(self, symbol, from_date=None, to_date=None):
         return []
 
     async def unclassified_adjustment_or_none(self, symbol, from_date=None, to_date=None, *,
@@ -304,7 +304,7 @@ async def test_the_fail_closed_13f_method_is_never_the_soc_source():
         def __init__(self):
             self.asked = False
 
-        async def get_ex_dividend_dates(self, symbol, from_date=None, to_date=None):
+        async def get_dividend_events_or_none(self, symbol, from_date=None, to_date=None):
             return []
 
         async def has_unclassified_adjustment(self, *a, **k):

@@ -89,7 +89,7 @@ class _FMP:
 
 
 class _NoSpinOff:
-    async def get_ex_dividend_dates(self, symbol, from_date=None, to_date=None):
+    async def get_dividend_events_or_none(self, symbol, from_date=None, to_date=None):
         return []
 
     async def unclassified_adjustment_or_none(self, symbol, from_date=None, to_date=None, *,

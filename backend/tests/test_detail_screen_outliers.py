@@ -2158,13 +2158,8 @@ class _FakeCorporateActions:
                          for i in range(8)]
         self.calls = 0
 
-    async def get_ex_dividend_dates(self, symbol, from_date=None, to_date=None):
-        await asyncio.sleep(0)
-        self.calls += 1
-        return list(self.ex_dates)
-
     async def get_dividend_events(self, symbol, from_date=None, to_date=None):
-        """The ETF screens read events (date + estimate); same counter, same dates."""
+        """The ETF screens read events (date + estimate)."""
         from app.services.corporate_actions_service import AdjustmentEvent
 
         await asyncio.sleep(0)

@@ -30,6 +30,7 @@ from app.services import signal_of_confidence_service as soc
 from app.services import stock_overview_service as sos
 from app.services import valuation_snapshot_service as vss
 from app.services.agents import ticker_report_data_collector as col
+from app.services.corporate_actions_service import AdjustmentEvent
 from app.utils import share_classes as sc
 
 from _share_class_fakes import FakeSec, install, statement, two_classes
@@ -551,8 +552,8 @@ async def test_the_health_cards_own_altman_z(monkeypatch, money):
 # ── the payout card ─────────────────────────────────────────────────────────
 
 
-async def _payout(monkeypatch, cap, *, money="USD", profile=None, quote=None):
-    from test_soc_deepcheck import _FMP, _QEND, _served, _wire
+async def _payout(monkeypatch, cap, *, money="USD", profile=None, quote=None, payments=False):
+    from test_soc_deepcheck import _FMP, _QEND, _CorporateActions, _served, _wire
 
     dates = _QEND[-8:]
     cash = [{"date": d, "reportedCurrency": money, "commonDividendsPaid": -1.4e9,
@@ -569,13 +570,24 @@ async def _payout(monkeypatch, cap, *, money="USD", profile=None, quote=None):
         day += timedelta(days=1)
     if profile is None:
         profile = _profile(cap, lastDividend=6.5)
-    quote = quote or {"symbol": "TWO", "marketCap": cap, "price": _PRICE}
+    quote = quote or {"symbol": "TWO", "marketCap": cap, "price": _PRICE, "previousClose": _PRICE}
     fmp = _FMP(cashflow=cash, income=income, profile=[profile], quote=quote, hist=history)
 
     async def _own_cap(ticker):
         return [{"marketCap": cap * _RATE[money]}]
     fmp.get_key_metrics_ttm = _own_cap
-    svc = _wire(fmp)
+    actions = _CorporateActions()
+    if payments:                       # a steady payer FMP's two price series can be read for
+        days = [(date(2023, 1, 2) + timedelta(days=n)).isoformat() for n in range(1350)]
+
+        async def _closes(*a, **k):
+            return [{"date": d, "close": _PRICE} for d in days]
+
+        async def _paid(*a, **k):
+            return [AdjustmentEvent(d, 0.98375, prev_close=_PRICE, amount=1.625)
+                    for d in days if d[5:] in ("02-14", "05-14", "08-14", "11-14")]
+        fmp.get_historical_prices, actions.get_dividend_events_or_none = _closes, _paid
+    svc = _wire(fmp, actions)
 
     async def _nothing_to_correct(*a, **k):                # its own SEC check, not this one
         return {}, False
@@ -601,6 +613,21 @@ async def test_the_payout_card(monkeypatch):
     moved = {k for k, v in _figures(before).items() if v != _figures(repaired)[k]}
     assert moved == {"summary"}, "the bars rest on FMP's history, which was right already"
     assert before.degraded == repaired.degraded == []
+
+
+@pytest.mark.asyncio
+async def test_a_payout_card_counted_per_share(monkeypatch):
+    """Its dividend yields are payments over the share price: only the buyback yield follows the cap."""
+    install(monkeypatch, _page())
+    repaired, _ = await _payout(monkeypatch, _SHORT, payments=True)
+    right, _ = await _payout(monkeypatch, _WHOLE, payments=True)
+    assert _figures(repaired) == _figures(right)
+    _switched_off(monkeypatch)
+    before, _ = await _payout(monkeypatch, _SHORT, payments=True)
+    short, whole = before.summary, repaired.summary
+    assert short.dividend_yield_basis == whole.dividend_yield_basis == "per_share"
+    assert (short.dividend_yield, short.buyback_yield, short.total_yield) == (6.5, 2.66, 9.16)
+    assert (whole.dividend_yield, whole.buyback_yield, whole.total_yield) == (6.5, 2.35, 8.85)
 
 
 @pytest.mark.asyncio

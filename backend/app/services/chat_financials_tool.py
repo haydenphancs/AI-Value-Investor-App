@@ -243,13 +243,23 @@ _LENDER_SEGMENTS_BASIS = (
     "total, which is after interest paid out. Reported revenue also includes that interest."
 )
 # KO read 2.80% here beside 2.27% in Key Stats. Both divide by a current market value; what moves
-# them apart is cash timing, when a fiscal quarter ends just after a payment date.
-_DIVIDENDS_BASIS = (
-    "key_stats_dividends, where shown, is today's dividend yield: the annual dividend per share at "
-    "the live price. dividend_yield_ttm and buyback_yield_ttm, where shown, are cash paid in the "
+# them apart is cash timing, when a fiscal quarter ends just after a payment date. Since 2026-12-25
+# the card counts per share where it can (`dividend_yield_basis`), and only the price moves them.
+_YIELDS_ON_CASH = (
+    "dividend_yield_ttm and buyback_yield_ttm, where shown, are cash paid in the "
     "last four reported quarters over a recent market value, not the live price; payment dates can "
     "put three or five quarterly dividends in those quarters, so the two dividend yields can "
     "differ - never call that a contradiction, and give key_stats_dividends as the current yield. "
+)
+_YIELDS_PER_SHARE = (
+    "dividend_yield_ttm, where shown, is that dividend per share over a recent price, so the two "
+    "can differ slightly - give key_stats_dividends as the current yield. buyback_yield_ttm, where "
+    "shown, is cash spent in the last four reported quarters over a recent market value, not the "
+    "live price. "
+)
+_DIVIDENDS_BASIS = (
+    "key_stats_dividends, where shown, is today's dividend yield: the annual dividend per share at "
+    "the live price. {yields}"
     "share_count_change covers the span it names, never twelve months. Dividends per share are by "
     "completed fiscal year, newest first, to 4 decimals as the Signal of Confidence card shows "
     "them (a year marked '(none paid)' is one with no dividend)."
@@ -586,8 +596,8 @@ _HALF_YEAR_NOTE = (
 # The dividends section: `_DIVIDENDS_BASIS` says "the last four reported quarters". Here the card's
 # trailing year is two half-years (`signal_of_confidence_service._trailing_rows`, 2026-12-20).
 _HALF_YEAR_DIVIDENDS_NOTE = (
-    "the company filed every six months in this window, so dividend_yield_ttm and buyback_yield_ttm, "
-    "where shown, are cash paid over its latest twelve months of reports, half-years among them, "
+    "the company filed every six months in this window, so {yields} cash paid over its latest "
+    "twelve months of reports, half-years among them, "
     "not over four quarters (a half-year whose other half is missing is doubled). Never add up "
     "more reports than one year."
 )
@@ -2229,7 +2239,10 @@ def _with_code(value: str, code: Optional[str]) -> str:
 
 
 def _dividends_block(soc: Any, kf: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    block: Dict[str, Any] = {"basis": _DIVIDENDS_BASIS, "currency": _currency_label(kf)}
+    summary = _get(soc, "summary")
+    per_share = _get(summary, "dividend_yield_basis") == "per_share"
+    basis = _DIVIDENDS_BASIS.format(yields=_YIELDS_PER_SHARE if per_share else _YIELDS_ON_CASH)
+    block: Dict[str, Any] = {"basis": basis, "currency": _currency_label(kf)}
     rows = (kf or {}).get("rows") if isinstance((kf or {}).get("rows"), dict) else {}
     key_row = rows.get("Dividends")
     if isinstance(key_row, str) and key_row.strip() and key_row.strip() not in _PLACEHOLDERS:
@@ -2246,10 +2259,11 @@ def _dividends_block(soc: Any, kf: Optional[Dict[str, Any]]) -> Optional[Dict[st
     buyback_unchecked = "buyback_check" in legs
     dividend_legs = [d for d in legs if d != "buyback_check"]
     info = _get(soc, "dividend_info")
-    summary = _get(soc, "summary")
     half = _six_month_cash_keys(soc)
     if _trailing_year_has_half_years(_get(soc, "data_points"), half):
-        block["reporting_cadence"] = _HALF_YEAR_DIVIDENDS_NOTE
+        block["reporting_cadence"] = _HALF_YEAR_DIVIDENDS_NOTE.format(
+            yields="buyback_yield_ttm, where shown, is" if per_share
+            else "dividend_yield_ttm and buyback_yield_ttm, where shown, are")
     if info is None:
         block["dividend"] = (
             "could not be confirmed in this build" if dividend_legs

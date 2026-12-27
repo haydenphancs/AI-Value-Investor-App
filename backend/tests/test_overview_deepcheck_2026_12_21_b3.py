@@ -263,7 +263,6 @@ def _detail_svc(quote, history, fund=None):
     async def _hook(**kw): return kw.get("fallback") or "hook"
 
     class _NoCorporateActions:
-        async def get_ex_dividend_dates(self, *a, **k): return []
         async def get_dividend_events(self, *a, **k): return []
 
     svc._get_quote, svc._get_fundamentals, svc._get_chart = _quote, _fund, _chart

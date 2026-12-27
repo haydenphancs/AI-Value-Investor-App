@@ -38,7 +38,6 @@ def _svc(quote, history):
         """The dividend-calendar leg reaches FMP through `corporate_actions_source(self)`;
         without this seam the build makes (blocked) network calls and measures a degraded
         path, not the one under test."""
-        async def get_ex_dividend_dates(self, *a, **k): return []
         async def get_dividend_events(self, *a, **k): return []
 
     svc._get_quote, svc._get_fundamentals, svc._get_chart = _quote, _fund, _chart

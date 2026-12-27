@@ -283,7 +283,7 @@ _TORONTO_DOMINION_YEARS = [
     ("2025", 1716.7, 20538, 7663, 7663, 0), ("2026", 1183.227, 16629.677, 5677.336, 5677.336, 0),
 ]
 _FULL = "historical-price-eod/full"
-_FROM = "2024-07-08"                                        # 900 days before 2026-12-25
+_FROM = "2021-08-23"                                        # 1,950 days before 2026-12-25
 
 
 def _traded(day):
@@ -359,8 +359,8 @@ class _Christmas2026(datetime):
 
 
 @pytest.fixture
-def card(monkeypatch):
-    async def build(upstream):
+def service(monkeypatch):
+    def make(upstream):
         client = FMPClient()
         client._make_request_impl = upstream
         monkeypatch.setattr(sos, "datetime", _Christmas2026)
@@ -369,7 +369,14 @@ def card(monkeypatch):
         monkeypatch.setattr(cas, "_window_is_closed", lambda _to: False)
         svc = S.__new__(S)
         svc.fmp, svc.price = client, upstream
-        response, _stamp, degraded = await svc._build_signal_of_confidence("X")
+        return svc
+    return make
+
+
+@pytest.fixture
+def card(service):
+    async def build(upstream):
+        response, _stamp, degraded = await service(upstream)._build_signal_of_confidence("X")
         assert degraded == []
         return response
     return build

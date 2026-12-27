@@ -268,9 +268,6 @@ class _Actions:
             raise self.exc
         return list(self.events)
 
-    async def get_ex_dividend_dates(self, *a, **k):
-        return [e.date for e in self.events]
-
 
 def _svc(last_div, actions, price=149.30):
     E._cache.clear()

@@ -175,9 +175,8 @@ def per_share_yields(
     if a_year is None:
         return None, f"no steady rhythm in {len(payments)} payment(s)"
     # A payment of the newest session may be in FMP's figure already or not yet (it follows a day
-    # later), and may be none at all: the two series are separate reads, and that day's price moves
-    # between them (Trane showed 52 cents on a day it paid nothing). What the dates leave open
-    # (`counts_until`) FMP's figure settles too: the first reading that agrees is the one.
+    # later), and its amount rests on a live price while the market is open. What the dates leave
+    # open (`counts_until`) FMP's figure settles too: the first reading that agrees is the one.
     today = date.fromisoformat(max(closes))
     settled = [payment for payment in payments if payment[0] < today]
     off = max(_AGREEMENT * fmp_per_share, _CENT)

@@ -366,6 +366,25 @@ def _rows_by_date(rows: Optional[Iterable[Dict[str, Any]]], *fields: str) -> Dic
     return out
 
 
+def _hold_newest_factor(factors: List[float]) -> List[float]:
+    """``factors`` (dividend-adjusted price over close, oldest first) without a newest one that no
+    dividend can have made: a payment raises the factor, and to 1 at most, so it is never above 1,
+    and it is 1 where the session before stands there already.
+
+    While the market is open the newest row of each series is a live price, read at its own moment
+    and rounded its own way. On 2026-12-24 at 10:35 in New York the two differed for 169 of 318
+    symbols (Santander 11.415 and 11.42, Trane 397.55 and 398.07); the day before, only for Philip
+    Morris, whose dividend came off overnight. Above 1 that read as a payment: 6 of 222 payout cards
+    wrongly gave that day as the ex-dividend date. Below 1 it could cancel the last small payment in
+    `dividend_steps`.
+
+    A factor of 2 or more is a split that one series does not carry yet; it stays, and
+    `dividend_steps` leaves it out."""
+    if len(factors) < 2 or factors[-1] >= 2.0:
+        return factors
+    return [*factors[:-1], 1.0 if factors[-2] >= 1.0 else min(factors[-1], 1.0)]
+
+
 def derive_adjustment_events(
     full_rows: Optional[Iterable[Dict[str, Any]]],
     raw_rows: Optional[Iterable[Dict[str, Any]]],
@@ -398,6 +417,9 @@ def derive_adjustment_events(
         f = raw[d] / adjusted[d]
         if math.isfinite(f) and f > _MIN_PRICE:
             factors.append((d, f))
+    if not classify:  # the dividend series
+        held = _hold_newest_factor([f for _, f in factors])
+        factors = [(d, f) for (d, _), f in zip(factors, held)]
 
     events: List[AdjustmentEvent] = []
     for i in range(1, len(factors)):
@@ -500,7 +522,7 @@ def with_dividend_amounts(
     closes = _rows_by_date(full_rows, "close", "adjClose", "price")
     lowered = _rows_by_date(dividend_rows, "adjClose", "close", "price")
     days = sorted(set(closes) & set(lowered))
-    factors = [lowered[day] / closes[day] for day in days]
+    factors = _hold_newest_factor([lowered[day] / closes[day] for day in days])
     cuts = [0, *(bisect_left(days, ev.date) for ev in payments), len(days)]
     amounts = {}
     for ev, previous, cut, following in zip(payments, cuts, cuts[1:], cuts[2:]):

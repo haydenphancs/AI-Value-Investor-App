@@ -396,6 +396,92 @@ def test_the_two_thresholds_stay_an_order_of_magnitude_apart():
     assert 1.51e-4 < mod._DIVIDEND_FACTOR_EPS < 9.14e-4
 
 
+# ── The newest session: while the market is open, each series has its own live price ─────
+
+#: (date, close, dividend-adjusted price) as FMP served them on 2026-12-24 at 10:35 in New York:
+#: the last payment, the day before, and that session.
+SANTANDER = [("2026-10-29", 11.75, 11.61), ("2026-10-30", 11.19, 11.19),
+             ("2026-12-23", 11.34, 11.34), ("2026-12-24", 11.415, 11.42)]
+ITAU = [("2026-11-03", 7.05, 7.04), ("2026-11-04", 7.28, 7.28),
+        ("2026-12-23", 6.94, 6.94), ("2026-12-24", 6.965, 6.97)]
+TRANE = [("2026-12-03", 433.52, 432.47), ("2026-12-04", 422.35, 422.35),
+         ("2026-12-23", 397.47, 397.47), ("2026-12-24", 397.5499, 398.07)]
+ECOVYST = [("2026-12-23", 9.79, 9.79), ("2026-12-24", 9.875, 9.88)]
+PHILIP_MORRIS = [("2026-12-23", 183.87, 182.27), ("2026-12-24", 183.13, 183.13)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rows, ex_dates", [
+    pytest.param(SANTANDER, ["2026-10-30"], id="half a cent of rounding"),
+    pytest.param(ITAU, ["2026-11-04"], id="the last payment was one cent"),
+    pytest.param(TRANE, ["2026-12-04"], id="two moments, 52 cents apart"),
+    pytest.param(ECOVYST, [], id="pays no dividend"),
+    pytest.param(PHILIP_MORRIS, ["2026-12-24"], id="paid that day"),
+])
+async def test_two_live_prices_are_no_payment(svc, rows, ex_dates):
+    """Six payout cards gave 24 December 2026 as the ex-dividend date of a stock that paid nothing that day."""
+    s, _ = svc(*_bars(rows))
+    assert _dates(await s.get_dividend_events("AAA", "2026-10-01", "2026-12-24")) == ex_dates
+
+
+@pytest.mark.asyncio
+async def test_a_live_price_below_does_not_cancel_the_last_payment(svc):
+    """32 cents apart undoes exactly the step of a 25-cent payment on a $270 share."""
+    s, _ = svc(*_bars([("2026-11-06", 270.0, 269.75), ("2026-11-09", 270.0, 270.0),
+                       ("2026-12-23", 345.0, 345.0), ("2026-12-24", 345.60, 345.28)]))
+    assert _dates(await s.get_dividend_events("AAA", "2026-10-01", "2026-12-24")) == ["2026-11-09"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rows", [
+    pytest.param([("2026-12-22", 184.0, 182.4), ("2026-12-23", 183.87, 182.27), ("2026-12-24", 183.13, 183.5)], id="that day"),
+    pytest.param([("2026-12-22", 183.87, 182.27), ("2026-12-23", 184.0, 184.0), ("2026-12-24", 183.13, 183.5)], id="the day before"),
+])
+async def test_a_live_price_does_not_change_what_was_paid(svc, rows):
+    """37 cents apart, beside a payment of $1.60."""
+    s, _ = svc(*_bars(rows))
+    (paid,) = await s.get_dividend_events("AAA", "2026-10-01", "2026-12-24")
+    assert paid.amount == pytest.approx(1.60, abs=0.005)
+    assert mod.estimated_dividend_amount(paid) == pytest.approx(1.60, abs=0.005)
+
+
+@pytest.mark.asyncio
+async def test_a_window_that_ends_in_the_past_is_read_as_it_is(svc):
+    """The payments after it have lowered its last day too, so that one is not at 1."""
+    s, _ = svc(*_bars([("2025-03-03", 100.0, 95.0), ("2025-03-04", 100.0, 96.0)]))
+    (paid,) = await s.get_dividend_events("AAA", "2025-01-01", "2025-03-04")
+    assert (paid.date, paid.observed) == ("2025-03-04", pytest.approx(0.95 / 0.96))
+
+
+@pytest.mark.asyncio
+async def test_payments_are_still_found_while_one_series_lacks_a_split(svc):
+    """A 10-for-1 today that FMP has restated in the closes only: every older adjusted price is ten times the close."""
+    s, _ = svc(*_bars([("2026-08-06", 10.0, 99.0), ("2026-08-07", 10.0, 100.0),
+                       ("2026-12-23", 10.0, 100.0), ("2026-12-24", 10.1, 10.1)]))
+    assert _dates(await s.get_dividend_events("AAA", "2026-07-01", "2026-12-24")) == ["2026-08-07"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newest", [("2026-12-24", 66.7, 100.05), ("2026-12-24", 100.05, 66.7)])
+async def test_a_split_of_today_that_one_series_lacks_is_no_payment(svc, newest):
+    """A 3-for-2 read as a dividend of a third of the price."""
+    s, _ = svc(*_bars([("2026-12-22", 100.0, 100.0), ("2026-12-23", 100.0, 100.0), newest]))
+    assert await s.get_dividend_events("AAA", "2026-07-01", "2026-12-24") == []
+
+
+@pytest.mark.parametrize("factors", [[], [1.3]])
+def test_a_series_too_short_to_compare_is_left_alone(factors):
+    assert mod._hold_newest_factor(factors) == factors
+
+
+@pytest.mark.asyncio
+async def test_the_newest_day_of_the_split_series_is_left_alone(svc):
+    """A 2-for-1 on the last day of a window, before a 3-for-2 that came after it."""
+    s, _ = svc(*_bars([("2024-05-01", 100.0, 300.0), ("2024-05-02", 100.0, 150.0)]))
+    (row,) = await s.get_split_rows("AAA", "2024-01-01", "2024-05-02")
+    assert (row["numerator"], row["denominator"]) == (2, 1)
+
+
 # ── Cache rows are DATA, not a trusted structure ────────────────────────────────────
 
 

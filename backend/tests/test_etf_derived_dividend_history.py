@@ -349,6 +349,31 @@ async def test_the_endpoint_returns_every_derived_row_and_never_pins_them():
 
 
 @pytest.mark.asyncio
+async def test_two_live_prices_of_today_are_no_row(monkeypatch):
+    """While the market is open a $5.54 fund reads 5.545 in one series and 5.55 in the other: "≈$0.01" today."""
+    rows = [("2026-03-12", 5.50, 5.35), ("2026-03-13", 5.50, 5.40), ("2026-06-12", 5.50, 5.40), ("2026-06-15", 5.50, 5.45),
+            ("2026-09-14", 5.50, 5.45), ("2026-09-15", 5.50, 5.50), ("2026-12-23", 5.53, 5.53), ("2026-12-24", 5.545, 5.55)]
+
+    class _Prices:
+        async def get_historical_prices(self, *_):
+            return [{"symbol": "FUND", "date": day, "close": close} for day, close, _ in rows]
+
+        async def get_historical_prices_dividend_adjusted(self, *_):
+            return [{"symbol": "FUND", "date": day, "adjClose": lowered} for day, _, lowered in rows]
+
+    async def _nothing(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(CA, "_cache", {})
+    monkeypatch.setattr(CA, "get_fmp_client", _Prices)
+    actions = CA.CorporateActionsService()
+    actions._db_get = actions._db_put = _nothing
+    history = await _svc(0.14, actions, price=5.55).get_dividend_history("FUND")
+    assert [(row.ex_dividend_date, row.dividend_per_share) for row in history.dividends] == [
+        ("Sep 15, 2026", "≈$0.05"), ("Jun 15, 2026", "≈$0.05"), ("Mar 13, 2026", "≈$0.05")]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("dates", [["2023-09-08"], ["2023-09-08", "2025-02-03"]])
 async def test_a_lone_step_with_no_cadence_is_not_a_payment(dates):
     """ARKK: FMP's series shifts on 2023-09-08 (≈$0.36); no published list has it, and the

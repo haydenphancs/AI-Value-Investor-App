@@ -117,10 +117,10 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 
 ### 2.1 Do now / verify once
 
-- [ ] **Market value of companies with two share classes (2026-12-25; one migration to apply by hand).** Found by the payout card's share-count check. FMP's current market cap leaves the second class out for some companies: UPS showed $86.6B for $98.1B. One migration, no switch, no iOS change.
-  1. Apply `backend/database/migrations/226_share_class_cache.sql` (Supabase Studio) before or with the deploy; either order works. Without it the counts are forgotten at every restart, and Home, Tracking and chat show the lower figure again until somebody opens that company. Then re-dump the schema, regenerate the Atlas and drop `public.share_class_cache` from `_PENDING_MIGRATION_TABLES`.
+- [ ] **Market value of companies with two share classes (2026-12-25; PUSHED to `main` 2026-12-26 as `f580b749`, your "Push to main"; live the same day).** Found by the payout card's share-count check. FMP's current market cap leaves the second class out for some companies: UPS showed $86.6B for $98.1B. One migration, no switch, no iOS change.
+  1. ✅ Migration 226 applied by you 2026-12-26 (it keeps the counts over a restart). ✅ Re-dumped, Atlas regenerated and `public.share_class_cache` dropped from `_PENDING_MIGRATION_TABLES` the same day.
   2. What changes, for 15 of the 322 companies checked (3 to 25% higher; UPS, HOOD, APP, NET, ROKU, ROOT, PLTR, OKTA, PL, HIMS, BETA, AKTS, GRAB, MLGO, LCID): Market Cap, Shares Outstanding, P/S, P/FCF, EV/EBITDA, the Altman Z, Signal of Confidence's buyback yield and the report's matching figures. P/E, P/B and dividend yields per share do not move. When a missing class cannot be placed, Market Cap shows "—".
-  3. Check after the deploy: UPS's Market Cap ÷ price is about 851M, not 752M, and the log has `[share-classes] sym=UPS class_left_out`. Uses `SEC_EDGAR_USER_AGENT` (already set on Railway); blank = off.
+  3. ✅ Seen live in the app 2026-12-26: UPS $98.03B on 851.47M shares, Lucid 396.25M shares. Log line: `[share-classes] sym=… class_left_out` or `old_count`. Uses `SEC_EDGAR_USER_AGENT` (already set on Railway); blank = off.
   4. Cost: no FMP call of its own; two small free SEC reads per suspicious company (about one in nine) per quarter. The Price, Financial Health, Health Check and Signal of Confidence cards rebuild once per stock after the deploy (cache versions 15, 15, 14 and 26).
   5. Your call, not built: Home, Tracking, chat and the widgets are right only once somebody has opened that company's page or report. A small daily sweep could check every company at no FMP cost.
 
@@ -1076,7 +1076,7 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 | Cadence | Task | How |
 |---|---|---|
 | **Every ≤ 45 days** — next by **2026-11-08** | Refresh the hand-kept market caps for **Saudi Aramco, Samsung and SK hynix** (`manual_cap_usd` / `manual_cap_as_of`, both 2026-09-24 today). On day 46 (11-09) Aramco and Samsung **disappear** from the club. If the stake-finder code is deployed, apply migration 205 first (the seed script still runs without it, with one WARNING). | Edit `backend/data/trillion_club_seed.json` → dry run `-m scripts.seed_trillion_club` → `--apply --update` (**⚠️ PROD**) |
-| **Monthly** — last 2026-12-22, next by **2027-01-22** | Re-dump the schema and regenerate the atlas. Do it sooner after 3–5 new migrations. | `./scripts/dump_schema.sh` → `scripts/generate_schema_doc.py` |
+| **Monthly** — last 2026-12-26, next by **2027-01-26** | Re-dump the schema and regenerate the atlas. Do it sooner after 3–5 new migrations. | `./scripts/dump_schema.sh` → `scripts/generate_schema_doc.py` |
 | **Monthly**, before the 1st trading day | Preview the next theme rotation | `-m scripts.preview_theme_rotation --month YYYY-MM` |
 | **Monthly** | Watch the quotas. The FMP licence covers **1,000 unique users/month**; CoinGecko Basic is **100k calls/month**. | FMP / CoinGecko dashboards |
 | **Quarterly**, after each 13F deadline (next **2026-11-16**) | Trillion Club stake re-check. **Nebius:** the warrant has been exercisable since 2026-09-11, so check it now. **Nscale / Syntiant:** an IPO flips the kind to listed. **Apple's Globalstar units:** unpublish when the Amazon merger closes. **AVSMC:** convert the commitment once TSMC reports it. **IMS:** the Dec-2024 figure. **Idemitsu:** the IR page is overwritten yearly. Never delete a JSON row: set `"published": false`. | Edit the seed JSON → `--apply --update` (**⚠️ PROD**) |

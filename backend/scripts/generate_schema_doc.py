@@ -236,11 +236,13 @@ EXPECTED: dict[str, int] = {
     #   +1 function            -> add_sandbox_pack_credits (224)
     #   222 also widened marketing_runs_lane_valid (studio_a, studio_b) and reworded the lane
     #   comment; 225 adds only subscriptions.transaction_reason: no counted delta.
-    "tables": 170,
-    "public": 129,
+    # Refreshed 2026-12-26 after the owner applied 226. The diff held ONLY its table:
+    #   +1 table / +1 public / +1 rls / +1 policy -> share_class_cache, one service_role policy.
+    "tables": 171,
+    "public": 130,
     "fk": 49,
-    "policies": 136,
-    "rls": 129,
+    "policies": 137,
+    "rls": 130,
     "functions": 84,
     "enums": 14,
     "views": 1,

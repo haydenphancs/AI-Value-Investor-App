@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict mwiPu6piUJbdrfbQO4rCEFgRNkFPrK78qHsafvMzm81RSjZqLMHPYkS7iTFlPN1
+\restrict PKY16HrmLndW29IVirOILPhCDBgSijIxmr5eFVgGqzDL2dLXVjgotMn1TvIouPh
 
 -- Dumped from database version 17.6
 -- Dumped by pg_dump version 18.4
@@ -13202,6 +13202,35 @@ ALTER TABLE public.sector_benchmarks ALTER COLUMN id ADD GENERATED ALWAYS AS IDE
 
 
 --
+-- Name: share_class_cache; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.share_class_cache (
+    symbol text NOT NULL,
+    cik text,
+    accession text,
+    form text,
+    reason text NOT NULL,
+    listed_shares double precision NOT NULL,
+    statement_shares double precision NOT NULL,
+    period_end date,
+    classes jsonb,
+    known boolean DEFAULT true NOT NULL,
+    rule_version integer NOT NULL,
+    checked_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT share_class_cache_classes_is_array CHECK (((classes IS NULL) OR (jsonb_typeof(classes) = 'array'::text))),
+    CONSTRAINT share_class_cache_counts_positive CHECK (((listed_shares > (0)::double precision) AND (statement_shares > (0)::double precision)))
+);
+
+
+--
+-- Name: TABLE share_class_cache; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.share_class_cache IS 'Companies whose FMP market cap was checked for a share class left out (migration 226): FMP''s share count, the newest statement''s, and the count per class from the filing''s cover page on SEC EDGAR; classes NULL when FMP''s figure stands. Share counts only, never a price or a cap. Written and read only by app/services/company_shares_service.py; asked again after 30 days or a newer quarter.';
+
+
+--
 -- Name: short_interest_cache; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -16675,6 +16704,14 @@ ALTER TABLE ONLY public.sector_aggregates
 
 ALTER TABLE ONLY public.sector_benchmarks
     ADD CONSTRAINT sector_benchmarks_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: share_class_cache share_class_cache_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.share_class_cache
+    ADD CONSTRAINT share_class_cache_pkey PRIMARY KEY (symbol);
 
 
 --
@@ -21550,6 +21587,19 @@ CREATE POLICY sector_aggregates_service_all ON public.sector_aggregates TO servi
 ALTER TABLE public.sector_benchmarks ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: share_class_cache; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.share_class_cache ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: share_class_cache share_class_cache_service_all; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY share_class_cache_service_all ON public.share_class_cache TO service_role USING (true) WITH CHECK (true);
+
+
+--
 -- Name: short_interest_cache; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
@@ -24737,6 +24787,13 @@ GRANT SELECT,USAGE ON SEQUENCE public.sector_benchmarks_id_seq TO service_role;
 
 
 --
+-- Name: TABLE share_class_cache; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.share_class_cache TO service_role;
+
+
+--
 -- Name: TABLE short_interest_cache; Type: ACL; Schema: public; Owner: -
 --
 
@@ -25431,5 +25488,5 @@ CREATE EVENT TRIGGER pgrst_drop_watch ON sql_drop
 -- PostgreSQL database dump complete
 --
 
-\unrestrict mwiPu6piUJbdrfbQO4rCEFgRNkFPrK78qHsafvMzm81RSjZqLMHPYkS7iTFlPN1
+\unrestrict PKY16HrmLndW29IVirOILPhCDBgSijIxmr5eFVgGqzDL2dLXVjgotMn1TvIouPh
 

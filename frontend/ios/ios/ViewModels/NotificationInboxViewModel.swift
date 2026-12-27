@@ -644,14 +644,23 @@ final class NotificationInboxViewModel: ObservableObject {
     /// stamp is applied by rebuilding the affected rows through a lightweight wrapper the
     /// view reads instead of mutating the DTO.
     ///
-    /// The count moves only for DELIVERED rows of the loaded list that were still unread: the
-    /// count came with that list, and it counts only rows whose push went out (the server's
-    /// unread count is `push_state = 'sent'`; a held, failed or no-device row was never in it —
-    /// review 2026-12-24 #3, INBOX-F1). A push's detail screen marks a row fetched on its own, and after
-    /// a reset (or before any load) the count is the reset's 0, not the badge's: taking one off it
-    /// published 0 and wiped the badge until the answer came back, the bug
-    /// `markReadFromNotificationAction` documents (review 2026-12-24, item F). The answer is the
-    /// count then.
+    /// The count moves only for rows it is known to count: DELIVERED rows of the loaded list that
+    /// were still unread. The server's unread count is `push_state = 'sent'`; a held, failed or
+    /// no-device row was never in it (review 2026-12-24 #3, INBOX-F1).
+    ///
+    /// The count is not always the list's: `refreshUnreadCount` replaces it without touching
+    /// `items`. A row listed as held or pending may have been sent since, and a count read after
+    /// that counts it. Nothing here tells whether one was, so such a row is left to the server's
+    /// answer, which comes back with the read. That holds whether the user taps the listed copy
+    /// or a push's detail screen passes a fresher copy that says it was sent. Until the answer,
+    /// the badge can read one too high. Taking the row off on the fresher copy's word would read
+    /// one too LOW when no count was read since its push (the tap's own refresh still in flight),
+    /// the class of bug below (review 2026-12-25 #4, A7).
+    ///
+    /// A push's detail screen marks a row fetched on its own, and after a reset (or before any
+    /// load) the count is the reset's 0, not the badge's: taking one off it published 0 and wiped
+    /// the badge until the answer came back, the bug `markReadFromNotificationAction` documents
+    /// (review 2026-12-24, item F). The answer is the count then.
     private func applyOptimisticRead(ids: [String]) {
         guard !ids.isEmpty else { return }
         let marked = Set(ids)

@@ -67,7 +67,7 @@ _BACKOFF = "private func scheduleRestoreBackoff()"
 _HANDLE_AUTH_FAILURE = "func handleAuthFailure(_ failure: AuthFailure) async"
 _ESTABLISH = "private func establishAuthenticatedSession(userId: String) async"
 _HOLD_END = "private func endSignInHold(_ generation: UInt64)"
-_FRESH = "private func restoreFresh(trigger: String) async"
+_FRESH = "private func restoreFresh(trigger: String, unlessRetryScheduled: Bool = false) async"
 _DISARM_FOR_SIGN_IN = "private func disarmForSignIn()"
 _ENSURE_CURRENT = "private func ensureSignInIsCurrent(_ generation: UInt64) throws"
 _CONFIGURE = "func configure(apiClient: APIClient, authService: AuthService)"
@@ -510,6 +510,16 @@ def _check_restore_fresh_never_joins_a_superseded_restore(src: str) -> None:
     assert status and wait.end() < status.start() < start, (
         "restoreFresh restores a session that is already signed in"
     )
+    # Review 2026-12-25 #6, nit 1: the fired backoff cleared its handle before calling, so a handle
+    # set again after the wait is the retry the restore it waited on scheduled. Only that caller
+    # skips: `endSignInHold` may call over a pending retry that will find nothing stored.
+    skip = re.search(r"if unlessRetryScheduled, restoreBackoffTask != nil \{\s*"
+                     r"(?:Self\.signInHoldLog\.info\(\"[^\"\n]*\"\)\s*)?return\s*\}", fresh)
+    assert (skip and status.end() < skip.start() and skip.end() < start
+            and fresh.count("restoreBackoffTask") == 1 and fresh.count("unlessRetryScheduled") == 1), (
+        "restoreFresh no longer starts nothing exactly when the fired backoff finds, after the wait, "
+        "the retry the restore it waited on scheduled — the backoff steps twice, or another caller skips"
+    )
 
 
 def _check_a_join_during_a_sign_in_is_recorded(src: str) -> None:
@@ -544,11 +554,19 @@ def _check_a_fired_backoff_clears_its_handle(src: str) -> None:
     before the cancel check, a cancelled backoff clears the NEWER one's handle."""
     backoff = _block(src, _BACKOFF)
     task = _block_at(backoff, backoff.index("restoreBackoffTask = Task"))
-    steps = ("guard !Task.isCancelled else { return }", "self?.restoreBackoffTask = nil",
-             'await self?.restoreSessionIfNeeded(trigger: "backoff")')
+    steps = ("guard !Task.isCancelled else { return }", "self?.restoreBackoffTask = nil")
     idx = [task.find(step) for step in steps]
     assert -1 not in idx and idx == sorted(idx), (
         "a fired backoff leaves its handle set, or clears it before its cancel check"
+    )
+    # Review 2026-12-25 #4, B4: a retry that JOINED the restore in flight was lost when that restore
+    # began before a sign-in (it exits at its generation guard and schedules nothing).
+    restores = re.findall(r"\brestore(?:Session|SessionIfNeeded|Fresh)\(", task)
+    assert restores == ["restoreFresh("] and _flat(task).endswith(
+            'guard let self, self.hasUnusedStoredCredential else { return } '
+            'await self.restoreFresh(trigger: "backoff", unlessRetryScheduled: true) }'), (
+        "a fired backoff joins the restore in flight, or restores with no stored credential to use, "
+        "or starts one over the retry the restore it waited on scheduled"
     )
 
 
@@ -685,9 +703,28 @@ def _check_an_overtaken_sign_in_adopts_nothing(src: str) -> None:
         assert "adoptedSessionProfile(epoch: epoch, accountId: response.userId, attempt: attempt)" in body, (
             f"`AuthService.{header}` reads its profile without the overtaken-sign-in undo"
         )
+    # The check also ends a Google handshake another sign-in made (review 2026-12-25 #6), so it runs
+    # only where a NEW session is adopted: a sign-up that only sends a code adopts nothing, and a
+    # password change continues its session, whose own Google user it would end (review of 8c).
+    up = _block(src, "func signUp(")
+    code_only = up.find("return .needsEmailConfirmation(")
+    assert code_only != -1 and code_only < up.find("try ensureNotSuperseded(attempt)"), (
+        "`AuthService.signUp` runs the pre-store check before it knows a session is coming — a "
+        "sign-up that only sends a code would end the live session's Google user"
+    )
+    assert src.count("ensureNotSuperseded(") == len(_AUTH_SIGN_INS) + 1, (
+        "ensureNotSuperseded runs outside the five sign-ins that adopt a new session — a password "
+        "change would end its own session's Google user"
+    )
     ensure = _block(src, _ENSURE_NOT_SUPERSEDED)
-    assert re.fullmatch(r"\{\s*guard\s+!isSuperseded\(attempt\)\s+else\s*\{[^{}]*"
-                        r"\bthrow\s+CancellationError\(\)\s*\}\s*\}", ensure), (
+    # The one braced statement allowed before the throw ends GoogleSignIn's session for the sign-in
+    # whose handshake it holds (review 2026-12-25 #4, A6), and the one after the guard ends it for a
+    # sign-in that adopts without having made it (review #6); both pinned in the social sign-in tests.
+    assert re.fullmatch(r"\{\s*guard\s+!isSuperseded\(attempt\)\s+else\s*\{\s*"
+                        r"(?:if SocialSignInService\.ownsGoogleSession\(attempt\) \{ SocialSignInService\.endGoogleSession\(\) \})?"
+                        r"[^{}]*\bthrow\s+CancellationError\(\)\s*\}\s*"
+                        r"(?:if let attempt, !SocialSignInService\.ownsGoogleSession\(attempt\) "
+                        r"\{ SocialSignInService\.endGoogleSession\(\) \}\s*)?\}", ensure), (
         "ensureNotSuperseded no longer refuses an overtaken sign-in"
     )
     assert _flat(_block(src, _IS_SUPERSEDED)) == (
@@ -709,8 +746,10 @@ def _check_an_adoption_overtaken_during_its_profile_read_is_undone(src: str) -> 
     tail = body[_block_end(body, catch.end() - 1):]
     undo, done = tail.find("try undoIfSuperseded(attempt, epoch: epoch)"), tail.find("return profile")
     assert -1 < undo < done, "adoptedSessionProfile returns the profile of a sign-in overtaken during the read"
-    steps = ("guard isSuperseded(attempt) else { return }", "discardAdoptedSession(epoch: epoch, endProviderSessions: false)",
-             "throw CancellationError()")
+    # GoogleSignIn's session ends only for the sign-in whose handshake it holds (review 2026-12-25
+    # #4, A6; pinned in `test_ios_social_signin_hardening.py`).
+    steps = ("guard isSuperseded(attempt) else { return }",
+             "discardAdoptedSession(epoch: epoch, endProviderSessions: endsGoogle)", "throw CancellationError()")
     undo_body = _block(src, _UNDO_IF_SUPERSEDED)
     idx = [undo_body.find(step) for step in steps]
     assert -1 not in idx and idx == sorted(idx), "undoIfSuperseded no longer undoes and ends an overtaken sign-in"
@@ -996,6 +1035,33 @@ MUTATIONS: list[tuple[str, str, Callable[[str], str], str]] = [
     ("backoff-handle-left-set", "fired_backoff_clears_handle",
      _in(_BACKOFF, _sub_once(r"self\?\.restoreBackoffTask = nil", "")),
      "a fired backoff leaves its handle set"),
+    ("backoff-joins-the-restore-in-flight", "fired_backoff_clears_handle",
+     _in(_BACKOFF, _sub_once(r'await self\.restoreFresh\(trigger: "backoff", unlessRetryScheduled: true\)',
+                             'await self.restoreSession(trigger: "backoff")')),
+     "a fired backoff joins the restore in flight"),
+    ("backoff-back-to-the-joining-entry", "fired_backoff_clears_handle",
+     _in(_BACKOFF, _sub_once(r'guard let self, self\.hasUnusedStoredCredential else \{ return \}\s*'
+                             r'await self\.restoreFresh\(trigger: "backoff", unlessRetryScheduled: true\)',
+                             'guard let self, self.hasUnusedStoredCredential else { return }\n'
+                             '            await self.restoreSessionIfNeeded(trigger: "backoff")')),
+     "a fired backoff joins the restore in flight"),
+    # Review 2026-12-25 #6, nit 1.
+    ("backoff-over-a-scheduled-retry", "fired_backoff_clears_handle",
+     _in(_BACKOFF, _sub_once(r'restoreFresh\(trigger: "backoff", unlessRetryScheduled: true\)',
+                             'restoreFresh(trigger: "backoff")')),
+     "or starts one over the retry the restore it waited on scheduled"),
+    ("fresh-ignores-a-scheduled-retry", "restore_fresh_never_joins",
+     _in(_FRESH, _sub_once(r"if unlessRetryScheduled, restoreBackoffTask != nil \{[^{}]*\}\s*", "")),
+     "restoreFresh no longer starts nothing exactly when the fired backoff finds"),
+    ("fresh-checks-the-retry-before-the-wait", "restore_fresh_never_joins",
+     _in(_FRESH, _move(r"if unlessRetryScheduled, restoreBackoffTask != nil \{[^{}]*\}\s*", "{")),
+     "restoreFresh no longer starts nothing exactly when the fired backoff finds"),
+    ("fresh-skips-for-every-caller", "restore_fresh_never_joins",
+     _in(_FRESH, _sub_once(r"if unlessRetryScheduled, restoreBackoffTask != nil", "if restoreBackoffTask != nil")),
+     "restoreFresh no longer starts nothing exactly when the fired backoff finds"),
+    ("backoff-without-a-credential", "fired_backoff_clears_handle",
+     _in(_BACKOFF, _sub_once(r"guard let self, self\.hasUnusedStoredCredential else", "guard let self else")),
+     "or restores with no stored credential to use"),
     ("backoff-handle-cleared-before-cancel-check", "fired_backoff_clears_handle",
      _in(_BACKOFF, _move(r"self\?\.restoreBackoffTask = nil",
                          "try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)")),
@@ -1065,6 +1131,19 @@ MUTATIONS: list[tuple[str, str, Callable[[str], str], str]] = [
     ("auth-exchange-profile-unchecked", "overtaken_sign_in_adopts_nothing",
      _in(_A_EXCHANGE, _sub_once(r", attempt: attempt\)", ", attempt: nil)")),
      "reads its profile without the overtaken-sign-in undo"),
+    # Review of round 8c: the check that ends another sign-in's Google handshake runs only where a
+    # new session is adopted.
+    ("auth-sign-up-checks-before-the-code-branch", "overtaken_sign_in_adopts_nothing",
+     _in(_A_SIGN_UP, _move(r"try ensureNotSuperseded\(attempt\)", "responseType: SignUpResponseDTO.self\n        )")),
+     "runs the pre-store check before it knows a session is coming"),
+    ("auth-password-change-runs-the-check", "overtaken_sign_in_adopts_nothing",
+     _in("func changePassword(currentPassword: String, newPassword: String) async throws -> String",
+         _sub_once(r"\A\{", "{\n        try ensureNotSuperseded(signInAttempt())")),
+     "ensureNotSuperseded runs outside the five sign-ins that adopt a new session"),
+    ("auth-password-set-runs-the-check", "overtaken_sign_in_adopts_nothing",
+     _in("func setPassword(code: String, newPassword: String) async throws -> String",
+         _sub_once(r"\A\{", "{\n        try ensureNotSuperseded(signInAttempt())")),
+     "ensureNotSuperseded runs outside the five sign-ins that adopt a new session"),
     ("auth-check-passes-everything", "overtaken_sign_in_adopts_nothing",
      _in(_ENSURE_NOT_SUPERSEDED, _sub_once(r"throw CancellationError\(\)", "return")),
      "ensureNotSuperseded no longer refuses an overtaken sign-in"),
@@ -1078,7 +1157,7 @@ MUTATIONS: list[tuple[str, str, Callable[[str], str], str]] = [
      _in(_ADOPT_PROFILE, _sub_once(r"(\}\s*)try undoIfSuperseded\(attempt, epoch: epoch\)(\s*if let accountId)", r"\1\2")),
      "returns the profile of a sign-in overtaken during the read"),
     ("auth-undo-keeps-the-tokens", "overtaken_adoption_undone",
-     _in(_UNDO_IF_SUPERSEDED, _sub_once(r"discardAdoptedSession\(epoch: epoch, endProviderSessions: false\)", "true")),
+     _in(_UNDO_IF_SUPERSEDED, _sub_once(r"discardAdoptedSession\(epoch: epoch, endProviderSessions: endsGoogle\)", "true")),
      "undoIfSuperseded no longer undoes and ends an overtaken sign-in"),
 ]
 

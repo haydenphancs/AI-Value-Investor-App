@@ -3800,7 +3800,14 @@ verifies (`sign_in_with_id_token`). Four things sit around that (sign-in audit S
   signs it out — a tapped Sign Out, and also a session the server ended (a dead credential, an
   undone adoption, the fresh-install purge), through `AuthService.clearToken`
   (`SocialSignInService.endGoogleSession()`) — and an account deletion `disconnect`s it first —
-  revoking the device's grant — before the sign-out (`AppState.signOutAfterAccountDeletion`).
+  revoking the device's grant — before the sign-out (`AppState.signOutAfterAccountDeletion`). A
+  sign-in that adopts a session signs it out too, unless that sign-in made GoogleSignIn's newest
+  handshake (`AuthService.ensureNotSuperseded`): an email or Apple sign-in over a Google session
+  used to keep the earlier account's Google user, whose grant the new account's deletion revoked.
+  The Google "confirm it's you" before a deletion signs it out too when the server refuses that
+  Google account as another account's (`ConfirmIdentityViewModel`): its handshake had replaced
+  what GoogleSignIn held, and a deletion confirmed next with the password revoked that account's
+  grant.
 - **Google nonce (SOC-07).** The native Google path now binds a nonce exactly like Apple: GIDSignIn
   gets the SHA-256 hex of a fresh raw nonce (it copies what it is given into the ID token's claim)
   and `/auth/oauth` gets the raw value (GoTrue compares `sha256(raw)` with the claim). Supabase's
@@ -4329,9 +4336,11 @@ because that key was already granted.)
   sent for want of a token (the `.restoring` window) leaves the purchase unfinished and owes a
   drain (`drainOwed`): the same-account heal pays it (`payOwedDrain`; it runs no drain of its own,
   and Apple redelivers only at the next launch), and any other heal or sign-in drains everything
-  anyway. A verify whose refresh could not complete (`.authUnavailable`) is owed too, but it fails
-  while signed in, so no heal pays it: the next drain does (a Buy Credits visit, Restore), or
-  Apple's redelivery at the next launch.
+  anyway. A verify answered `.authUnavailable` is owed too. That has two causes: its refresh could
+  not complete, or the server could not read the account (`get_current_user` answers 503
+  `AUTH_UNAVAILABLE` when its `users` read fails). Sent while signed in, no heal follows it, so the
+  next drain pays it (a Buy Credits visit, Restore), or Apple's redelivery at the next launch. Sent
+  in a restore's armed window, before `.authenticated` is published, the restore's heal pays it.
 - Routing is by product-id **prefix** (`IAP_CREDIT_PACK_PREFIX`), so a pack retired from the
   catalog is still diagnosed as a pack. `tier_for_product` is untouched and still raises
   `UnknownProduct` for anything unmapped. Consumables got a **sibling**,

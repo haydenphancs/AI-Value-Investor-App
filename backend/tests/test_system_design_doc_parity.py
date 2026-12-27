@@ -436,6 +436,9 @@ _CURATED_TABLES = {
     "company_profile_cache",
     # §9b.11b (2026-12-20): the one market-wide "Economic Outlook" row the index screens share.
     "index_macro_forecast_cache",
+    # §9b.3 (2026-12-25, review #4 D4): `get_current_user` answers 503 when its read of it fails,
+    # one of the two causes of an owed purchase drain.
+    "users",
     # 2026-09-11: `news_articles` was removed from the §7.1 cache tree — it is a DEAD table
     # (no read or write anywhere in app/ or scripts/) that migration 168 drops. The exemplar
     # is the live per-ticker cache. Curated so the doc line and the table stay coupled.

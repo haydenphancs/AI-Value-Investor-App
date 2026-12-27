@@ -354,7 +354,7 @@ def _check_forced_refresh_never_ends_session(s: dict[str, str]) -> None:  # G8
                "the forced grant refresh no longer matches its outcome in one switch")
     switch = _block_at(attempt, sw.start())
     arms = {m.group(1): None for m in re.finditer(r"case\s+\.(\w+)\s*:", switch)}
-    assert set(arms) == {"refreshed", "credentialRejected", "transientFailure"}, f"outcome arms {sorted(arms)}"
+    assert set(arms) == {"refreshed", "credentialRejected", "transientFailure", "sessionGone"}, f"outcome arms {sorted(arms)}"
     heads = list(re.finditer(r"case\s+\.(\w+)\s*:", switch))
     for i, h in enumerate(heads):
         end = heads[i + 1].start() if i + 1 < len(heads) else len(switch) - 1
@@ -362,6 +362,10 @@ def _check_forced_refresh_never_ends_session(s: dict[str, str]) -> None:  # G8
     assert re.search(r"\breturn\b", arms["refreshed"]) and re.search(r"\breturn\b", arms["credentialRejected"]), (
         "the forced grant refresh retries on an outcome other than `.transientFailure` — a rejected "
         "refresh token replayed is REUSE, and a refreshed one has nothing left to replay")
+    # Review 2026-12-25 #4, D7: the session ended during the refresh. Nothing to replay, and the
+    # next session starts with no backoff of this one's.
+    assert re.search(r"\breturn\b", arms["sessionGone"]) and "stepGrantBackoff" not in arms["sessionGone"], (
+        "the forced grant refresh retries, or backs off, a refresh whose session ended while it ran")
     assert not re.search(r"\breturn\b", arms["transientFailure"]), (
         "the forced grant refresh no longer retries a `.transientFailure` — a lost answer must be "
         "replayed inside the grace window or the next refresh is reuse (D20)")
@@ -650,6 +654,10 @@ _MUTATIONS = [
           r"\1            _ = await client.refreshForWidgetGrant()\n")),
     ("rejected-ends-session", "forced_refresh_never_ends_session",
      _sub("svc", r"(case \.credentialRejected:\n)", r"\1                clearForEndedSession()\n")),
+    ("session-gone-retried", "forced_refresh_never_ends_session",
+     _sub("svc", r"(the session ended during the forced refresh — nothing to ask for\"\)\n)\s*return\n(\s*\})", r"\1\2")),
+    ("session-gone-backs-off", "forced_refresh_never_ends_session",
+     _sub("svc", r"(case \.sessionGone:\n)", r"\1                stepGrantBackoff()\n")),
     ("rejected-retried", "forced_refresh_never_ends_session",
      _sub("svc", r"(case \.credentialRejected:\n[^\n]*\n\s*stepGrantBackoff\(\)\n)\s*return\n", r"\1")),
     ("transient-not-retried", "forced_refresh_never_ends_session",

@@ -1057,13 +1057,15 @@ _MUTATIONS = [
     # carries that line; the mutant keeps it and moves only buildRequest into the do.
     # Re-derived 2026-12-24 (review #3, F1): the account capture and the same-account check
     # bracket the pre-flight; the mutant keeps both.
+    # Re-derived 2026-12-25 (review #4, B3): a re-send starts from the account its first try was
+    # tied to.
     ("M23-build-inside-do", _API,
-     ((") async throws -> T {\n        let startedFor = account(of: authToken)\n"
+     ((") async throws -> T {\n        let startedFor = tie?.account ?? account(of: authToken)\n"
        "        await refreshArmedTokenIfExpired(for: endpoint)\n"
        "        try ensureSameAccount(as: startedFor)\n"
        "        let request = try buildRequest(for: endpoint)\n\n"
        "        logRequest(request, endpoint: endpoint)\n\n        do {",
-       ") async throws -> T {\n        let startedFor = account(of: authToken)\n"
+       ") async throws -> T {\n        let startedFor = tie?.account ?? account(of: authToken)\n"
        "        await refreshArmedTokenIfExpired(for: endpoint)\n"
        "        try ensureSameAccount(as: startedFor)\n"
        "        do {\n"

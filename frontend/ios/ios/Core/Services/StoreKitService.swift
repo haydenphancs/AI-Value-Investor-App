@@ -144,10 +144,13 @@ final class StoreKitService: ObservableObject {
     /// skipped its drain for that reason. Apple redelivers it only at the next launch, and a
     /// session that heals for the same account runs no drain of its own, so it sat unapplied
     /// until then (review 2026-12-24, item C). The same-account heal pays it (`payOwedDrain`),
-    /// and any drain clears it: a drain reads every unfinished transaction. A verify whose
-    /// refresh could not complete (`.authUnavailable`) sets it too, but that one fails while
-    /// signed in, where no heal follows: the next drain (a Buy Credits visit, Restore Purchases,
-    /// a sign-in) or Apple's redelivery at the next launch sends it (review #3, PUR-2).
+    /// and any drain clears it: a drain reads every unfinished transaction. A verify answered
+    /// `.authUnavailable` sets it too. That has two causes: the refresh that would have carried it
+    /// could not complete, or the server could not read the account (its own 503
+    /// `AUTH_UNAVAILABLE`). Sent while signed in, no heal follows it: the next drain (a Buy
+    /// Credits visit, Restore Purchases, a sign-in) or Apple's redelivery at the next launch sends
+    /// it (review #3, PUR-2). Sent in a restore's armed window, before `.authenticated` is
+    /// published, the restore's heal pays it (review #4, D4).
     private(set) var drainOwed = false
 
     private init() {}
@@ -574,10 +577,10 @@ final class StoreKitService: ObservableObject {
         Task { await drainUnfinishedTransactions() }
     }
 
-    /// A verify that failed for want of a usable session: refused before it was sent (no
-    /// token), or the refresh that would have carried it could not complete (that one while
-    /// signed in: no heal pays it, see `drainOwed`). The transaction is fine; no session could
-    /// send it.
+    /// A verify that failed for want of a usable session: refused before it was sent (no token:
+    /// `.signInRequired`), or answered `.authUnavailable` (its refresh could not complete, or the
+    /// server could not read the account). Which of them a heal pays depends on when it was sent:
+    /// see `drainOwed`. The transaction is fine; no session could send it.
     private static func owesDrain(_ error: Error) -> Bool {
         switch AppError.from(error) {
         case .signInRequired, .authUnavailable: return true

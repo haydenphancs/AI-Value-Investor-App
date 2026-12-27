@@ -156,8 +156,10 @@ final class AuthService {
     /// clear (`finishSignOut`'s backstop) is skipped if a newer session began
     /// mid-logout. This makes sign-out/sign-in
     /// races safe (a stale refresh can't resurrect a signed-out session; a quick
-    /// re-sign-in isn't wiped by a late logout clear). @MainActor serializes it.
-    private var sessionEpoch: Int = 0
+    /// re-sign-in isn't wiped by a late logout clear). @MainActor serializes it. Read outside
+    /// only by the token refresher (`iosApp`), to tell a refresh whose session ended while it ran
+    /// (review 2026-12-25 #4, D7).
+    private(set) var sessionEpoch: Int = 0
 
     /// Whether the Keychain holds an access token, known WITHOUT asking it. This class is the
     /// item's only writer (`saveTokens` / `clearToken`), so a mirror set on every write and every
@@ -404,6 +406,9 @@ final class AuthService {
     ) async throws -> UserProfile {
         // Before the name's Keychain read below: that one awaits.
         let attempt = signInAttempt()
+        // GoogleSignIn now holds this sign-in's handshake: an overtaken sign-in ends it only while
+        // it still does (`SocialSignInService.ownsGoogleSession`; review 2026-12-25 #4, A6).
+        if provider == "google" { SocialSignInService.noteGoogleSession(attempt: attempt) }
         let isApple = provider == "apple"
         // Both capped at the backend's 64-scalar limit: builds before 1.04 sent a longer
         // provider name as-is and the backend 422'd the whole sign-in.
@@ -518,22 +523,41 @@ final class AuthService {
     /// Before a sign-in adopts the server's answer, in the same turn as the first write. A sign-in
     /// that was overtaken stores and arms nothing. Its server session is left to expire, with no
     /// token kept on this device. It throws `CancellationError`: nobody waits for its result any more.
+    /// GoogleSignIn's session ends with it while it still holds this sign-in's handshake, as in
+    /// `undoIfSuperseded` (review 2026-12-25 #4, A6).
+    ///
+    /// A sign-in that goes on to adopt ends GoogleSignIn's session unless it made that handshake
+    /// itself. The Google user held then is another sign-in's (the session this one replaces, a
+    /// Google sign-in it overtook, or one that failed), and this account's deletion revokes
+    /// whatever GoogleSignIn holds (`disconnectGoogleGrant`): deleting the new account revoked the
+    /// earlier account's Google grant (review 2026-12-25 #6). Rarely it is a NEWER Google
+    /// sign-in's handshake that has not recorded itself yet (GIDSignIn sets its user before it
+    /// hands back the result, which then waits its turn on the main actor): ending it only means
+    /// that account's deletion revokes nothing on this device. The same account signing in another
+    /// way ends it too, as a sign-out before that sign-in already did. With no attempt number (no
+    /// `AppState` wired) nothing tells whose handshake it is, and it is left alone.
     private func ensureNotSuperseded(_ attempt: UInt64?) throws {
         guard !isSuperseded(attempt) else {
+            if SocialSignInService.ownsGoogleSession(attempt) { SocialSignInService.endGoogleSession() }
             Self.log.notice("sign-in overtaken by a newer sign-in or a sign-out before it stored anything — its answer is not adopted")
             throw CancellationError()
         }
+        if let attempt, !SocialSignInService.ownsGoogleSession(attempt) { SocialSignInService.endGoogleSession() }
     }
 
     /// After a sign-in's profile read: if it was overtaken meanwhile, undo what it adopted
     /// (`discardAdoptedSession`, which leaves a NEWER adoption or a sign-out's clear alone) and
-    /// end it with `CancellationError`. GoogleSignIn's state is left alone here: the sign-in that
-    /// overtook this one may already hold it (see `clearToken(endProviderSessions:)`).
+    /// end it with `CancellationError`. GoogleSignIn's session ends with it only while it holds
+    /// this sign-in's handshake (`SocialSignInService.ownsGoogleSession`), whether or not a newer
+    /// session owns the Keychain: a later Google sign-in replaced the handshake otherwise, and
+    /// that one's Google user stays (see `clearToken(endProviderSessions:)`; review 2026-12-25 #4, A6).
     private func undoIfSuperseded(_ attempt: UInt64?, epoch: Int) throws {
         guard isSuperseded(attempt) else { return }
-        if discardAdoptedSession(epoch: epoch, endProviderSessions: false) {
+        let endsGoogle = SocialSignInService.ownsGoogleSession(attempt)
+        if discardAdoptedSession(epoch: epoch, endProviderSessions: endsGoogle) {
             Self.log.notice("sign-in overtaken during its profile read — the session it adopted is undone")
         } else {
+            if endsGoogle { SocialSignInService.endGoogleSession() }
             Self.log.notice("sign-in overtaken during its profile read — a newer session owns the Keychain, nothing undone")
         }
         throw CancellationError()
@@ -545,8 +569,8 @@ final class AuthService {
     /// newer session transition (a sign-out, another sign-in) moved the epoch since, in which
     /// case that session owns the Keychain and nothing is touched. The device proof is NOT
     /// cleared: a verified password earned it (auth.md §3a). Returns whether it undid anything.
-    /// Also undoes a sign-in overtaken during its profile read (`undoIfSuperseded`, which passes
-    /// `endProviderSessions: false`).
+    /// Also undoes a sign-in overtaken during its profile read (`undoIfSuperseded`, which ends
+    /// GoogleSignIn's session only for the sign-in whose handshake it holds).
     func discardAdoptedSession(epoch: Int, endProviderSessions: Bool = true) -> Bool {
         guard epoch == sessionEpoch else { return false }
         sessionEpoch += 1
@@ -699,7 +723,8 @@ final class AuthService {
             // Read empty after a sign-out or a sign-in changed the session: that is no verdict on
             // the session this refresh was for. As `unauthorized` the refresher answered
             // `.credentialRejected` for it (review 2026-12-24 #3, F3); a cancellation is answered
-            // `.transientFailure`, the same as a superseded refresh request below.
+            // `.sessionGone` when nothing is stored, else `.transientFailure` (review #4, D7), the
+            // same as a superseded refresh request below.
             if epoch != sessionEpoch { throw CancellationError() }
             throw APIError.unauthorized
         }
@@ -724,8 +749,9 @@ final class AuthService {
             // from. If a sign-in or sign-out landed meanwhile, that session is gone: rethrown, a
             // refusal would make the refresher answer `.credentialRejected`, and the NEW session
             // would be ended for it (review 2026-12-24, item 6). `CancellationError` is no auth
-            // error, so the refresher answers `.transientFailure` and nothing is touched. Every
-            // other failure is rethrown exactly as the request threw it.
+            // error, so the refresher answers `.sessionGone` (nothing stored) or
+            // `.transientFailure` (a newer session stored), and nothing is touched. Every other
+            // failure is rethrown exactly as the request threw it.
             if epoch != sessionEpoch { throw CancellationError() }
             throw error
         }
@@ -881,10 +907,11 @@ final class AuthService {
 
     /// Clear stored tokens.
     ///
-    /// `endProviderSessions` is false only for undoing an OVERTAKEN sign-in (`undoIfSuperseded`):
-    /// the sign-in that overtook it may already hold GoogleSignIn's state (its Google handshake
-    /// runs before it moves any epoch), and ending that state would leave the newer account's
-    /// Google grant unrevokable at account deletion (SOC-04; review 2026-12-24 #3, F5). The Apple
+    /// `endProviderSessions` is false only for undoing an OVERTAKEN sign-in whose handshake
+    /// GoogleSignIn no longer holds (`undoIfSuperseded`, `SocialSignInService.ownsGoogleSession`):
+    /// a later Google sign-in holds GoogleSignIn's state then (its Google handshake runs before it
+    /// moves any epoch), and ending that state would leave the newer account's Google grant
+    /// unrevokable at account deletion (SOC-04; review 2026-12-24 #3, F5; #4, A6). The Apple
     /// link is cleared either way: every sign-in records its link in the same turn as it saves
     /// its tokens and moves the epoch, so an undo that finds the epoch unmoved only ever finds
     /// its own link.

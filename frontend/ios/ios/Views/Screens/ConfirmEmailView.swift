@@ -66,9 +66,11 @@ struct ConfirmEmailView: View {
     /// After a confirm whose answer never arrived, AUTH_CODE_INVALID may mean "spent by the try
     /// you never heard back from" — the one path where no server copy says "confirmed".
     static let maybeConfirmedNote = "Your last try may have gone through. If it did, your email is already confirmed: use Sign in below."
-    /// A confirm overtaken by another sign-in or a sign-out: the server answered (the code is
-    /// spent), but this screen's sign-in adopted nothing (review 2026-12-24 #3, R4-HOLD-5).
-    static let overtakenConfirmNote = "Another sign-in started while your code was being checked. Your email is probably confirmed already: use Sign in below."
+    /// A confirm overtaken by another sign-in or a sign-out: the server answered 2xx, so the
+    /// address IS confirmed and the code spent, but this screen's sign-in adopted nothing (review
+    /// 2026-12-24 #3, R4-HOLD-5). It used to say "probably confirmed" and blame "another sign-in"
+    /// (review 2026-12-25 #4, D3).
+    static let overtakenConfirmNote = "Your code worked, but signing in was interrupted. Use Sign in below to finish."
     /// The neutral sign-in link. It serves a user who confirmed with an older app's link, or one
     /// whose address got confirmed some other way (Forgot password) while this screen was open.
     static let signInLinkTitle = "Already confirmed, or have an account? Sign in"

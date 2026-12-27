@@ -1292,14 +1292,17 @@ def test_the_paywall_load_still_passes_no_extras_and_buy_credits_still_passes_it
 # unfinished pack. The server grants a transaction once and answers the second send "replay", so
 # when a drain landed first the purchase told the user the pack was "already applied" and their
 # balance "unchanged", over a balance that had just gone up. Every caller now goes through
-# `handleOnce`: a caller that finds a verify in flight for the same transaction waits for it, and
-# only the purchase reports a grant.
+# `handleOnce`: a caller that finds a verify in flight for the same transaction waits for it. The
+# purchase reports the grant when it takes part; otherwise the caller whose verify went out reports
+# it, and a caller that waited counts it as recorded earlier (review #3, PUR-3).
 #
 # C: a verify refused for want of a session (the `.restoring` window holds no token) leaves the
 # transaction unfinished, and Apple redelivers it only at the next launch. A session that heals for
 # the same account runs no drain of its own, so the purchase sat unapplied. Such a refusal now owes
 # the heal a drain, and the heal pays it (`AppState.onAuthenticated`, pinned by
-# test_ios_notification_inbox_lifecycle.py::_a_healed_session_pays_a_refused_purchase).
+# test_ios_notification_inbox_lifecycle.py::_a_healed_session_pays_a_refused_purchase). A verify
+# answered `.authUnavailable` owes one too, but sent while signed in no heal follows it: the next
+# drain, or Apple's redelivery at the next launch, pays it (review #3, PUR-2).
 
 _MODELS = _ROOT / "Models/SubscriptionModels.swift"
 _SETTINGS = _ROOT / "Views/Screens/AppSettingsView.swift"
@@ -1311,7 +1314,8 @@ _HANDLE_ONCE_BODY = re.compile(
     r"return try await handle\(verificationResult: verificationResult, origin: origin\)\s*\}\s*"
     r"let id = transaction\.id\s*"
     r'let interactive = origin == "purchase"\s*'
-    # A caller that finds the verify in flight waits for it; only the purchase reports the grant.
+    # A caller that finds the verify in flight waits for it: the purchase takes the grant, any
+    # other caller counts it as recorded earlier.
     r"if let inFlight = verifying\[id\] \{\s*"
     r"Self\.log\.info\(" + _ORIGIN_LOG + r"\)\s*"
     r"if interactive \{ reportedByPurchase\.insert\(id\) \}\s*"
@@ -1477,10 +1481,11 @@ def test_one_verify_per_transaction_and_a_refused_purchase_is_owed_a_drain():
     violations = _single_verify_violations(srcs["service"], srcs["models"], srcs["settings"])
     assert violations == [], (
         f"{violations}. Every caller sends a transaction through StoreKitService.handleOnce: one verify "
-        "per transaction at a time, a caller that finds one in flight waits for it, and only the "
-        "purchase reports the grant — else a drain that lands first makes the purchase say "
-        "'already applied, balance unchanged' over a balance that just went up. A verify refused for "
-        "want of a session owes the next heal a drain (drainOwed), which the heal pays once."
+        "per transaction at a time, a caller that finds one in flight waits for it, and the purchase "
+        "reports the grant when it takes part (otherwise the caller whose verify went out does) — else "
+        "a drain that lands first makes the purchase say 'already applied, balance unchanged' over a "
+        "balance that just went up. A verify that no usable session could send owes a drain "
+        "(drainOwed): a same-account heal pays it once, and any drain clears it."
     )
 
 
@@ -1526,3 +1531,110 @@ def test_the_single_verify_check_fails_rather_than_skips_when_a_file_moves(monke
         pytest.fail(f"a moved file ends the single-verify check with {type(exc).__name__}, not a failure: {exc}")
     else:
         pytest.fail("a moved file no longer fails the single-verify check")
+
+
+# ── The owed drain's `.authUnavailable` arm, as §9b.3 states it (review 2026-12-25 #4, D4) ──
+#
+# §9b.3 and the StoreKit docs gave one cause of `.authUnavailable` (a refresh that could not
+# complete) and said no heal pays that debt. The server's own 503 when `get_current_user`'s `users`
+# read fails is a second cause, and a verify sent in a restore's armed window IS paid by the
+# restore's heal. Every guard above strips comments, so the claim is pinned where it is written for
+# readers, the design doc, against the three code facts it rests on.
+
+_REPO_ROOT = _ROOT.parents[2]
+_DESIGN_DOC = _REPO_ROOT / "documents" / "System Design" / "SYSTEM_DESIGN_GUIDELINES.md"
+_CLIENT = _ROOT / "Core/Services/APIClient.swift"
+_DEPENDENCIES = _REPO_ROOT / "backend" / "app" / "dependencies.py"
+_OWED_ARMED_WINDOW = ("Sent in a restore's armed window, before `.authenticated` is published, the "
+                      "restore's heal pays it.")
+
+
+def _owed_drain_sources() -> dict[str, str]:
+    """Fails, never skips, on a moved file (the R45T-2 lesson above)."""
+    paths = {"doc": _DESIGN_DOC, "service": _SERVICE, "client": _CLIENT, "deps": _DEPENDENCIES}
+    missing = [str(p) for p in paths.values() if not p.exists()]
+    assert not missing, f"{missing} moved — re-point the owed-drain doc check"
+    return {key: path.read_text(encoding="utf-8") for key, path in paths.items()}
+
+
+def _owed_drain_doc_problems(src: dict[str, str]) -> list[str]:
+    """Why §9b.3's account of an `.authUnavailable` verify's debt is wrong; empty when it holds."""
+    m = re.search(r"A verify answered `\.authUnavailable` is owed too\.(.*?)(?=\n- |\n\n|\Z)", src["doc"], re.S)
+    if m is None:
+        return ["§9b.3 no longer says a verify answered `.authUnavailable` is owed a drain"]
+    text = " ".join(m.group(1).split())
+    out = []
+    if "its refresh could not complete" not in text:
+        out.append("§9b.3 drops the client cause, a refresh that could not complete")
+    if "`get_current_user` answers 503 `AUTH_UNAVAILABLE` when its `users` read fails" not in text:
+        out.append("§9b.3 drops the server cause, get_current_user's 503 on a failed users read")
+    if "Sent while signed in, no heal follows it" not in text:
+        out.append("§9b.3 no longer says a debt set while signed in waits for the next drain")
+    if _OWED_ARMED_WINDOW not in text:
+        out.append("§9b.3 says no heal pays an `.authUnavailable` debt, but a restore's heal does")
+    # The three facts the paragraph rests on.
+    owes = _body_of(_code(src["service"], blank_strings=False),
+                    "private static func owesDrain(_ error: Error) -> Bool {")
+    if owes is None or not re.search(r"case \.signInRequired, \.authUnavailable: return true", owes):
+        out.append("owesDrain no longer counts `.authUnavailable`, which §9b.3 says is owed a drain")
+    refresh_error = _body_of(_code(src["client"], blank_strings=False),
+                             "nonisolated private static func transientRefreshError() -> APIError {")
+    if refresh_error is None or not re.fullmatch(
+            r'\s*\.authError\(\s*code: "AUTH_UNAVAILABLE",\s*message: "[^"]*"\s*\)\s*', refresh_error):
+        out.append("a refresh that could not complete no longer surfaces AUTH_UNAVAILABLE")
+    deps = re.sub(r"(?m)^\s*#.*$", "", src["deps"])
+    user = re.search(r"^async def get_current_user\(.*?(?=^(?:async )?def |\Z)", deps, re.S | re.M)
+    if user is None or not re.search(
+            r"except Exception as e:\s*logger\.error\((?:(?!\braise\b|\bexcept\b).)*?exc_info=True,\s*\)\s*"
+            r"raise auth_error\(\s*ErrorCode\.AUTH_UNAVAILABLE,\s*message=f\"users read failed", user.group(), re.S):
+        out.append("get_current_user no longer answers 503 AUTH_UNAVAILABLE on a failed users read")
+    return out
+
+
+# case → (source, planted bug, the problem it must raise)
+_OWED_DRAIN_MUTANTS = {
+    "doc back to one cause and no payer": ("doc", lambda s: _once(
+        s, "A verify answered `.authUnavailable` is owed too. That has two causes",
+        "A verify whose refresh could not complete (`.authUnavailable`) is owed too, but it fails "
+        "while signed in, so no heal pays it. That has two causes"),
+        "no longer says a verify answered `.authUnavailable` is owed a drain"),
+    "doc drops the server cause": ("doc", lambda s: _once(
+        s, "(`get_current_user` answers 503\n  `AUTH_UNAVAILABLE` when its `users` read fails)", "(a 5xx)"),
+        "drops the server cause"),
+    "doc drops the restore's heal": ("doc", lambda s: _once(
+        s, " Sent\n  in a restore's armed window, before `.authenticated` is published, the restore's heal pays it.",
+        " No heal pays it."),
+        "but a restore's heal does"),
+    "owesDrain drops authUnavailable": ("service", lambda s: _once(
+        s, "case .signInRequired, .authUnavailable: return true", "case .signInRequired: return true"),
+        "owesDrain no longer counts"),
+    "refresh failure surfaces another code": ("client", lambda s: _once(
+        s, '.authError(\n            code: "AUTH_UNAVAILABLE",\n            message: "We couldn\'t verify',
+        '.authError(\n            code: "NETWORK_ERROR",\n            message: "We couldn\'t verify'),
+        "no longer surfaces AUTH_UNAVAILABLE"),
+    "users read answers another code": ("deps", lambda s: _once(
+        s, '\n        raise auth_error(\n            ErrorCode.AUTH_UNAVAILABLE,\n            message=f"users read failed',
+        '\n        raise auth_error(\n            ErrorCode.INTERNAL_ERROR,\n            message=f"users read failed'),
+        "get_current_user no longer answers 503"),
+}
+
+
+def test_the_owed_drain_doc_names_both_causes_and_both_payers():
+    problems = _owed_drain_doc_problems(_owed_drain_sources())
+    assert problems == [], (
+        f"{problems}. A verify answered `.authUnavailable` owes a drain (owesDrain). Its two causes are "
+        "a refresh that could not complete (APIClient.transientRefreshError) and the server's 503 on a "
+        "failed users read (get_current_user). Sent while signed in, the next drain pays it; sent in a "
+        "restore's armed window, the restore's heal does. §9b.3 says so (review 2026-12-25 #4, D4).")
+
+
+@pytest.mark.parametrize("case", sorted(_OWED_DRAIN_MUTANTS))
+def test_the_owed_drain_doc_check_catches_each_mutant(case):
+    srcs = _owed_drain_sources()
+    assert _owed_drain_doc_problems(srcs) == [], "the real sources must pass before a mutant can mean anything"
+    which, mutate, expected = _OWED_DRAIN_MUTANTS[case]
+    mutated = mutate(srcs[which])
+    assert mutated != srcs[which]
+    srcs[which] = mutated
+    problems = _owed_drain_doc_problems(srcs)
+    assert any(expected in p for p in problems), f"{case} slipped past the owed-drain doc check: {problems}"

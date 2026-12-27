@@ -253,6 +253,13 @@ def _a_count_a_reset_dropped_is_asked_again(src: str) -> None:
         "try await repository.fetchNotifications(limit: 1, before: nil)",
         "guard epoch == readEpoch, !isFullLoadInFlight else {", "unreadCount = page.unreadCount",
     )
+    # Awaited in line, at the body's top level, right before the epoch read: the order above
+    # passed `Task { _ = await retryHeldReads() }`, whose held answers then land after the epoch
+    # read and strand this count again (review 2026-12-25 #4, C6).
+    inline = re.search(r"(?m)^[ \t]*_ = await retryHeldReads\(\)\s*let epoch = readEpoch\s*"
+                       r"let session = sessionEpoch", body)
+    assert inline and _depth_at(body, inline.start()) == 1, (
+        "the held reads are not retried in line, right before the epoch read")
     assert re.fullmatch(
         r"\{\s*if isFullLoadInFlight \{\s*countAwaitsLoad = true\s*\} else if session != sessionEpoch \{\s*"
         r"Task \{ await refreshUnreadCount\(\) \}\s*\}\s*return\s*\}",
@@ -302,7 +309,12 @@ def _an_optimistic_read_counts_only_what_the_list_counted(src: str) -> None:
     """An optimistic read takes off the badge only rows the loaded list counted. A push's detail
     screen reads a row fetched on its own, and after a reset the count is the reset's 0: taking one
     off it published 0 and wiped the badge until the answer came (review 2026-12-24, item F). Read
-    state still moves, so a count read already out is not written over it."""
+    state still moves, so a count read already out is not written over it.
+
+    A row listed as held or pending whose push went out since is judged by the LISTED copy, never
+    by a fresher one a push's detail screen passes: whether the count holds it depends on whether a
+    count was read after its push, and taking it off on the fresher copy's word read one too low
+    while the tap's own refresh was still out (review 2026-12-25 #4, A7: left to the answer)."""
     assert re.fullmatch(
         r"\{\s*guard !ids\.isEmpty else \{ return \}\s*let marked = Set\(ids\)\s*"
         r"let counted = items\.filter \{ marked\.contains\(\$0\.id\) && !isRead\(\$0\) && \$0\.wasDelivered \}\.count\s*"
@@ -780,6 +792,9 @@ _CASES = [
         (" && !isRead($0) && $0.wasDelivered }.count", " && $0.wasDelivered }.count"),
         # Review 2026-12-24 #3, INBOX-F1: a row whose push never went out was never in the count.
         (" && !isRead($0) && $0.wasDelivered }.count", " && !isRead($0) }.count"),
+        # Review 2026-12-25 #4, A7: the fresher copy's delivery state, taken on its word.
+        (" && !isRead($0) && $0.wasDelivered }.count",
+         " && !isRead($0) && ($0.wasDelivered || deliveredNow.contains($0.id)) }.count"),
         ("        guard counted > 0 else { return }\n", ""),
         ("        readEpoch &+= 1\n        locallyRead.formUnion(marked)\n        guard counted > 0 else { return }\n",
          "        locallyRead.formUnion(marked)\n        guard counted > 0 else { return }\n        readEpoch &+= 1\n"),
@@ -793,6 +808,11 @@ _CASES = [
         # INBOX-T1: the epoch read before the held reads go out (their stale answer then strands it).
         ("        _ = await retryHeldReads()\n\n        let epoch = readEpoch\n",
          "        let epoch = readEpoch\n        _ = await retryHeldReads()\n\n"),
+        # C6: the retry wrapped in a Task passed the order above.
+        ("        _ = await retryHeldReads()\n\n        let epoch = readEpoch\n",
+         "        Task { _ = await retryHeldReads() }\n\n        let epoch = readEpoch\n"),
+        ("        _ = await retryHeldReads()\n\n        let epoch = readEpoch\n",
+         "        Task {\n            _ = await retryHeldReads()\n        }\n        let epoch = readEpoch\n"),
         ("} else if session != sessionEpoch {", "} else if false {"),
         # A count a load overtook, left to nobody (item E).
         ("                if isFullLoadInFlight {\n\n                    countAwaitsLoad = true\n                } else if",

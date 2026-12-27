@@ -327,7 +327,10 @@ final class SocialSignInService: NSObject {
 
     // MARK: - Ending provider sessions (SOC-04)
 
-    /// Sign GoogleSignIn out locally. Called by `AuthService.finishSignOut` on every sign-out.
+    /// Sign GoogleSignIn out locally: when a session ends (`AuthService.finishSignOut`,
+    /// `clearToken`), and wherever it may hold a Google user that is not the session account's
+    /// (`AuthService.ensureNotSuperseded` / `undoIfSuperseded`, a refused
+    /// `ConfirmIdentityViewModel` check).
     static func endGoogleSession() {
         #if canImport(GoogleSignIn)
         endGoogleSessionNative()
@@ -340,6 +343,31 @@ final class SocialSignInService: NSObject {
         #if canImport(GoogleSignIn)
         disconnectGoogleGrantNative()
         #endif
+    }
+
+    /// The sign-in whose Google handshake GoogleSignIn holds: the attempt (`AuthService`'s
+    /// credential generation) of the newest sign-in with Google's native handshake. It is
+    /// recorded as that sign-in's first statement, in the main-actor turn of its generation bump,
+    /// so no later sign-in begins in between. Never cleared: attempts only grow, so an old value
+    /// owns nothing.
+    private static var googleSessionAttempt: UInt64?
+
+    /// Record that the sign-in `attempt` made GoogleSignIn's newest handshake
+    /// (`AuthService.signInWithProvider`, Google only).
+    static func noteGoogleSession(attempt: UInt64?) {
+        googleSessionAttempt = attempt
+    }
+
+    /// Whether GoogleSignIn still holds the handshake of the sign-in `attempt`. An overtaken
+    /// sign-in ends GoogleSignIn's session only then. A later Google sign-in replaced it
+    /// otherwise, and ending it signed THAT sign-in's Google user out (its grant then could not be
+    /// revoked at its account's deletion). Left alone for a sign-in that still owns it, a later
+    /// email or Apple session kept the overtaken Google user, whose grant that session's account
+    /// deletion revoked (review 2026-12-25 #4, A6). A sign-in that adopts a session ends it unless
+    /// it owns it (`AuthService.ensureNotSuperseded`; review 2026-12-25 #6).
+    static func ownsGoogleSession(_ attempt: UInt64?) -> Bool {
+        guard let attempt else { return false }
+        return googleSessionAttempt == attempt
     }
 
     // MARK: - Failure log

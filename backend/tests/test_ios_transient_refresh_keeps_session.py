@@ -105,7 +105,7 @@ _DEAD_PATH = "await handleUnrecoverableAuthFailure("
 # header that swallowed the brace would bound the wrong (next) block.
 _TRANSPORTS = {
     "request<T>": "func request<T: Decodable>(",
-    "request(void)": "func request(endpoint: APIEndpoint, allowAuthRetry: Bool = true)",
+    "request(void)": "func request(endpoint: APIEndpoint, allowAuthRetry: Bool = true, tiedTo tie: ResendTie? = nil)",
     "downloadData": "func downloadData(endpoint: APIEndpoint,",
     "openStream": "private func openStream(endpoint: APIEndpoint,",
 }
@@ -496,7 +496,7 @@ def test_the_pre_flight_refresh_can_never_end_a_session():  # T1b
             f"`{_PREFLIGHT}` writes `authToken = {rhs}` — it may only adopt a token bound by "
             "`.refreshed(let …)`, never clear or replace the credential")
     outside_heads = re.sub(r"^\s*(case\b[^:]*|default)\s*:", "", body, flags=re.M)
-    for name in (".credentialRejected", ".transientFailure"):
+    for name in (".credentialRejected", ".transientFailure", ".sessionGone"):
         assert not re.search(re.escape(name) + r"\b", outside_heads), (
             f"`{_PREFLIGHT}` names `{name}` outside a switch arm's pattern — it may never act on a "
             "failed refresh; the 401 interceptor alone interprets one")
@@ -844,7 +844,8 @@ def test_the_refresher_rejects_only_on_a_genuine_auth_failure():  # T7
         "answers before the isAuthError ternary, and a 429/5xx refresh is an APIError")
     rejected = re.findall(r"\.credentialRejected\b", closure)
     assert len(rejected) == 2 and re.search(
-            r"guard let token = await authService\.loadStoredToken\(\) else \{\s*return \.credentialRejected\s*\}",
+            r"guard let token = await authService\.loadStoredToken\(\) else \{\s*"
+            r"return await authService\.sessionEpoch == epoch \? \.credentialRejected : \.sessionGone\s*\}",
             closure), (
         f"the refresher answers .credentialRejected ({len(rejected)}×) outside the stored-token "
         "guard and the isAuthError ternary — a transient failure would end the session")
@@ -892,21 +893,62 @@ def test_the_refresher_rejects_only_on_a_genuine_auth_failure():  # T7
         "transient; only the refresher's .credentialRejected → the 401 interceptor may end it")
 
 
+def test_a_refresh_whose_session_ended_ends_its_request_as_a_cancellation():  # T10
+    """Review 2026-12-25 #4, D7. A sign-out lands while a 401's refresh runs. The refresher's empty
+    Keychain read answered `.credentialRejected`, and the interceptor re-threw the original 401:
+    "Session Expired" right after a voluntary sign-out. The cancellation a superseded
+    `refreshToken()` throws answered `.transientFailure`: "Couldn't Verify Account". Now the
+    refresher answers `.sessionGone` when the session it started for has ended and nothing is
+    stored, and each interceptor ends its request as a cancellation, before the dead path. A newer
+    session stored is answered as before (the account tie decides a `.refreshed` re-send)."""
+    closure = _squash(_block(_code(_APP), "await apiClient.setTokenRefresher"))
+    # Read outside AuthService only by the refresher, never written there: a writable epoch would let
+    # any caller move the fence every session transition relies on (review 2026-12-25 #6, nit 2).
+    assert re.search(r"^\s*private\(set\) var sessionEpoch: Int = 0$", _code(_AUTH_SERVICE), re.M), (
+        "AuthService.sessionEpoch is writable from outside AuthService")
+    assert closure.startswith("{ let epoch = await authService.sessionEpoch do { try await authService.refreshToken() "), (
+        "the refresher does not read the session it refreshes for before its refresh starts")
+    assert ("guard let token = await authService.loadStoredToken() else { "
+            "return await authService.sessionEpoch == epoch ? .credentialRejected : .sessionGone }") in closure, (
+        "the refresher answers an empty read after its session ended as a refusal")
+    assert re.search(r"\} catch \{ if await authService\.sessionEpoch != epoch, "
+                     r"await authService\.loadStoredToken\(\) == nil \{ return \.sessionGone \} "
+                     r"return AppError\.from\(error\)\.isAuthError", closure) and closure.count(".sessionGone") == 2, (
+        "the refresher answers a refresh a sign-out superseded as a transient failure, or cancels one "
+        "while a newer session is stored")
+    client = _code(_CLIENT)
+    outcome = _block(client, "enum TokenRefreshOutcome: Sendable")
+    assert re.findall(r"^\s*case (\w+)", outcome, re.M) == ["refreshed", "transientFailure",
+                                                             "credentialRejected", "sessionGone"], (
+        "TokenRefreshOutcome no longer has the session-gone case")
+    assert not re.search(r"(?:return|=)\s*\.sessionGone\b", client), (
+        "the client answers .sessionGone itself — only the refresher can tell the session ended")
+    arm = "if case .sessionGone = outcome { throw CancellationError() }"
+    for name, header in _TRANSPORTS.items():
+        body = _squash(_block(client, header))
+        refreshed, dead = body.find("if case .refreshed = outcome {"), body.find("if try await handleUnrecoverableAuthFailure(")
+        assert body.count(".sessionGone") == 1 and -1 < refreshed < body.find(arm) < dead, (
+            f"{name}: a refresh whose session ended reaches the dead path, or ends other than as a "
+            "cancellation")
+
+
 # ── The mutations above, re-run in memory on every pass ─────────────────────
 
 _I16, _I20 = " " * 16, " " * 20
-# Each `.refreshed` arm first refuses a resend across an account change (review 2026-12-24 #3, F1).
-_SAME_ACCOUNT = "try ensureSameAccount(as: account(of: Self.bearer(of: request)))\n" + _I20
+# Each `.refreshed` arm first refuses a resend across an account change (review 2026-12-24 #3, F1), and
+# the three recursing transports hand the account on to the resend (review 2026-12-25 #4, B3).
+_SAME_ACCOUNT = "let tie = try resendTie(for: request, startedFor: startedFor)\n" + _I20
 _AFTER = {
     "request<T>": "if case .refreshed = outcome {\n" + _I20 + _SAME_ACCOUNT + "return try await self.request(\n",
     "request(void)": "if case .refreshed = outcome {\n" + _I20 + _SAME_ACCOUNT
-    + "return try await self.request(endpoint: endpoint, allowAuthRetry: false)",
+    + "return try await self.request(endpoint: endpoint, allowAuthRetry: false, tiedTo: tie)",
     "downloadData": "if case .refreshed = outcome {\n" + _I20 + _SAME_ACCOUNT + "return try await downloadData(",
     "openStream": "if case .refreshed = outcome {\n" + _I20
     + "try ensureSameAccount(as: account(of: carried))\n" + _I20 + "return try await openStreamOnce(",
 }
 # The same line, for the regex anchors below.
-_SAME_ACCOUNT_RX = r"\n\s*try ensureSameAccount\(as: account\(of: (?:Self\.bearer\(of: request\)|carried)\)\)"
+_SAME_ACCOUNT_RX = (r"\n\s*(?:let tie = try resendTie\(for: request, startedFor: startedFor\)"
+                    r"|try ensureSameAccount\(as: account\(of: carried\)\))")
 
 
 def _tail(name: str, throw: str = _THROW) -> str:
@@ -1118,6 +1160,7 @@ _T1C = test_the_widget_grant_refresh_hands_back_the_outcome_untouched
 _T2 = test_a_transient_refresh_surfaces_auth_unavailable_never_the_original_401
 _T8 = test_the_single_flight_hands_back_every_outcome_untouched
 _T9 = test_only_the_401_interceptors_can_end_the_session
+_T10 = test_a_refresh_whose_session_ended_ends_its_request_as_a_cancellation
 
 # (id, file, anchor — a literal, a compiled regex, or a callable `src -> mutated src`;
 # replacement (None for a callable); guard; the message it must fail WITH). Matching the message
@@ -1210,8 +1253,9 @@ _MUTATIONS = [
     ("m22-request(void)-arm-after-dead-path", _CLIENT,
      re.compile(r"(if case \.transientFailure = outcome \{[^{}]*\}\n\s*)"
                 r"(if case \.refreshed = outcome \{" + _SAME_ACCOUNT_RX + r"\n\s*return try await self\.request\(endpoint: endpoint, "
-                r"allowAuthRetry: false\)\n\s*\}\n\s*" + re.escape(_VOID_DEAD) + _SAME_ACCOUNT_RX
-                + r"\n\s*return try await self\.request\(endpoint: endpoint, allowAuthRetry: false\)\n\s*\}\n\s*)"),
+                r"allowAuthRetry: false, tiedTo: tie\)\n\s*\}\n\s*"
+                r"if case \.sessionGone = outcome \{[^{}]*\}\n\s*" + re.escape(_VOID_DEAD) + _SAME_ACCOUNT_RX
+                + r"\n\s*return try await self\.request\(endpoint: endpoint, allowAuthRetry: false, tiedTo: tie\)\n\s*\}\n\s*)"),
      r"\2\1", _T2, "request(void): the `.transientFailure` arm must run before handleUnrecoverableAuthFailure"),
     # 23: handleError's default arm signs out (`.authUnavailable` falls into it).
     ("m23-handleError-default-signs-out", _APP_STATE,
@@ -1257,7 +1301,7 @@ _MUTATIONS = [
      re.compile(
          r"let outcome = await refreshTokenSingleFlight\(\)(?=\n\s*if case \.transientFailure = outcome \{[^{}]*\}"
          r"\n\s*if case \.refreshed = outcome \{" + _SAME_ACCOUNT_RX + r"\n\s*return try await self\.request\(endpoint: endpoint, "
-         r"allowAuthRetry: false\))"),
+         r"allowAuthRetry: false, tiedTo: tie\))"),
      "_ = await refreshTokenSingleFlight()\n" + _I16 + "let outcome = await refreshTokenSingleFlight()",
      _T1, "request(void): expected exactly one refresh call in its 401 interceptor, found 2"),
     # 31: the exemption is BY NAME — a look-alike name gets none.
@@ -1392,8 +1436,40 @@ _MUTATIONS = [
      test_app_state_never_signs_out_on_auth_unavailable,
      "reportMutationFailure reaches the session logic outside its switch (`handleError(`)"),
     # 58-59 (G6): the refresher answers a rejection before the ternary.
+    # Review 2026-12-25 #4, D7: a refresh whose session ended while it ran.
+    ("m80-refresher-empty-read-refuses", _APP,
+     "return await authService.sessionEpoch == epoch ? .credentialRejected : .sessionGone",
+     "return .credentialRejected", _T10, "the refresher answers an empty read after its session ended as a refusal"),
+    ("m81-refresher-superseded-is-transient", _APP,
+     re.compile(r"if await authService\.sessionEpoch != epoch, await authService\.loadStoredToken\(\) == nil \{\s*"
+                r"return \.sessionGone\s*\}\s*"),
+     "", _T10, "the refresher answers a refresh a sign-out superseded as a transient failure"),
+    ("m82-refresher-cancels-over-a-newer-session", _APP,
+     "if await authService.sessionEpoch != epoch, await authService.loadStoredToken() == nil {",
+     "if await authService.sessionEpoch != epoch {", _T10, "or cancels one while a newer session is stored"),
+    ("m83-refresher-reads-the-session-late", _APP,
+     re.compile(r"let epoch = await authService\.sessionEpoch\n(\s*)do \{\n(\s*)try await authService\.refreshToken\(\)\n"),
+     r"do {\n\2try await authService.refreshToken()\n\2let epoch = await authService.sessionEpoch\n",
+     _T10, "the refresher does not read the session it refreshes for before its refresh starts"),
+    ("m84-request<T>-gone-reaches-the-dead-path", _CLIENT,
+     re.compile(r"if case \.sessionGone = outcome \{(?:\s*//[^\n]*)*\s*throw CancellationError\(\)\s*\}\s*"
+                r"(?=// Refresh failed: the credential is dead\.)"),
+     "", _T10, "request<T>: a refresh whose session ended reaches the dead path"),
+    ("m85-openStream-gone-is-transient", _CLIENT,
+     re.compile(r"(if case \.sessionGone = outcome \{\s*// The session it was sent for ended during the refresh: see request<T>\.\s*)"
+                r"throw CancellationError\(\)(?=\s*\}\s*if try await handleUnrecoverableAuthFailure\(error, endpoint: endpoint, carried: carried\))"),
+     r"\1throw Self.transientRefreshError()", _T10,
+     "openStream: a refresh whose session ended reaches the dead path, or ends other than as a cancellation"),
+    ("m86-client-answers-gone-itself", _CLIENT,
+     re.compile(r"(func refreshForWidgetGrant\(\) async -> TokenRefreshOutcome \{[^}]*?)return \.transientFailure"),
+     r"\1return .sessionGone", _T10, "the client answers .sessionGone itself"),
+    ("m87-outcome-case-gone", _CLIENT,
+     re.compile(r"\n\s*case sessionGone\n"), "\n", _T10, "TokenRefreshOutcome no longer has the session-gone case"),
+    ("m88-session-epoch-writable", _AUTH_SERVICE,
+     "    private(set) var sessionEpoch: Int = 0\n", "    var sessionEpoch: Int = 0\n", _T10,
+     "AuthService.sessionEpoch is writable from outside AuthService"),
     ("m58-refresher-second-catch", _APP,
-     re.compile(r"\} catch \{(?=\s*return AppError\.from\(error\)\.isAuthError)"),
+     re.compile(r"\} catch \{(?=\s*if await authService\.sessionEpoch != epoch)"),
      "} catch is APIError {\n" + " " * 28 + "return .credentialRejected\n" + " " * 24 + "} catch {",
      test_the_refresher_rejects_only_on_a_genuine_auth_failure, "the refresher has 2 `catch` clauses"),
     ("m59-refresher-extra-rejection", _APP,

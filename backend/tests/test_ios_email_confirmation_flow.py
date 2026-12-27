@@ -80,6 +80,7 @@ _APP_SIGN_IN = "func signIn(email: String, password: String) async throws"
 _APP_SIGN_UP = "func signUp("
 _APP_CONFIRM = "func confirmEmail("
 _APP_SOCIAL = "func completeSocialSignIn(_ result: SocialSignInResult) async throws"
+_APP_REPLACES = "private var signInReplacesASession: Bool"
 _APP_SETTLE = "private func settleSessionWithoutProfile("
 _APP_CONFIGURE = "func configure(apiClient: APIClient, authService: AuthService)"
 _SHOW_CONFIRMATION = "private func showConfirmation(for address: String, codeJustSent: Bool, signUpMessage: String? = nil)"
@@ -252,6 +253,14 @@ def test_an_overtaken_sign_in_shows_no_failure_and_a_spent_code_offers_sign_in()
         else:
             assert ok and "errorMessage" not in m.group(1), (
                 "ConfirmEmailView shows an overtaken sign-in as a failure")
+    # Review 2026-12-25 #4, D3: every overtaken confirm came after a 2xx, so the address IS
+    # confirmed; and a sign-out overtakes it as well as another sign-in. The words are the
+    # owner's call, pinned as agreed.
+    note = re.search(r'static let overtakenConfirmNote = "([^"]*)"', cv)
+    assert note and note.group(1) == (
+        "Your code worked, but signing in was interrupted. Use Sign in below to finish."), (
+        "the overtaken-confirm note no longer says the code worked (it did: the server answered "
+        "2xx), or blames another sign-in when a sign-out overtakes it too")
 
 
 # ── 3. The code screen ────────────────────────────────────────────────────────────────
@@ -492,7 +501,7 @@ def test_app_state_confirm_email_mirrors_sign_in():
              "authService.confirmEmail(email: email, code: code, password: password)",
              "applyProfile(profile)", "await establishAuthenticatedSession(userId: profile.id)",
              "catch let adopted as SignedInProfileUnavailable",
-             "settleSessionWithoutProfile(adopted, generation: generation)")
+             "settleSessionWithoutProfile(adopted, generation: generation, replacesSession: replacesSession)")
     assert _in_order(body, steps), (
         "AppState.confirmEmail no longer mirrors AppState.signIn (fence the restore, adopt the "
         "profile, settle a lost profile read)")
@@ -529,7 +538,7 @@ def test_a_sign_in_that_loses_its_profile_read_is_settled_not_half_signed_in():
         body = _block(app, header)
         assert _in_order(body, ("credentialGeneration &+= 1", "let generation = credentialGeneration",
                                 "catch let adopted as SignedInProfileUnavailable",
-                                "settleSessionWithoutProfile(adopted, generation: generation)")), (
+                                "settleSessionWithoutProfile(adopted, generation: generation, replacesSession: replacesSession)")), (
             f"AppState `{header}` does not settle a sign-in whose profile read failed — the user "
             "is left half signed in")
     settle = _block(app, _APP_SETTLE)
@@ -545,6 +554,34 @@ def test_a_sign_in_that_loses_its_profile_read_is_settled_not_half_signed_in():
     assert re.search(r"if !authService\.hasStoredToken \{\s*auth\.status = \.unauthenticated\s*\}", generic), (
         "completeSocialSignIn forces `.unauthenticated` while a credential is still held — a "
         "`.restoring` user's good session is forgotten")
+
+
+def test_a_refused_sign_in_over_a_session_ends_that_session_in_full():
+    """Review 2026-12-25 #4, B2. A sign-in that began over a session (signed in, or `.restoring`)
+    stores its tokens over that session's. When the server then refused them on the profile read,
+    the undo deleted them, and with them the only credential the earlier session had, yet it only
+    set `.unauthenticated`: the identity, the account's screens, `lastAuthenticatedUserId`, the
+    widget token and the device-global stores stayed, and nothing was said (auth.md §7, §8a). It
+    is ended in full now, as a dead credential ends one. A sign-in that began signed out ends with
+    the bare status change, as before: there was no session to end."""
+    app = _code(_APP)
+    assert re.fullmatch(r"\{\s*auth\.status == \.authenticated \|\| auth\.status == \.restoring\s*\}",
+                        _block(app, _APP_REPLACES)), (
+        "a sign-in over a session is not counted as replacing it, signed in or re-checked")
+    for header in (_APP_SIGN_IN, _APP_SIGN_UP, _APP_SOCIAL, _APP_CONFIRM):
+        body = _block(app, header)
+        taken = body.find("let replacesSession = signInReplacesASession")
+        assert body.count("replacesSession = ") == 1 and -1 < taken < body.find("await"), (
+            f"AppState `{header}` does not read whether it replaces a session before its first await")
+        assert "settleSessionWithoutProfile(adopted, generation: generation, replacesSession: replacesSession)" in body, (
+            f"AppState `{header}` does not tell the settle step whether it replaced a session")
+    settle = _block(app, _APP_SETTLE)
+    assert re.search(
+        r"if authService\.discardAdoptedSession\(epoch: failure\.epoch\) \{\s*"
+        r"if replacesSession \{\s*endSessionForDeadCredential\(\)\s*\} else \{\s*auth\.status = \.unauthenticated\s*\}\s*"
+        r"\}\s*return false", settle), (
+        "a sign-in refused after its tokens replaced a session's leaves that session's identity, "
+        "screens and device data behind")
 
 
 # ── 6. AppError: the arm each code actually reaches ───────────────────────────────────
@@ -839,6 +876,7 @@ _T_RESEND_UI = test_resend_is_explicit_guarded_cooled_down_and_never_claims_a_se
 _T_ADOPT = test_confirm_email_adopts_tokens_exactly_like_sign_in
 _T_APP_CONFIRM = test_app_state_confirm_email_mirrors_sign_in
 _T_HALF = test_a_sign_in_that_loses_its_profile_read_is_settled_not_half_signed_in
+_T_REPLACED = test_a_refused_sign_in_over_a_session_ends_that_session_in_full
 _T_APPERR = test_app_error_maps_the_code_and_password_codes_on_the_business_arm
 _T_429 = test_rate_limited_copy_is_in_human_units
 _T_FRIENDLY = test_sign_in_errors_go_through_app_error_with_a_mode_aware_fallback
@@ -872,6 +910,11 @@ _ROUTE = (f"{_I16}if case .emailNotConfirmed = AppError.from(error) {{\n"
 
 # (name, file, ((old, new), ...), guard, message the guard must fail with)
 _MUTATIONS = [
+    ("overtaken-note-hedges", _CONFIRM,
+     (('"Your code worked, but signing in was interrupted. Use Sign in below to finish."',
+       '"Another sign-in started while your code was being checked. Your email is probably confirmed '
+       'already: use Sign in below."'),),
+     _T_OVERTAKEN, "the overtaken-confirm note no longer says the code worked"),
     # The shipped bug, verbatim in shape: catch the code, `try?` a resend, append a sentence.
     ("signin-auto-resend", _AUTH, ((_SIGN_IN_ADOPT, _OLD_RESEND),), _T_RESEND,
      "AuthService.signIn re-sends the confirmation email"),
@@ -1007,7 +1050,7 @@ _MUTATIONS = [
      _T_HALF, "adopts a session without naming its account"),
     ("app-signin-does-not-settle", _APP,
      ((f"{_I12}// The password was accepted and the tokens stored; only the profile read failed.\n"
-       f"{_I12}await settleSessionWithoutProfile(adopted, generation: generation)\n",
+       f"{_I12}await settleSessionWithoutProfile(adopted, generation: generation, replacesSession: replacesSession)\n",
        f"{_I12}_ = adopted\n"),),
      _T_HALF, "does not settle a sign-in whose profile read failed"),
     ("settle-unguarded", _APP,
@@ -1015,6 +1058,33 @@ _MUTATIONS = [
        f"{_I8}if AppError.from(failure.underlying).isAuthError {{\n",
        f"{_I8}if AppError.from(failure.underlying).isAuthError {{\n"),),
      _T_HALF, "settleSessionWithoutProfile acts without checking the generation"),
+    # Review 2026-12-25 #4, B2: the bare status change, for a sign-in that replaced a session.
+    ("replaced-session-left-behind", _APP,
+     ((f"{_I16}if replacesSession {{\n{_I20}endSessionForDeadCredential()\n{_I16}}} else {{\n"
+       f"{_I20}auth.status = .unauthenticated\n{_I16}}}\n",
+       f"{_I16}auth.status = .unauthenticated\n"),),
+     _T_REPLACED, "leaves that session's identity, screens and device data behind"),
+    ("replaced-session-condition-inverted", _APP,
+     (("                if replacesSession {\n", "                if !replacesSession {\n"),),
+     _T_REPLACED, "leaves that session's identity, screens and device data behind"),
+    ("restoring-not-a-session", _APP,
+     (("        auth.status == .authenticated || auth.status == .restoring\n", "        auth.status == .authenticated\n"),),
+     _T_REPLACED, "is not counted as replacing it, signed in or re-checked"),
+    ("confirm-reads-it-late", _APP,
+     ((f"{_I8}let replacesSession = signInReplacesASession\n{_I8}// No restore starts until this returns (`signInsInFlight`, see `signIn`).\n"
+       f"{_I8}signInsInFlight.insert(generation)\n{_I8}defer {{ endSignInHold(generation) }}\n{_I8}cancelRestoreBackoff()\n"
+       f"{_I8}disarmForSignIn()\n{_I8}do {{\n{_I12}let profile = try await authService.confirmEmail(email: email, code: code, password: password)\n",
+       f"{_I8}// No restore starts until this returns (`signInsInFlight`, see `signIn`).\n"
+       f"{_I8}signInsInFlight.insert(generation)\n{_I8}defer {{ endSignInHold(generation) }}\n{_I8}cancelRestoreBackoff()\n"
+       f"{_I8}disarmForSignIn()\n{_I8}do {{\n{_I12}let profile = try await authService.confirmEmail(email: email, code: code, password: password)\n"
+       f"{_I12}let replacesSession = signInReplacesASession\n"),),
+     _T_REPLACED, "does not read whether it replaces a session before its first await"),
+    ("social-says-never-replaced", _APP,
+     ((f"{_I12}await settleSessionWithoutProfile(adopted, generation: generation, replacesSession: replacesSession)\n"
+       f"{_I12}throw adopted.underlying\n{_I8}}} catch {{\n{_I12}// Failed BEFORE any token was stored.",
+       f"{_I12}await settleSessionWithoutProfile(adopted, generation: generation, replacesSession: false)\n"
+       f"{_I12}throw adopted.underlying\n{_I8}}} catch {{\n{_I12}// Failed BEFORE any token was stored."),),
+     _T_REPLACED, "does not tell the settle step whether it replaced a session"),
     ("discard-unguarded", _AUTH,
      ((f"{_I8}guard epoch == sessionEpoch else {{ return false }}\n{_I8}sessionEpoch += 1\n{_I8}self.clearToken(endProviderSessions: endProviderSessions)\n",
        f"{_I8}sessionEpoch += 1\n{_I8}self.clearToken(endProviderSessions: endProviderSessions)\n"),),
@@ -1186,7 +1256,7 @@ def test_each_mutation_is_killed(monkeypatch, name, path, edits, guard, message)
 
 def test_the_mutation_table_covers_every_guard():
     covered = {m[3] for m in _MUTATIONS}
-    for guard in (_T_RESEND, _T_ROUTE, _T_OTHER_SESSION, _T_OVERTAKEN, _T_CODE, _T_RESEND_UI, _T_ADOPT, _T_APP_CONFIRM, _T_HALF,
+    for guard in (_T_RESEND, _T_ROUTE, _T_OTHER_SESSION, _T_OVERTAKEN, _T_CODE, _T_RESEND_UI, _T_ADOPT, _T_APP_CONFIRM, _T_HALF, _T_REPLACED,
                   _T_APPERR, _T_429, _T_FRIENDLY, _T_NONCE, _T_SOCIAL, _T_PURGE, _T_REDACT,
                   _T_PROOFS, _T_A11Y, _T_SPENT, _T_UNANSWERED, _T_SIGNUP_MSG, _T_404,
                   _T_POST_VERIFY, _T_PAIR, _T_EYE):

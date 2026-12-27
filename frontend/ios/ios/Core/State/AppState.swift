@@ -658,7 +658,13 @@ final class AppState {
             // It has fired, so no retry is pending any more. `endSignInHold` reads this to decide
             // whether a session needs one; left set, a fired retry looked pending (item 7).
             self?.restoreBackoffTask = nil
-            await self?.restoreSessionIfNeeded(trigger: "backoff")
+            // Never joins the restore in flight (`restoreFresh`): one that began before a sign-in
+            // exits at its generation guard and schedules nothing, so a retry that joined it left
+            // `.restoring` with no retry until a foreground or network trigger (review 2026-12-25
+            // #4, B4). One that fails for a temporary reason schedules its own retry, and then this
+            // one starts nothing (`unlessRetryScheduled`, review #6).
+            guard let self, self.hasUnusedStoredCredential else { return }
+            await self.restoreFresh(trigger: "backoff", unlessRetryScheduled: true)
         }
     }
 
@@ -1385,8 +1391,8 @@ final class AppState {
     /// The sign-in hold's lines (`performRestore`'s hold and its pre-refresh guard, a join in
     /// `restoreSession`, `handleAuthFailure`'s hold, `handleError`'s session-ended gate,
     /// `disarmForSignIn`, `ensureSignInIsCurrent`, `endSignInHold`, the backstop in
-    /// `establishAuthenticatedSession`): a held restore, how each hold ended, and what the session
-    /// was left with. Before, these went to `print`, which the unified log does not keep (review
+    /// `establishAuthenticatedSession`, the fired backoff's skip in `restoreFresh`): a held
+    /// restore, how each hold ended, and what the session was left with. Before, these went to `print`, which the unified log does not keep (review
     /// 2026-12-24, item 10; the join's line and this list: review #3).
     private static let signInHoldLog = Logger(subsystem: "com.phan.caydex", category: "auth")
 
@@ -2407,12 +2413,21 @@ final class AppState {
     /// A restore that never joins the one in flight. A restore still running here MAY have begun
     /// before a sign-in that has since returned, and then it settles nothing: joined, this trigger
     /// was dropped too (review 2026-12-24, item 3). One a trigger started after the sign-in
-    /// returned is valid; waiting for it and running one more is harmless (review #3, R4-HOLD-4).
-    private func restoreFresh(trigger: String) async {
+    /// returned is valid; waiting for it and running one more is harmless (review #3, R4-HOLD-4),
+    /// except for the fired backoff (`unlessRetryScheduled`). It cleared its own handle before
+    /// coming here, so a handle set again after the wait means the restore it waited on failed for
+    /// a temporary reason and scheduled its own retry: one more restore now only stepped the
+    /// backoff twice (review 2026-12-25 #6). The other callers keep running one: `endSignInHold`
+    /// may call with a retry already pending that will find nothing stored and do nothing.
+    private func restoreFresh(trigger: String, unlessRetryScheduled: Bool = false) async {
         if let inFlight = restoreTask {
             await inFlight.value
         }
         guard auth.status != .authenticated else { return }
+        if unlessRetryScheduled, restoreBackoffTask != nil {
+            Self.signInHoldLog.info("backoff: the restore it waited on scheduled its own retry — starting nothing now")
+            return
+        }
         await restoreSession(trigger: trigger)
     }
 
@@ -2455,6 +2470,14 @@ final class AppState {
         Self.signInHoldLog.notice("sign-in began while a restore held the client armed — disarmed until the sign-in settles")
     }
 
+    /// Whether a sign-in starting now replaces a session: one signed in, or one whose stored
+    /// credential is still being re-checked (`.restoring`). The sign-in's tokens overwrite that
+    /// session's in the Keychain. Read as each sign-in's first step, before any await, for
+    /// `settleSessionWithoutProfile` (review 2026-12-25 #4, B2).
+    private var signInReplacesASession: Bool {
+        auth.status == .authenticated || auth.status == .restoring
+    }
+
     /// After a sign-in's `AuthService` call returns its profile: if a newer sign-in or a sign-out
     /// began meanwhile, that one owns the session, and this one publishes nothing. Without it, a
     /// late answer published its account over the newer one's tokens (review 2026-12-24, item 1).
@@ -2473,6 +2496,7 @@ final class AppState {
         // mid-flight, and stop a scheduled backoff firing into the middle of this.
         credentialGeneration &+= 1
         let generation = credentialGeneration
+        let replacesSession = signInReplacesASession
         // Hold back any restore that starts while this runs, too: it would take this generation as
         // its own (`signInsInFlight`). Every exit ends the hold, a thrown one included.
         signInsInFlight.insert(generation)
@@ -2500,7 +2524,7 @@ final class AppState {
             await establishAuthenticatedSession(userId: profile.id)
         } catch let adopted as SignedInProfileUnavailable {
             // The password was accepted and the tokens stored; only the profile read failed.
-            await settleSessionWithoutProfile(adopted, generation: generation)
+            await settleSessionWithoutProfile(adopted, generation: generation, replacesSession: replacesSession)
             throw adopted.underlying
         } catch {
             // Status untouched: the caller was already `.unauthenticated` or `.restoring`, and
@@ -2524,6 +2548,7 @@ final class AppState {
         // mid-flight, and stop a scheduled backoff firing into the middle of this.
         credentialGeneration &+= 1
         let generation = credentialGeneration
+        let replacesSession = signInReplacesASession
         // No restore starts until this returns (`signInsInFlight`, see `signIn`).
         signInsInFlight.insert(generation)
         defer { endSignInHold(generation) }
@@ -2554,7 +2579,7 @@ final class AppState {
             return outcome
         } catch let adopted as SignedInProfileUnavailable {
             // Confirmation disabled project-side, the session issued, the profile read failed.
-            await settleSessionWithoutProfile(adopted, generation: generation)
+            await settleSessionWithoutProfile(adopted, generation: generation, replacesSession: replacesSession)
             throw adopted.underlying
         } catch {
             throw error   // status untouched — see signIn
@@ -2575,6 +2600,7 @@ final class AppState {
     ) async throws -> EmailConfirmationOutcome {
         credentialGeneration &+= 1
         let generation = credentialGeneration
+        let replacesSession = signInReplacesASession
         // No restore starts until this returns (`signInsInFlight`, see `signIn`).
         signInsInFlight.insert(generation)
         defer { endSignInHold(generation) }
@@ -2587,7 +2613,7 @@ final class AppState {
             await establishAuthenticatedSession(userId: profile.id)
             return .signedIn
         } catch let adopted as SignedInProfileUnavailable {
-            if await settleSessionWithoutProfile(adopted, generation: generation) {
+            if await settleSessionWithoutProfile(adopted, generation: generation, replacesSession: replacesSession) {
                 return .confirmedPendingConnection
             }
             throw adopted.underlying
@@ -2611,7 +2637,12 @@ final class AppState {
     ///     — Keychain kept, client disarmed, a restore scheduled — and returns true. The user
     ///     typed a correct password; a network blip must not cost them it.
     ///   • an AUTH failure (the server refused the token it had just minted) undoes the
-    ///     adoption and leaves the user signed out — there is nothing left to restore.
+    ///     adoption and leaves the user signed out — there is nothing left to restore. A sign-in
+    ///     that began over a session (`replacesSession`: signed in, or `.restoring`) had already
+    ///     overwritten that session's tokens, so that session is over too. It is ended in full,
+    ///     as a dead credential ends one (`endSessionForDeadCredential`, auth.md §7). The bare
+    ///     status change left its identity, its account's screens, the widget token and the
+    ///     device-global stores behind, and said nothing (review 2026-12-25 #4, B2).
     ///
     /// Guarded by the generation captured when the sign-in began: a sign-out or another sign-in
     /// that landed during the profile read owns the session now, and this must not touch it.
@@ -2621,12 +2652,16 @@ final class AppState {
     /// failure, in the same main-actor turn as this guard, so the guard below is the backstop.
     @discardableResult
     private func settleSessionWithoutProfile(
-        _ failure: SignedInProfileUnavailable, generation: UInt64
+        _ failure: SignedInProfileUnavailable, generation: UInt64, replacesSession: Bool
     ) async -> Bool {
         guard generation == credentialGeneration else { return false }
         if AppError.from(failure.underlying).isAuthError {
             if authService.discardAdoptedSession(epoch: failure.epoch) {
-                auth.status = .unauthenticated
+                if replacesSession {
+                    endSessionForDeadCredential()
+                } else {
+                    auth.status = .unauthenticated
+                }
             }
             return false
         }
@@ -2651,6 +2686,7 @@ final class AppState {
         // mid-flight, and stop a scheduled backoff firing into the middle of this.
         credentialGeneration &+= 1
         let generation = credentialGeneration
+        let replacesSession = signInReplacesASession
         // No restore starts until this returns (`signInsInFlight`, see `signIn`).
         signInsInFlight.insert(generation)
         defer { endSignInHold(generation) }
@@ -2682,7 +2718,7 @@ final class AppState {
             await establishAuthenticatedSession(userId: profile.id)
         } catch let adopted as SignedInProfileUnavailable {
             // The provider and our backend both accepted; only the profile read failed.
-            await settleSessionWithoutProfile(adopted, generation: generation)
+            await settleSessionWithoutProfile(adopted, generation: generation, replacesSession: replacesSession)
             throw adopted.underlying
         } catch {
             // Failed BEFORE any token was stored. This used to force `.unauthenticated` on

@@ -205,15 +205,27 @@ struct iosApp: App {
                         // per-IP refresh limiter (a campus or carrier NAT) signed the user out
                         // and cleared their Keychain with a valid refresh token in hand. Only a
                         // genuine auth failure may end the session; everything else keeps it.
+                        //
+                        // The session this refresh is for is the one stored as it starts. One that
+                        // ends meanwhile (a sign-out) with nothing stored after is `.sessionGone`:
+                        // no credential was judged, and its request ends as a cancellation. As
+                        // `.credentialRejected` the original 401 showed "Session Expired" right
+                        // after a voluntary sign-out, and as `.transientFailure` the cancellation a
+                        // superseded `refreshToken()` throws showed "Couldn't Verify Account"
+                        // (review 2026-12-25 #4, D7). A newer session stored is answered as before.
+                        let epoch = await authService.sessionEpoch
                         do {
                             try await authService.refreshToken()
                             // Read off the main thread: `AuthService` is `@MainActor`, and a
                             // synchronous Keychain read there blocks the UI on securityd.
                             guard let token = await authService.loadStoredToken() else {
-                                return .credentialRejected
+                                return await authService.sessionEpoch == epoch ? .credentialRejected : .sessionGone
                             }
                             return .refreshed(token)
                         } catch {
+                            if await authService.sessionEpoch != epoch, await authService.loadStoredToken() == nil {
+                                return .sessionGone
+                            }
                             return AppError.from(error).isAuthError
                                 ? .credentialRejected
                                 : .transientFailure

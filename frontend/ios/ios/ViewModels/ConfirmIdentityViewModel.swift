@@ -103,6 +103,18 @@ final class ConfirmIdentityViewModel: ObservableObject {
         do {
             return try await authService.reauthenticate(body)
         } catch {
+            // The server says this Google account is not this account's (401
+            // AUTH_CREDENTIALS_INVALID: "belongs to a different account"). Its handshake replaced
+            // what GoogleSignIn held, and the deletion revokes whatever GoogleSignIn holds
+            // (`SocialSignInService.disconnectGoogleGrant`): kept, a deletion confirmed next with
+            // the password revoked THAT account's grant (review 2026-12-25 #6). Ended, it revokes
+            // nothing on this device. Any other refusal says nothing about whose account it is,
+            // so GoogleSignIn is left alone. Checked first: the answer stands whatever happened
+            // to the task.
+            if provider == "google", let apiError = error as? APIError,
+               case .authError(code: "AUTH_CREDENTIALS_INVALID", message: _) = apiError {
+                SocialSignInService.endGoogleSession()
+            }
             // APIClient wraps cancellation into a network error; Task.isCancelled is the signal.
             guard !Task.isCancelled else { return nil }
             let appError = AppError.from(error)

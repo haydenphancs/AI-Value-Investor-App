@@ -913,6 +913,11 @@ final class WidgetRefreshService {
                 return
             case .transientFailure:
                 log.info("widget holdings grant: forced refresh attempt \(attempt + 1, privacy: .public) did not complete")
+            case .sessionGone:
+                // The session ended during the refresh: there is no grant to ask for, and the next
+                // session starts with no backoff of this one's.
+                log.info("widget holdings grant: the session ended during the forced refresh — nothing to ask for")
+                return
             }
         }
         stepGrantBackoff()

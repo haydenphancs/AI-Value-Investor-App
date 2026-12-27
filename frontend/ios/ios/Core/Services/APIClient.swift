@@ -307,6 +307,31 @@ actor APIClient {
         throw CancellationError()
     }
 
+    /// The account a re-send is tied to: the one its first try went out for. Opaque, so only this
+    /// file makes one; every other caller leaves the transports' `tiedTo` at nil.
+    ///
+    /// A re-send (after a refresh, after the dead path, after a 5xx pause) is a fresh call to its
+    /// transport, and it used to read the armed token again at its opening. A request that
+    /// started for A and found the slot empty there (a sign-out had cleared it) began again UNTIED,
+    /// and went out with whatever a later sign-in armed during its pre-flight (review 2026-12-25 #4,
+    /// B3). It still has two gaps, by design: a request that started with nothing armed has no
+    /// account to keep, and `ensureSameAccount` and `buildRequest` read the slot separately, so a
+    /// token armed between those two reads (no suspension between them) is not caught.
+    nonisolated struct ResendTie: Sendable {
+        fileprivate let account: String?
+        fileprivate init(_ account: String?) { self.account = account }
+    }
+
+    /// Check a re-send against the account its first try went out for, and hand that tie on: the
+    /// account of the token the first try CARRIED (read back from the request it built), else, for
+    /// one that went out with no token, the account it started for. Throws as
+    /// `ensureSameAccount` does.
+    private func resendTie(for request: URLRequest, startedFor: String?) throws -> ResendTie {
+        let tie = ResendTie(account(of: Self.bearer(of: request)) ?? startedFor)
+        try ensureSameAccount(as: tie.account)
+        return tie
+    }
+
     /// The token a built request carries (nil: sent without one), read back from the request, so
     /// it is exactly what went out.
     nonisolated private static func bearer(of request: URLRequest) -> String? {
@@ -428,7 +453,7 @@ actor APIClient {
         switch outcome {
         case .refreshed(let fresh):
             preflightExemptToken = fresh
-        case .transientFailure, .credentialRejected:
+        case .transientFailure, .credentialRejected, .sessionGone:
             // Nothing. The request goes out with the token it has; if that 401s, the interceptor
             // refreshes again and decides what the failure means.
             Self.preflightLog.info("auth-preflight: refresh before \(path, privacy: .public) did not complete — sending as is, the 401 path decides")
@@ -468,9 +493,10 @@ actor APIClient {
         endpoint: APIEndpoint,
         responseType: T.Type,
         retryCount: Int = 2,
-        allowAuthRetry: Bool = true
+        allowAuthRetry: Bool = true,
+        tiedTo tie: ResendTie? = nil
     ) async throws -> T {
-        let startedFor = account(of: authToken)
+        let startedFor = tie?.account ?? account(of: authToken)
         await refreshArmedTokenIfExpired(for: endpoint)
         try ensureSameAccount(as: startedFor)
         let request = try buildRequest(for: endpoint)
@@ -512,21 +538,29 @@ actor APIClient {
                     throw Self.transientRefreshError()
                 }
                 if case .refreshed = outcome {
-                    try ensureSameAccount(as: account(of: Self.bearer(of: request)))
+                    let tie = try resendTie(for: request, startedFor: startedFor)
                     return try await self.request(
                         endpoint: endpoint, responseType: responseType,
-                        retryCount: retryCount, allowAuthRetry: false
+                        retryCount: retryCount, allowAuthRetry: false, tiedTo: tie
                     )
+                }
+                if case .sessionGone = outcome {
+                    // The session this request was sent for ended while the refresh ran (a
+                    // sign-out), and nothing is stored: no credential was judged, and nobody waits
+                    // for the answer. A cancellation shows nothing and ends nothing; the original
+                    // 401 showed "Session Expired" right after a voluntary sign-out (review
+                    // 2026-12-25 #4, D7).
+                    throw CancellationError()
                 }
                 // Refresh failed: the credential is dead. On a guest-capable endpoint, retry
                 // tokenless so the screen renders guest content instead of an error.
                 if try await handleUnrecoverableAuthFailure(error, endpoint: endpoint, carried: Self.bearer(of: request)) {
                     // Tokenless only while nothing is armed: a sign-in can arm its token during
                     // the handler's hop, and this re-send must not go out with it (review #4, D2).
-                    try ensureSameAccount(as: account(of: Self.bearer(of: request)))
+                    let tie = try resendTie(for: request, startedFor: startedFor)
                     return try await self.request(
                         endpoint: endpoint, responseType: responseType,
-                        retryCount: retryCount, allowAuthRetry: false
+                        retryCount: retryCount, allowAuthRetry: false, tiedTo: tie
                     )
                 }
             } else if error.isSignInRequired, allowAuthRetry {
@@ -546,8 +580,8 @@ actor APIClient {
                endpoint.method.isSafeToRetryAfterServerError,
                !endpoint.isBillableRead {
                 try await Task.sleep(nanoseconds: 1_000_000_000) // 1 second
-                try ensureSameAccount(as: account(of: Self.bearer(of: request)))
-                return try await self.request(endpoint: endpoint, responseType: responseType, retryCount: retryCount - 1, allowAuthRetry: allowAuthRetry)
+                let tie = try resendTie(for: request, startedFor: startedFor)
+                return try await self.request(endpoint: endpoint, responseType: responseType, retryCount: retryCount - 1, allowAuthRetry: allowAuthRetry, tiedTo: tie)
             }
             throw error
         } catch let error as DecodingError {
@@ -567,8 +601,8 @@ actor APIClient {
     }
 
     /// Make a request without expecting a response body
-    func request(endpoint: APIEndpoint, allowAuthRetry: Bool = true) async throws {
-        let startedFor = account(of: authToken)
+    func request(endpoint: APIEndpoint, allowAuthRetry: Bool = true, tiedTo tie: ResendTie? = nil) async throws {
+        let startedFor = tie?.account ?? account(of: authToken)
         await refreshArmedTokenIfExpired(for: endpoint)
         try ensureSameAccount(as: startedFor)
         let request = try buildRequest(for: endpoint)
@@ -603,12 +637,16 @@ actor APIClient {
                     throw Self.transientRefreshError()
                 }
                 if case .refreshed = outcome {
-                    try ensureSameAccount(as: account(of: Self.bearer(of: request)))
-                    return try await self.request(endpoint: endpoint, allowAuthRetry: false)
+                    let tie = try resendTie(for: request, startedFor: startedFor)
+                    return try await self.request(endpoint: endpoint, allowAuthRetry: false, tiedTo: tie)
+                }
+                if case .sessionGone = outcome {
+                    // The session it was sent for ended during the refresh: see request<T>.
+                    throw CancellationError()
                 }
                 if try await handleUnrecoverableAuthFailure(apiError, endpoint: endpoint, carried: Self.bearer(of: request)) {
-                    try ensureSameAccount(as: account(of: Self.bearer(of: request)))
-                    return try await self.request(endpoint: endpoint, allowAuthRetry: false)
+                    let tie = try resendTie(for: request, startedFor: startedFor)
+                    return try await self.request(endpoint: endpoint, allowAuthRetry: false, tiedTo: tie)
                 }
             } else if apiError.isSignInRequired, allowAuthRetry {
                 _ = try await handleUnrecoverableAuthFailure(apiError, endpoint: endpoint, carried: nil)
@@ -632,8 +670,8 @@ actor APIClient {
     /// request building, validation, auth, and structured-error contract as
     /// `request` — on a non-2xx status `validateResponse` still decodes the
     /// backend's APIError body (e.g. REPORT_NOT_READY) into an `APIError`.
-    func downloadData(endpoint: APIEndpoint, retryCount: Int = 1, allowAuthRetry: Bool = true) async throws -> Data {
-        let startedFor = account(of: authToken)
+    func downloadData(endpoint: APIEndpoint, retryCount: Int = 1, allowAuthRetry: Bool = true, tiedTo tie: ResendTie? = nil) async throws -> Data {
+        let startedFor = tie?.account ?? account(of: authToken)
         await refreshArmedTokenIfExpired(for: endpoint)
         try ensureSameAccount(as: startedFor)
         let request = try buildRequest(for: endpoint)
@@ -670,12 +708,16 @@ actor APIClient {
                     throw Self.transientRefreshError()
                 }
                 if case .refreshed = outcome {
-                    try ensureSameAccount(as: account(of: Self.bearer(of: request)))
-                    return try await downloadData(endpoint: endpoint, retryCount: retryCount, allowAuthRetry: false)
+                    let tie = try resendTie(for: request, startedFor: startedFor)
+                    return try await downloadData(endpoint: endpoint, retryCount: retryCount, allowAuthRetry: false, tiedTo: tie)
+                }
+                if case .sessionGone = outcome {
+                    // The session it was sent for ended during the refresh: see request<T>.
+                    throw CancellationError()
                 }
                 if try await handleUnrecoverableAuthFailure(error, endpoint: endpoint, carried: Self.bearer(of: request)) {
-                    try ensureSameAccount(as: account(of: Self.bearer(of: request)))
-                    return try await downloadData(endpoint: endpoint, retryCount: retryCount, allowAuthRetry: false)
+                    let tie = try resendTie(for: request, startedFor: startedFor)
+                    return try await downloadData(endpoint: endpoint, retryCount: retryCount, allowAuthRetry: false, tiedTo: tie)
                 }
             } else if error.isSignInRequired, allowAuthRetry {
                 _ = try await handleUnrecoverableAuthFailure(error, endpoint: endpoint, carried: nil)
@@ -686,8 +728,8 @@ actor APIClient {
                endpoint.method.isSafeToRetryAfterServerError,
                !endpoint.isBillableRead {
                 try await Task.sleep(nanoseconds: 1_000_000_000) // 1 second
-                try ensureSameAccount(as: account(of: Self.bearer(of: request)))
-                return try await downloadData(endpoint: endpoint, retryCount: retryCount - 1, allowAuthRetry: allowAuthRetry)
+                let tie = try resendTie(for: request, startedFor: startedFor)
+                return try await downloadData(endpoint: endpoint, retryCount: retryCount - 1, allowAuthRetry: allowAuthRetry, tiedTo: tie)
             }
             throw error
         } catch {
@@ -865,6 +907,10 @@ actor APIClient {
                 if case .refreshed = outcome {
                     try ensureSameAccount(as: account(of: carried))
                     return try await openStreamOnce(endpoint: endpoint, carried: &carried)
+                }
+                if case .sessionGone = outcome {
+                    // The session it was sent for ended during the refresh: see request<T>.
+                    throw CancellationError()
                 }
                 if try await handleUnrecoverableAuthFailure(error, endpoint: endpoint, carried: carried) {
                     try ensureSameAccount(as: account(of: carried))
@@ -1526,7 +1572,7 @@ enum AuthFailure: Sendable, Equatable {
 
 /// What happened when the client tried to refresh the access token.
 ///
-/// THREE states, not two. This was `String?`, where `nil` meant "dead" — so a refresh that
+/// Not two states. This was `String?`, where `nil` meant "dead" — so a refresh that
 /// merely could not be COMPLETED cleared the Keychain, wiped watchlist and research state, and
 /// discarded device-global Learn data, for a user whose refresh token was perfectly valid.
 ///
@@ -1545,6 +1591,11 @@ enum TokenRefreshOutcome: Sendable {
     case transientFailure
     /// The refresh token itself was rejected. The session is genuinely over.
     case credentialRejected
+    /// The session the refresh was for ended while it ran (a sign-out landed), and nothing is
+    /// stored now. No verdict on any credential: the 401 interceptors end their request as a
+    /// cancellation, since nobody waits for it, and nothing else acts on it (review 2026-12-25
+    /// #4, D7). Only the refresher (`iosApp`) answers it.
+    case sessionGone
 }
 
 // `SSEEvent` (one parsed frame) and its parser live in SSEFrameParser.swift.

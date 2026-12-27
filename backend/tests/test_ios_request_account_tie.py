@@ -28,7 +28,10 @@ Review #4 also pins: a session sent to re-check its stored credential instead of
 spot is told it ended if the re-check finds it dead (A4); a sign-in never publishes the profile
 of another account than the one the server signed in (B1: a refresh of the earlier session can
 land its token over the sign-in's); and the chat stream drops a turn the client refused (a
-cancellation) without reconciling it with the new account's token (A5).
+cancellation) without reconciling it with the new account's token (A5). A re-send of the three
+recursing transports starts from the account its first try went out for, handed on as an opaque
+`ResendTie`, instead of reading the slot again: one that found the slot empty there began again untied
+(B3).
 
 There is no XCTest target: these are source scans over comment-stripped Swift, each brace-bound
 to the declaration it judges and mutation-checked in memory below (every mutation must fail its
@@ -55,7 +58,7 @@ _PATHS = {
 
 _TRANSPORTS = {
     "request<T>": "func request<T: Decodable>(",
-    "request(void)": "func request(endpoint: APIEndpoint, allowAuthRetry: Bool = true)",
+    "request(void)": "func request(endpoint: APIEndpoint, allowAuthRetry: Bool = true, tiedTo tie: ResendTie? = nil)",
     "downloadData": "func downloadData(endpoint: APIEndpoint,",
     "openStream": "private func openStream(endpoint: APIEndpoint,",
 }
@@ -87,6 +90,15 @@ _STREAM_TURN = "private func streamMessageToSession(sessionId: String, message: 
 _OPENING = ("{ let startedFor = account(of: authToken) "
             "await refreshArmedTokenIfExpired(for: endpoint) "
             "try ensureSameAccount(as: startedFor) ")
+# The three transports that re-send by calling themselves again (review #4, B3): a re-send starts from
+# the account its first try was tied to, and each re-send hands that tie on.
+_RECURSING = ("request<T>", "request(void)", "downloadData")
+_TIED_START = "{ let startedFor = tie?.account ?? account(of: authToken) "
+_TIED_OPENING = (_TIED_START + "await refreshArmedTokenIfExpired(for: endpoint) "
+                 "try ensureSameAccount(as: startedFor) ")
+_RESEND_TIE = "let tie = try resendTie(for: request, startedFor: startedFor)"
+_RESEND_TIE_HEADER = "private func resendTie(for request: URLRequest, startedFor: String?) throws -> ResendTie"
+_TIE_TYPE = "nonisolated struct ResendTie: Sendable"
 _SLEEP = "try await Task.sleep(nanoseconds: 1_000_000_000)"
 
 
@@ -187,15 +199,22 @@ def _check_every_transport_ties_its_send_to_its_account(s: dict[str, str]) -> No
     api = s["client"]
     for name, header in _TRANSPORTS.items():
         body = _flat(_block(api, header))
-        assert body.startswith(_OPENING), (
+        recursing = name in _RECURSING
+        if recursing:
+            assert body.startswith(_TIED_START), (
+                f"{name}: a re-send reads the armed token again instead of the account its first try "
+                "went out for"
+            )
+        opening = _TIED_OPENING if recursing else _OPENING
+        assert body.startswith(opening), (
             f"{name}: the account the request started for is not read before the pre-flight and "
             "checked after it"
         )
-        assert body.count("startedFor") == 2, (
+        assert body.replace(_RESEND_TIE, "").count("startedFor") == 2, (
             f"{name}: the account the request started for is not read before the pre-flight and "
             "checked after it"
         )
-        rest = body[len(_OPENING):]
+        rest = body[len(opening):]
         if name == "openStream":
             assert rest.startswith("var carried: String? do { return try await openStreamOnce("
                                    "endpoint: endpoint, carried: &carried) }"), (
@@ -208,7 +227,7 @@ def _check_every_transport_ties_its_send_to_its_account(s: dict[str, str]) -> No
                 "and checked after it"
             )
         carried = _CARRIED[name]
-        tie = f"try ensureSameAccount(as: account(of: {carried}))"
+        tie = _RESEND_TIE if recursing else f"try ensureSameAccount(as: account(of: {carried}))"
         arms = re.findall(r"if case \.refreshed = outcome \{ (.*?) return try await ", body)
         assert arms == [tie], (
             f"{name}: a request refreshed across an account change is re-sent with the new "
@@ -237,10 +256,32 @@ def _check_every_transport_ties_its_send_to_its_account(s: dict[str, str]) -> No
         assert resend == [tie], (
             f"{name}: the dead path's tokenless re-send goes out with a token a sign-in armed meanwhile"
         )
+        if recursing:
+            # B3: the transport takes the tie as its last, defaulted parameter, and every re-send
+            # passes the one it just checked.
+            signature = api[api.index(header): api.index("{", api.index(header))]
+            sends = re.findall(r"return try await (?:self\.request|downloadData)\(([^()]*)\)", body)
+            handed = re.findall(re.escape(_RESEND_TIE) + r" return try await (?:self\.request|downloadData)\(", body)
+            assert re.search(r"tiedTo tie: ResendTie\? = nil\s*\)", signature) and sends \
+                and all(a.strip().endswith(", tiedTo: tie") for a in sends) \
+                and body.count("tiedTo: tie") == len(sends) == len(handed), (
+                f"{name}: a re-send does not hand on the account its first try went out for"
+            )
     for name in ("request<T>", "downloadData"):
         assert re.search(re.escape(_SLEEP), _flat(_block(api, _TRANSPORTS[name]))), (
             f"{name}: its 5xx retry moved — this scan has drifted"
         )
+    helper = _flat(_block(api, _RESEND_TIE_HEADER))
+    assert helper == ("{ let tie = ResendTie(account(of: Self.bearer(of: request)) ?? startedFor) "
+                      "try ensureSameAccount(as: tie.account) return tie }"), (
+        "resendTie no longer checks a re-send against, and ties it to, the token its first try carried "
+        "(else the account it started for)"
+    )
+    kind = _flat(_block(api, _TIE_TYPE))
+    assert kind == ("{ fileprivate let account: String? "
+                    "fileprivate init(_ account: String?) { self.account = account } }"), (
+        "ResendTie can be made, or read, outside APIClient"
+    )
     once = _flat(_block(api, _STREAM_ONCE))
     built = once.find("var request = try buildRequest(for: endpoint)")
     noted = once.find("carried = Self.bearer(of: request)")
@@ -495,9 +536,14 @@ MUTATIONS = [
     # F1: the capture, the check after the pre-flight, each `.refreshed` arm, each 5xx retry.
     ("capture-after-preflight", "client",
      _in(_TRANSPORTS["downloadData"], _replace(
+         f"{_I8}let startedFor = tie?.account ?? account(of: authToken)\n{_I8}await refreshArmedTokenIfExpired(for: endpoint)\n",
+         f"{_I8}await refreshArmedTokenIfExpired(for: endpoint)\n{_I8}let startedFor = tie?.account ?? account(of: authToken)\n")),
+     "account_tie", "downloadData: a re-send reads the armed token again"),
+    ("stream-capture-after-preflight", "client",
+     _in(_TRANSPORTS["openStream"], _replace(
          f"{_I8}let startedFor = account(of: authToken)\n{_I8}await refreshArmedTokenIfExpired(for: endpoint)\n",
          f"{_I8}await refreshArmedTokenIfExpired(for: endpoint)\n{_I8}let startedFor = account(of: authToken)\n")),
-     "account_tie", "downloadData: the account the request started for is not read before the pre-flight"),
+     "account_tie", "openStream: the account the request started for is not read before the pre-flight"),
     ("no-check-before-build", "client",
      _in(_TRANSPORTS["request(void)"], _replace(f"{_I8}try ensureSameAccount(as: startedFor)\n", "")),
      "account_tie", "request(void): the account the request started for is not read before the pre-flight"),
@@ -513,14 +559,17 @@ MUTATIONS = [
      "account_tie", "openStream: a request refreshed across an account change is re-sent"),
     ("refresh-check-on-the-current-token", "client",
      _in(_TRANSPORTS["request(void)"], _replace(
-         f"{_I16}if case .refreshed = outcome {{\n{_I20}try ensureSameAccount(as: account(of: Self.bearer(of: request)))\n",
-         f"{_I16}if case .refreshed = outcome {{\n{_I20}try ensureSameAccount(as: account(of: authToken))\n")),
+         f"{_I16}if case .refreshed = outcome {{\n{_I20}let tie = try resendTie(for: request, startedFor: startedFor)\n",
+         f"{_I16}if case .refreshed = outcome {{\n{_I20}try ensureSameAccount(as: account(of: authToken))\n"
+         f"{_I20}let tie = ResendTie(account(of: authToken))\n")),
      "account_tie", "request(void): a request refreshed across an account change is re-sent"),
     ("retry-unchecked", "client",
      _in(_TRANSPORTS["request<T>"], _replace(
-         f"{_I16}try ensureSameAccount(as: account(of: Self.bearer(of: request)))\n"
-         f"{_I16}return try await self.request(endpoint: endpoint, responseType: responseType, retryCount: retryCount - 1",
-         f"{_I16}return try await self.request(endpoint: endpoint, responseType: responseType, retryCount: retryCount - 1")),
+         f"{_I16}let tie = try resendTie(for: request, startedFor: startedFor)\n"
+         f"{_I16}return try await self.request(endpoint: endpoint, responseType: responseType, retryCount: retryCount - 1, "
+         "allowAuthRetry: allowAuthRetry, tiedTo: tie)",
+         f"{_I16}return try await self.request(endpoint: endpoint, responseType: responseType, retryCount: retryCount - 1, "
+         "allowAuthRetry: allowAuthRetry)")),
      "account_tie", "request<T>: a 5xx retry is re-sent after its pause without checking the account"),
     ("dead-path-judges-the-current-token", "client",
      _in(_TRANSPORTS["downloadData"], _replace("carried: Self.bearer(of: request)) {", "carried: authToken) {")),
@@ -551,9 +600,38 @@ MUTATIONS = [
     # D2: the dead path's tokenless re-send, unchecked as it was.
     ("dead-path-resend-unchecked", "client",
      _in(_TRANSPORTS["downloadData"], _replace(
-         f"carried: Self.bearer(of: request)) {{\n{_I20}try ensureSameAccount(as: account(of: Self.bearer(of: request)))\n",
-         "carried: Self.bearer(of: request)) {\n")),
+         f"carried: Self.bearer(of: request)) {{\n{_I20}let tie = try resendTie(for: request, startedFor: startedFor)\n"
+         f"{_I20}return try await downloadData(endpoint: endpoint, retryCount: retryCount, allowAuthRetry: false, tiedTo: tie)",
+         f"carried: Self.bearer(of: request)) {{\n"
+         f"{_I20}return try await downloadData(endpoint: endpoint, retryCount: retryCount, allowAuthRetry: false)")),
      "account_tie", "downloadData: the dead path's tokenless re-send goes out with a token a sign-in armed"),
+    # B3: a re-send keeps the account its first try went out for.
+    ("resend-reads-the-slot-again", "client",
+     _in(_TRANSPORTS["request<T>"], _replace("let startedFor = tie?.account ?? account(of: authToken)",
+                                             "let startedFor = account(of: authToken)")),
+     "account_tie", "request<T>: a re-send reads the armed token again instead of the account its first try"),
+    ("resend-prefers-the-slot", "client",
+     _in(_TRANSPORTS["request(void)"], _replace("let startedFor = tie?.account ?? account(of: authToken)",
+                                                "let startedFor = account(of: authToken) ?? tie?.account")),
+     "account_tie", "request(void): a re-send reads the armed token again instead of the account its first try"),
+    ("resend-drops-its-tie", "client",
+     _in(_TRANSPORTS["downloadData"], _replace("allowAuthRetry: allowAuthRetry, tiedTo: tie)",
+                                               "allowAuthRetry: allowAuthRetry)")),
+     "account_tie", "downloadData: a re-send does not hand on the account its first try went out for"),
+    ("resend-tie-parameter-gone", "client",
+     _replace(f"{_I8}allowAuthRetry: Bool = true,\n{_I8}tiedTo tie: ResendTie? = nil\n",
+              f"{_I8}allowAuthRetry: Bool = true\n"),
+     "account_tie", "request<T>: a re-send does not hand on the account its first try went out for"),
+    ("tie-on-the-carried-token-only", "client",
+     _in(_RESEND_TIE_HEADER, _replace("ResendTie(account(of: Self.bearer(of: request)) ?? startedFor)",
+                                      "ResendTie(account(of: Self.bearer(of: request)))")),
+     "account_tie", "resendTie no longer checks a re-send against, and ties it to"),
+    ("tie-unchecked", "client",
+     _in(_RESEND_TIE_HEADER, _replace(f"{_I8}try ensureSameAccount(as: tie.account)\n", "")),
+     "account_tie", "resendTie no longer checks a re-send against, and ties it to"),
+    ("tie-made-anywhere", "client",
+     _in(_TIE_TYPE, _replace("fileprivate init(_ account: String?)", "init(_ account: String?)")),
+     "account_tie", "ResendTie can be made, or read, outside APIClient"),
     ("stream-dead-path-resend-unchecked", "client",
      _in(_TRANSPORTS["openStream"], _replace(
          f"endpoint: endpoint, carried: carried) {{\n{_I20}try ensureSameAccount(as: account(of: carried))\n",

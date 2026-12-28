@@ -1520,7 +1520,10 @@ struct WhaleFollowPillLabel: View {
 struct AddAssetSheet: View {
     @State private var searchText = ""
     @State private var searchResults: [StockSearchResult] = []
+    /// On from the first letter until its search has finished, so "No results" is only ever said
+    /// by a finished one.
     @State private var isSearching = false
+    @State private var searchFailure: String?
     @State private var isAdding = false
     @State private var addError: String?
     @State private var searchTask: Task<Void, Never>?
@@ -1564,9 +1567,15 @@ struct AddAssetSheet: View {
                         .scrollDismissesKeyboard(.interactively)
                         // Beats the trailing Spacer for the free height (it split it in half).
                         .layoutPriority(1)
-                    } else if isSearching {
+                    } else if isSearching && searchResults.isEmpty {
                         ProgressView()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if let searchFailure {
+                        InlineRetryNotice(
+                            message: searchFailure,
+                            onRetry: { debounceSearch(searchText) }
+                        )
+                        .padding(.horizontal, AppSpacing.lg)
                     } else if searchResults.isEmpty {
                         VStack(spacing: AppSpacing.md) {
                             Image(systemName: "magnifyingglass")
@@ -1659,23 +1668,30 @@ struct AddAssetSheet: View {
     private func debounceSearch(_ query: String) {
         searchTask?.cancel()
         addError = nil
+        searchFailure = nil
 
-        guard !query.isEmpty else {
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             searchResults = []
+            isSearching = false
             return
         }
+        isSearching = true
 
         searchTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 300_000_000) // 300ms debounce
             guard !Task.isCancelled else { return }
 
-            isSearching = true
             do {
-                searchResults = try await stockRepository.searchStocks(query: query, limit: 10)
+                let found = try await stockRepository.searchStocks(query: query, limit: 10)
+                // Overtaken by the next letter: its search owns the sheet now.
+                guard !Task.isCancelled else { return }
+                searchResults = found
                 print("[AddAsset] ✅ Search returned \(searchResults.count) results for '\(query)'")
             } catch {
+                guard !Task.isCancelled else { return }
                 print("[AddAsset] ❌ Search failed: \(error)")
                 searchResults = []
+                searchFailure = AppError.from(error).message
             }
             isSearching = false
         }

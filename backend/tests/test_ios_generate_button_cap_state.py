@@ -115,3 +115,40 @@ def test_content_view_passes_the_cap_as_its_own_state():
     assert "isEnabled: viewModel.canStartNewGeneration" in call
     assert "onViewProgress: { viewModel.selectedTab = .reports }" in call
     assert "isLoading" not in call, "the cap is fed into a loading flag again"
+
+
+# ── Too few credits: the tap answers, the button never goes dead (2026-12-27) ─
+
+
+def test_too_few_credits_does_not_switch_the_button_off():
+    """A balance below the cost used to disable the button, so the only thing that opens Buy
+    Credits from this tab (the tap) could not happen: a grey button, no reason, no way to buy."""
+    vm = _code(_VM)
+    can = _decl_block(vm, "var canGenerateAnalysis: Bool")
+    assert "!searchText.isEmpty" in can, "the button works with no company chosen"
+    start = _decl_block(vm, "var canStartNewGeneration: Bool")
+    assert "activeGenerationCount < maxConcurrentGenerations" in start and "canGenerateAnalysis" in start
+    for name, body in (("canGenerateAnalysis", can), ("canStartNewGeneration", start)):
+        assert not re.search(r"credit|analysisCost", body, flags=re.I), (
+            f"{name} reads the balance again: below the cost the button goes grey and the tap "
+            "that opens Buy Credits can never happen")
+
+
+def test_the_tap_without_enough_credits_offers_to_buy_before_anything_is_sent():
+    body = _decl_block(_code(_VM), "func generateAnalysis()")
+    check = "if let balance = creditBalance, balance.credits < analysisCost.credits"
+    assert body.count(check) == 1, "the client-side balance check is gone or doubled"
+    gate = _decl_block(body, check)
+    assert "AppActions.shared.handleError(" in gate, (
+        "the refusal left the global error host, whose button opens Buy Credits")
+    assert ("AppError.insufficientCredits(required: analysisCost.credits, "
+            "available: balance.credits)") in gate
+    assert re.search(r"\breturn\s*\}\s*$", gate), "a run that cannot be paid for goes on"
+    at = body.index(check)
+    for later in ("selectedTab = .reports", "generateAndMonitorResearch("):
+        assert at < body.index(later), f"`{later}` happens before the balance is checked"
+    # The message's own button: `.upgrade` is what the root turns into the Buy Credits sheet.
+    actions = _decl_block(
+        _code(_IOS / "Core/Utilities/AppError.swift"), "var suggestedAction: ErrorAction")
+    arm = actions[actions.index("case .insufficientCredits"):]
+    assert arm[arm.index("return "):].startswith("return .upgrade")

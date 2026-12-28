@@ -153,7 +153,6 @@ struct CryptoDetailView: View {
                             dataRange: viewModel.chartDataRange,
                             dataInterval: viewModel.chartDataInterval
                         )
-                        .padding(.top, AppSpacing.lg)
 
                         // The 2Y pill replaces 5Y/ALL on crypto because CoinGecko Basic
                         // serves 730 days and 401s past it (`CRYPTO_HISTORY_YEARS`).

@@ -262,7 +262,6 @@ struct TickerDetailView: View {
                             offersOvernight: viewModel.offersOvernight,
                             sessionIsComplete: viewModel.chartSessionIsComplete
                         )
-                        .padding(.top, AppSpacing.lg)
                     }
                 } tabs: {
                     TickerDetailTabBar(selectedTab: $viewModel.selectedTab)

@@ -22,6 +22,9 @@ final class SearchViewModel: ObservableObject {
     @Published var searchText: String = ""
     /// Live results for the CURRENT query. Empty whenever the field is empty.
     @Published var results: [SearchResultItem] = []
+    /// The text `results` answer. nil until a search has finished, and again after a failed one:
+    /// only a finished search may say that it found nothing.
+    @Published private(set) var answeredQuery: String?
     @Published var isLoading: Bool = false
     @Published var error: String?
 
@@ -63,8 +66,13 @@ final class SearchViewModel: ObservableObject {
                 if trimmed.isEmpty {
                     // Clears the RESULTS only. History is durable and owned by
                     // SearchHistoryStore — emptying the field must not erase it, which is
-                    // precisely what the old shared array did.
+                    // precisely what the old shared array did. A search still on its way is
+                    // dropped with them: nobody waits for its answer or its failure any more.
+                    self.searchTask?.cancel()
                     self.results = []
+                    self.answeredQuery = nil
+                    self.error = nil
+                    self.isLoading = false
                     return
                 }
                 self.searchTask?.cancel()
@@ -95,13 +103,29 @@ final class SearchViewModel: ObservableObject {
 
         do {
             let stocks = try await stockRepository.searchStocks(query: query, limit: 10)
+            // Overtaken by the next letter: the search that replaced this one owns the screen.
+            guard !Task.isCancelled else { return }
             results = stocks.map(Self.resultItem(from:))
+            answeredQuery = query
         } catch {
+            // The same, for the failure a cancelled request ends in. It used to raise an empty
+            // warning box and put the spinner out while the next search was still running.
+            guard !Task.isCancelled else { return }
             Self.log.error("search failed — \(type(of: error), privacy: .public): \(error.localizedDescription, privacy: .public)")
-            self.error = AppError.from(error).message
+            results = []
+            answeredQuery = nil
+            let appError = AppError.from(error)
+            self.error = appError.isCancellation ? nil : appError.message
         }
 
         isLoading = false
+    }
+
+    /// The text a finished search found nothing for, else nil. Like the rows, it stays until the
+    /// next answer arrives, so it does not blink between two letters; it names its own text, so
+    /// it is true meanwhile.
+    var nothingFoundFor: String? {
+        results.isEmpty ? answeredQuery : nil
     }
 
     private static func resultItem(from stock: StockSearchResult) -> SearchResultItem {

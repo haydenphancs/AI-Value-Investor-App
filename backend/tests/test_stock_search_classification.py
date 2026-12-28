@@ -266,15 +266,17 @@ def test_normalize_company_name():
 # ── Endpoint-level: crypto must not shadow a same-ticker stock; row resilience ─
 
 import app.api.v1.endpoints.stocks as stocks_ep
-from app.services import stock_search_service
+from app.services import search_name_index, stock_search_service
 
 
 @pytest.fixture(autouse=True)
 def _no_active_listing_directory(monkeypatch):
     """These tests pin the handler's own merge and resilience, not liveness. With no
     stub the search would schedule a real actively-trading-list fetch (conftest blocks
-    the network and fails the session on the attempt); None is the fail-open path."""
+    the network and fails the session on the attempt); None is the fail-open path. Nor the
+    company list another test may have left in memory (test_search_name_index.py owns it)."""
     monkeypatch.setattr(stock_search_service, "get_active_listings", lambda: None)
+    monkeypatch.setattr(search_name_index, "current_index", lambda: None)
 
 
 class _FakeFMP:

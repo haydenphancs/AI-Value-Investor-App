@@ -143,7 +143,6 @@ struct ETFDetailView: View {
                             dataInterval: viewModel.chartDataInterval,
                             afterHoursTail: viewModel.extendedHours?.tail
                         )
-                        .padding(.top, AppSpacing.lg)
                     } else if let errorMessage = viewModel.errorMessage {
                         // The ViewModel has been writing this message all along and
                         // nothing rendered it: on failure the screen fell through to

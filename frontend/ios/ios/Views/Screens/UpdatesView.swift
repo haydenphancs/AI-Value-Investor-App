@@ -1148,7 +1148,10 @@ struct TickerSearchSheet: View {
 
     @State private var searchText = ""
     @State private var searchResults: [TickerSearchItem] = []
+    /// On from the first letter until its search has finished, so "No results" is only ever said
+    /// by a finished one.
     @State private var isSearching = false
+    @State private var searchFailure: String?
     @State private var searchTask: Task<Void, Never>?
     @Environment(\.dismiss) private var dismiss
 
@@ -1163,17 +1166,18 @@ struct TickerSearchSheet: View {
     /// list of 15 symbols, so searching for anything else returned "No results".
     private func runSearch(_ query: String) {
         searchTask?.cancel()
+        searchFailure = nil
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 1 else {
             searchResults = []
             isSearching = false
             return
         }
+        isSearching = true
         searchTask = Task {
             try? await Task.sleep(nanoseconds: 300_000_000)   // debounce keystrokes
+            // Overtaken by the next letter, here and below: its search owns the sheet now.
             if Task.isCancelled { return }
-            isSearching = true
-            defer { isSearching = false }
             do {
                 let results: [StockSearchResult] = try await APIClient.shared.request(
                     endpoint: .searchStocks(query: trimmed, limit: 25),
@@ -1197,8 +1201,10 @@ struct TickerSearchSheet: View {
             } catch {
                 if Task.isCancelled { return }
                 searchResults = []
+                searchFailure = AppError.from(error).message
                 print("⚠️ TickerSearch: search failed for '\(trimmed)': \(AppError.from(error).message)")
             }
+            isSearching = false
         }
     }
 
@@ -1249,6 +1255,13 @@ struct TickerSearchSheet: View {
                             .padding(.top, AppSpacing.md)
                         }
                         .scrollDismissesKeyboard(.interactively)
+                    } else if let searchFailure {
+                        InlineRetryNotice(
+                            message: searchFailure,
+                            onRetry: { runSearch(searchText) }
+                        )
+                        .padding(AppSpacing.lg)
+                        Spacer()
                     } else if searchResults.isEmpty && !isSearching {
                         Spacer()
                         Text("No results found")

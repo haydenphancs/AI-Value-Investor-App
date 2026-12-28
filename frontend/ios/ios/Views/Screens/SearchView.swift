@@ -11,7 +11,7 @@
 //  points apart claiming the same thing.
 //
 //  TWO STATES, and keeping them apart is the point:
-//    field has text → live Results
+//    field has text → live Results, or "Nothing found"
 //    field empty    → Recent Searches (durable history), then the trending chips
 //  They used to share one array, which is why "Recent Searches" was never a history at all.
 //
@@ -80,6 +80,7 @@ struct SearchView: View {
                         } else {
                             SearchResultsSection(
                                 items: viewModel.results,
+                                nothingFoundFor: viewModel.nothingFoundFor,
                                 onItemTapped: viewModel.selectSearchResult
                             )
                         }

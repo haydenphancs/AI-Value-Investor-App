@@ -327,6 +327,16 @@ def _cache_set(key: str, value: Any) -> None:
 _UNIVERSE_KEY = "price:universe"
 
 
+def peek_universe() -> Optional[Dict[str, Dict[str, Any]]]:
+    """The screener universe in memory, HOWEVER OLD, or None. Never a read and never a drop.
+
+    For a reader of names and rough sizes only (`search_name_index`: finding a company by its
+    name). Anything that shows a price goes through `get_quotes`, which checks the age.
+    """
+    entry = _cache.get(_UNIVERSE_KEY)
+    return entry[1] if entry is not None else None
+
+
 def _universe_in_closed_window(stamp: float, now: float) -> bool:
     """True when a universe entry stamped at ``stamp`` and read at ``now`` (epoch s) both
     fall in `session_phase() == SESSION_CLOSED` — the one closed window (see

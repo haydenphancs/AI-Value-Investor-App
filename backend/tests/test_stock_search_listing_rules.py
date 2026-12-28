@@ -25,8 +25,16 @@ import pytest
 
 import app.api.v1.endpoints.stocks as stocks_ep
 from app.schemas.stock import StockSearchResult
+from app.services import search_name_index
 from app.services import stock_search_service as svc
 from app.services.stock_search_service import _issuer_key, refine_listings
+
+
+@pytest.fixture(autouse=True)
+def _no_company_list_in_memory(monkeypatch):
+    """The route tests here pin the provider's rows, never the company list another test may
+    have left in memory (test_search_name_index.py owns that)."""
+    monkeypatch.setattr(search_name_index, "current_index", lambda: None)
 
 # (symbol, name, exchange, type, active)
 Row = Tuple[str, str, str, str, bool]

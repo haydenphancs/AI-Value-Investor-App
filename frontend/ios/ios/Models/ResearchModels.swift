@@ -933,6 +933,24 @@ enum ReportTimeSection: String, CaseIterable {
     }
 }
 
+/// What the Reports list knows, which an empty array alone cannot say.
+///
+/// The tab used to read every empty list as a first run, so while the first load was still
+/// running, and after it had failed, an owner of fifty paid reports was told "No analyses yet"
+/// over a "Generate your first analysis" button (2026-12-27).
+enum ReportsListPhase: Equatable {
+    /// No list answer yet for this identity: the first read is running or about to.
+    case loading
+    /// The rows are what the server last said, so an empty list is a true statement.
+    case loaded
+    /// Rows are on screen, but the newest full load (tab entry, pull-to-refresh) brought no list.
+    /// Never set by the 5 s poll: a note that came and went with one lost tick on mobile data
+    /// would be the "blink" a tester reported.
+    case stale
+    /// The newest read failed and there were no rows to keep. Carries the mapped message.
+    case failed(message: String)
+}
+
 /// One time-grouped section of the Reports list. A struct (not a tuple) so it's
 /// `Identifiable` — SwiftUI `ForEach` can't key off a tuple element.
 struct ReportSectionGroup: Identifiable {

@@ -125,9 +125,18 @@ class ResearchViewModel: ObservableObject {
     /// refuses to prompt in this window anyway, so the button would do nothing.
     @Published private(set) var isReconnectingReports: Bool = false
 
-    /// When `loadBackendData()` last completed. Drives `loadIfStale()` so re-entering the tab
-    /// does not refetch on every switch. Deliberately NOT set on a pass APIClient refused
-    /// (signed out / reconnecting) — those must stay eligible for an immediate reload.
+    /// What the Reports list may say about `reports` (see `ReportsListPhase`). `private(set)`: only
+    /// an outcome of the list load, a retry or an identity change moves it.
+    @Published private(set) var reportsPhase: ReportsListPhase = .loading
+
+    /// Counts the list ANSWERS applied to `reports` — not refusals, failures or dropped answers.
+    /// `performBackendLoad` compares it across its run to know whether a list arrived.
+    private var appliedReportAnswers = 0
+
+    /// When `loadBackendData()` last brought a list. Drives `loadIfStale()` so re-entering the
+    /// tab does not refetch on every switch. Deliberately NOT set on a pass APIClient refused
+    /// (signed out / reconnecting) nor on one whose list never arrived — those must stay
+    /// eligible for an immediate reload.
     private var lastLoadedAt: Date?
 
     /// Request ordering for `loadReports()`. Its callers overlap (the 5 s poll, every running
@@ -453,7 +462,10 @@ class ResearchViewModel: ObservableObject {
             // instantly without ever loading. That is a silently skipped refresh —
             // and for `handleIdentityChange` it would mean adopting a load that
             // completed under the PREVIOUS identity.
-            self.loadTask = nil
+            //
+            // Not when `retryReportsLoad()` cancelled this one: the slot already holds its
+            // replacement.
+            if !Task.isCancelled { self.loadTask = nil }
         }
         loadTask = task
         await task.value
@@ -461,6 +473,7 @@ class ResearchViewModel: ObservableObject {
 
     private func performBackendLoad() async {
         let epoch = identityEpoch
+        let answersBefore = appliedReportAnswers
         async let reportsTask: () = loadReports()
         async let creditsTask: () = loadCredits()
         async let trendingTask: () = loadTrending()
@@ -474,7 +487,47 @@ class ResearchViewModel: ObservableObject {
         // superseded, so stamping it would let the window suppress the new account's load.
         guard epoch == identityEpoch else { return }
         if !requiresSignInForReports && !isReconnectingReports {
-            lastLoadedAt = Date()
+            if appliedReportAnswers != answersBefore {
+                lastLoadedAt = Date()
+            } else if !Task.isCancelled {
+                // The list never arrived. Stamping this pass kept "No analyses yet" on screen
+                // for five minutes after the server was back. (Cancelled = a retry replaced this
+                // load, and that one speaks for the list.)
+                noteReportsDidNotArrive()
+            }
+        }
+    }
+
+    /// A full load ended without a list. `loadReports()` has already said why when there were no
+    /// rows (`.failed`); this covers what it cannot: rows still on screen (a pull-to-refresh that
+    /// fails must not end without a word), and a first load that ended with no outcome at all (a
+    /// cancelled request), which would otherwise spin forever.
+    private func noteReportsDidNotArrive() {
+        if !reports.isEmpty {
+            reportsPhase = .stale
+        } else if reportsPhase == .loading {
+            reportsPhase = .failed(message: AppError.unknown(message: "").message)
+        }
+    }
+
+    /// "Try Again" on the list's failed or not-refreshed notice.
+    ///
+    /// The notice goes away at the tap (a spinner, or the bare rows), so a slow retry never looks
+    /// like a dead button; it comes back if this load fails too.
+    ///
+    /// REPLACES a load that is still running instead of joining it: that load's list read may be
+    /// the very one that failed while a slower request keeps it open, and joining would end the
+    /// retry without asking for the list at all.
+    ///
+    /// The poll is re-armed as on tab entry: it ends itself on an empty list, so after a failed
+    /// first load nothing else would move a report that is still running.
+    func retryReportsLoad() {
+        if isDeletingReports { return }   // its own last step re-reads the list
+        reportsPhase = reports.isEmpty ? .loading : .loaded
+        loadTask?.cancel()
+        Task { [weak self] in
+            await self?.loadBackendData()
+            self?.startReportsPolling()
         }
     }
 
@@ -483,8 +536,12 @@ class ResearchViewModel: ObservableObject {
     /// Mirrors `HomeDashboardViewModel.loadIfStale` so tab re-entry is cheap. A signed-out or
     /// mid-restore state is never "fresh" (see `loadBackendData`), so arriving on the tab after
     /// signing in always refetches.
+    ///
+    /// Nor is a list whose newest read brought nothing. The stamp dates the last GOOD answer: with
+    /// the stamp alone, a refresh that failed a minute after it left "Couldn't refresh your
+    /// analyses" up for the rest of the window, over a server that was long back.
     func loadIfStale(maxAge: TimeInterval = ResearchViewModel.stalenessWindow) async {
-        if let last = lastLoadedAt, Date().timeIntervalSince(last) < maxAge { return }
+        if reportsPhase == .loaded, let last = lastLoadedAt, Date().timeIntervalSince(last) < maxAge { return }
         await loadBackendData()
     }
 
@@ -515,6 +572,8 @@ class ResearchViewModel: ObservableObject {
         isSelectingReports = false
         creditBalance = nil
         lastLoadedAt = nil
+        // The next identity's list is unread, not empty.
+        reportsPhase = .loading
         identityEpoch &+= 1
         // Every list answer still in flight was asked for by the PREVIOUS identity: none of
         // them may land in this ViewModel (auth.md §7), so mark them all as superseded.
@@ -557,7 +616,10 @@ class ResearchViewModel: ObservableObject {
         savedPersonaKeys = Self.storedPersonaFilter()
 
         // Fetch only if the user is actually looking at this tab. Clearing above nils the
-        // freshness stamp, so `.task(id: isActiveTab)` re-loads on the next activation.
+        // freshness stamp, so `.task(id: isActiveTab)` re-loads on the next activation — a load
+        // of its own: joined, one still running for the previous identity would end with nothing
+        // applied and leave "Loading your analyses…" up for good.
+        if !isActiveTab { loadTask?.cancel() }
         guard isActiveTab else { return }
         // Wait out a load already in flight instead of JOINING it: its reports answer was just
         // marked superseded, so joining would end this reload with nothing applied.
@@ -729,6 +791,8 @@ class ResearchViewModel: ObservableObject {
             self.reports = backendReports
                 .filter { !dismissedReportIds.contains($0.id) }
                 .map { AnalysisReport.from($0) }
+            appliedReportAnswers &+= 1
+            reportsPhase = .loaded
             applyClientSideTimeoutPass(serverTruth: true)
             sortReports()
             applyLiveProgress()   // keep the in-flight row at the live stream %
@@ -752,6 +816,8 @@ class ResearchViewModel: ObservableObject {
                 // No token armed, so APIClient refused before any I/O. The newest truth about
                 // the session: an OLDER armed answer landing later must not lift this gate.
                 reportsAppliedSeq = seq
+                // The rows go below: whatever lifts the gate must read them again first.
+                reportsPhase = .loading
                 // Drop rows nothing can refresh, and say WHY the list is empty: "Reconnecting…"
                 // for a stored credential that is healing (auth.md §5), the sign-in prompt
                 // otherwise. A refusal is neither a sync failure nor an alert — the 5 s poll
@@ -771,7 +837,10 @@ class ResearchViewModel: ObservableObject {
                 "code": .string(appError.analyticsCode),
             ])
             if reports.isEmpty {
-                self.error = appError.message
+                reportsPhase = .failed(message: appError.message)
+                // The box is for the Research side, where the list is not in view. On the Reports
+                // side the list says it itself, with a Try Again the box would only cover.
+                if selectedTab != .reports { self.error = appError.message }
             } else {
                 // Network blip with rows already on screen — keep them but still age out the
                 // stale ones, and don't overwrite what the user is looking at. NOT server
@@ -1640,6 +1709,9 @@ class ResearchViewModel: ObservableObject {
             guard let bid = report.backendId else { return false }
             return ids.contains(bid)
         }
+        // Whether any are left is only known from the closing read below: a full page can have
+        // older reports behind it. Not "No analyses yet" for as long as 50 deletes take.
+        if reports.isEmpty, isReportsPageFull || reportsPhase != .loaded { reportsPhase = .loading }
         // Release the client-side concurrency slots too. `inFlightReportIds` gates the
         // Generate button (`isAtConcurrencyCap`), and deleting four still-generating
         // cards used to leave all four ids in it — so the button stayed spinning and
@@ -1953,9 +2025,13 @@ class ResearchViewModel: ObservableObject {
     }
 
     // MARK: - Computed Properties
-    var canGenerateAnalysis: Bool {
-        !searchText.isEmpty && (creditBalance?.credits ?? analysisCost.credits) >= analysisCost.credits
-    }
+    /// A company is chosen. Deliberately says nothing about credits: a balance below the cost
+    /// used to switch the button off, so the tap that opens Buy Credits (`generateAnalysis`,
+    /// `.insufficientCredits`) could never happen, and someone who had run out met a grey button
+    /// with no reason and no way to buy (2026-12-27). Nothing is charged by leaving it active:
+    /// `generateAnalysis()` checks the balance before it sends anything, and the server charges
+    /// atomically.
+    var canGenerateAnalysis: Bool { !searchText.isEmpty }
 
     /// Number of reports this session currently has in flight.
     var activeGenerationCount: Int { inFlightReportIds.count }
@@ -1964,8 +2040,8 @@ class ResearchViewModel: ObservableObject {
     /// disabled under an at-cap notice and can't start another until one finishes.
     var isAtConcurrencyCap: Bool { activeGenerationCount >= maxConcurrentGenerations }
 
-    /// Gate for STARTING a new generation: under the cap, a ticker chosen, and
-    /// enough credits for one more run.
+    /// Whether a tap on Generate does something: under the cap and a ticker chosen. NOT the
+    /// credits gate — that one answers the tap (see `canGenerateAnalysis`).
     var canStartNewGeneration: Bool {
         activeGenerationCount < maxConcurrentGenerations && canGenerateAnalysis
     }

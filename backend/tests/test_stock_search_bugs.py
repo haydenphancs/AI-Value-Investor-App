@@ -15,14 +15,16 @@ import pytest
 
 import app.api.v1.endpoints.stocks as stocks_module
 from app.integrations.fmp import FMPClient
-from app.services import stock_search_service
+from app.services import search_name_index, stock_search_service
 
 
 @pytest.fixture(autouse=True)
 def _no_active_listing_directory(monkeypatch):
     """The handler tests here pin the crypto/equity merge, not liveness: None is the
-    fail-open path, and without it the search would schedule a real list fetch."""
+    fail-open path, and without it the search would schedule a real list fetch. Nor the
+    company list another test may have left in memory (test_search_name_index.py owns it)."""
     monkeypatch.setattr(stock_search_service, "get_active_listings", lambda: None)
+    monkeypatch.setattr(search_name_index, "current_index", lambda: None)
 
 
 def _row(symbol: str, name: str, exchange: str = "NASDAQ",

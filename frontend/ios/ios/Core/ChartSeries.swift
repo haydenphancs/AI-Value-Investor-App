@@ -221,6 +221,43 @@ nonisolated struct ChartSeries: Sendable {
     }
 }
 
+/// The move over the chosen range: its first price to its newest, the two ends of the line a
+/// range opens on. The line's colour and the change printed above the chart both read it, so
+/// they cannot disagree.
+nonisolated struct ChartRangeMove: Equatable, Sendable {
+    /// The first and the newest bar's dates, in the bars' own format. Each price is the close OF
+    /// its date: a weekly or monthly bar is dated by its last session
+    /// (`chart_helper._aggregate_prices`).
+    let startDate: String
+    let endDate: String
+    let first: Double
+    let last: Double
+
+    /// The line ends at or above where it starts.
+    var rose: Bool { last >= first }
+
+    /// In percent. Nil from a first price below zero (WTI, April 2020: -$37.63): a percentage
+    /// of it says nothing.
+    var percent: Double? {
+        guard first > 0 else { return nil }
+        let value = (last - first) / first * 100
+        return value.isFinite ? value : nil
+    }
+}
+
+extension ChartSeries {
+    /// The chosen range's own move, whatever part of the chart is panned or zoomed into view.
+    /// Nil with fewer than two bars in the range, or when either end is no price: a close of
+    /// exactly 0 is a missing row (WTI has settled BELOW zero, so a negative one is a price).
+    var rangeMove: ChartRangeMove? {
+        let start = rangeStartIndex
+        guard start >= 0, start < count - 1, let last = close.last else { return nil }
+        let first = close[start]
+        guard first.isFinite, last.isFinite, first != 0, last != 0 else { return nil }
+        return ChartRangeMove(startDate: dates[start], endDate: dates[count - 1], first: first, last: last)
+    }
+}
+
 /// The range of GLOBAL bar indices a frame draws, plus the fractional slot mapping that
 /// places them. Every renderer, the crosshair and the sub-panes share one of these, so a
 /// bar sits at the same x in every pane.

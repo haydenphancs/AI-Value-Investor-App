@@ -48,7 +48,7 @@ from app.schemas.news import (
     sanitize_article_ids,
 )
 from app.schemas.stock import StockSearchResult
-from app.services import stock_search_service
+from app.services import search_name_index, stock_search_service
 from app.services.stock_search_service import (  # noqa: F401 — re-exported, see search
     _CORP_ENTITY_RE,
     _dedupe_secondary_listings,
@@ -431,7 +431,11 @@ async def search_stocks(
     q: str = Query(..., min_length=1),
     limit: int = Query(10, ge=1, le=50),
 ):
-    """Search stocks and crypto by ticker or name. Crypto matched from local map (zero API cost)."""
+    """Search stocks and crypto by ticker or name. Crypto matched from local map (zero API cost).
+
+    FMP's rows, plus the companies `search_name_index` finds in memory under the name people
+    type ("coca cola", "google"): one set of listing rules, one order.
+    """
     fmp = get_fmp_client()
     try:
         # ── Match crypto from hardcoded map (instant, free) ──
@@ -445,6 +449,8 @@ async def search_stocks(
         if not query_upper:
             return []
 
+        text = search_name_index.read_text(q)
+
         # A 1-char query would substring-match a huge fraction of the crypto map
         # (e.g. "a" hits ~60 coins), flooding the results. For a 1-char query,
         # only an EXACT symbol match (e.g. "V") is meaningful. (The old
@@ -452,7 +458,11 @@ async def search_stocks(
         # the `query_upper in sym` substring test.)
         for sym, name in _CRYPTO_NAMES.items():
             if len(query_upper) >= 2:
-                matched = query_upper in sym or query_lower in name.lower()
+                matched = (
+                    query_upper in sym
+                    or query_lower in name.lower()
+                    or search_name_index.coin_matches(text, sym)  # "doge coin", "ripple"
+                )
             else:
                 matched = sym == query_upper
             if matched:
@@ -465,10 +475,8 @@ async def search_stocks(
                     type="crypto",
                 ))
 
-        # Exact symbol match goes first
-        crypto_results.sort(
-            key=lambda r: (0 if r.symbol == query_upper else 1, r.symbol)
-        )
+        # Alphabetical within each group `arrange` makes of them below.
+        crypto_results.sort(key=lambda r: r.symbol)
 
         # ── FMP search for stocks/ETFs ──
         # A wide upstream window: the listing rules below drop preferreds, notes and dead
@@ -517,7 +525,9 @@ async def search_stocks(
         stock_results: List[StockSearchResult] = []
         seen_stock_symbols: set = set()
 
-        for item in (raw or []):
+        # FMP's rows first, so its own spelling wins for a symbol both hold.
+        names = search_name_index.current_index()
+        for item in [*(raw or []), *search_name_index.find(text, names)]:
             # Per-row resilience: a malformed FMP row (non-dict element, or a
             # non-string name that breaks .lower()) must NOT 502 the whole
             # search and lose every other valid result — skip it and continue.
@@ -531,6 +541,8 @@ async def search_stocks(
                 asset_type = _get_asset_type(item)
                 if asset_type is None or asset_type == "crypto":
                     continue  # international, or prefer our own crypto results
+                if asset_type == "stock" and item.get("isEtf") is True:
+                    asset_type = "etf"  # the list in memory knows; a search row carries no flag
 
                 short_name = _get_exchange_short_name(item)
                 stock_results.append(StockSearchResult(
@@ -564,39 +576,14 @@ async def search_stocks(
             stock_results, query_upper, directory
         )
 
-        # A real company must NEVER be shadowed by a crypto sharing its ticker:
-        # "STX" is Seagate AND Stacks, "SUI" is Sun Communities AND the coin.
-        # Drop the crypto duplicate for any symbol we found as a stock so the
-        # company (which the picker filters to) is always present.
-        #
-        # ⚠️ EXCEPT the symbol the user typed EXACTLY — that carve-out is the fix for a
-        # live bug. `_CRYPTO_NAMES` is keyed on the bare ticker ("BTC", "ETH", "SOL"),
-        # and each of those is ALSO a real US listing (BTC and ETH are AMEX ETFs, SOL an
-        # NYSE equity). So the unconditional filter dropped the coin every time, and the
-        # three largest cryptocurrencies were unfindable — searching "BTC" returned the
-        # BTC *ETF* and never Bitcoin. DOGE worked only because no equity collides.
-        # Verified live before the fix.
-        #
-        # Keeping the exact match satisfies the invariant above in full: nothing is
-        # shadowed, because BOTH now appear. The listing rules above already take the
-        # identical exact-symbol escape hatch for the same reason.
-        crypto_symbols_before = {c.symbol.upper() for c in crypto_results}
-        stock_symbols = {r.symbol.upper() for r in stock_results}
-        crypto_results = [
-            c for c in crypto_results
-            if c.symbol.upper() == query_upper or c.symbol.upper() not in stock_symbols
-        ]
-        if query_upper in crypto_symbols_before and query_upper in stock_symbols:
-            logger.debug(
-                "search %r: keeping the exact-symbol crypto alongside the equity",
-                query_upper,
-            )
-
-        # ── Merge: exact-symbol crypto first, then stocks, then other crypto ──
-        exact_crypto = [r for r in crypto_results if r.symbol == query_upper]
-        other_crypto = [r for r in crypto_results if r.symbol != query_upper]
-        combined = exact_crypto + stock_results + other_crypto
-        return combined[:limit]
+        # A real company must NEVER be shadowed by a crypto sharing its ticker ("STX" is
+        # Seagate AND Stacks), and a coin the user is NAMING must never be hidden by a listing
+        # that owns its ticker: `_CRYPTO_NAMES` is keyed on the bare ticker, and BTC and ETH
+        # are also AMEX ETFs, SOL an NYSE equity. An unconditional filter dropped the coin
+        # every time, and the three largest cryptocurrencies were unfindable. So both rows are
+        # shown for a coin typed by its symbol or by (the beginning of) its name, and a coin
+        # that merely contains the text gives way to the listing.
+        return search_name_index.arrange(stock_results, crypto_results, text, names, limit)
 
     except Exception as e:
         # Honor the iOS APIErrorResponse contract for known upstream failures

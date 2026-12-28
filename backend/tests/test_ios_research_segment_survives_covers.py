@@ -847,9 +847,9 @@ _MUTATIONS = [
      ((_ACTIVATE_IN_VM, "    func researchTabDidAppear() {\n"),),
      _T5W, "ResearchViewModel.researchTabDidActivate() is gone"),
     ("M16c-vm-activates-from-loadIfStale", _VM,
-     (("        if let last = lastLoadedAt, Date().timeIntervalSince(last) < maxAge { return }\n"
+     (("        if reportsPhase == .loaded, let last = lastLoadedAt, Date().timeIntervalSince(last) < maxAge { return }\n"
        "        await loadBackendData()\n",
-       "        if let last = lastLoadedAt, Date().timeIntervalSince(last) < maxAge { return }\n"
+       "        if reportsPhase == .loaded, let last = lastLoadedAt, Date().timeIntervalSince(last) < maxAge { return }\n"
        "        researchTabDidActivate()\n        await loadBackendData()\n"),),
      _T5W, "ResearchViewModel names researchTabDidActivate 2 times"),
     ("M16d-vm-weak-self-activation", _VM,

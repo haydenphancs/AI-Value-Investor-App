@@ -29,7 +29,8 @@ send the request, and decide from the OUTCOME. `.getMyReports` and `.getUserCred
 4. `loadCredits` the same way (refusal arm sets `creditBalance = nil`).
 5. Only an ungated pass is stamped fresh, and (review D2) never a pass that straddled an identity
    change: `performBackendLoad` captures `identityEpoch` before its loads and re-checks it before
-   the byte-identical `if !requiresSignInForReports && !isReconnectingReports {`;
+   the byte-identical `if !requiresSignInForReports && !isReconnectingReports {` (since
+   2026-12-27 it also needs a list that ARRIVED: `test_ios_reports_load_state.py`);
    `handleIdentityChange` bumps it before the `isActiveTab` early return. That stamp is the ONLY
    `lastLoadedAt = Date()` in the file (no other member re-stamps a refused pass, no inout or
    key-path detour, the property stays private), and the identity change clears it before the
@@ -734,9 +735,11 @@ _CATCH_GUARD = "            guard seq > reportsAppliedSeq else {\n" + _CATCH_STA
 _DO_CLEARS = "            requiresSignInForReports = false\n            isReconnectingReports = false\n"
 _FAIL_CLEARS = _DO_CLEARS + "            Analytics.shared.track("
 _FAILURE_ANALYTICS = "            Analytics.shared.track(.backgroundSyncFailed"
-_STAMP = (
+_STAMP_HEAD = (
     "        if !requiresSignInForReports && !isReconnectingReports {\n"
-    "            lastLoadedAt = Date()\n        }\n")
+    "            if appliedReportAnswers != answersBefore {\n")
+# Re-derived 2026-12-27: the stamp also needs a list that arrived (test_ios_reports_load_state.py).
+_STAMP = _STAMP_HEAD + "                lastLoadedAt = Date()\n"
 _FANOUT = (
     "        async let reportsTask: () = loadReports()\n"
     "        async let creditsTask: () = loadCredits()\n"
@@ -791,7 +794,7 @@ _CREDITS_REFUSAL_CLEAR = _CREDITS_REFUSAL_GUARD + "                creditBalance
 _SEQ_BUMP = "        reportsRequestSeq &+= 1\n        let seq = reportsRequestSeq\n"
 _PERFORM_HEAD = "    private func performBackendLoad() async {\n        let epoch = identityEpoch\n"
 _STALE_CHECK = (
-    "        if let last = lastLoadedAt, Date().timeIntervalSince(last) < maxAge { return }\n")
+    "        if reportsPhase == .loaded, let last = lastLoadedAt, Date().timeIntervalSince(last) < maxAge { return }\n")
 _CREDITS_HEAD = '        let epoch = identityEpoch\n        print("💳'
 _LOAD_IF_STALE_TASK = (
     "        .task(id: isActiveTab) {\n"
@@ -976,8 +979,7 @@ _MUTATIONS = [
      _T10, "loadCredits' refusal arm clears the balance before its identity-epoch guard"),
     # ── freshness (D2) ──
     ("M17-stamp-hoisted", _VM,
-     ((_STAMP, "        lastLoadedAt = Date()\n"
-               "        if !requiresSignInForReports && !isReconnectingReports {\n        }\n"),),
+     ((_STAMP, "        lastLoadedAt = Date()\n" + _STAMP_HEAD),),
      _T5, "lastLoadedAt is stamped outside the gate check"),
     # Re-derived 2026-10-01: loadCredits' refusal arm now carries the same guard (indented
     # deeper, so the bare line occurred twice); the anchor carries the gate check that follows.
@@ -987,7 +989,9 @@ _MUTATIONS = [
        "        if !requiresSignInForReports && !isReconnectingReports {\n"),),
      _T5, "a load that straddled an identity change is stamped fresh"),
     ("M17c-epoch-captured-late", _VM,
-     (("        let epoch = identityEpoch\n" + _FANOUT, _FANOUT + "        let epoch = identityEpoch\n"),),
+     (("        let epoch = identityEpoch\n        let answersBefore = appliedReportAnswers\n" + _FANOUT,
+       "        let answersBefore = appliedReportAnswers\n" + _FANOUT
+       + "        let epoch = identityEpoch\n"),),
      _T5, "performBackendLoad captures the identity epoch after its loads have started"),
     ("M17d-epoch-bumped-only-when-active", _VM,
      (("        identityEpoch &+= 1\n", ""),
@@ -1086,8 +1090,8 @@ _MUTATIONS = [
        "        let epoch = identityEpoch\n"),),
      _T9, "a pre-flight session read gates the Reports/credits load from another member"),
     ("G1b-preflight-in-loadIfStale", _VM,
-     (("        if let last = lastLoadedAt, Date().timeIntervalSince(last) < maxAge { return }\n",
-       "        if let last = lastLoadedAt, Date().timeIntervalSince(last) < maxAge { return }\n"
+     (("        if reportsPhase == .loaded, let last = lastLoadedAt, Date().timeIntervalSince(last) < maxAge { return }\n",
+       "        if reportsPhase == .loaded, let last = lastLoadedAt, Date().timeIntervalSince(last) < maxAge { return }\n"
        "        guard AppActions.shared.isSignedIn else { return }\n"),),
      _T9, "a pre-flight session read gates the Reports/credits load from another member"),
     ("G1c-preflight-in-poll-loop", _VM,
@@ -1106,8 +1110,8 @@ _MUTATIONS = [
        "    private func performBackendLoad() async {\n")),
      _T9, "a pre-flight session read gates the Reports/credits load from another member"),
     ("G12-preflight-via-computed-property", _VM,
-     (("        if let last = lastLoadedAt, Date().timeIntervalSince(last) < maxAge { return }\n",
-       "        if let last = lastLoadedAt, Date().timeIntervalSince(last) < maxAge { return }\n"
+     (("        if reportsPhase == .loaded, let last = lastLoadedAt, Date().timeIntervalSince(last) < maxAge { return }\n",
+       "        if reportsPhase == .loaded, let last = lastLoadedAt, Date().timeIntervalSince(last) < maxAge { return }\n"
        "        guard sessionLooksLive else { return }\n"),
       ("    func refresh() async {\n",
        "    private var sessionLooksLive: Bool { AppActions.shared.isRestoringSession == false }\n"

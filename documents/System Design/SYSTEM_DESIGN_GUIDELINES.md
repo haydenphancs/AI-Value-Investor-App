@@ -1479,6 +1479,16 @@ tier: a restart costs one call, reloading ~27k rows over PostgREST is slower tha
 and persisting a bulk FMP symbol list is the redistribution surface migration 157 avoids.
 Parsing it stalls the single worker ~50 ms per refresh (measured 2026-09-25).
 
+**Ticker search also finds a company by the name people type, in the list already in memory.**
+`search_name_index` keeps the names of `price_service`'s screener universe (US listings above $50M)
+folded for search (no punctuation, spaces or accents), rebuilt at most every 15 min from
+`peek_universe()`: no FMP call and no Supabase tier. `GET /stocks/search` adds its matches to FMP's
+rows BEFORE the type and listing rules, then orders the page: the exact ticker, its share classes, the
+company of exactly that name, an everyday name ("google", "tsmc"), then the larger market value first.
+The everyday table names companies by their REGISTERED NAME, never by ticker, because tickers change and
+are handed on; an entry no listing carries any more is logged. With nothing in memory search answers from
+FMP's rows alone, and a fault there costs the names, never the search.
+
 **Tier 1 with no Tier 2, on purpose: the delisted-companies window behind the "Delisted"
 label (2026-11-13).** `app/services/listing_status_service.py` holds FMP's
 `delisted-companies` list (newest first, 100 rows a page) to confirm a delisting before any

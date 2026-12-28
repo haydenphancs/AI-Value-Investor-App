@@ -754,7 +754,8 @@ _FIRST_REFRESHABLE = (
     "        .refreshable {\n            await viewModel.refresh()\n        }\n    }\n\n"
     "    // MARK: - Reports Tab Content")
 _REAL_FAILURE_ALERT = (
-    "            if reports.isEmpty {\n                self.error = appError.message\n            } else {\n")
+    "            if reports.isEmpty {\n"
+    "                reportsPhase = .failed(message: appError.message)\n")
 _BLIP_ELSE = "            } else {\n                // Network blip with rows already on screen"
 _RELEASE_THEN_ASSIGN = "            releaseFinishedSlots(against: backendReports)\n            self.reports"
 _RELEASE_DECL = "    private func releaseFinishedSlots(against backendReports: [BackendReportListItem]) {"

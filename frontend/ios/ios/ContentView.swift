@@ -835,6 +835,7 @@ struct ResearchViewWithBinding: View {
                 // Reports List Section
                 ReportsListSection(
                     sections: viewModel.groupedReports,
+                    phase: viewModel.reportsPhase,
                     sortOption: $viewModel.reportSortOption,
                     searchText: $viewModel.reportSearchText,
                     isSearchActive: $viewModel.isReportSearchActive,
@@ -853,7 +854,8 @@ struct ResearchViewWithBinding: View {
                     // out" are different situations and get different copy + CTA.
                     requiresSignIn: viewModel.requiresSignInForReports,
                     onSignIn: { appState.requestSignIn(for: "see your analyses") },
-                    isReconnecting: viewModel.isReconnectingReports
+                    isReconnecting: viewModel.isReconnectingReports,
+                    onRetryLoad: { viewModel.retryReportsLoad() }
                 )
                 .padding(.top, AppSpacing.sm)
 

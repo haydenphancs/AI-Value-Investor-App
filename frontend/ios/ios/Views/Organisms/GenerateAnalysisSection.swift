@@ -63,10 +63,11 @@ struct GenerateAnalysisSection: View {
             isEnabled: true
         )
 
+        // Too few credits: still active, because the tap is what opens Buy Credits.
         GenerateAnalysisSection(
             cost: .standard,
             remainingCredits: 3,
-            isEnabled: false
+            isEnabled: true
         )
 
         GenerateAnalysisSection(

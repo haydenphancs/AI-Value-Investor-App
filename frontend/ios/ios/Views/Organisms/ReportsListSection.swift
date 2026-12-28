@@ -12,6 +12,9 @@ import SwiftUI
 
 struct ReportsListSection: View {
     let sections: [ReportSectionGroup]
+    /// What an empty `sections` means. No default on purpose: a caller that left it out would be
+    /// back to telling someone whose reports did not load that they have none.
+    let phase: ReportsListPhase
     @Binding var sortOption: ReportSortOption
     @Binding var searchText: String
     @Binding var isSearchActive: Bool
@@ -38,6 +41,8 @@ struct ReportsListSection: View {
     /// button is both wrong and inert (`AppState.requestSignIn` deliberately declines to prompt
     /// while a restore is pending, and shows "Reconnecting your account…" instead).
     var isReconnecting: Bool = false
+    /// "Try Again" on the failed state and on the not-refreshed notice.
+    var onRetryLoad: (() -> Void)?
 
     @State private var showSortMenu = false
 
@@ -49,12 +54,26 @@ struct ReportsListSection: View {
                 searchReveal
             }
 
+            if let notRefreshedMessage {
+                InlineRetryNotice(message: notRefreshedMessage, onRetry: onRetryLoad)
+            }
+
             if sections.isEmpty && isReconnecting {
                 // Checked BEFORE `requiresSignIn`: during a restore we cannot prove the session
                 // yet, but we hold a credential, so "sign in" would be a false statement.
                 reconnectingState
             } else if sections.isEmpty && requiresSignIn {
                 signedOutState
+            } else if sections.isEmpty, phase == .loading {
+                // Before the filter and first-run branches: both state a fact about the user's
+                // reports, and nothing is known until the server has answered.
+                loadingState
+            } else if sections.isEmpty, case .failed(let message) = phase {
+                DetailLoadFailureCard(
+                    message: message,
+                    title: "Couldn't load your analyses",
+                    onRetry: onRetryLoad
+                )
             } else if sections.isEmpty && isFiltered {
                 // A FILTER matched nothing — the user has reports, just not these.
                 // `isFiltered` covers the persona chips as well as the search box:
@@ -64,7 +83,8 @@ struct ReportsListSection: View {
                 // offering to generate their first one.
                 emptyFilterState
             } else if sections.isEmpty {
-                // First run: no reports AND no active search. Without this branch a
+                // First run: the server SAID there are no reports, and no active search.
+                // Without this branch a
                 // brand-new user's first visit to the paid feature was a completely
                 // blank screen under a sort/filter bar.
                 emptyFirstRunState
@@ -275,6 +295,35 @@ struct ReportsListSection: View {
         }
     }
 
+    /// What to say ABOVE rows the newest read did not refresh; nil = nothing to say. The rows
+    /// stay: they are the user's own, only older than they look.
+    private var notRefreshedMessage: String? {
+        switch phase {
+        case .stale:
+            return "Couldn't refresh your analyses."
+        case .failed where !sections.isEmpty:
+            // A run started here while the list itself was unread: its row is not the list.
+            return "Couldn't load your other analyses."
+        case .loading, .loaded, .failed:
+            return nil
+        }
+    }
+
+    /// The list's first read, or a retry of it.
+    private var loadingState: some View {
+        VStack(spacing: AppSpacing.md) {
+            ProgressView()
+                .controlSize(.large)
+
+            Text("Loading your analyses…")
+                .font(AppTypography.body)
+                .foregroundColor(AppColors.textSecondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, AppSpacing.xxxl)
+        .accessibilityElement(children: .combine)
+    }
+
     private var emptyFirstRunState: some View {
         VStack(spacing: AppSpacing.md) {
             Image(systemName: "doc.text.magnifyingglass")
@@ -407,6 +456,7 @@ struct ReportsListSection: View {
     ScrollView {
         ReportsListSection(
             sections: [ReportSectionGroup(section: .recent, reports: AnalysisReport.mockReports)],
+            phase: .stale,
             sortOption: .constant(.dateNewest),
             searchText: .constant(""),
             isSearchActive: .constant(false),
@@ -418,7 +468,26 @@ struct ReportsListSection: View {
             onRetryTapped: { _ in },
             onToggleSelect: { _ in },
             onToggleSelectingMode: { },
-            onTogglePersonaTag: { _ in }
+            onTogglePersonaTag: { _ in },
+            onRetryLoad: { }
+        )
+    }
+    .background(AppColors.background)
+}
+
+#Preview("Failed first load") {
+    ScrollView {
+        ReportsListSection(
+            sections: [],
+            phase: .failed(message: "Unable to connect. Check your internet connection."),
+            sortOption: .constant(.dateNewest),
+            searchText: .constant(""),
+            isSearchActive: .constant(false),
+            isSelecting: .constant(false),
+            selectedIds: [],
+            personaTags: AnalysisPersona.allCases,
+            selectedPersonaKeys: [],
+            onRetryLoad: { }
         )
     }
     .background(AppColors.background)

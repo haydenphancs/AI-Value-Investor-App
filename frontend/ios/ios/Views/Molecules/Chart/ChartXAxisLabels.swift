@@ -31,6 +31,7 @@ struct ChartXAxisLabels: View {
             GeometryReader { geometry in
                 let labels = barLabels(width: geometry.size.width)
                 ZStack(alignment: .topLeading) {
+                    axisAnchor(width: geometry.size.width)
                     ForEach(labels, id: \.index) { label in
                         Text(label.text)
                             .font(.system(size: 10, weight: .regular))
@@ -46,6 +47,17 @@ struct ChartXAxisLabels: View {
             }
             .frame(height: 14)
         }
+    }
+
+    /// A clear line as wide as the axis, FIRST in each label stack: it makes the stack's leading
+    /// edge the AXIS' leading edge, which is what every label's `alignmentGuide` counts from.
+    ///
+    /// Without it the stack starts at its first label, and the frame around it then puts that
+    /// label at the left edge, so the whole row slid left by the first label's own offset: the
+    /// dates stood 6 bars off on 3M, 11 on 6M and about 6 YEARS on SPY's ALL (2026-12-27; in the
+    /// app since 2026-10-21). 1D was right only because its first label belongs at the edge.
+    private func axisAnchor(width: CGFloat) -> some View {
+        Color.clear.frame(width: width, height: 0)
     }
 
     // MARK: 1D — session times, each at its own place on the axis
@@ -65,6 +77,7 @@ struct ChartXAxisLabels: View {
         if let last = shown.last { shown[shown.count - 1] = last + " ET" }
         return GeometryReader { geometry in
             ZStack(alignment: .topLeading) {
+                axisAnchor(width: geometry.size.width)
                 ForEach(Array(shown.enumerated()), id: \.offset) { index, label in
                     // The times are evenly spaced across the window, as `timeFractions` places
                     // the bars, so each label is centred at its own fraction of the axis (the

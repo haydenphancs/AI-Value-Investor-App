@@ -1,0 +1,253 @@
+# A slice of the company list `price_service` holds in memory, for test_search_name_index.py.
+# Hand-written: the names as FMP spells them, the sizes ROUGH (billions of US dollars) and used
+# only to check an order. Preferreds and notes carry their issuer's own size, as FMP's do.
+# SYMBOL|name|exchange|size|stock or etf|average volume in millions
+AAPL|Apple Inc.|NASDAQ|4100|stock|5
+APLE|Apple Hospitality REIT, Inc.|NYSE|3|stock|5
+MSFT|Microsoft Corporation|NASDAQ|3700|stock|5
+NVDA|NVIDIA Corporation|NASDAQ|3400|stock|5
+GOOGL|Alphabet Inc.|NASDAQ|3801|stock|30
+GOOG|Alphabet Inc.|NASDAQ|3803|stock|20
+AMZN|Amazon.com, Inc.|NASDAQ|2400|stock|5
+META|Meta Platforms, Inc.|NASDAQ|1700|stock|5
+TSLA|Tesla, Inc.|NASDAQ|1400|stock|5
+AVGO|Broadcom Inc.|NASDAQ|1600|stock|5
+TSM|Taiwan Semiconductor Manufacturing Company Limited|NYSE|1500|stock|5
+BRK-A|Berkshire Hathaway Inc.|NYSE|1091|stock|0.001
+BRK-B|Berkshire Hathaway Inc.|NYSE|1090|stock|4
+JPM|JPMorgan Chase & Co.|NYSE|850|stock|5
+JPM-PC|JPMorgan Chase & Co.|NYSE|850|stock|5
+WMT|Walmart Inc.|NASDAQ|830|stock|5
+LLY|Eli Lilly and Company|NYSE|900|stock|5
+V|Visa Inc.|NYSE|640|stock|5
+MA|Mastercard Incorporated|NYSE|500|stock|5
+XOM|Exxon Mobil Corporation|NYSE|500|stock|5
+JNJ|Johnson & Johnson|NYSE|490|stock|5
+JCI|Johnson Controls International plc|NYSE|75|stock|5
+ORCL|Oracle Corporation|NYSE|600|stock|5
+COST|Costco Wholesale Corporation|NASDAQ|420|stock|5
+HD|The Home Depot, Inc.|NYSE|360|stock|5
+PG|The Procter & Gamble Company|NYSE|340|stock|5
+BAC|Bank of America Corporation|NYSE|400|stock|5
+BAC-PE|Bank of America Corporation|NYSE|400|stock|5
+BAC-PB|Bank of America Corporation|NYSE|400|stock|5
+BAC-PK|Bank of America Corporation|NYSE|400|stock|5
+KO|The Coca-Cola Company|NYSE|300|stock|5
+CCEP|Coca-Cola Europacific Partners PLC|NASDAQ|40|stock|5
+COKE|Coca-Cola Consolidated, Inc.|NASDAQ|13|stock|5
+KOF|Coca-Cola FEMSA, S.A.B. de C.V.|NYSE|18|stock|5
+PEP|PepsiCo, Inc.|NASDAQ|200|stock|5
+MCD|McDonald's Corporation|NYSE|220|stock|5
+DIS|The Walt Disney Company|NYSE|200|stock|5
+NKE|NIKE, Inc.|NYSE|95|stock|5
+SBUX|Starbucks Corporation|NASDAQ|100|stock|5
+T|AT&T Inc.|NYSE|180|stock|5
+TBB|AT&T Inc. 5.35% GLB NTS 66|NYSE|180|stock|5
+ATAI|Atai Beckley Inc.|NASDAQ|1.5|stock|5
+VZ|Verizon Communications Inc.|NYSE|170|stock|5
+TMUS|T-Mobile US, Inc.|NASDAQ|250|stock|5
+MBLY|Mobileye Global Inc.|NASDAQ|10|stock|5
+INTC|Intel Corporation|NASDAQ|210|stock|5
+NTLA|Intellia Therapeutics, Inc.|NASDAQ|1.5|stock|5
+AMD|Advanced Micro Devices, Inc.|NASDAQ|350|stock|5
+MU|Micron Technology, Inc.|NASDAQ|380|stock|5
+SMCI|Super Micro Computer, Inc.|NASDAQ|20|stock|5
+MCHP|Microchip Technology Incorporated|NASDAQ|40|stock|5
+MVIS|MicroVision, Inc.|NASDAQ|0.3|stock|5
+MLGO|MicroAlgo Inc.|NASDAQ|0.1|stock|5
+MSTR|Strategy Inc|NASDAQ|50|stock|5
+GE|GE Aerospace|NYSE|320|stock|5
+GEV|GE Vernova Inc.|NYSE|180|stock|5
+GEHC|GE HealthCare Technologies Inc.|NASDAQ|37|stock|5
+GM|General Motors Company|NYSE|75|stock|5
+GIS|General Mills, Inc.|NYSE|25|stock|5
+GD|General Dynamics Corporation|NYSE|95|stock|5
+MSGM|Motorsport Games Inc.|NASDAQ|0.06|stock|5
+F|Ford Motor Company|NYSE|55|stock|5
+HPQ|HP Inc.|NYSE|22|stock|5
+HPE|Hewlett Packard Enterprise Company|NYSE|33|stock|5
+HP|Helmerich & Payne, Inc.|NYSE|3|stock|5
+RTX|RTX Corporation|NYSE|240|stock|5
+DE|Deere & Company|NYSE|130|stock|5
+AXP|American Express Company|NYSE|250|stock|5
+C|Citigroup Inc.|NYSE|200|stock|5
+USB|U.S. Bancorp|NYSE|80|stock|5
+BK|The Bank of New York Mellon Corporation|NYSE|80|stock|5
+SCHW|The Charles Schwab Corporation|NYSE|175|stock|5
+SCHD|Schwab U.S. Dividend Equity ETF|AMEX|75|etf|5
+SCHB|Schwab U.S. Broad Market ETF|AMEX|38|etf|5
+SCHG|Schwab U.S. Large-Cap Growth ETF|AMEX|50|etf|5
+SCHX|Schwab U.S. Large-Cap ETF|AMEX|60|etf|5
+SCHF|Schwab International Equity ETF|AMEX|50|etf|5
+SCHA|Schwab U.S. Small-Cap ETF|AMEX|19|etf|5
+SCHP|Schwab U.S. TIPS ETF|AMEX|14|etf|5
+SCHM|Schwab U.S. Mid-Cap ETF|AMEX|13|etf|5
+SCHV|Schwab U.S. Large-Cap Value ETF|AMEX|14|etf|5
+SCHZ|Schwab U.S. Aggregate Bond ETF|AMEX|9|etf|5
+SCHO|Schwab Short-Term U.S. Treasury ETF|AMEX|12|etf|5
+UNH|UnitedHealth Group Incorporated|NYSE|300|stock|5
+UAL|United Airlines Holdings, Inc.|NASDAQ|33|stock|5
+TJX|The TJX Companies, Inc.|NYSE|170|stock|5
+BKNG|Booking Holdings Inc.|NASDAQ|170|stock|5
+SNAP|Snap Inc.|NYSE|13|stock|5
+XYZ|Block, Inc.|NYSE|40|stock|5
+HRB|H&R Block, Inc.|NYSE|6|stock|5
+BLK|BlackRock, Inc.|NYSE|165|stock|5
+IVZ|Invesco Ltd.|NYSE|12|stock|5
+SPGI|S&P Global Inc.|NYSE|150|stock|5
+NDAQ|Nasdaq, Inc.|NASDAQ|50|stock|5
+VOO|Vanguard S&P 500 ETF|AMEX|850|etf|5
+IVV|iShares Core S&P 500 ETF|AMEX|760|etf|5
+SPY|State Street SPDR S&P 500 ETF Trust|AMEX|710|etf|5
+RSP|Invesco S&P 500 Equal Weight ETF|AMEX|75|etf|5
+SPYM|State Street SPDR Portfolio S&P 500 ETF|AMEX|100|etf|5
+QQQ|Invesco QQQ Trust, Series 1|NASDAQ|400|etf|5
+QQQM|Invesco NASDAQ 100 ETF|NASDAQ|70|etf|5
+QQQI|NEOS Nasdaq-100 High Income ETF|NASDAQ|6|etf|5
+QQQT|Defiance Nasdaq 100 Target Income ETF|NASDAQ|0.3|etf|5
+VTI|Vanguard Total Stock Market ETF|AMEX|560|etf|5
+VXUS|Vanguard Total International Stock ETF|NASDAQ|120|etf|5
+BND|Vanguard Total Bond Market ETF|NASDAQ|140|etf|5
+TTE|TotalEnergies SE|NYSE|140|stock|5
+DIA|State Street SPDR Dow Jones Industrial Average ETF Trust|AMEX|42|etf|5
+DOW|Dow Inc.|NYSE|17|stock|5
+IWM|iShares Russell 2000 ETF|AMEX|72|etf|5
+GLD|SPDR Gold Shares|AMEX|150|etf|5
+IAU|iShares Gold Trust|AMEX|70|etf|5
+GLDM|SPDR Gold MiniShares Trust|AMEX|25|etf|5
+GDX|VanEck Gold Miners ETF|AMEX|25|etf|5
+GOLD|Gold.com, Inc.|NYSE|1|stock|5
+GFI|Gold Fields Limited|NYSE|40|stock|5
+KGC|Kinross Gold Corporation|NYSE|33|stock|5
+GS|The Goldman Sachs Group, Inc.|NYSE|260|stock|5
+SLV|iShares Silver Trust|AMEX|35|etf|5
+PAAS|Pan American Silver Corp.|NYSE|18|stock|5
+USO|United States Oil Fund, LP|AMEX|1|etf|5
+IMO|Imperial Oil Limited|AMEX|45|stock|5
+OIS|Oil States International, Inc.|NYSE|0.4|stock|5
+UNG|United States Natural Gas Fund, LP|AMEX|0.6|etf|5
+NGS|Natural Gas Services Group, Inc.|NYSE|0.4|stock|5
+IBIT|iShares Bitcoin Trust ETF|NASDAQ|75|etf|5
+FBTC|Fidelity Wise Origin Bitcoin Fund|AMEX|20|etf|5
+GBTC|Grayscale Bitcoin Trust ETF|AMEX|16|etf|5
+BTC|Grayscale Bitcoin Mini Trust ETF|AMEX|5|etf|5
+BITB|Bitwise Bitcoin ETF|AMEX|4|etf|5
+ARKB|ARK 21Shares Bitcoin ETF|AMEX|4|etf|5
+HODL|VanEck Bitcoin ETF|AMEX|2|etf|5
+BITO|ProShares Bitcoin ETF|AMEX|3|etf|5
+EZBC|Franklin Bitcoin ETF|AMEX|0.6|etf|5
+BRRR|CoinShares Bitcoin ETF|AMEX|0.6|etf|5
+BTM|Bitcoin Depot Inc.|NASDAQ|0.1|stock|5
+ETHA|iShares Ethereum Trust ETF|NASDAQ|11|etf|5
+SE|Sea Limited|NYSE|90|stock|5
+STX|Seagate Technology Holdings plc|NASDAQ|60|stock|5
+SEE|Sealed Air Corporation|NYSE|6|stock|5
+SNDK|Sandisk Corporation|NASDAQ|35|stock|5
+SAND|Sandstorm Gold Ltd.|NYSE|3|stock|5
+SNY|Sanofi|NASDAQ|120|stock|5
+HMY|Harmony Gold Mining Company Limited|NYSE|11|stock|5
+HRMY|Harmony Biosciences Holdings, Inc.|NASDAQ|2|stock|5
+PWR|Quanta Services, Inc.|NYSE|63|stock|5
+QUBT|Quantum Computing Inc.|NASDAQ|3|stock|5
+STEL|Stellar Bancorp, Inc.|NASDAQ|1.6|stock|5
+STLA|Stellantis N.V.|NYSE|30|stock|5
+RACE|Ferrari N.V.|NYSE|75|stock|5
+EL|The Estée Lauder Companies Inc.|NYSE|33|stock|5
+LOW|Lowe's Companies, Inc.|NYSE|140|stock|5
+WEN|The Wendy's Company|NASDAQ|2|stock|5
+WFC|Wells Fargo & Company|NYSE|270|stock|5
+MS|Morgan Stanley|NYSE|260|stock|5
+MTB|M&T Bank Corporation|NYSE|30|stock|5
+JBHT|J.B. Hunt Transport Services, Inc.|NASDAQ|17|stock|5
+TROW|T. Rowe Price Group, Inc.|NASDAQ|23|stock|5
+SJM|The J. M. Smucker Company|NYSE|11|stock|5
+KR|The Kroger Co.|NYSE|45|stock|5
+AI|C3.ai, Inc.|NYSE|2|stock|5
+NYT|The New York Times Company|NYSE|10|stock|5
+COIN|Coinbase Global, Inc.|NASDAQ|80|stock|5
+PLTR|Palantir Technologies Inc.|NASDAQ|430|stock|5
+CRM|Salesforce, Inc.|NYSE|230|stock|5
+FOXA|Fox Corporation|NASDAQ|27|stock|5
+FOX|Fox Corporation|NASDAQ|26|stock|2
+UA|Under Armour, Inc.|NYSE|2|stock|2
+UAA|Under Armour, Inc.|NYSE|2|stock|6
+AGNC|AGNC Investment Corp.|NASDAQ|10|stock|5
+AGNCL|AGNC Investment Corp.|NASDAQ|10|stock|5
+TM|Toyota Motor Corporation|NYSE|250|stock|5
+BABA|Alibaba Group Holding Limited|NYSE|400|stock|5
+SHEL|Shell plc|NYSE|220|stock|5
+YUM|Yum! Brands, Inc.|NYSE|39|stock|5
+QSR|Restaurant Brands International Inc.|NYSE|22|stock|5
+CART|Maplebear Inc.|NASDAQ|11|stock|5
+PYPL|PayPal Holdings, Inc.|NASDAQ|47|stock|5
+BUD|Anheuser-Busch InBev SA/NV|NYSE|152|stock|5
+GSK|GSK plc|NYSE|93|stock|5
+BP|BP p.l.c.|NYSE|122|stock|5
+ELV|Elevance Health, Inc.|NYSE|87|stock|5
+IBP|Installed Building Products, Inc.|NYSE|7|stock|5
+PODD|Insulet Corporation|NASDAQ|18|stock|5
+INSM|Insmed Incorporated|NASDAQ|40|stock|5
+SYK|Stryker Corporation|NYSE|106|stock|5
+STWD|Starwood Property Trust, Inc.|NYSE|7|stock|5
+STT|State Street Corporation|NYSE|48|stock|5
+GT|The Goodyear Tire & Rubber Company|NASDAQ|3|stock|5
+GDRX|GoodRx Holdings, Inc.|NASDAQ|1|stock|5
+PRU|Prudential Financial, Inc.|NYSE|39|stock|5
+PUK|Prudential plc|NYSE|40|stock|5
+PUK-PA|Prudential plc|NYSE|40|stock|5
+BA|The Boeing Company|NYSE|148|stock|5
+COF|Capital One Financial Corporation|NYSE|122|stock|5
+PNC|The PNC Financial Services Group, Inc.|NYSE|88|stock|5
+TD|The Toronto-Dominion Bank|NYSE|193|stock|5
+BBY|Best Buy Co., Inc.|NYSE|15|stock|5
+DUK|Duke Energy Corporation|NYSE|91|stock|5
+DUKB|Duke Energy Corporation 5.625% Junior Subordinated Debentures|NYSE|91|stock|5
+SO|The Southern Company|NYSE|99|stock|5
+SOJD|Southern Company (The) Series 2|NYSE|99|stock|5
+SOFI|SoFi Technologies, Inc.|NASDAQ|30|stock|5
+SONY|Sony Group Corporation|NYSE|141|stock|5
+ET|Energy Transfer LP|NYSE|60|stock|5
+ETN|Eaton Corporation plc|NYSE|165|stock|5
+CASH|Pathward Financial, Inc.|NASDAQ|2|stock|5
+ORLY|O'Reilly Automotive, Inc.|NASDAQ|71|stock|5
+KSS|Kohl's Corporation|NYSE|2|stock|5
+M|Macy's, Inc.|NYSE|5|stock|5
+MSI|Motorola Solutions, Inc.|NYSE|74|stock|5
+WBD|Warner Bros. Discovery, Inc.|NASDAQ|78|stock|5
+UPS|United Parcel Service, Inc.|NYSE|98|stock|5
+IBM|International Business Machines Corporation|NYSE|213|stock|5
+CVX|Chevron Corporation|NYSE|421|stock|5
+CAT|Caterpillar Inc.|NYSE|367|stock|5
+TGT|Target Corporation|NYSE|70|stock|5
+CSCO|Cisco Systems, Inc.|NASDAQ|453|stock|5
+NFLX|Netflix, Inc.|NASDAQ|298|stock|5
+MMM|3M Company|NYSE|84|stock|5
+ITUB|Itaú Unibanco Holding S.A.|NYSE|108|stock|5
+AOS|A. O. Smith Corporation|NYSE|10|stock|5
+TXN|Texas Instruments Incorporated|NASDAQ|263|stock|5
+WMB|The Williams Companies, Inc.|NYSE|88|stock|5
+WSM|Williams-Sonoma, Inc.|NYSE|22|stock|5
+NTRS|Northern Trust Corporation|NASDAQ|31|stock|5
+NOC|Northrop Grumman Corporation|NYSE|69|stock|5
+AMX|América Móvil, S.A.B. de C.V.|NYSE|66|stock|5
+AAL|American Airlines Group Inc.|NASDAQ|8|stock|5
+FORD|Forward Industries, Inc.|NASDAQ|0.2|stock|5
+OUNZ|VanEck Merk Gold ETF|AMEX|3|etf|5
+XLK|State Street Technology Select Sector SPDR ETF|AMEX|100|etf|5
+TLT|iShares 20+ Year Treasury Bond ETF|NASDAQ|48|etf|5
+TSLL|Direxion Daily TSLA Bull 2X ETF|NASDAQ|6|etf|5
+MSDL|Morgan Stanley Direct Lending Fund|NYSE|1.5|stock|5
+SPCX|Space Exploration Technologies Corp.|NASDAQ|1600|stock|5
+VOOG|Vanguard S&P 500 Growth ETF|AMEX|22|etf|5
+VOOV|Vanguard S&P 500 Value ETF|AMEX|6|etf|5
+SPYG|State Street SPDR Portfolio S&P 500 Growth ETF|AMEX|45|etf|5
+SPYV|State Street SPDR Portfolio S&P 500 Value ETF|AMEX|30|etf|5
+SPYX|State Street SPDR S&P 500 Fossil Fuel Reserves Free ETF|AMEX|2.5|etf|5
+IJH|iShares Core S&P Mid-Cap ETF|AMEX|102|etf|5
+ONEQ|Fidelity Nasdaq Composite Index ETF|NASDAQ|9|etf|5
+QTEC|First Trust NASDAQ-100-Technology Sector Index Fund|NASDAQ|3|etf|5
+FDN|First Trust Dow Jones Internet Index Fund|AMEX|6|etf|5
+VGIT|Vanguard Intermediate-Term Treasury ETF|NASDAQ|35|etf|5
+GOVT|iShares U.S. Treasury Bond ETF|AMEX|31|etf|5
+SHY|iShares 1-3 Year Treasury Bond ETF|NASDAQ|23|etf|5
+GOVZ|iShares 25+ Year Treasury STRIPS Bond ETF|AMEX|0.3|etf|5

@@ -31,6 +31,7 @@ import pytest
 import app.api.v1.endpoints.stocks as stocks_ep
 import scripts.build_benchmark_universe as bu
 from app.integrations.fmp import FMPClient
+from app.services import search_name_index
 from app.services import stock_search_service as search
 
 FLOOR = 500_000_000
@@ -524,6 +525,7 @@ async def test_the_search_route_returns_them_as_stocks(monkeypatch, q, sym, name
     client = _RecordingFMP({"search-symbol": [_item(sym, name)], "search-name": []})
     monkeypatch.setattr(stocks_ep, "get_fmp_client", lambda: client)
     monkeypatch.setattr(search, "get_active_listings", lambda: {sym: name})
+    monkeypatch.setattr(search_name_index, "current_index", lambda: None)
     out = await stocks_ep.search_stocks(q=q, limit=10)
     assert [(r.symbol, r.type) for r in out] == [(sym, "stock")]
     assert client.calls == ["search-symbol"]          # a kept ticker hit: no name search
@@ -540,6 +542,7 @@ async def test_a_name_search_types_only_the_bdcs_as_stocks(monkeypatch):
     })
     monkeypatch.setattr(stocks_ep, "get_fmp_client", lambda: client)
     monkeypatch.setattr(search, "get_active_listings", lambda: None)
+    monkeypatch.setattr(search_name_index, "current_index", lambda: None)
     out = await stocks_ep.search_stocks(q="lending fund", limit=10)
     assert {r.symbol: r.type for r in out} == {
         "MSDL": "stock", "BXSL": "stock", "XYZ": "fund", "UTF": "fund"}

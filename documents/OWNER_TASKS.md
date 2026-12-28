@@ -117,6 +117,12 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 
 ### 2.1 Do now / verify once
 
+- [ ] **Five fixes from the whole-app check (2026-12-27; built and checked; committed to `main` on this Mac, NOT pushed).** Your "Fix the first group". No migration, no switch, no new variable; backend and app can ship in either order.
+  1. The backend deploy brings the search, for every app version: everyday names ("google", "coca cola", "gold", "bitcoin") and bigger companies first. No extra FMP call.
+  2. The next iOS build brings the rest: Generate Analysis opens the credits message instead of staying grey, the chart dates stand under the right points, the chart line takes the color of the chosen period with its change above it, "Nothing found", and the Reports list says loading or failed instead of "No analyses yet".
+  3. Log line `search_name_index: … everyday name(s) point at no listing` = a company was renamed or delisted: ask Claude to fix that entry.
+  4. Everything else on the list is open: `documents/research/app-check-2026-12-27.md` (on this Mac only).
+
 - [ ] **Market value of companies with two share classes (2026-12-25; PUSHED to `main` 2026-12-26 as `f580b749`, your "Push to main"; live the same day).** Found by the payout card's share-count check. FMP's current market cap leaves the second class out for some companies: UPS showed $86.6B for $98.1B. One migration, no switch, no iOS change.
   1. ✅ Migration 226 applied by you 2026-12-26 (it keeps the counts over a restart). ✅ Re-dumped, Atlas regenerated and `public.share_class_cache` dropped from `_PENDING_MIGRATION_TABLES` the same day.
   2. What changes, for 15 of the 322 companies checked (3 to 25% higher; UPS, HOOD, APP, NET, ROKU, ROOT, PLTR, OKTA, PL, HIMS, BETA, AKTS, GRAB, MLGO, LCID): Market Cap, Shares Outstanding, P/S, P/FCF, EV/EBITDA, the Altman Z, Signal of Confidence's buyback yield and the report's matching figures. P/E, P/B and dividend yields per share do not move. When a missing class cannot be placed, Market Cap shows "—".

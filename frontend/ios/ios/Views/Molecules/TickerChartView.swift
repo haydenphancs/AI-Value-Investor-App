@@ -19,6 +19,9 @@ import SwiftUI
 
 struct TickerChartView: View {
     let pricePoints: [StockPricePoint]
+    /// TODAY's direction (the screens' `chartIsPositive`). It colours the line on 1D; every
+    /// other range is coloured by its own move (`rangeMove(of:)`), with this as the fallback
+    /// when that cannot be read.
     let isPositive: Bool
     @Binding var selectedRange: ChartTimeRange
     @ObservedObject var chartSettings: ChartSettings
@@ -380,6 +383,18 @@ struct TickerChartView: View {
         )
     }
 
+    /// The chosen range's own move, first price to newest, or nil on 1D: the day is measured
+    /// from yesterday's close, and the price header prints that. Read from the range of the
+    /// bars DRAWN: a long history still building shows the old range's bars under the new pill.
+    ///
+    /// The line used to take today's colour on every range, so NVIDIA down 26% over six months
+    /// and Bitcoin down 44% over a year were drawn green (2026-12-27). Never the panned or
+    /// zoomed window: the colour would flip back and forth under the finger.
+    private func rangeMove(of series: ChartSeries) -> ChartRangeMove? {
+        let drawnRange = seriesBox.builtKey?.stamp.range ?? displayedRange
+        return drawnRange == .oneDay ? nil : series.rangeMove
+    }
+
     /// Reference price for the dashed baseline: prior-day close on 1D, else the
     /// first visible point (start of the window — not the hidden bar past the edge).
     private func baselineClose(series: ChartSeries, frame: ChartFrame) -> Double? {
@@ -414,6 +429,7 @@ struct TickerChartView: View {
         let window = effectiveWindow(series: series, bounds: bounds)
         let frame = chartFrame(series: series, bounds: bounds, window: window)
         let baseline = baselineClose(series: series, frame: frame)
+        let move = rangeMove(of: series)
         let drawnType = drawnChartType
         let overlays = chartSettings.activeOverlays
         let yRange = ChartYRange.compute(
@@ -443,7 +459,7 @@ struct TickerChartView: View {
                         series: series,
                         frame: frame,
                         yRange: yRange,
-                        isPositive: isPositive,
+                        isPositive: move?.rose ?? isPositive,
                         // A persisted Candle/Bar preference is coerced on a source that has no
                         // OHLC (crypto, close-only commodities) — see `drawnChartType`.
                         chartType: drawnChartType,
@@ -607,6 +623,17 @@ struct TickerChartView: View {
                 .buttonStyle(PlainButtonStyle())
             }
             .padding(.horizontal, AppSpacing.lg)
+        }
+        // The strip between the price header and the canvas, for the range's own change. Always
+        // the same height, so changing the range never moves the chart.
+        .padding(.top, ChartRangeMoveLine.rowHeight)
+        .overlay(alignment: .topTrailing) {
+            if let move {
+                ChartRangeMoveLine(move: move)
+                    .frame(height: ChartRangeMoveLine.rowHeight, alignment: .bottom)
+                    .padding(.trailing, AppSpacing.lg)
+                    .allowsHitTesting(false)
+            }
         }
         // Custom interval dropdown, anchored to the "5 min" chip. Opens UPWARD
         // over the chart so it floats correctly without the parent's help.

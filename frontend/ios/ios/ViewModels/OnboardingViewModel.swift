@@ -25,6 +25,14 @@ final class OnboardingViewModel: ObservableObject {
     @Published private(set) var extraSuggestions: [OnboardingTicker] = []
     @Published var showSearch = false
 
+    /// The last write per ticker, so the next tap on it waits for the answer: what THIS visit put on
+    /// the account, nil when the ticker was there before.
+    ///
+    /// Only that may be deleted by an un-tap. These pages also show on a new phone of an account that
+    /// has its lists already: there the second tap on Apple took it out of every portfolio, with the
+    /// amount typed for it (2026-12-27).
+    private var writes: [String: Task<WatchlistAddResponseDTO?, Never>] = [:]
+
     private let apiClient: APIClient
 
     init(apiClient: APIClient = .shared) {
@@ -60,14 +68,14 @@ final class OnboardingViewModel: ObservableObject {
         let symbol = ticker.symbol.uppercased()
         if let idx = selected.firstIndex(of: symbol) {
             selected.remove(at: idx)
-            Task { await self.remove(symbol) }
+            self.remove(symbol)
         } else {
             selected.append(symbol)
             Analytics.shared.track(.watchlistAdded, ["ticker": .string(symbol)])
             // UNDECLARED on purpose for the curated chips: "BTC — Bitcoin" (above) relies
             // on the backend's nil→coin rule to land as BTCUSD. Every other chip is an
             // equity whose bare symbol names no coin, so nil resolves to the stock.
-            Task { await self.add(symbol, assetType: nil) }
+            self.add(symbol, assetType: nil)
         }
     }
 
@@ -88,7 +96,7 @@ final class OnboardingViewModel: ObservableObject {
         guard !isSelected(upper) else { return }
         selected.append(upper)
         Analytics.shared.track(.watchlistAdded, ["ticker": .string(upper)])
-        Task { await self.add(upper, assetType: assetType ?? "stock") }
+        self.add(upper, assetType: assetType ?? "stock")
     }
 
     // MARK: - Learning preferences
@@ -178,38 +186,56 @@ final class OnboardingViewModel: ObservableObject {
 
     // MARK: - Best-effort backend sync
 
-    private func add(_ symbol: String, assetType: String?) async {
-        do {
-            try await apiClient.request(endpoint: .addToWatchlist(stockId: symbol, assetType: assetType))
-        } catch {
-            // Intentionally non-fatal, and deliberately NOT rolled back in the UI: the
-            // user's intent is recorded locally, and un-checking a chip they just
-            // tapped because of a network blip is more confusing than a watchlist that
-            // syncs late. Logged so a systematically failing write is diagnosable.
-            // Release-visible. Onboarding is where the guest watchlist is BUILT, and a
-            // silently-dropped ticker here is the difference between a populated first run and
-            // an empty one — the activation metric this screen exists to move.
-            Analytics.shared.track(.backgroundSyncFailed, [
-                "op": .string("onboarding_watchlist_add"),
-                "code": .string(AppError.from(error).analyticsCode),
-            ])
-            #if DEBUG
-            print("⚠️ [Onboarding] add \(symbol) failed: \(error)")
-            #endif
+    private func add(_ symbol: String, assetType: String?) {
+        let earlier = writes[symbol]
+        writes[symbol] = Task {
+            // Not nil when an un-tap could not take it back: it is still there, and still ours.
+            let ours = await earlier?.value
+            do {
+                let added = try await apiClient.request(
+                    endpoint: .addToWatchlist(stockId: symbol, assetType: assetType),
+                    responseType: WatchlistAddResponseDTO.self
+                )
+                return added.alreadyTracked == false ? added : ours
+            } catch {
+                // Intentionally non-fatal, and deliberately NOT rolled back in the UI: the
+                // user's intent is recorded locally, and un-checking a chip they just
+                // tapped because of a network blip is more confusing than a watchlist that
+                // syncs late. Logged so a systematically failing write is diagnosable.
+                // Release-visible. Onboarding is where the guest watchlist is BUILT, and a
+                // silently-dropped ticker here is the difference between a populated first run and
+                // an empty one — the activation metric this screen exists to move.
+                Analytics.shared.track(.backgroundSyncFailed, [
+                    "op": .string("onboarding_watchlist_add"),
+                    "code": .string(AppError.from(error).analyticsCode),
+                ])
+                #if DEBUG
+                print("⚠️ [Onboarding] add \(symbol) failed: \(error)")
+                #endif
+                return ours
+            }
         }
     }
 
-    private func remove(_ symbol: String) async {
-        do {
-            try await apiClient.request(endpoint: .removeFromWatchlist(stockId: symbol))
-        } catch {
-            Analytics.shared.track(.backgroundSyncFailed, [
-                "op": .string("onboarding_watchlist_remove"),
-                "code": .string(AppError.from(error).analyticsCode),
-            ])
-            #if DEBUG
-            print("⚠️ [Onboarding] remove \(symbol) failed: \(error)")
-            #endif
+    private func remove(_ symbol: String) {
+        let earlier = writes[symbol]
+        writes[symbol] = Task {
+            guard let added = await earlier?.value else { return nil }
+            do {
+                try await apiClient.request(
+                    endpoint: .removeFromWatchlist(stockId: added.ticker, assetType: added.assetType)
+                )
+                return nil
+            } catch {
+                Analytics.shared.track(.backgroundSyncFailed, [
+                    "op": .string("onboarding_watchlist_remove"),
+                    "code": .string(AppError.from(error).analyticsCode),
+                ])
+                #if DEBUG
+                print("⚠️ [Onboarding] remove \(symbol) failed: \(error)")
+                #endif
+                return added
+            }
         }
     }
 }

@@ -124,13 +124,17 @@ def test_a_hidden_tab_never_joins_the_last_identitys_load():
 
 def test_deleting_a_full_page_is_not_an_empty_account():
     body = _block(_code(_VM), "func deleteSelectedReports() async")
-    said = "if reports.isEmpty, isReportsPageFull || reportsPhase != .loaded { reportsPhase = .loading }"
+    said = ("if reports.isEmpty, olderReportsPhase != .complete || reportsPhase != .loaded "
+            "{ reportsPhase = .loading }")
     assert body.count(said) == 1 and _writes(body) == [".loading }"], (
         "\"No analyses yet\" stands for as long as 50 deletes take, over reports not loaded yet")
-    assert body.index("reports.removeAll") < body.index(said) < body.index("withTaskGroup"), (
+    assert -1 < body.find("exitSelectionMode()") < body.index(said) < body.index("withTaskGroup"), (
         "it must be said between the rows going and the deletes")
     assert body.rindex("await loadReports()") > body.index("withTaskGroup"), (
         "nothing reads the list after the deletes, so the loading state never ends")
+    ended = "if reportsPhase == .loading, !reports.isEmpty { noteReportsDidNotArrive() }"
+    assert body.find(ended) > body.rindex("await loadReports()"), (
+        "that read failed over rows that came in meanwhile: the list stays \"loading\" for good")
 
 
 # ── 2. Only a list that arrived is fresh ─────────────────────────────────────
@@ -147,7 +151,7 @@ def test_only_an_applied_answer_counts_as_a_list():
     guard_end = _span(do_part, _STALE_GUARD)[1]
     at = do_part.index("appliedReportAnswers &+= 1")
     assert at > guard_end, "a superseded answer counts as a list"
-    assert at > do_part.index("self.reports = backendReports"), (
+    assert at > do_part.find("showReportsHeld()") > -1, (
         "the answer is counted before its rows are applied")
     assert _writes(do_part) == [".loaded"] and do_part.index("reportsPhase = .loaded") > guard_end, (
         "a superseded answer calls the list loaded")
@@ -218,7 +222,8 @@ def test_a_refresh_that_brings_no_list_says_so_and_the_poll_cannot():
     assert _writes(_without(vm, _NOTE)).count(".stale") == 0, "`.stale` has a second writer"
     calls = len(re.findall(r"(?<!func )\bnoteReportsDidNotArrive\(\)", vm))
     perf = _block(vm, _PERFORM)
-    assert calls == 1 and "noteReportsDidNotArrive()" in perf, (
+    delete = _block(vm, "func deleteSelectedReports() async")  # its closing read is a full one too
+    assert calls == 2 and "noteReportsDidNotArrive()" in perf and "noteReportsDidNotArrive()" in delete, (
         "the not-refreshed note is raised outside the full load: a lost poll tick would blink it")
     missing = _block(perf, "else if !Task.isCancelled")
     assert "noteReportsDidNotArrive()" in missing, (
@@ -274,10 +279,14 @@ def test_rows_that_were_not_refreshed_say_so_with_a_way_out():
     assert re.search(r"case \.stale:\s*return \"Couldn't refresh your analyses\.\"", text)
     assert "case .failed where !sections.isEmpty:" in text, (
         "a run started while the list was unread hides that the older reports are missing")
-    body = _block(view, "var body: some View")
-    notice = _block(body, "if let notRefreshedMessage")
+    notice = _block(_block(view, "private var loadNotice: some View"), "if let notRefreshedMessage")
     assert "InlineRetryNotice(" in notice and "onRetry: onRetryLoad" in notice
-    assert body.index("if let notRefreshedMessage") < body.index("sections.isEmpty && isReconnecting")
+    body = _block(view, "var body: some View")
+    top, bottom = body.find("if !isSelecting { loadNotice }"), body.find("if isSelecting { loadNotice }")
+    assert -1 < top < body.index("sections.isEmpty && isReconnecting"), "the notice left the top of the list"
+    assert bottom > body.rindex("list\n") and body.count("loadNotice") == 2, (
+        "above the cards, a notice that comes or goes moves them under the finger that is picking "
+        "reports to delete")
 
 
 # ── 6. The wiring ────────────────────────────────────────────────────────────
@@ -306,10 +315,16 @@ _MUTATIONS = [
      "        if let running = loadTask {\n            await running.value\n            return\n",
      test_a_hidden_tab_never_joins_the_last_identitys_load),
     ("full-page-delete-says-empty", _VM,
-     "        if reports.isEmpty, isReportsPageFull || reportsPhase != .loaded { reportsPhase = .loading }\n", "",
+     "        if reports.isEmpty, olderReportsPhase != .complete || reportsPhase != .loaded "
+     "{ reportsPhase = .loading }\n", "",
      test_deleting_a_full_page_is_not_an_empty_account),
-    ("said-only-of-a-full-page", _VM, "isReportsPageFull || reportsPhase != .loaded { reportsPhase",
-     "isReportsPageFull { reportsPhase", test_deleting_a_full_page_is_not_an_empty_account),
+    ("said-only-of-a-full-page", _VM,
+     "olderReportsPhase != .complete || reportsPhase != .loaded { reportsPhase",
+     "olderReportsPhase != .complete { reportsPhase",
+     test_deleting_a_full_page_is_not_an_empty_account),
+    ("a-failed-closing-read-spins", _VM,
+     "        if reportsPhase == .loading, !reports.isEmpty { noteReportsDidNotArrive() }\n", "",
+     test_deleting_a_full_page_is_not_an_empty_account),
     ("failure-counts", _VM, "                reportsPhase = .failed(message: appError.message)\n",
      "                reportsPhase = .failed(message: appError.message)\n"
      "                appliedReportAnswers &+= 1\n", test_only_an_applied_answer_counts_as_a_list),
@@ -339,16 +354,16 @@ _MUTATIONS = [
      test_the_error_box_never_covers_a_list_that_says_it_itself),
     ("research-side-silent", _VM, "if selectedTab != .reports { self.error = appError.message }", "",
      test_the_error_box_never_covers_a_list_that_says_it_itself),
-    ("poll-raises-the-box", _VM, "                applyClientSideTimeoutPass(serverTruth: false)\n",
-     "                self.error = appError.message\n                applyClientSideTimeoutPass(serverTruth: false)\n",
+    ("poll-raises-the-box", _VM, "            showReportsHeld()\n            if reports.isEmpty {\n",
+     "            self.error = appError.message\n            showReportsHeld()\n            if reports.isEmpty {\n",
      test_the_error_box_never_covers_a_list_that_says_it_itself),
     ("refusal-keeps-loaded", _VM,
      "                reportsPhase = .loading\n                // Drop rows", "                // Drop rows",
      test_a_failed_first_read_is_a_failed_state_not_an_empty_list),
     ("failure-silent", _VM, "                reportsPhase = .failed(message: appError.message)\n", "",
      test_a_failed_first_read_is_a_failed_state_not_an_empty_list),
-    ("poll-blinks-a-notice", _VM, "                applyClientSideTimeoutPass(serverTruth: false)\n",
-     "                reportsPhase = .stale\n                applyClientSideTimeoutPass(serverTruth: false)\n",
+    ("poll-blinks-a-notice", _VM, "            showReportsHeld()\n            if reports.isEmpty {\n",
+     "            reportsPhase = .stale\n            showReportsHeld()\n            if reports.isEmpty {\n",
      test_a_failed_first_read_is_a_failed_state_not_an_empty_list),
     ("refresh-silent", _VM, "            reportsPhase = .stale\n", "",
      test_a_refresh_that_brings_no_list_says_so_and_the_poll_cannot),
@@ -370,6 +385,8 @@ _MUTATIONS = [
      test_the_view_never_calls_an_unread_list_empty),
     ("stale-silent", _LIST, "            return \"Couldn't refresh your analyses.\"\n",
      "            return nil\n", test_rows_that_were_not_refreshed_say_so_with_a_way_out),
+    ("notice-moves-the-cards", _LIST, "            if !isSelecting { loadNotice }\n", "            loadNotice\n",
+     test_rows_that_were_not_refreshed_say_so_with_a_way_out),
     ("missing-rows-silent", _LIST, "case .failed where !sections.isEmpty:", "case .failed where false:",
      test_rows_that_were_not_refreshed_say_so_with_a_way_out),
     ("phase-not-passed", _CONTENT, "phase: viewModel.reportsPhase,", "phase: .loaded,",

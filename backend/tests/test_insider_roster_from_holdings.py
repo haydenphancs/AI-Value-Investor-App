@@ -344,7 +344,7 @@ async def test_holdings_unavailable_gives_an_empty_sheet_never_the_raw_roster():
 
 def test_the_payload_version_is_9():
     # 9 (2026-12-21): the breakdown carries `insiders_unknown`.
-    assert hs._HOLDERS_PAYLOAD_VERSION == 9
+    assert hs._HOLDERS_PAYLOAD_VERSION == 10
 
 
 # ── source guards: neither builder reads the raw roster for holdings ──────────────────

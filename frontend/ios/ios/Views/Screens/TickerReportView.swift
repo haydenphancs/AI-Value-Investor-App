@@ -18,6 +18,7 @@ struct TickerReportView: View {
 
     // Overflow-menu UI state (••• menu actions)
     @State private var showDeleteConfirm: Bool = false
+    @State private var showRunAgainConfirm: Bool = false
     /// Buy Credits, raised from the error view when the report failed for lack of credits.
     @State private var showBuyCreditsFromError = false
     /// Stable token keying this screen's compact-mode request + audio overlay host registration.
@@ -136,6 +137,13 @@ struct TickerReportView: View {
             }
         } message: {
             Text("This will permanently remove the report from your Reports tab.")
+        }
+        // The menu shows no price, so the question does (it used to spend 20 credits at the tap).
+        .alert("Run this analysis again?", isPresented: $showRunAgainConfirm) {
+            Button("Cancel", role: .cancel) {}
+            Button("Run Again · \(AnalysisCost.standard.credits) credits") { handleRunAgain() }
+        } message: {
+            Text("The new report is added to your Reports tab. This one stays.")
         }
     }
 
@@ -326,7 +334,7 @@ struct TickerReportView: View {
                 },
                 onShare: viewModel.shareTapped,
                 onViewDetailedAnalysis: viewModel.viewDetailedAnalysis,
-                onRunAgain: handleRunAgain,
+                onRunAgain: { showRunAgainConfirm = true },
                 onDelete: { showDeleteConfirm = true },
                 canExportPDF: viewModel.canExportPDF,
                 canDelete: viewModel.canDelete

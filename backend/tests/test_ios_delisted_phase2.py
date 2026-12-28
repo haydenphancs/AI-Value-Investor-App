@@ -256,7 +256,7 @@ def _check_a_refused_regeneration_over_a_report_shows_the_banner(src: Dict[str, 
 
 
 def _check_the_research_tab_shows_the_server_sentence(src: Dict[str, str]) -> None:
-    gen = _braced(_code(src, "research_vm"), r"func generateAnalysis\(\) \{")
+    gen = _braced(_code(src, "research_vm"), r"func generateAnalysis\([^)]*\) \{")
     failed = gen[_at(gen, "case .failed(let appError):"):]
     assert "self.error = appError.message" in failed, (
         "a refused generation no longer shows the AppError's (server) message in the Research alert")

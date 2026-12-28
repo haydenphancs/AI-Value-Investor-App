@@ -212,8 +212,9 @@ final class AppState {
     /// Device-global with no user id, so it is cleared in `discardDataForEndedSession()`.
     var pendingResearchTicker: String?
 
-    /// "Run Again" on a report (`TickerReportView`), consumed by `ResearchViewWithBinding`, which
-    /// runs it through the same `generateAnalysis()` the Generate button does and lands on Reports.
+    /// "Run Again" on a report (`TickerReportView`) and the "yes" to a `RepeatPurchase`, consumed by
+    /// `ResearchViewWithBinding`, which runs it through the same `generateAnalysis()` the Generate
+    /// button does and lands on Reports.
     ///
     /// Same reason to be parked here as `pendingResearchTicker`: the report screen is presented
     /// from the Reports list and from notification covers on other tabs, none of which can reach

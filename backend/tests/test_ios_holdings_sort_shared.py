@@ -225,7 +225,7 @@ def test_both_ticker_sheets_edit_through_the_shared_paths(src):
     failure reporting; their own catches used to `print` (auth.md §6) or keep a sticky banner."""
     manage = src["manage"]
     assert "viewModel.moveTickers(in: portfolioId, to: reordered)" in manage
-    assert "viewModel.removeTickers(toRemove, from: portfolioId)" in manage
+    assert "viewModel.removeTickers(toRemove, from: portfolio.id)" in manage
     edit_move = _flat(_block(src["edit"], "private func handleMoveTicker(from source: IndexSet, to destination: Int)"))
     assert "viewModel.moveTickers(in: portfolio.id, to: updated)" in edit_move
     edit_delete = _flat(_block(src["edit"], "private func handleDeleteTicker(at offsets: IndexSet)"))

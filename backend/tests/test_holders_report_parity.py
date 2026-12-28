@@ -62,13 +62,33 @@ def _act(date: str, name: str, kind: str = "Purchase") -> CongressActivitySchema
     )
 
 
-def test_report_congress_rows_use_the_same_window_as_its_own_pills():
-    """The pills ("2 Buyers") come from holders' summary, computed over the
-    CALENDAR-month window (`_generate_month_keys(12)`). The report used to filter
-    `.activities` with a ROLLING 365-day cutoff instead — the two differ by up to
-    30 days at the left edge, so a trade the summary never counted still appeared
-    in the list: "1 Buyer" rendered directly above two purchase rows from two
-    different members.
+@pytest.mark.parametrize("built_days_ago", [0, 1, 3])
+def test_report_congress_rows_start_on_the_day_its_own_pills_start(built_days_ago):
+    """The pills ("2 Buyers") come from holders' summary, which counts the trailing 365 days of
+    its BUILD and names the first one (`window_start`). The rows are cut at that day, not at the
+    report's own clock: a payload a day or three old would otherwise list fewer members than the
+    pill above it claims."""
+    start = datetime.now(timezone.utc) - timedelta(days=365 + built_days_ago)
+
+    def day(offset: int) -> str:
+        return (start + timedelta(days=offset)).strftime("%Y-%m-%d")
+
+    holders = _congress_holders(
+        [_act(day(0), "First, Day"), _act(day(40), "Tuberville, Tommy"),
+         _act(day(-1), "Pelosi, Nancy")],
+        CongressActivitySummarySchema(
+            num_buyers=2, num_sellers=0, total_buys_in_millions=0.016, window_start=day(0),
+        ),
+    )
+    congress = _build_hidden_market_signals(holders, None, None)["congress"]
+    assert [t["name"] for t in congress["trades"]] == ["Tuberville, Tommy", "First, Day"]
+    assert len({t["name"] for t in congress["trades"]}) == congress["num_buyers"]
+
+
+def test_a_payload_built_before_the_window_was_named_keeps_its_calendar_months():
+    """A Holders payload saved before 2026-12-27 has no `window_start`, and its totals counted
+    twelve whole calendar months: its rows are cut the same way. A rolling cut there admitted
+    trades the summary never counted ("1 Buyer" above two purchase rows from two members).
     """
     month_keys = HoldersService._generate_month_keys(12)
     oldest_month, oldest_year = month_keys[0].split("/")

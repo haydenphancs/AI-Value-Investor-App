@@ -15,6 +15,8 @@ import SwiftUI
 struct ManageTickersSheet: View {
     @ObservedObject var viewModel: TrackingViewModel
     @Environment(\.dismiss) private var dismiss
+    /// A removal waiting for the user's yes.
+    @State private var removal: HoldingRemoval?
 
     private var activePortfolio: Portfolio? {
         viewModel.portfolioStore.activePortfolio
@@ -56,6 +58,7 @@ struct ManageTickersSheet: View {
                         .fontWeight(.semibold)
                 }
             }
+            .holdingRemovalQuestion($removal)
         }
     }
 
@@ -132,10 +135,12 @@ struct ManageTickersSheet: View {
     }
 
     private func handleDelete(at offsets: IndexSet) {
-        guard let portfolioId = activePortfolio?.id else { return }
+        guard let portfolio = activePortfolio else { return }
         let tickers = liveTickers
         let toRemove = offsets.compactMap { tickers.indices.contains($0) ? tickers[$0] : nil }
-        viewModel.removeTickers(toRemove, from: portfolioId)
+        let remove = { viewModel.removeTickers(toRemove, from: portfolio.id) }
+        removal = HoldingRemoval(of: toRemove, from: portfolio, remove: remove)
+        if removal == nil { remove() }
     }
 }
 

@@ -408,7 +408,9 @@ enum APIEndpoint: Sendable {
     case setPortfolioDigestSchedule(enabled: Bool)
 
     // MARK: - Research
-    case generateResearch(stockId: String, persona: String)
+    /// `askIfRepeat`: when the user already has the report this would buy, the server starts and
+    /// charges nothing and names that report (`ResearchGenerationResponse.isRepeat`).
+    case generateResearch(stockId: String, persona: String, askIfRepeat: Bool)
     case getResearchStatus(reportId: String)
     case getResearchReport(reportId: String)
     case getResearchReportPDF(reportId: String)
@@ -417,7 +419,8 @@ enum APIEndpoint: Sendable {
     /// for a completed research report. Faster than /stocks/{ticker}/report
     /// and preserves the persona used at generation time.
     case getResearchTickerReport(reportId: String)
-    case getMyReports(limit: Int)
+    /// `before` = `BackendReportListItem.listCursor` of the last row held: the page below it.
+    case getMyReports(limit: Int, before: String? = nil)
     case rateReport(reportId: String, rating: Int, feedback: String?)
     /// `forRetry`: the delete is the first half of Retry (delete-then-generate). The backend
     /// then REFUSES to soft-delete a report that already completed (409
@@ -1111,8 +1114,10 @@ enum APIEndpoint: Sendable {
             if let interval = interval { params["interval"] = interval }
             return params
 
-        case .getMyReports(let limit):
-            return ["limit": String(limit)]
+        case .getMyReports(let limit, let before):
+            var q = ["limit": String(limit)]
+            if let before { q["before"] = before }
+            return q
 
         case .listChatSessions(let limit, let offset):
             return ["limit": String(limit), "offset": String(offset)]
@@ -1250,8 +1255,9 @@ enum APIEndpoint: Sendable {
                 onlyIfUnreferenced: onlyIfUnreferenced ? true : nil
             )
 
-        case .generateResearch(let stockId, let persona):
-            return GenerateResearchRequest(stockId: stockId, investorPersona: persona)
+        case .generateResearch(let stockId, let persona, let askIfRepeat):
+            return GenerateResearchRequest(
+                stockId: stockId, investorPersona: persona, askIfRepeat: askIfRepeat)
 
         case .rateReport(_, let rating, let feedback):
             return RateReportRequest(rating: rating, feedback: feedback)
@@ -1995,6 +2001,7 @@ nonisolated struct RemoveFromWatchlistRequest: Encodable, Sendable {
 nonisolated struct GenerateResearchRequest: Encodable, Sendable {
     let stockId: String
     let investorPersona: String
+    let askIfRepeat: Bool
 }
 
 nonisolated struct RateReportRequest: Encodable, Sendable {

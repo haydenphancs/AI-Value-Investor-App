@@ -463,8 +463,14 @@ def test_a_tap_on_a_portfolio_saves_at_once_and_keeps_the_popup_open():
     src = _code(_PICKER)
     menu = _block(src, "struct PortfolioPickerMenu")
     row = _block(menu, "ForEach(store.portfolios)")
-    assert "onToggle(portfolio.id, !ticked.contains(portfolio.id))" in row
-    assert "onDismiss" not in row, "several portfolios are ticked in one go"
+    # Taking a tick away saves at once too, unless a typed-in amount goes with it: that asks first
+    # (owner, 2026-12-27; the question is pinned in test_ios_app_check_fixes_2026_12_27.py).
+    assert "{ takeOut(of: portfolio.id) } else { onToggle(portfolio.id, true) }" in row
+    take_out = re.sub(r"\s+", " ", _block(menu, "func takeOut(of portfolioId: String)"))
+    assert "let remove = { onToggle(portfolioId, false) }" in take_out
+    assert "{ removal = known } else if isRead { remove() } else {" in take_out
+    assert "{ removal = asked } else { remove() }" in take_out
+    assert "onDismiss" not in row + take_out, "several portfolios are ticked in one go"
     assert '"Save"' not in menu, "the owner asked for no Save button"
     # Drawn from the store with the unsettled taps on top, never from the popup's own copy.
     assert "let ticked = store.placement(of: ticker)" in menu

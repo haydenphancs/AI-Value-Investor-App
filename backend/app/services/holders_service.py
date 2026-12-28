@@ -355,6 +355,30 @@ def _impossible_filing_date(row: Dict[str, Any], latest: str) -> bool:
     return row.get("filingDate") not in (None, "") and not _filed_day10(row, latest)
 
 
+def congress_window(now: Optional[datetime] = None) -> Tuple[str, str]:
+    """The first and the last trade day (both counted) of the Congress totals and chart: the
+    trailing 365 days, the insider card's own window beside them (`insider_window_cutoff`).
+
+    Twelve whole CALENDAR months until 2026-12-27. On Dec 27 that window began on Jan 1, so
+    Apple's $5M-$25M sale of Dec 30, 2025 was the first row listed under a "Last 12 Months"
+    card that read $1.06M sold (the true total: about $16.06M)."""
+    now = now or datetime.now(timezone.utc)
+    return insider_window_cutoff(now), now.strftime("%Y-%m-%d")
+
+
+def in_congress_window(day: Any, start: str, end: str) -> bool:
+    """Whether a trade dated ``day`` counts. Days are compared as text, so whatever is not a real
+    calendar day is refused first ("N/A" sorts after every date), and so is a day after `end`:
+    nobody has traded tomorrow, a filing that says so carries a typo."""
+    if not isinstance(day, str) or len(day) != 10:
+        return False
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+    except ValueError:
+        return False
+    return start <= day <= end
+
+
 def _insider_row_identity(row: Dict[str, Any]) -> str:
     """A short, stable fingerprint of one raw feed row — the fields a filing reports."""
     fields = [row.get(k) for k in (
@@ -431,7 +455,10 @@ _SUPABASE_CACHE_TTL_HOURS = 24
 #:     float row: the 0.0 insider figure is a placeholder, which the Overview's ownership card
 #:     scored as the worst case "0% insiders"); a v8 row has no flag. A build whose shares-float
 #:     read or a 13F quarter read failed transiently is no longer stored at all.
-_HOLDERS_PAYLOAD_VERSION = 9
+#: 10 → (2026-12-27) the Congress totals and chart count the trailing 365 days, like the insider
+#:     card beside them, and the totals say from which day (`window_start`). A v9 row counted
+#:     whole calendar months: Apple's card left out a $5M-$25M sale listed right under it.
+_HOLDERS_PAYLOAD_VERSION = 10
 _VERSION_KEY = "payload_version"
 
 #: Degraded reasons of the Institutions 2-year flow (`_build_hedge_fund_smart_money`): a quarter
@@ -1284,6 +1311,9 @@ class HoldersService:
         if insider_splits is None:
             # The bars may add two share counts: fit to serve, not to pin for 24 hours.
             degraded.append("Insider share basis")
+        # Read once: the read below can take seconds, and a build that crosses midnight would
+        # store a card and a chart that count different days.
+        congress_days = congress_window()
         recent = self._build_recent_activities(
             institutional_holders, insider_trading, insider_roster, current_price,
             inst_quarter_aggregate=inst_quarter_aggregate,
@@ -1301,6 +1331,7 @@ class HoldersService:
             symbol=ticker,
             close_on=close_on,
             insider_splits=insider_splits or (),
+            congress_days=congress_days,
         )
 
         # Build live smart money data
@@ -1310,7 +1341,8 @@ class HoldersService:
         )
         hedge_sm = await self._build_hedge_fund_smart_money(ticker, daily_prices, degraded)
         congress_sm = self._build_congress_smart_money(
-            senate_for_ticker, house_for_ticker, monthly_prices, daily_prices
+            senate_for_ticker, house_for_ticker, monthly_prices, daily_prices,
+            congress_days=congress_days,
         )
 
         if degraded:
@@ -1872,6 +1904,7 @@ class HoldersService:
         unclassified_action: bool = False,
         close_on: Optional[Callable[[str], Optional[float]]] = None,
         insider_splits: Sequence[Dict[str, Any]] = (),
+        congress_days: Optional[Tuple[str, str]] = None,
     ) -> RecentActivitiesSchema:
         # Build institutional activities (all, before truncation)
         all_inst_activities = self._build_institutional_activities(
@@ -1905,17 +1938,17 @@ class HoldersService:
             acts_in_window, splits=insider_splits, daily_prices=daily_prices,
         )
 
-        # Build congress activities — return all for frontend.
-        # Congress summary keeps the calendar-month window (unchanged).
-        month_keys_set = set(self._generate_month_keys(12))
+        # Build congress activities — return all for frontend. The summary counts the same
+        # trailing 365 days as the insider card and the Congress chart (`congress_window`).
         all_congress_acts = self._build_congress_activities(
             senate_trades or [], house_trades or [], daily_prices
         )
-        congress_in_window = [
-            a for a in all_congress_acts
-            if f"{a.date[5:7]}/{a.date[:4]}" in month_keys_set
-        ]
-        congress_summary = self._build_congress_activity_summary(congress_in_window)
+        congress_start, congress_end = congress_days or congress_window()
+        congress_summary = self._build_congress_activity_summary(
+            [a for a in all_congress_acts
+             if in_congress_window(a.date, congress_start, congress_end)],
+            window_start=congress_start,
+        )
 
         return RecentActivitiesSchema(
             institutional_flow_summary=flow_summary,
@@ -2495,8 +2528,9 @@ class HoldersService:
     @staticmethod
     def _build_congress_activity_summary(
         activities: List[CongressActivitySchema],
+        window_start: Optional[str] = None,
     ) -> CongressActivitySummarySchema:
-        """Aggregate congress activities into a summary."""
+        """Aggregate congress activities (already cut to the window) into a summary."""
         total_buys = 0.0
         total_sells = 0.0
         buyer_names: set = set()
@@ -2510,24 +2544,27 @@ class HoldersService:
                 total_sells += abs(act.change_in_millions)
                 seller_names.add(act.name)
 
+        # To the dollar, like the chart's bars; the app rounds what it prints. In $0.01M steps
+        # Apple's card said -$14.88M beside a chart that said -$14.89M (2026-12-27).
         return CongressActivitySummarySchema(
             period_description="Last 12 Months",
-            total_buys_in_millions=round(total_buys, 2),
-            total_sells_in_millions=round(total_sells, 2),
+            total_buys_in_millions=round(total_buys, 6),
+            total_sells_in_millions=round(total_sells, 6),
             num_buyers=len(buyer_names),
             num_sellers=len(seller_names),
+            window_start=window_start,
         )
 
     # ── Smart Money Helpers ──────────────────────────────────────────
 
     @staticmethod
-    def _generate_month_keys(count: int = 12) -> List[str]:
+    def _generate_month_keys(count: int = 12, now: Optional[datetime] = None) -> List[str]:
         """Generate last N month keys like '03/2026'.
 
         Uses proper calendar arithmetic instead of timedelta(days=30)
         to avoid drift that can duplicate or skip months.
         """
-        now = datetime.now(timezone.utc)
+        now = now or datetime.now(timezone.utc)
         months = []
         for i in range(count - 1, -1, -1):
             year = now.year
@@ -2646,9 +2683,9 @@ class HoldersService:
         dollars for Congress). When dollar totals are supplied — Insider only — they are
         carried alongside and become the verdict: `is_positive` is derived from the
         dollar net so this badge cannot contradict TickerReportView, which has always
-        judged insider sentiment on net dollar value. `share_digits` is 6 when the Insider tab
-        withholds its dollars: the badge then prints this figure, and 2 dp would read a real
-        4,000-share net as 0.
+        judged insider sentiment on net dollar value. `share_digits` is 6 for Congress (its card
+        carries the same sums to the dollar) and when the Insider tab withholds its dollars: the
+        badge then prints this figure, and 2 dp would read a real 4,000-share net as 0.
         """
         total_buy = sum(f.buy_volume for f in flow_data)
         total_sell = sum(f.sell_volume for f in flow_data)
@@ -3589,9 +3626,15 @@ class HoldersService:
         house_trades: List[Dict[str, Any]],
         monthly_prices: Dict[str, float],
         daily_prices: Optional[List[DailyPricePointSchema]] = None,
+        congress_days: Optional[Tuple[str, str]] = None,
     ) -> SmartMoneyDataSchema:
-        """Build congress smart money from senate + house latest trades."""
-        month_keys = self._generate_month_keys(12)
+        """Build congress smart money from senate + house latest trades.
+
+        The trailing 365 days of the summary card (`congress_window`), so the bars and the card
+        add up the same trades. Those days touch up to 13 calendar months, hence 13 bars (the
+        oldest one partial), exactly as in `_build_insider_smart_money`."""
+        window_start, window_end = congress_days or congress_window()
+        month_keys = self._generate_month_keys(13, datetime.strptime(window_end, "%Y-%m-%d"))
         monthly_flows: Dict[str, Dict[str, float]] = {
             m: {"buy": 0.0, "sell": 0.0} for m in month_keys
         }
@@ -3601,16 +3644,12 @@ class HoldersService:
             tx_date = (trade.get("transactionDate") or "")[:10]
             tx_type = (trade.get("type") or "").lower()
             amount_str = trade.get("amount", "")
-            amount_millions = self._parse_congress_amount(amount_str)
+            amount_millions = round(self._parse_congress_amount(amount_str), 4)  # as the list keeps it
 
-            if not tx_date or amount_millions <= 0:
+            if amount_millions <= 0 or not in_congress_window(tx_date, window_start, window_end):
                 continue
 
-            try:
-                m_key = f"{tx_date[5:7]}/{tx_date[:4]}"
-            except (IndexError, ValueError):
-                continue
-
+            m_key = f"{tx_date[5:7]}/{tx_date[:4]}"
             if m_key not in monthly_flows:
                 continue
 
@@ -3625,25 +3664,25 @@ class HoldersService:
         flow_data = [
             SmartMoneyFlowDataPointSchema(
                 month=m,
-                buy_volume=round(monthly_flows[m]["buy"], 2),
-                sell_volume=round(monthly_flows[m]["sell"], 2),
+                buy_volume=round(monthly_flows[m]["buy"], 6),
+                sell_volume=round(monthly_flows[m]["sell"], 6),
                 has_activity=(monthly_flows[m]["buy"] > 0 or monthly_flows[m]["sell"] > 0),
             )
             for m in month_keys
         ]
 
-        # Window the daily price line to the SAME 12-month span as the bars. The
-        # raw daily series spans ~2 years (sized for the hedge-fund chart, which
-        # keeps the full series); stretched over 12-month bars it would sit each
-        # bar under the wrong date — misreading "did Congress buy into strength or
-        # weakness?". The precise left edge is the first day of the OLDEST of the
-        # 12 month_keys. Monthly price_data is already windowed via
-        # _build_price_data(month_keys), so it's left as-is. (Mirrors the insider
-        # fix in _build_insider_smart_money.)
+        # Window the daily price line to the SAME span as the bars. The raw daily
+        # series spans ~2 years (sized for the hedge-fund chart, which keeps the
+        # full series); stretched over 13 monthly bars it would sit each bar under
+        # the wrong date — misreading "did Congress buy into strength or
+        # weakness?". The left edge is the first day of the OLDEST of the 13 months,
+        # not `window_start`: every bar is one whole month wide, so a line that
+        # starts late in a month ran up to 30 days ahead of the bars. Monthly
+        # price_data is already windowed via _build_price_data(month_keys).
         o_month, o_year = month_keys[0].split("/")  # "MM/YYYY"
-        cutoff_str = f"{o_year}-{o_month}-01"
+        first_bar_day = f"{o_year}-{o_month}-01"
         windowed_daily = [
-            dp for dp in (daily_prices or []) if dp.date >= cutoff_str
+            dp for dp in (daily_prices or []) if dp.date >= first_bar_day
         ]
 
         return SmartMoneyDataSchema(
@@ -3651,7 +3690,7 @@ class HoldersService:
             price_data=self._build_price_data(monthly_prices, month_keys),
             daily_prices=windowed_daily,
             flow_data=flow_data,
-            summary=self._build_summary(flow_data),
+            summary=self._build_summary(flow_data, share_digits=6),
         )
 
 

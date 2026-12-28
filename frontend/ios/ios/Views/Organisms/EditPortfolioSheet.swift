@@ -212,6 +212,8 @@ private struct PortfolioDetailEditor: View {
     @State private var draftName: String
     @State private var isSavingName: Bool = false
     @State private var nameError: String?
+    /// A removal waiting for the user's yes.
+    @State private var removal: HoldingRemoval?
 
     init(viewModel: TrackingViewModel, portfolio: Portfolio) {
         self.viewModel = viewModel
@@ -221,11 +223,11 @@ private struct PortfolioDetailEditor: View {
 
     /// Always read fresh from the store so swipe-to-delete and reorder render
     /// against current state.
-    private var liveTickers: [String] {
-        viewModel.portfolioStore.portfolios
-            .first(where: { $0.id == portfolio.id })?
-            .tickers ?? []
+    private var livePortfolio: Portfolio? {
+        viewModel.portfolioStore.portfolios.first(where: { $0.id == portfolio.id })
     }
+
+    private var liveTickers: [String] { livePortfolio?.tickers ?? [] }
 
     var body: some View {
         ZStack {
@@ -286,6 +288,7 @@ private struct PortfolioDetailEditor: View {
         }
         .navigationTitle(portfolio.name)
         .navigationBarTitleDisplayMode(.inline)
+        .holdingRemovalQuestion($removal)
     }
 
     private func saveName() {
@@ -328,7 +331,9 @@ private struct PortfolioDetailEditor: View {
 
     private func handleDeleteTicker(at offsets: IndexSet) {
         let toRemove = offsets.compactMap { liveTickers[safe: $0] }
-        viewModel.removeTickers(toRemove, from: portfolio.id)
+        let remove = { viewModel.removeTickers(toRemove, from: portfolio.id) }
+        removal = HoldingRemoval(of: toRemove, from: livePortfolio ?? portfolio, remove: remove)
+        if removal == nil { remove() }
     }
 }
 

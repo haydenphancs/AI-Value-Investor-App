@@ -577,7 +577,7 @@ struct ResearchViewWithBinding: View {
             viewModel.applyPrefilledTicker(ticker)
         }
         // "Run Again" on a report (`TickerReportView`), opened from this tab's Reports list or
-        // from a notification cover on another tab. ONE OWNER PER PARKED INTENT, as the shell's
+        // from a notification cover on another tab, and "Buy Again" below. ONE OWNER PER PARKED INTENT, as the shell's
         // handlers: this view is the value's only observer and its only clearer, so one tap runs
         // once. Read from AppState rather than handed in by the shell, because only this view
         // holds the ViewModel that can start and monitor the run.
@@ -675,6 +675,7 @@ struct ResearchViewWithBinding: View {
             viewModel.showTargetSearchSheet = false
             viewModel.showDeleteConfirm = false
             viewModel.error = nil
+            viewModel.repeatPurchase = nil
         }
         .fullScreenCover(item: $selectedReport, onDismiss: {
             if ReviewPromptStore.shared.takeFreshMoment() { reviewTrigger += 1 }
@@ -739,6 +740,22 @@ struct ResearchViewWithBinding: View {
             Button("OK") { viewModel.error = nil }
         } message: {
             Text(viewModel.error ?? "")
+        }
+        .alert("Buy the same report again?", isPresented: Binding(
+            get: { viewModel.repeatPurchase != nil },
+            set: { if !$0 { viewModel.repeatPurchase = nil } }
+        ), presenting: viewModel.repeatPurchase) { question in
+            if let report = question.report {
+                Button("Open My Report") { handleReportTapped(report) }
+            }
+            // The way "Run Again" goes: Research comes forward (this may stand over another tab), and
+            // a run that is refused can say so once this box has closed.
+            Button("Buy Again · \(viewModel.analysisCost.credits) credits") {
+                appState.pendingResearchRerun = question.request
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: { question in
+            Text(question.message)
         }
     }
 
@@ -836,6 +853,7 @@ struct ResearchViewWithBinding: View {
                 ReportsListSection(
                     sections: viewModel.groupedReports,
                     phase: viewModel.reportsPhase,
+                    olderPhase: viewModel.olderReportsPhase,
                     sortOption: $viewModel.reportSortOption,
                     searchText: $viewModel.reportSearchText,
                     isSearchActive: $viewModel.isReportSearchActive,
@@ -855,7 +873,8 @@ struct ResearchViewWithBinding: View {
                     requiresSignIn: viewModel.requiresSignInForReports,
                     onSignIn: { appState.requestSignIn(for: "see your analyses") },
                     isReconnecting: viewModel.isReconnectingReports,
-                    onRetryLoad: { viewModel.retryReportsLoad() }
+                    onRetryLoad: { viewModel.retryReportsLoad() },
+                    onRetryOlder: { viewModel.retryOlderReports() }
                 )
                 .padding(.top, AppSpacing.sm)
 

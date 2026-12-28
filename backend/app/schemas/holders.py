@@ -205,6 +205,11 @@ class CongressActivitySummarySchema(BaseModel):
     total_sells_in_millions: float = Field(0.0)
     num_buyers: int = 0
     num_sellers: int = 0
+    # The first trade day these totals count ("yyyy-MM-dd", inclusive). The ticker report lists
+    # the rows behind the totals from a payload that can be a day old, so it filters on THIS day
+    # and never on its own clock. Additive and Optional (2026-12-27): shipped iOS builds ignore
+    # it; None = a payload built before the field, whose totals counted whole calendar months.
+    window_start: Optional[str] = None
 
 
 class CongressActivitySchema(BaseModel):

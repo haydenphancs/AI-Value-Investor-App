@@ -2990,17 +2990,17 @@ class TrackingViewModel: ObservableObject {
         if sortAscending != stored.ascending { sortAscending = stored.ascending }
     }
 
-    /// Swipe-to-delete: removes the ticker from the active portfolio — and, when no other group
-    /// holds it, from the watchlist too (`removeTickers`). Use `removeAssetFromAll` for the
-    /// long-press path that removes it from every group.
-    func removeAsset(_ asset: TrackedAsset) {
+    /// Swipe-to-delete: removes the ticker from the portfolio that was active at the swipe — and,
+    /// when no other group holds it, from the watchlist too (`removeTickers`). Use
+    /// `removeAssetFromAll` for the long-press path that removes it from every group.
+    func removeAsset(_ asset: TrackedAsset, from portfolioId: String?) {
         // A snapshot row (or a store with no live list) has no membership this device may
         // write: the store would no-op silently. Say so instead (auth.md §6).
         guard canEditHoldings else {
             reportPortfolioStillLoading(action: "remove \(asset.ticker) from this portfolio")
             return
         }
-        guard let portfolioId = portfolioStore.activePortfolioId else {
+        guard let portfolioId else {
             reportPortfolioStillLoading(action: "remove \(asset.ticker) from this portfolio")
             return
         }

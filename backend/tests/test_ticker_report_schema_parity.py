@@ -1088,8 +1088,8 @@ def test_build_congress_smart_money_windows_daily_prices():
     overlays a price line on buy/sell bars that span the trailing 12 months. The
     raw daily series spans ~2 years (sized for the hedge-fund chart, which keeps
     the full series), so _build_congress_smart_money must window the daily series
-    to the SAME span as the bars — the first day of the oldest of the 12 month
-    keys — otherwise the 2-year line stretched over 12-month bars sits each bar
+    to the SAME span as the bars — the first day of the oldest of the 13 month
+    keys — otherwise the 2-year line stretched over 13-month bars sits each bar
     under the wrong date. Mirrors test_build_insider_smart_money_windows_daily_
     prices; the hedge-fund tab legitimately keeps the full series and is untouched."""
     from datetime import datetime, timezone, timedelta
@@ -1105,16 +1105,16 @@ def test_build_congress_smart_money_windows_daily_prices():
     # test is a pure transform that touches neither.
     svc = HoldersService.__new__(HoldersService)
 
-    # The cutoff the production code computes: first day of the oldest of the 12
-    # month keys (month-aligned, so it lands ~334–365 days ago depending on the
+    # The cutoff the production code computes: first day of the oldest of the 13
+    # month keys (month-aligned, so it lands ~365–396 days ago depending on the
     # day-of-month). Test offsets keep a comfortable margin from that boundary.
-    month_keys = svc._generate_month_keys(12)
+    month_keys = svc._generate_month_keys(13)
     o_month, o_year = month_keys[0].split("/")
     cutoff_str = f"{o_year}-{o_month}-01"
 
     daily = [
         DailyPricePointSchema(date=_d(740), price=90.0),   # ~2yr — must be trimmed
-        DailyPricePointSchema(date=_d(400), price=120.0),  # >12mo — must be trimmed
+        DailyPricePointSchema(date=_d(400), price=120.0),  # >13mo — must be trimmed
         DailyPricePointSchema(date=_d(200), price=150.0),  # inside window — kept
         DailyPricePointSchema(date=_d(5), price=165.0),    # recent — kept
     ]
@@ -1130,6 +1130,7 @@ def test_build_congress_smart_money_windows_daily_prices():
     # Left edge of the price line lands within the trailing 12 months (matching
     # the leftmost bar), not ~2 years — the whole point of the fix.
     assert min(dp.date for dp in sm.daily_prices) == _d(200)
+    assert len(sm.flow_data) == 13, "365 days touch up to 13 calendar months"
 
 
 @pytest.mark.parametrize("persona_key", sorted(PERSONA_KEYS))

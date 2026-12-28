@@ -19,7 +19,7 @@ import math
 import copy
 import logging
 import json
-from typing import Dict, Any, Optional
+from typing import Any, Collection, Dict, List, Optional
 from datetime import datetime, timezone, timedelta
 
 from app.services.dcf_report_gate import report_dcf_model_is_current, report_dcf_source_matches
@@ -48,6 +48,7 @@ from app.services.ticker_report_cache import (
     upsert_cached_report,
     _normalize_key,
 )
+from app.utils.supabase_async import sb_exec
 from app.utils.supabase_errors import retry_idempotent_sync
 
 logger = logging.getLogger(__name__)
@@ -1116,6 +1117,66 @@ class ResearchService:
             "a fresh report for this buyer (same charge)", ticker, persona_key, frozen, current,
         )
         return None
+
+    async def own_report_a_run_would_repeat(
+        self, user_id: str, ticker: str, persona_key: str, *,
+        being_made: Collection[str] = (),
+    ) -> Optional[Dict[str, str]]:
+        """`user_id`'s own report that a new run of this pair would hand back again, as
+        {id, status}. None when a new one would differ, or when that cannot be told.
+
+        Until the next close a run copies the pair's stored report, or joins the one in
+        progress, and each is charged in full: a user paid twice for one Eaton report, six
+        seconds apart (2026-12-26). Never raises: it is a question before a purchase, not a gate.
+
+        In progress: only a report in `being_made`, the ones a worker of this process holds, and
+        those at any age, because a run that started before the close is still joined after it. A
+        row that merely SAYS `processing` can be a dead worker's (a deploy), and a new run would
+        be a new report. Finished: by the day it was FINISHED, and only when it is what
+        `_lookup_shared_cache` hands out, the check the run itself makes: a report it would
+        replace (a newer quarter, an older model, lost sections) is never called a repeat.
+        """
+        ticker, persona_key = _normalize_key(ticker, persona_key)
+
+        def own(columns: str, statuses: List[str]):
+            return (
+                self.supabase.table("research_reports")
+                .select(columns)
+                .eq("user_id", user_id)
+                .eq("ticker", ticker)
+                .eq("investor_persona", persona_key)
+                .in_("status", statuses)
+            )
+
+        try:
+            if being_made:
+                running = (await sb_exec(
+                    own("id, status", _ACTIVE_STATUSES)
+                    .in_("id", sorted(being_made))
+                    .order("created_at", desc=True)
+                    .limit(1)
+                )).data
+                if running:
+                    return {"id": running[0]["id"], "status": running[0]["status"]}
+            finished = (await sb_exec(
+                own("id, status, ticker_report_data", ["completed"])
+                .gte("completed_at", current_close_cycle_start().isoformat())
+                .order("completed_at", desc=True)
+                .limit(1)
+            )).data
+            if not finished:
+                return None
+            reused = await self._lookup_shared_cache(ticker, persona_key)
+            if reused is None or reused != finished[0]["ticker_report_data"]:
+                return None
+            return {"id": finished[0]["id"], "status": finished[0]["status"]}
+        except Exception as e:
+            logger.warning(
+                "[report-repeat-unchecked] %s/%s for user=%s: could not tell whether a new run "
+                "would repeat a report they have (%s: %s) — going on without the question",
+                ticker, persona_key, user_id, type(e).__name__, e,
+            )
+            return None
 
     # ── Legacy Field Extractors ───────────────────────────────────────────
     # These extract simplified fields from the full TickerReportResponse

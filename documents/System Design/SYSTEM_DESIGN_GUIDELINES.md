@@ -1110,6 +1110,22 @@ and the order is the design:
 5. **Refund on any non-delivery**, guarded by a one-shot compare-and-set on
    `research_reports.is_refunded`.
 
+**Before step 1 the answer can be a question** (2026-12-27). Until the next close a second run of the
+same ticker and analyst hands back the same report for another full charge. A request that carries
+`ask_if_repeat` and would only repeat a report this account already holds is therefore answered with
+that report's id and `is_repeat: true`, and nothing is charged; the app asks "Buy the same report
+again?", and a yes is the same request without the flag
+(`research_service.own_report_a_run_would_repeat`). "Holds" means finished since the last close and
+still what `_lookup_shared_cache` hands out, or being made by this process now: a row that merely says
+`processing` may belong to a dead worker. The price of a copy is unchanged, an installed app that never
+sends the flag is served as before, and a check that fails lets the purchase through. One account's
+requests for the same pair run one after the other (`_one_start_per_pair`, per process), or two quick
+taps would each find no row yet.
+
+`GET /research/reports` pages by keyset: `before=<created_at>|<id>` returns the rows older than that
+one, and the body stays a bare array for installed apps. The app shows the newest 50 and then reads the
+older pages by itself, so no paid report is out of reach.
+
 Corrections to what this section used to claim, each of which was wrong in a way that matters:
 
 | Was | Is |

@@ -5586,22 +5586,26 @@ def _build_hidden_market_signals(
             # and sort most-recent-first. Same objects the Holders → Congress tab
             # renders, so iOS reuses its CongressActivity row.
             #
-            # The window must be the calendar-month one holders_service uses for
-            # `congress_activities.summary` (_build_recent_activities →
-            # _generate_month_keys(12)), NOT a rolling 365 days. They differ by up
-            # to 30 days at the left edge, so the rolling cutoff admitted trades
-            # the summary never counted: the module rendered e.g. "1 Buyer" as a
-            # pill directly above TWO purchase rows from two different members.
-            # Reusing the source's own helper makes the two impossible to drift.
-            from app.services.holders_service import HoldersService
+            # The summary names the first day it counted (`window_start`, 2026-12-27), and the
+            # rows are cut at THAT day, never at this report's own clock: the Holders payload
+            # can be a day old, and two windows that differ at the left edge once rendered
+            # "1 Buyer" as a pill directly above TWO purchase rows from two different members.
+            # No `window_start` = a payload built before the field, whose totals counted whole
+            # calendar months.
+            from app.services.holders_service import (
+                HoldersService,
+                congress_window,
+                in_congress_window,
+            )
 
             acts = holders.recent_activities.congress_activities.activities or []
-            month_keys = set(HoldersService._generate_month_keys(12))
+            window_start = getattr(summ, "window_start", None)
+            if not window_start:
+                oldest_month, oldest_year = HoldersService._generate_month_keys(12)[0].split("/")
+                window_start = f"{oldest_year}-{oldest_month}-01"
+            window_end = congress_window()[1]
             recent = sorted(
-                [
-                    a for a in acts
-                    if a.date and f"{a.date[5:7]}/{a.date[:4]}" in month_keys
-                ],
+                [a for a in acts if in_congress_window(a.date, window_start, window_end)],
                 key=lambda a: a.date or "",
                 reverse=True,
             )

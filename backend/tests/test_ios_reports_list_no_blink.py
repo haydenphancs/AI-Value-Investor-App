@@ -480,7 +480,7 @@ def _load_reports_parts() -> tuple[str, str, str]:
     vm = _code(_VM)
     assert "func loadReports() async" in vm, "ResearchViewModel.loadReports() is gone"
     body = _block(vm, "func loadReports() async")
-    assert ".getMyReports(limit:" in body and "AnalysisReport.from(" in body, "not the list load"
+    assert ".getMyReports(limit:" in body and "showReportsHeld()" in body, "not the list load"
     dos = list(re.finditer(r"\bdo\s*\{", body))
     catches = list(re.finditer(r"\}\s*catch\s*\{", body))
     assert len(dos) == 1 and len(catches) == 1, (
@@ -524,7 +524,7 @@ def test_a_stale_list_response_is_dropped_before_it_drains():
         ("`reportsAppliedSeq = seq`", applied[0].start()),
         ("the formIntersection drain", do.find("locallyTimedOutReportIds.formIntersection(")),
         ("releaseFinishedSlots(against: backendReports)", do.find("releaseFinishedSlots(against: backendReports)")),
-        ("`self.reports = backendReports`", do.find("self.reports = backendReports")),
+        ("`showReportsHeld()`", do.find("showReportsHeld()")),
     ]
     for name, pos in order:
         assert pos >= 0, f"loadReports' do-block lost {name}"
@@ -622,19 +622,19 @@ def test_nothing_touches_the_list_before_the_outcome_is_known_to_be_newest():
 
 def test_nothing_suspends_between_the_stale_guard_and_the_assignment():
     """The guard says "newest so far" only at the instant it runs. An `await` between it and
-    `self.reports = backendReports` (an async releaseFinishedSlots, an awaited loadCredits) lets
-    answer N+1 pass its own guard and land; N then resumes and overwrites it — READY flips back
-    to PROCESSING, the arrival-order flip the seq exists to stop — and an identity change landing
-    in that await lets the previous account's list in (auth.md §7)."""
+    `showReportsHeld()`, which builds `reports` (an async releaseFinishedSlots, an awaited
+    loadCredits), lets answer N+1 pass its own guard and land; N then resumes and overwrites it —
+    READY flips back to PROCESSING, the arrival-order flip the seq exists to stop — and an identity
+    change landing in that await lets the previous account's list in (auth.md §7)."""
     _, do, _ = _load_reports_parts()
     guard = _SEQ_GUARD.search(do)
-    assert guard and do.count("self.reports = backendReports") == 1, (
-        "loadReports' do-block must assign the list exactly once (`self.reports = backendReports`) "
+    assert guard and do.count("showReportsHeld()") == 1 and not re.search(r"\breports\s*=(?!=)", do), (
+        "loadReports' do-block must build the list exactly once (`showReportsHeld()`) "
         "after its stale-answer guard — a second assignment escapes the no-suspension window below")
-    window = do[guard.end(): do.index("self.reports = backendReports")]
+    window = do[guard.end(): do.index("showReportsHeld()")]
     assert not re.search(r"\bawait\b", window), (
-        "loadReports' do-block suspends between the stale-answer guard and `self.reports = "
-        "backendReports` — a newer list answer (or an identity change) lands during that await, "
+        "loadReports' do-block suspends between the stale-answer guard and `showReportsHeld()` "
+        "— a newer list answer (or an identity change) lands during that await, "
         "and this older list then overwrites it")
 
 
@@ -738,8 +738,8 @@ _CATCH_PRINT = (
 _CATCH_GUARD = "            guard seq > reportsAppliedSeq else {\n" + _CATCH_PRINT + "                return\n            }\n"
 _CANCEL = "            guard !appError.isCancellation else { return }\n"
 _REQUEST_END = "                responseType: [BackendReportListItem].self\n            )\n"
-_DRAIN = "            locallyTimedOutReportIds.formIntersection(Set(backendReports.map(\\.id)))\n"
-_LIVE = "            applyLiveProgress()   // keep the in-flight row at the live stream %\n"
+_DRAIN = "            locallyTimedOutReportIds.formIntersection(Set(backendReportsHeld.map(\\.id)))\n"
+_COUNTED = "            appliedReportAnswers &+= 1\n"  # the statement after `showReportsHeld()`
 _REFRESH = "        guard !isDeletingReports else { return }   // don't race the delete fan-out\n        await loadBackendData()\n"
 _IDENTITY_MARK = "        reportsAppliedSeq = reportsRequestSeq\n"
 _ACTIVE_GATE = "        guard isActiveTab else { return }\n"
@@ -756,8 +756,8 @@ _FIRST_REFRESHABLE = (
 _REAL_FAILURE_ALERT = (
     "            if reports.isEmpty {\n"
     "                reportsPhase = .failed(message: appError.message)\n")
-_BLIP_ELSE = "            } else {\n                // Network blip with rows already on screen"
-_RELEASE_THEN_ASSIGN = "            releaseFinishedSlots(against: backendReports)\n            self.reports"
+_FAILURE_SHOW = "            showReportsHeld()\n            if reports.isEmpty {\n"
+_RELEASE_THEN_ASSIGN = "            releaseFinishedSlots(against: backendReports)\n            showReportsHeld()"
 _RELEASE_DECL = "    private func releaseFinishedSlots(against backendReports: [BackendReportListItem]) {"
 
 
@@ -896,13 +896,13 @@ _MUTATIONS = [
        "            requiresSignInForReports = false\n",
        test_a_stale_list_response_is_dropped_before_it_drains,
        "the do-block must record the applied seq exactly once"),
-    (_VM, ((_DRAIN, ""), (_LIVE, _LIVE + _DRAIN)),
+    (_VM, ((_DRAIN, ""), (_COUNTED, _DRAIN + _COUNTED)),
      test_a_stale_list_response_is_dropped_before_it_drains,
      "the formIntersection drain must come before releaseFinishedSlots(against: backendReports)"),
     (_VM, (("            releaseFinishedSlots(against: backendReports)\n", ""),
-           (_LIVE, _LIVE + "            releaseFinishedSlots(against: backendReports)\n")),
+           (_COUNTED, "            releaseFinishedSlots(against: backendReports)\n" + _COUNTED)),
      test_a_stale_list_response_is_dropped_before_it_drains,
-     "releaseFinishedSlots(against: backendReports) must come before `self.reports = backendReports`"),
+     "releaseFinishedSlots(against: backendReports) must come before `showReportsHeld()`"),
     # ── seq ordering: the catch
     _m(_VM, _CATCH_GUARD, "",
        test_a_stale_list_response_is_dropped_before_it_drains,
@@ -1051,7 +1051,7 @@ _MUTATIONS = [
     _m(_VM, _REAL_FAILURE_ALERT, "            reports = []\n" + _REAL_FAILURE_ALERT,
        test_the_list_is_emptied_only_on_an_identity_change_or_a_refusal,
        "loadReports' catch empties the list outside its typed-refusal arm"),
-    _m(_VM, _BLIP_ELSE, _BLIP_ELSE.replace("else {\n", "else {\n                reports.removeAll()\n", 1),
+    _m(_VM, _FAILURE_SHOW, _FAILURE_SHOW.replace("Held()\n", "Held()\n            reports.removeAll()\n", 1),
        test_the_list_is_emptied_only_on_an_identity_change_or_a_refusal,
        "loadReports' catch empties the list outside its typed-refusal arm"),
     # ── a suspension between the do-block's stale guard and the assignment
@@ -1061,15 +1061,18 @@ _MUTATIONS = [
      "loadReports' do-block suspends between the stale-answer guard"),
     _m(_VM, _RELEASE_THEN_ASSIGN,
        _RELEASE_THEN_ASSIGN.replace(
-           "            self.reports",
+           "            showReportsHeld()",
            "            if backendReports.contains(where: { $0.isRefunded == true }) { await loadCredits() }\n"
-           "            self.reports"),
+           "            showReportsHeld()"),
        test_nothing_suspends_between_the_stale_guard_and_the_assignment,
        "loadReports' do-block suspends between the stale-answer guard"),
-    _m(_VM, _LIVE, _LIVE + "            await loadCredits()\n"
-                           "            self.reports = backendReports.map { AnalysisReport.from($0) }\n",
+    _m(_VM, _COUNTED, "            await loadCredits()\n"
+                      "            self.reports = backendReports.map { AnalysisReport.from($0) }\n" + _COUNTED,
        test_nothing_suspends_between_the_stale_guard_and_the_assignment,
-       "loadReports' do-block must assign the list exactly once"),
+       "loadReports' do-block must build the list exactly once"),
+    _m(_VM, _COUNTED, "            await loadCredits()\n            showReportsHeld()\n" + _COUNTED,
+       test_nothing_suspends_between_the_stale_guard_and_the_assignment,
+       "loadReports' do-block must build the list exactly once"),
     # ── the identity change's in-flight wait-out moved above the mark
     _m(_VM, "        identityEpoch &+= 1\n",
        "        identityEpoch &+= 1\n        if let running = loadTask, !running.isCancelled { await running.value }\n",

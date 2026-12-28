@@ -70,7 +70,7 @@ def test_the_client_cap_survives_a_poll_timeout_and_follows_the_server():
     a live report (the next tap met the server's 409). The slot is now kept and released
     by the list poll once the row is terminal or gone."""
     vm = _code(_VM)
-    body = _decl_block(vm, "func generateAnalysis()")
+    body = _decl_block(vm, "func generateAnalysis(")
     arm = body[body.index("if case .timeout = appError, startedId != nil {"):]
     arm = arm[:arm.index("} else if case .timeout = appError {")]
     assert "self.inFlightReportIds.insert(id)" in arm, "the poll-timeout arm no longer keeps its slot"
@@ -135,7 +135,7 @@ def test_too_few_credits_does_not_switch_the_button_off():
 
 
 def test_the_tap_without_enough_credits_offers_to_buy_before_anything_is_sent():
-    body = _decl_block(_code(_VM), "func generateAnalysis()")
+    body = _decl_block(_code(_VM), "func generateAnalysis(")
     check = "if let balance = creditBalance, balance.credits < analysisCost.credits"
     assert body.count(check) == 1, "the client-side balance check is gone or doubled"
     gate = _decl_block(body, check)

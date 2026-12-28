@@ -35,6 +35,8 @@ enum TaskProgress<T: Sendable>: Sendable {
     case progress(percent: Int, step: String)
     case completed(T)
     case failed(AppError)
+    /// Nothing was started or charged: a new run would repeat this report of the user's.
+    case repeats(taskId: String, isRunning: Bool)
 }
 
 // MARK: - Research Status Response
@@ -99,12 +101,15 @@ struct ResearchGenerationResponse: Sendable {
     let status: String
     let estimatedSeconds: Int?
     let pollUrl: String?
+    /// The answer to `askIfRepeat`: `reportId` and `status` are those of the report the user has.
+    let isRepeat: Bool?
 
     enum CodingKeys: String, CodingKey {
         case reportId = "report_id"
         case status
         case estimatedSeconds = "estimated_seconds"
         case pollUrl = "poll_url"
+        case isRepeat = "is_repeat"
     }
 }
 
@@ -115,6 +120,7 @@ extension ResearchGenerationResponse: Decodable {
         self.status = try container.decode(String.self, forKey: .status)
         self.estimatedSeconds = try container.decodeIfPresent(Int.self, forKey: .estimatedSeconds)
         self.pollUrl = try container.decodeIfPresent(String.self, forKey: .pollUrl)
+        self.isRepeat = try container.decodeIfPresent(Bool.self, forKey: .isRepeat)
     }
 }
 
@@ -147,18 +153,26 @@ actor TaskPollingManager {
     /// Start research generation and monitor progress
     func generateAndMonitorResearch(
         stockId: String,
-        persona: String
+        persona: String,
+        askIfRepeat: Bool
     ) -> AsyncThrowingStream<TaskProgress<ResearchReportDetail>, Error> {
         AsyncThrowingStream { continuation in
             let producer = Task {
                 do {
                     // 1. Start generation
                     let response = try await apiClient.request(
-                        endpoint: .generateResearch(stockId: stockId, persona: persona),
+                        endpoint: .generateResearch(
+                            stockId: stockId, persona: persona, askIfRepeat: askIfRepeat),
                         responseType: ResearchGenerationResponse.self
                     )
 
                     let reportId = response.reportId
+                    if response.isRepeat == true {
+                        continuation.yield(.repeats(
+                            taskId: reportId, isRunning: response.status != "completed"))
+                        continuation.finish()
+                        return
+                    }
                     continuation.yield(.started(taskId: reportId))
 
                     // 2. Poll for completion
@@ -709,6 +723,17 @@ extension BackendReportListItem: Decodable {
         self.creditsCharged = try container.decodeIfPresent(Int.self, forKey: .creditsCharged)
         // Absent on a backend that predates it: never a decode failure.
         self.refundConfirmed = try container.decodeIfPresent(Bool.self, forKey: .refundConfirmed)
+    }
+}
+
+extension BackendReportListItem {
+    /// This row's place in the list, the way the server's `before` reads it.
+    var listCursor: String { "\(createdAt)|\(id)" }
+
+    /// The server's own order. On the text it sent, not on a parsed `Date`: that keeps milliseconds
+    /// only, and two reports can share one. (UTC throughout, so the text sorts as the time does.)
+    func isOlder(than other: BackendReportListItem) -> Bool {
+        (createdAt, id) < (other.createdAt, other.id)
     }
 }
 

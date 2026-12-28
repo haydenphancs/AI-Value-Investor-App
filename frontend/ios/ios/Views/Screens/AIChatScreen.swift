@@ -84,6 +84,8 @@ struct AIChatScreen: View {
     /// The history row being renamed (drives the rename alert) + its editable text.
     @State private var renamingItem: ChatHistoryItem?
     @State private var renameText: String = ""
+    /// The history row waiting for a yes before it is deleted.
+    @State private var deletingItem: ChatHistoryItem?
     /// The web source the user tapped, shown in the in-app browser SHEET. `@State`, not
     /// ViewModel state: the caller's ViewModel outlives this cover, so a link left on it would
     /// re-present the article the next time the chat opens.
@@ -598,6 +600,16 @@ struct AIChatScreen: View {
         } message: {
             Text("Enter a new name for this conversation.")
         }
+        .alert("Delete this chat?", isPresented: deleteAlertPresented, presenting: deletingItem) { item in
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) {
+                if let sid = item.sessionId {
+                    viewModel.deleteSession(sid)
+                }
+            }
+        } message: { item in
+            Text("“\(item.title)” will be permanently deleted.")
+        }
     }
 
     // MARK: - History Row Options Menu (Liquid Glass)
@@ -606,6 +618,10 @@ struct AIChatScreen: View {
 
     private var renameAlertPresented: Binding<Bool> {
         Binding(get: { renamingItem != nil }, set: { if !$0 { renamingItem = nil } })
+    }
+
+    private var deleteAlertPresented: Binding<Bool> {
+        Binding(get: { deletingItem != nil }, set: { if !$0 { deletingItem = nil } })
     }
 
     @ViewBuilder
@@ -696,9 +712,7 @@ struct AIChatScreen: View {
 
     private func handleDelete(_ item: ChatHistoryItem) {
         menuItem = nil
-        if let sid = item.sessionId {
-            viewModel.deleteSession(sid)
-        }
+        deletingItem = item
     }
 
     private func historyActionBanner(_ message: String) -> some View {

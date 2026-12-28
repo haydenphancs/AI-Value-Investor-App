@@ -1136,6 +1136,14 @@ _PEER_RAIL_SIZE = 6
 _PEER_CANDIDATES = 8
 
 
+def _trades_abroad(symbol: str) -> bool:
+    """True for a listing on a foreign exchange, which FMP marks with a suffix after a dot:
+    "066570.KS" (Seoul), "9147.T" (Tokyo), "MPE.L" (London). A US share class carries a dash
+    in FMP's symbols ("BRK-B", "MOG-A"), and a foreign company's own US line ("SONY", "SSNLF")
+    carries nothing, so neither is caught."""
+    return "." in symbol
+
+
 def _row_day(row: Any) -> Optional[Any]:
     """The `date` of one history row as a `date`, or None."""
     return _bm_iso(row.get("date")) if isinstance(row, dict) else None
@@ -3846,15 +3854,27 @@ class StockOverviewService:
             # sent ten or more. The prefix bounds the cost — pricing resolves from the
             # screener universe (one shared call) and only an off-universe symbol costs a
             # profile read, so at most two more than before.
+            #
+            # US lines only (2026-12-27). The app prints "$" in front of every price on the rail
+            # and on the page a card opens, so LG Electronics' 177,800 WON was shown as
+            # "$177,800.00" and "$28.86T". Dropped BEFORE the prefix: FMP sorts the list by
+            # symbol, so the foreign numbers ("002241.SZ") come first and filled all six of
+            # Apple's cards while SONY stood ninth. Each one also cost a profile read.
             own = (ticker or "").strip().upper()
             seen: set = set()
             candidates: List[str] = []
+            abroad: List[str] = []
             for raw in peers if isinstance(peers, list) else []:
                 sym = raw.strip().upper() if isinstance(raw, str) else ""
                 if not sym or sym == own or sym in seen:
                     continue
                 seen.add(sym)
-                candidates.append(sym)
+                (abroad if _trades_abroad(sym) else candidates).append(sym)
+            if abroad:
+                logger.info(
+                    "Related tickers for %s: left out %d foreign listing(s) (%s); %d left",
+                    ticker, len(abroad), ", ".join(abroad[:10]), len(candidates),
+                )
             peers = candidates[:_PEER_CANDIDATES]
             if not peers:
                 return []
@@ -3868,6 +3888,16 @@ class StockOverviewService:
                     continue
                 symbol = q.get("symbol", "")
                 if not symbol:
+                    continue
+                # The second half of the US-only rule: a quote that NAMES another currency is
+                # never shown behind the rail's "$". Only a symbol priced from its own profile
+                # carries one; a row of the US universe has none and is in dollars.
+                currency = q.get("currency")
+                if currency is not None and currency != "USD":
+                    logger.warning(
+                        "Related ticker %s (for %s) is priced in %s — omitting the row rather "
+                        "than showing it as dollars", symbol, ticker, currency,
+                    )
                     continue
                 # Same defect as the ETF rail (`etf_service._build_related_etfs`):
                 # `_safe_float` coerces an ABSENT change to 0.0, and `a or b` folds a

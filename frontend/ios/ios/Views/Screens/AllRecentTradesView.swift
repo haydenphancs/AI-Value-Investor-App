@@ -11,6 +11,8 @@ import SwiftUI
 // MARK: - AllRecentTradesView
 struct AllRecentTradesView: View {
     @ObservedObject var viewModel: TrackingViewModel
+    /// The filing opened from this list, so Back returns here (see `AllWhalesView.openedWhaleId`).
+    @State private var openedTrade: TradeGroupNavigation?
 
     var body: some View {
         ZStack {
@@ -30,7 +32,7 @@ struct AllRecentTradesView: View {
                                 showDate: activityIndex == 0,
                                 isFirst: isFirst,
                                 isLast: isLast,
-                                onTapped: { viewModel.viewTradeGroupDetail(activity) }
+                                onTapped: { openedTrade = TradeGroupNavigation(activity: activity) }
                             )
                             .padding(.horizontal, AppSpacing.lg)
                         }
@@ -45,6 +47,10 @@ struct AllRecentTradesView: View {
         }
         .navigationTitle("Recent Trades")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(item: $openedTrade) { trade in
+            TradeGroupDetailView(activity: trade.activity, whaleName: trade.whaleName)
+        }
+        .onPresentationReset { openedTrade = nil }
     }
 }
 

@@ -130,7 +130,7 @@ async def add_to_watchlist(
                     "user=%s — mirrored in rather than 409-ing",
                     ticker, user_id,
                 )
-                return {"ticker": ticker, "message": f"{ticker} added"}
+                return {"ticker": ticker, "message": f"{ticker} added", "already_tracked": True}
             logger.warning("[Watchlist] Duplicate: %s already in watchlist for user=%s", ticker, user_id)
             raise HTTPException(status_code=409, detail=f"{ticker} is already in your watchlist")
     except HTTPException:
@@ -243,7 +243,8 @@ async def add_to_watchlist(
         from app.services.news_sentiment_backfill_service import nudge_backfill
 
         await nudge_backfill(supabase, [ticker])
-        return item
+        # The welcome pages take back only what they added (`OnboardingViewModel.remove`).
+        return {**item, "already_tracked": False}
     except Exception as exc:
         logger.error("[Watchlist] DB error inserting %s: %s", ticker, exc)
         raise HTTPException(status_code=500, detail=f"Failed to add {ticker} to watchlist: {exc}")

@@ -70,6 +70,9 @@ struct AllWhalesView: View {
     @State private var isSearching: Bool = false
     @State private var searchText: String = ""
     @FocusState private var isSearchFocused: Bool
+    /// The profile opened from this list. The tab root's own `selectedWhaleId` would put it in
+    /// place of the list, and Back would skip the list, its place and its filter.
+    @State private var openedWhaleId: String?
 
     var body: some View {
         ZStack {
@@ -218,7 +221,7 @@ struct AllWhalesView: View {
                                 AllWhalesFlatList(
                                     whales: searchResults,
                                     onFollowToggle: { whale in viewModel.toggleFollowWhale(whale) },
-                                    onWhaleTapped: { whale in viewModel.viewWhaleProfile(whale) }
+                                    onWhaleTapped: { whale in openedWhaleId = whale.id }
                                 )
                             }
                         } else if selectedFilter == .all {
@@ -226,7 +229,7 @@ struct AllWhalesView: View {
                             AllWhalesFlatList(
                                 whales: allWhalesSorted,
                                 onFollowToggle: { whale in viewModel.toggleFollowWhale(whale) },
-                                onWhaleTapped: { whale in viewModel.viewWhaleProfile(whale) }
+                                onWhaleTapped: { whale in openedWhaleId = whale.id }
                             )
                         } else {
                             // Category-specific section
@@ -235,7 +238,7 @@ struct AllWhalesView: View {
                                     title: category.rawValue,
                                     whales: whalesForCategory(category),
                                     onFollowToggle: { whale in viewModel.toggleFollowWhale(whale) },
-                                    onWhaleTapped: { whale in viewModel.viewWhaleProfile(whale) }
+                                    onWhaleTapped: { whale in openedWhaleId = whale.id }
                                 )
                             }
                         }
@@ -274,10 +277,14 @@ struct AllWhalesView: View {
             PaywallView(context: .whaleFollowLimit)
                 .environment(\.appState, appState)
         }
-        // A kept push (Tracking pops only its own destinations), so its sheet needs its own
-        // reset or a widget or push tap lands underneath it.
+        .navigationDestination(item: $openedWhaleId) { whaleId in
+            WhaleProfileView(whaleId: whaleId)
+        }
+        // Tracking's own reset takes this list down; its sheet closes from here, or a widget or push
+        // tap lands underneath it.
         .onPresentationReset {
             viewModel.showWhalePaywall = false
+            openedWhaleId = nil
         }
     }
 

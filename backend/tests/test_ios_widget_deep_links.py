@@ -974,7 +974,7 @@ def test_a_market_focus_selects_the_chip_and_scrolls_to_the_insight_card():
 # covers the Insight card on a Market tap.
 _PRESENTATIONS = ("sheet", "fullScreenCover", "popover", "alert", "confirmationDialog",
                   "inAppBrowser", "aiChatCover", "alertDestinationCover", "navigationDestination",
-                  "narratedCoreReader")
+                  "narratedCoreReader", "holdingRemovalQuestion")
 # Modifiers that take a `$binding` and present nothing: a focus binding, and the Alerts inbox's
 # row builder (`NotificationInboxSection.rows`), whose bindings are the selection that
 # `AlertsTabContent` presents and resets itself. `gesture`: a drag's `.updating($isDragActive)`.

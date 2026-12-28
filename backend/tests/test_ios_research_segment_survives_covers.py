@@ -552,8 +552,8 @@ def test_the_view_model_writes_the_segment_only_from_generate():
     assert re.search(r"@Published\s+var\s+selectedTab\s*:\s*ResearchTab\s*=\s*\.research\b", vm), (
         "ResearchViewModel.selectedTab no longer defaults to .research — the screen relies on that "
         "default now that the appear-time seed is gone")
-    assert vm.count("func generateAnalysis()") == 1, "ResearchViewModel.generateAnalysis() is gone"
-    start, end = _span(vm, "func generateAnalysis()")
+    assert vm.count("func generateAnalysis(") == 1, "ResearchViewModel.generateAnalysis() is gone"
+    start, end = _span(vm, "func generateAnalysis(")
     writes = [m.start() for m in _VM_SEGMENT_WRITE.finditer(vm)]
     assert any(start <= w < end for w in writes), (
         "generateAnalysis() no longer switches to Reports — this guard reads the wrong file")

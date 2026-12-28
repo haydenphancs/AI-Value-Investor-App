@@ -48,12 +48,33 @@ struct Portfolio: Identifiable, Equatable {
     /// Convenience for code that only needs the ticker list (display, alert
     /// filtering, etc.) and doesn't care about per-item holdings.
     var tickers: [String] { items.map(\.ticker) }
+
+    /// The user typed shares or a value for `ticker` here.
+    func hasAmount(for ticker: String) -> Bool {
+        items.contains { $0.ticker == ticker.uppercased() && $0.isHolding }
+    }
 }
 
 // MARK: - DTOs
 
 struct PortfolioListResponseDTO: nonisolated Codable {
     let portfolios: [PortfolioDTO]
+}
+
+/// `POST /watchlist`'s body.
+struct WatchlistAddResponseDTO: nonisolated Codable {
+    /// As stored: the pair for a coin.
+    let ticker: String
+    let assetType: String?
+    /// false only when this call put the ticker on the watchlist; nil from a backend that predates
+    /// the field.
+    let alreadyTracked: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case ticker
+        case assetType = "asset_type"
+        case alreadyTracked = "already_tracked"
+    }
 }
 
 /// `DELETE /watchlist`'s body. `removed` is false when `only_if_unreferenced` kept the row

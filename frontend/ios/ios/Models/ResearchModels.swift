@@ -29,6 +29,15 @@ private enum ResearchFormatters {
         return f
     }()
 
+    /// Server times; Postgres sends them with and without a fraction. Kept, because building one
+    /// costs far more than using it and the Reports list maps every row at each 5 s read.
+    static let isoWithFraction: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    static let isoWithoutFraction = ISO8601DateFormatter()
+
     // The credit renewal day is formatted by `CreditRenewalDate` (Core/Utilities), shared with
     // Account so the two never disagree: ET for the calendar allowance's 1st, the device's zone
     // for a subscriber's Apple renewal day (migration 196).
@@ -657,6 +666,28 @@ struct ResearchRerunRequest: Equatable {
     /// `AppActions.shared.currentAccountId` at the tap. A request whose account no longer holds
     /// the session is dropped, never charged to whoever holds it now.
     let ownerId: String?
+    /// false only for the "yes" to a `RepeatPurchase`.
+    var askIfRepeat = true
+}
+
+/// Asked before credits buy the same report a second time. Until the next market close a new run
+/// of a company and analyst hands back the report that exists, at the full price.
+struct RepeatPurchase {
+    /// What a "yes" runs.
+    let request: ResearchRerunRequest
+    /// The analyst's name: by the time this shows, the screen may hold another company or analyst.
+    let analyst: String
+    let isRunning: Bool
+    /// The report they have. nil while it is being made, or if the list could not be read.
+    let report: AnalysisReport?
+
+    var message: String {
+        isRunning && report == nil
+            ? "Your \(request.ticker) report by the \(analyst) is already being made, and a second "
+                + "one would be word for word the same."
+            : "You already have the \(request.ticker) report by the \(analyst), and a new one would "
+                + "be word for word the same. Reports get new numbers after each market close."
+    }
 }
 
 // MARK: - Report Status
@@ -951,6 +982,19 @@ enum ReportsListPhase: Equatable {
     case failed(message: String)
 }
 
+/// What is known about the reports below the newest page (the list shows that page first).
+enum OlderReportsPhase {
+    /// No list has arrived yet.
+    case unknown
+    case loading
+    /// The read stopped before the end, so the list is missing some.
+    case failed
+    /// Read, but not put in the list while the user is picking from it.
+    case heldBack
+    /// Every report of the account is in the list.
+    case complete
+}
+
 /// One time-grouped section of the Reports list. A struct (not a tuple) so it's
 /// `Identifiable` — SwiftUI `ForEach` can't key off a tuple element.
 struct ReportSectionGroup: Identifiable {
@@ -978,14 +1022,10 @@ extension AnalysisReport {
             }
         }()
 
-        // Parse ISO 8601 dates (with and without fractional seconds — Postgres emits both).
         func parseISO(_ raw: String?) -> Date? {
             guard let raw else { return nil }
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let d = formatter.date(from: raw) { return d }
-            formatter.formatOptions = [.withInternetDateTime]
-            return formatter.date(from: raw)
+            return ResearchFormatters.isoWithFraction.date(from: raw)
+                ?? ResearchFormatters.isoWithoutFraction.date(from: raw)
         }
         let date: Date = parseISO(item.createdAt) ?? Date()
         let processingStartedAt: Date? = parseISO(item.processingStartedAt)

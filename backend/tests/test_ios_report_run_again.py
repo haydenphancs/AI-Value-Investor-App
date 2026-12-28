@@ -2,11 +2,12 @@
 
 The report screen's ••• menu (`ReportHeaderBar`) offers "Run Again": the Research tab's Generate
 Analysis for the report's ticker and analyst, after which the report closes onto Research → Reports,
-where the new run's card shows its progress. The tap SPENDS 20 credits with no dialog after it, so
-most of what is pinned here is the money path:
+where the new run's card shows its progress. The run SPENDS 20 credits, so most of what is pinned
+here is the money path:
 
 1. The menu item sits below View Detailed Analysis, outside the PDF gate, and is the title alone —
-   no second line (owner, 2026-10-30) — wired to the report screen's handler.
+   no second line (owner, 2026-10-30). It asks before it runs, with the price on the button (owner,
+   2026-12-27: the tap used to spend at once, and the menu names no price).
 2. The report screen PARKS the request on `AppState.pendingResearchRerun` and then asks every tab
    root to take its presentations down, with no `dismiss()` of its own — the "AI Deep Research"
    shape (`test_ios_deep_research_route.py`). The screen is presented from the Reports list AND
@@ -119,10 +120,20 @@ def test_the_menu_offers_run_again_below_view_detailed_analysis():
         "Run Again has a second line again — the owner asked for the title alone")
 
 
-def test_the_report_screen_wires_run_again_to_its_handler():
-    call = _block(_code(_REPORT), "ReportHeaderBar(", "(", ")")
-    assert re.search(r"\bonRunAgain:\s*handleRunAgain\b", call), (
-        "the report screen no longer wires Run Again to its handler — a dead menu item")
+def test_the_menu_tap_asks_with_the_price_and_only_the_yes_runs():
+    report = _code(_REPORT)
+    call = _block(report, "ReportHeaderBar(", "(", ")")
+    assert re.search(r"\bonRunAgain:\s*\{ showRunAgainConfirm = true \}", call), (
+        "the menu's Run Again no longer opens its question — a dead item, or 20 credits at one tap")
+    question = _block(report, '.alert("Run this analysis again?", isPresented: $showRunAgainConfirm)')
+    assert 'Button("Cancel", role: .cancel)' in question, "the question has no way out"
+    yes = question[question.index('Button("Run Again'):]
+    assert "\\(AnalysisCost.standard.credits) credits" in yes[:yes.index("{")], (
+        "the button that spends the credits no longer names the price")
+    assert "handleRunAgain()" in _balanced(yes, yes.index("{")), "the yes runs nothing"
+    # The other caller is the "no longer cached" question, which is priced too.
+    assert len(re.findall(r"\bhandleRunAgain\b", report)) == 3, (
+        "something else starts a paid run — every caller asks with the price first")
 
 
 # ── 2 + 3. The tap parks the request, then takes the stack down ──────────────
@@ -185,11 +196,18 @@ def test_nothing_else_reads_or_writes_the_request():
         # Two priced taps park it: Run Again, and (2026-12-20) "Regenerate · N credits" on
         # "Report No Longer Available", whose direct route charged for a report saved nowhere.
         "ios/Views/Screens/TickerReportView.swift": 2,
-        "ios/ContentView.swift": 2,                    # the Research tab's observer + its clear
+        # The Research tab's observer + its clear, and (2026-12-27) "Buy Again · N credits", the
+        # answer to the question that a second copy of a report ends in.
+        "ios/ContentView.swift": 3,
     }
     assert hits == expected, (
-        f"pendingResearchRerun is named in {hits}, expected {expected} — only the report's tap "
+        f"pendingResearchRerun is named in {hits}, expected {expected} — only a priced tap "
         "parks it and only the Research tab consumes it")
+    live = _live()
+    question = live[live.index('.alert("Buy the same report again?"'):]
+    question = question[: question.index("Text(question.message)")]
+    assert re.search(r"credits\) credits\"\) \{\s*appState\.pendingResearchRerun = question\.request\s*\}",
+                     question), "a run is parked in ContentView by something else than the priced answer"
     report = _code(_REPORT)
     for owner in ("private func handleRunAgain()", "private var unavailableView: some View"):
         assert len(re.findall(r"\bpendingResearchRerun\b", _block(report, owner))) == 1, (
@@ -237,7 +255,7 @@ def test_the_view_model_runs_it_through_generate_for_the_account_that_tapped():
     body = _block(_code(_VM), _RERUN)
     owner = re.search(
         r"guard\s+request\.ownerId\s*==\s*AppActions\.shared\.currentAccountId\s+else\s*\{", body)
-    charge = body.find("generateAnalysis()")
+    charge = body.find("generateAnalysis(")
     assert owner and charge != -1 and owner.start() < charge, (
         "rerunAnalysis reaches generateAnalysis() without checking the request's account — a "
         "request that crossed an account change would charge whoever holds the session now")
@@ -263,7 +281,7 @@ def test_the_view_model_runs_it_through_generate_for_the_account_that_tapped():
 # ── The guards above, mutated in memory on every pass ────────────────────────
 
 _T_MENU = test_the_menu_offers_run_again_below_view_detailed_analysis
-_T_WIRED = test_the_report_screen_wires_run_again_to_its_handler
+_T_WIRED = test_the_menu_tap_asks_with_the_price_and_only_the_yes_runs
 _T_TAP = test_the_tap_parks_the_request_then_takes_the_stack_down
 _T_STATE = test_app_state_declares_the_request_and_clears_it_at_session_end
 _T_OWNERS = test_nothing_else_reads_or_writes_the_request
@@ -290,8 +308,18 @@ _MUTATIONS = [
        '                    Text("20 credits")\n'),),
      _T_MENU, "Run Again has a second line again"),
     ("handler-unwired", _REPORT,
-     (("onRunAgain: handleRunAgain,", "onRunAgain: {},"),),
-     _T_WIRED, "the report screen no longer wires Run Again to its handler"),
+     (("onRunAgain: { showRunAgainConfirm = true },", "onRunAgain: {},"),),
+     _T_WIRED, "the menu's Run Again no longer opens its question"),
+    ("spends-at-the-tap", _REPORT,
+     (("onRunAgain: { showRunAgainConfirm = true },", "onRunAgain: handleRunAgain,"),),
+     _T_WIRED, "the menu's Run Again no longer opens its question"),
+    ("price-gone", _REPORT,
+     (('Button("Run Again · \\(AnalysisCost.standard.credits) credits") { handleRunAgain() }',
+       'Button("Run Again") { handleRunAgain() }'),),
+     _T_WIRED, "no longer names the price"),
+    ("yes-does-nothing", _REPORT,
+     (("credits) credits\") { handleRunAgain() }", "credits) credits\") { }"),),
+     _T_WIRED, "the yes runs nothing"),
     ("no-teardown", _REPORT,
      ((_TEARDOWN, "    }\n"),),
      _T_TAP, "never asks the presentation stack to come down"),
@@ -343,7 +371,7 @@ _MUTATIONS = [
      (("        applyPrefilledTicker(request.ticker)\n", "        searchText = request.ticker\n"),),
      _T_VM, "through their single writers BEFORE"),
     ("suspends-before-charge", _VM,
-     (("        selectPersona(persona)\n        generateAnalysis()\n",
+     (("        selectPersona(persona)\n        generateAnalysis(askIfRepeat: request.askIfRepeat)\n",
        "        selectPersona(persona)\n"
        "        Task { await self.loadCredits(); self.generateAnalysis() }\n"),),
      _T_VM, "rerunAnalysis suspends"),

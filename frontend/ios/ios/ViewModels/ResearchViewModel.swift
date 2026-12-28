@@ -51,6 +51,8 @@ class ResearchViewModel: ObservableObject {
     /// Keyed by backend report id.
     @Published var liveProgress: [String: (progress: Int, step: String)] = [:]
     @Published var error: String?
+    /// Generate, Retry or Run Again would buy a report the user already has.
+    @Published var repeatPurchase: RepeatPurchase?
 
     /// Max reports one user may run at once. Mirrors the backend
     /// `MAX_CONCURRENT_REPORTS_PER_USER` cap (the server is the source of truth,
@@ -148,9 +150,18 @@ class ResearchViewModel: ObservableObject {
     private var reportsAppliedSeq = 0
     /// How many reports one list read asks for (`loadReports`), newest first.
     private static let reportsPageSize = 50
-    /// The last list read came back full, so the account may hold older reports that are not
-    /// loaded. "Select All" cannot reach those, and the delete confirmation says so.
-    private var isReportsPageFull = false
+    /// How many a read below that page asks for (`loadOlderReports`): the server's maximum.
+    private static let olderReportsPageSize = 100
+    /// Every row the server has sent, newest first: the newest page, then the older ones.
+    /// `reports` is built from it, less the rows dismissed here.
+    private var backendReportsHeld: [BackendReportListItem] = []
+    /// Until this is `.complete` the account may own reports the list does not show: "Select All"
+    /// cannot reach those, and the delete confirmation says so.
+    @Published private(set) var olderReportsPhase: OlderReportsPhase = .unknown
+    private var olderReportsTask: Task<Void, Never>?
+    /// The next list answer also reads what is below its page. Every full load asks for that; the
+    /// 5 s poll and a running report's re-reads want the newest page only.
+    private var wantsOlderReports = true
 
     /// Bumped on every identity change, so a load that started under the previous identity
     /// never stamps `lastLoadedAt` for the new one.
@@ -452,6 +463,7 @@ class ResearchViewModel: ObservableObject {
             await running.value
             return
         }
+        wantsOlderReports = true
         let task = Task { [weak self] in
             guard let self else { return }
             await self.performBackendLoad()
@@ -540,7 +552,10 @@ class ResearchViewModel: ObservableObject {
     /// Nor is a list whose newest read brought nothing. The stamp dates the last GOOD answer: with
     /// the stamp alone, a refresh that failed a minute after it left "Couldn't refresh your
     /// analyses" up for the rest of the window, over a server that was long back.
+    ///
+    /// The older reports are asked for again on their own when only their read failed.
     func loadIfStale(maxAge: TimeInterval = ResearchViewModel.stalenessWindow) async {
+        if olderReportsPhase == .failed { retryOlderReports() }
         if reportsPhase == .loaded, let last = lastLoadedAt, Date().timeIntervalSince(last) < maxAge { return }
         await loadBackendData()
     }
@@ -567,6 +582,7 @@ class ResearchViewModel: ObservableObject {
         let kept = generationMonitors.filter { $0.value.ownerId == account }
         for (key, monitor) in generationMonitors where kept[key] == nil { monitor.task.cancel() }
         generationMonitors = kept
+        dropReportsHeld()
         reports = []
         selectedReportIds = []
         isSelectingReports = false
@@ -579,6 +595,7 @@ class ResearchViewModel: ObservableObject {
         // them may land in this ViewModel (auth.md §7), so mark them all as superseded.
         reportsAppliedSeq = reportsRequestSeq
         error = nil
+        repeatPurchase = nil
         // The previous account's in-flight bookkeeping must not gate or poll for the next
         // one: a non-empty `locallyTimedOutReportIds` keeps the 5 s list poll alive against
         // an account that never owned those ids, and `inFlightReportIds` would hold the
@@ -690,23 +707,21 @@ class ResearchViewModel: ObservableObject {
     /// reports without a `backendId` are skipped — the timeout only applies
     /// to real backend-tracked generations.
     ///
-    /// `serverTruth` says whether `reports` was JUST rebuilt from the server. Only then may a
-    /// terminal row clear its flag: after a FAILED list GET the in-memory rows still carry
+    /// Only for `showReportsHeld()`, which has JUST rebuilt `reports` from the server's rows, so a
+    /// terminal row may clear its flag. Rows left on screen by a FAILED list GET still carry
     /// this client's own flip (`withClientTimeout()` renders `.failed`), and reading that as
     /// "the server says failed" removed the id — so the next tick saw nothing in flight, the
     /// poll exited, and the report completed (or was swept and refunded) into a list nobody
     /// re-read. The card stayed "failed" with no Refunded chip until a manual refresh.
-    private func applyClientSideTimeoutPass(serverTruth: Bool) {
+    private func applyClientSideTimeoutPass() {
         let now = Date()
         var inFlightIds = Set<String>()
         reports = reports.map { report in
             guard let backendId = report.backendId else { return report }
             // Backend gave us a terminal status — trust it, clear any prior flag.
             if report.status == .ready || report.status == .failed {
-                if serverTruth {
-                    locallyTimedOutReportIds.remove(backendId)
-                    timeoutClockAnchors.removeValue(forKey: backendId)
-                }
+                locallyTimedOutReportIds.remove(backendId)
+                timeoutClockAnchors.removeValue(forKey: backendId)
                 return report
             }
             inFlightIds.insert(backendId)
@@ -732,12 +747,24 @@ class ResearchViewModel: ObservableObject {
             }
             return report
         }
-        if serverTruth {
-            // The list endpoint hides deleted rows, so an anchor for an id the server no
-            // longer lists would otherwise live for the rest of the process — same leak the
-            // flag set had (`formIntersection` in `loadReports`).
-            timeoutClockAnchors = timeoutClockAnchors.filter { inFlightIds.contains($0.key) }
-        }
+        // The list endpoint hides deleted rows, so an anchor for an id the server no
+        // longer lists would otherwise live for the rest of the process — same leak the
+        // flag set had (`formIntersection` in `loadReports`).
+        timeoutClockAnchors = timeoutClockAnchors.filter { inFlightIds.contains($0.key) }
+    }
+
+    /// Builds `reports` from the rows held, less the ones deleted here.
+    ///
+    /// Not over rows the user is picking from: one that moves under the finger gets another report
+    /// selected, and what is selected is deleted. `exitSelectionMode()` catches up.
+    private func showReportsHeld() {
+        if isSelectingReports && !reports.isEmpty { return }
+        reports = backendReportsHeld
+            .filter { !dismissedReportIds.contains($0.id) }
+            .map { AnalysisReport.from($0) }
+        applyClientSideTimeoutPass()
+        sortReports()
+        applyLiveProgress()   // keep the in-flight row at the live stream %
     }
 
     /// Fetch user's research reports from GET /research/reports
@@ -774,29 +801,34 @@ class ResearchViewModel: ObservableObject {
             requiresSignInForReports = false
             isReconnectingReports = false
             print("✅ ResearchVM: Loaded \(backendReports.count) reports from backend")
+            backendReportsHeld = Self.placing(
+                backendReports, size: Self.reportsPageSize, below: nil, in: backendReportsHeld)
             // DRAIN the local-timeout set to ids the server still lists — against the RAW
-            // list, before the dismissed filter, so a retry's pre-check still sees a row it
+            // rows, before the dismissed filter, so a retry's pre-check still sees a row it
             // has dismissed but not yet deleted. The list endpoint hides deleted rows, so an
             // id retired by Retry, by a bulk delete, or by a delete on another device never
             // came back through the pass and its flag never cleared: `startReportsPolling`
             // read the non-empty set as "something in flight" and issued the list GET every
             // 5 s for the rest of the process (~720/h).
             // The pass below re-inserts any row that is still genuinely stuck.
-            locallyTimedOutReportIds.formIntersection(Set(backendReports.map(\.id)))
+            locallyTimedOutReportIds.formIntersection(Set(backendReportsHeld.map(\.id)))
             // Release client concurrency slots the SERVER has finished with: an id whose
             // row is completed / failed, or no longer listed (deleted elsewhere). Slots
             // held past the 300 s poll deadline (see the poll-timeout arm) end here, so
             // the button's "N analyses are running" tracks the server, not the monitor.
             releaseFinishedSlots(against: backendReports)
-            self.reports = backendReports
-                .filter { !dismissedReportIds.contains($0.id) }
-                .map { AnalysisReport.from($0) }
+            showReportsHeld()
             appliedReportAnswers &+= 1
             reportsPhase = .loaded
-            applyClientSideTimeoutPass(serverTruth: true)
-            sortReports()
-            applyLiveProgress()   // keep the in-flight row at the live stream %
-            isReportsPageFull = backendReports.count >= Self.reportsPageSize
+            if backendReports.count < Self.reportsPageSize {
+                // A page that is not full is the whole account.
+                olderReportsTask?.cancel()
+                olderReportsTask = nil
+                olderReportsPhase = .complete
+            } else if wantsOlderReports {
+                loadOlderReports(below: backendReports.last)
+            }
+            wantsOlderReports = false
             noteCreditMovingChanges(in: backendReports)
         } catch {
             // NEVER fabricate. This used to fall back to `AnalysisReport.mockReports` when the
@@ -816,6 +848,7 @@ class ResearchViewModel: ObservableObject {
                 // No token armed, so APIClient refused before any I/O. The newest truth about
                 // the session: an OLDER armed answer landing later must not lift this gate.
                 reportsAppliedSeq = seq
+                dropReportsHeld()
                 // The rows go below: whatever lifts the gate must read them again first.
                 reportsPhase = .loading
                 // Drop rows nothing can refresh, and say WHY the list is empty: "Reconnecting…"
@@ -836,19 +869,110 @@ class ResearchViewModel: ObservableObject {
                 "op": .string("load_reports"),
                 "code": .string(appError.analyticsCode),
             ])
+            // Rows already here stay, the stale ones still age out, and a report whose delete
+            // failed comes back.
+            showReportsHeld()
             if reports.isEmpty {
                 reportsPhase = .failed(message: appError.message)
                 // The box is for the Research side, where the list is not in view. On the Reports
                 // side the list says it itself, with a Try Again the box would only cover.
                 if selectedTab != .reports { self.error = appError.message }
-            } else {
-                // Network blip with rows already on screen — keep them but still age out the
-                // stale ones, and don't overwrite what the user is looking at. NOT server
-                // truth: a row this client flipped must keep its flag through the outage.
-                applyClientSideTimeoutPass(serverTruth: false)
-                sortReports()
             }
         }
+    }
+
+    // MARK: - Older reports
+
+    /// `held` with `page` in its place: the rows directly below `edge` (nil = the newest ones). A
+    /// full page says nothing about what is under its last row, so what is held there stays; a
+    /// shorter one is the end of the list.
+    private static func placing(
+        _ page: [BackendReportListItem], size: Int,
+        below edge: BackendReportListItem?, in held: [BackendReportListItem]
+    ) -> [BackendReportListItem] {
+        var rows = page
+        if let edge { rows = held.filter { !$0.isOlder(than: edge) } + rows }
+        if page.count >= size, let last = page.last { rows += held.filter { $0.isOlder(than: last) } }
+        return rows
+    }
+
+    /// Read every report below `edge`, a page at a time. One read at a time: a newer one, which
+    /// goes over the whole list again, replaces the one that is running.
+    ///
+    /// The list used to end at the newest 50, so an account's oldest reports could never be opened
+    /// again (2026-12-27). In the background and to the end, not a page per scroll: search, the
+    /// analyst tags and the other sort orders look at `reports`, and would leave out a report that
+    /// is not loaded without a word.
+    private func loadOlderReports(below edge: BackendReportListItem?) {
+        guard let edge else { return }
+        olderReportsTask?.cancel()
+        // A list that is whole already is only being refreshed: nothing to announce.
+        if olderReportsPhase != .complete { olderReportsPhase = .loading }
+        olderReportsTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                var edge = edge
+                var isLastPage = false
+                while !isLastPage {
+                    let page: [BackendReportListItem] = try await self.apiClient.request(
+                        endpoint: .getMyReports(limit: Self.olderReportsPageSize, before: edge.listCursor),
+                        responseType: [BackendReportListItem].self
+                    )
+                    // Cancelled = these rows are gone, not this account's, or being read again.
+                    // Whoever cancelled it has set the state.
+                    guard !Task.isCancelled else { return }
+                    guard page.allSatisfy({ $0.isOlder(than: edge) }) else {
+                        throw APIError.unknown(message: "GET /research/reports ignored `before`")
+                    }
+                    self.backendReportsHeld = Self.placing(
+                        page, size: Self.olderReportsPageSize, below: edge, in: self.backendReportsHeld)
+                    self.showReportsHeld()
+                    isLastPage = page.count < Self.olderReportsPageSize
+                    edge = page.last ?? edge
+                }
+                if self.olderReportsPhase == .loading {
+                    self.olderReportsPhase = self.isHoldingOlderReportsBack ? .heldBack : .complete
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                let appError = AppError.from(error)
+                print("⚠️ ResearchVM: the older reports did not load — \(appError.analyticsCode): \(error)")
+                Analytics.shared.track(.backgroundSyncFailed, [
+                    "op": .string("load_older_reports"),
+                    "code": .string(appError.analyticsCode),
+                ])
+                // A refresh that failed took nothing away: the list is as whole as it was.
+                if self.olderReportsPhase == .loading { self.olderReportsPhase = .failed }
+            }
+            self.olderReportsTask = nil
+        }
+    }
+
+    /// "Try Again" on the older-reports notice: goes on below the last one that arrived.
+    func retryOlderReports() {
+        loadOlderReports(below: backendReportsHeld.last)
+    }
+
+    /// The rows held go, with any read of older ones: a new identity, or a refused read.
+    private func dropReportsHeld() {
+        olderReportsTask?.cancel()
+        olderReportsTask = nil
+        olderReportsPhase = .unknown
+        backendReportsHeld = []
+        wantsOlderReports = true
+    }
+
+    /// Some older reports have arrived but are not in the list: the user is picking from it.
+    private var isHoldingOlderReportsBack: Bool {
+        let shown = Set(reports.compactMap(\.backendId))
+        return backendReportsHeld.dropFirst(Self.reportsPageSize)
+            .contains { !shown.contains($0.id) && !dismissedReportIds.contains($0.id) }
+    }
+
+    /// A report that is still running but no longer on the newest page, which is all the poll reads.
+    private var isOlderReportRunning: Bool {
+        backendReportsHeld.dropFirst(Self.reportsPageSize)
+            .contains { $0.status == "pending" || $0.status == "processing" }
     }
 
     /// Fetch user's credit balance from GET /users/me/credits — and hand it to
@@ -1008,6 +1132,10 @@ class ResearchViewModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 if Task.isCancelled { return }
                 guard let self = self else { return }
+                // Don't churn the list mid-selection — a reload can reorder rows
+                // under the user. Skip this tick;
+                // the task stays alive and resumes once selection ends.
+                if self.isSelectingReports { continue }
                 // A card this client flipped to "failed" on its own clock is NOT terminal on
                 // the server: it is still queued or running there, and it heals only by
                 // re-reading. The poll used to exit the moment nothing was `.processing`,
@@ -1016,12 +1144,11 @@ class ResearchViewModel: ObservableObject {
                 let hasInflight = self.reports.contains { $0.status == .processing }
                     || !self.locallyTimedOutReportIds.isEmpty
                 if !hasInflight {
+                    // The older reports may still bring one that is running.
+                    if self.olderReportsTask != nil { continue }
                     return
                 }
-                // Don't churn the list mid-selection — a reload can reorder rows
-                // under the user. Skip this tick;
-                // the task stays alive and resumes once selection ends.
-                if self.isSelectingReports { continue }
+                if self.isOlderReportRunning, self.olderReportsTask == nil { self.wantsOlderReports = true }
                 await self.loadReports()
             }
         }
@@ -1192,7 +1319,7 @@ class ResearchViewModel: ObservableObject {
         )
     }
 
-    func generateAnalysis() {
+    func generateAnalysis(askIfRepeat: Bool = true) {
         print("🔬 ResearchVM: generateAnalysis() tapped — searchText='\(searchText)', persona=\(selectedPersona.backendKey), credits=\(creditBalance?.credits.description ?? "unknown")")
 
         // Bounded concurrency: a user may run up to `maxConcurrentGenerations`
@@ -1241,9 +1368,11 @@ class ResearchViewModel: ObservableObject {
         }
 
         selectedTab = .reports
+        if isSelectingReports { exitSelectionMode() }   // the new card would wait for "Done"
         error = nil
 
         let personaKey = selectedPersona.backendKey
+        let analyst = selectedPersona.compactName
 
         print("🔬 ResearchVM: Generating analysis for \(ticker) with persona \(personaKey)...")
 
@@ -1280,7 +1409,8 @@ class ResearchViewModel: ObservableObject {
             do {
                 let stream = await self.pollingManager.generateAndMonitorResearch(
                     stockId: ticker,
-                    persona: personaKey
+                    persona: personaKey,
+                    askIfRepeat: askIfRepeat
                 )
 
                 // Track the last percent we used to refresh the list,
@@ -1311,6 +1441,27 @@ class ResearchViewModel: ObservableObject {
                         // The POST that answered `.started` just precharged the report's
                         // credits: show the debit now, not after the run ends.
                         await self.loadCredits()
+
+                    case .repeats(let existingId, let isRunning):
+                        print("🔬 ResearchVM: a new \(ticker) report would repeat \(existingId) — asking first")
+                        let ready = { self.reports.first { $0.backendId == existingId && $0.status == .ready } }
+                        if ready() == nil {
+                            // Still being made, or made on another device since the list was read.
+                            await self.loadReports()
+                            guard self.monitorMayAct(owner) else { return }
+                            if isRunning { self.startReportsPolling() }
+                        }
+                        let request = ResearchRerunRequest(
+                            ticker: ticker, personaKey: personaKey, ownerId: owner, askIfRepeat: false)
+                        // It waits its turn: behind an open report or sheet it could not show, and
+                        // the answer to another question would wipe it. Two taps are one question.
+                        while self.repeatPurchase != nil || ModalPresentationProbe.isAnythingPresented {
+                            if self.repeatPurchase?.request == request { return }
+                            try? await Task.sleep(nanoseconds: 300_000_000)
+                            guard self.monitorMayAct(owner) else { return }
+                        }
+                        self.repeatPurchase = RepeatPurchase(
+                            request: request, analyst: analyst, isRunning: isRunning, report: ready())
 
                     case .progress(let percent, let step):
                         print("🔬 ResearchVM: Progress \(percent)% — \(step)")
@@ -1530,7 +1681,7 @@ class ResearchViewModel: ObservableObject {
         }
         applyPrefilledTicker(request.ticker)
         selectPersona(persona)
-        generateAnalysis()
+        generateAnalysis(askIfRepeat: request.askIfRepeat)
     }
 
     func addMoreCredits() {
@@ -1651,7 +1802,7 @@ class ResearchViewModel: ObservableObject {
 
     /// Body of the delete confirmation. Select All makes it easy to include a report that is
     /// still generating, or one picked before a filter hid it, so both are named here — and it
-    /// reaches only the loaded page, so older reports turning up afterwards is said up front.
+    /// reaches only what is loaded, so older reports turning up afterwards is said up front.
     var deleteConfirmMessage: String {
         var lines: [String] = []
         let generating = reports.filter { report in
@@ -1665,8 +1816,8 @@ class ResearchViewModel: ObservableObject {
         if hidden > 0 {
             lines.append("\(hidden) not shown by your current filter.")
         }
-        if isReportsPageFull && areAllVisibleReportsSelected {
-            lines.append("Only your newest \(Self.reportsPageSize) reports are loaded at a time. Any older ones will appear after this.")
+        if olderReportsPhase != .complete && areAllVisibleReportsSelected {
+            lines.append("Older reports not in the list yet are not included.")
         }
         lines.append("This can't be undone.")
         return lines.joined(separator: " ")
@@ -1675,6 +1826,8 @@ class ResearchViewModel: ObservableObject {
     func exitSelectionMode() {
         isSelectingReports = false
         selectedReportIds.removeAll()
+        showReportsHeld()   // what arrived meanwhile
+        if olderReportsPhase == .heldBack { olderReportsPhase = .complete }
     }
 
     /// A report was deleted on its own screen, and the server confirmed it: forget the row here,
@@ -1702,16 +1855,23 @@ class ResearchViewModel: ObservableObject {
         defer { isDeletingReports = false }
 
         let ids = Array(selectedReportIds)
+        // Which of these has the user NOT seen finished? The cards of a list being picked from stand
+        // still, and a card THIS client flipped to "failed" on its own clock is failed only locally:
+        // the server may have finished either. Their DELETE carries the retry intent, which the
+        // backend refuses with `REPORT_ALREADY_COMPLETED` on a finished row instead of
+        // soft-deleting it unrefunded. A deliberate delete of a card shown as completed stays a
+        // plain delete. (Bulk-deleting a "failed, not refunded" card that had actually completed
+        // forfeited 20 credits for a report the user never saw.) Read before the list is rebuilt.
+        let notSeenFinished = locallyTimedOutReportIds
+            .union(reports.filter { $0.status == .processing }.compactMap(\.backendId))
+            .intersection(ids)
 
-        // Optimistic removal + dismiss-seed (mirrors retryReport's pattern).
+        // Optimistic removal: the list is shown again without them.
         for id in ids { dismissedReportIds.insert(id) }
-        reports.removeAll { report in
-            guard let bid = report.backendId else { return false }
-            return ids.contains(bid)
-        }
-        // Whether any are left is only known from the closing read below: a full page can have
-        // older reports behind it. Not "No analyses yet" for as long as 50 deletes take.
-        if reports.isEmpty, isReportsPageFull || reportsPhase != .loaded { reportsPhase = .loading }
+        exitSelectionMode()
+        // Whether any are left is only known from the closing read below while older ones are not
+        // loaded. Not "No analyses yet" for as long as 50 deletes take.
+        if reports.isEmpty, olderReportsPhase != .complete || reportsPhase != .loaded { reportsPhase = .loading }
         // Release the client-side concurrency slots too. `inFlightReportIds` gates the
         // Generate button (`isAtConcurrencyCap`), and deleting four still-generating
         // cards used to leave all four ids in it — so the button stayed spinning and
@@ -1722,15 +1882,6 @@ class ResearchViewModel: ObservableObject {
             inFlightReportIds.remove(id)
             liveProgress[id] = nil
         }
-        // Which of these did THIS client flip to "failed" on its own clock? Read before
-        // the fan-out: a flipped card is failed only locally — the server may have finished
-        // it — so its DELETE carries the retry intent, which the backend refuses with
-        // `REPORT_ALREADY_COMPLETED` on a finished row instead of soft-deleting it
-        // unrefunded. A deliberate delete of a card the SERVER marked completed stays a
-        // plain delete. (Bulk-deleting a "failed, not refunded" card that had actually
-        // completed forfeited 20 credits for a report the user never saw.)
-        let clientFlipped = locallyTimedOutReportIds.intersection(ids)
-        exitSelectionMode()
 
         // Parallel fan-out. A Sendable tri-state, so no `any Error` crosses the boundary.
         enum Outcome: Sendable { case deleted, failed, completedInstead }
@@ -1741,7 +1892,7 @@ class ResearchViewModel: ObservableObject {
             var pending = ids[...]
             func startNext() {
                 guard let rid = pending.popFirst() else { return }
-                let forRetry = clientFlipped.contains(rid)
+                let forRetry = notSeenFinished.contains(rid)
                 group.addTask { [apiClient] in
                     do {
                         try await apiClient.request(
@@ -1785,10 +1936,14 @@ class ResearchViewModel: ObservableObject {
         creditBalance = nil
         await loadCredits()
 
-        // Always reconcile. Rows that failed to delete (or finished) reappear, and older
-        // reports move up: the list holds the newest 50, so after Select All an account with
-        // more would otherwise sit on "No analyses yet".
+        // Always reconcile. Rows that failed to delete (or finished) reappear, and reports that
+        // were not loaded move up: after Select All an account with more would otherwise sit on
+        // "No analyses yet". The older ones too: a delete that worked but whose answer got lost
+        // would otherwise leave its card there.
+        wantsOlderReports = true
         await loadReports()
+        // That read failed over rows that came in meanwhile: nothing else would say so.
+        if reportsPhase == .loading, !reports.isEmpty { noteReportsDidNotArrive() }
         if !failedIds.isEmpty {
             let n = failedIds.count
             self.error = "Couldn't delete \(n) report\(n == 1 ? "" : "s"). Please try again."

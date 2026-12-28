@@ -24,6 +24,7 @@ import json
 import logging
 import time
 import uuid
+import weakref
 
 from app.log_redaction import redact_secrets
 from app.api.error_response import (
@@ -68,6 +69,7 @@ from app.services.credit_service import (
 )
 from app.services.entitlements import congress_holders_unlocked, normalize_tier
 from app.services.listing_status_service import PAID_DOOR_WAIT, get_delisted_for_symbols
+from app.services.notification_inbox_service import InvalidCursor, parse_cursor
 from app.services.pdf_report_service import is_current_pdf_path
 from app.services.report_congress_gate import gate_report_congress
 from app.services.report_display_patches import apply_display_patches
@@ -119,11 +121,44 @@ router = APIRouter(dependencies=[Depends(get_current_user_id)])
 # `generate_research_report` for why this is not optional.
 _RESEARCH_TASKS: set["asyncio.Task"] = set()
 
+_TASK_NAME = "research:"
+
+
+def _reports_being_made() -> set[str]:
+    """The ids of the reports a worker of this process is making right now."""
+    return {t.get_name().removeprefix(_TASK_NAME) for t in _RESEARCH_TASKS if not t.done()}
+
+
+# One lock per (user, ticker, analyst) while a request holds or waits for it: a weak map, so an
+# idle pair costs nothing (`whale_service.whale_write_lock`).
+_PAIR_LOCKS: "weakref.WeakValueDictionary[Tuple[str, str, str], asyncio.Lock]" = (
+    weakref.WeakValueDictionary())
+
+
+def _one_start_per_pair(route):
+    """Let one user's requests for the same ticker and analyst through one after the other.
+
+    "You already have this report" is read from stored rows, and a request stores its row only
+    after the charge and a company lookup. Two taps that arrived together (both had waited for
+    one token refresh) each found no row: 40 credits and no question for one report.
+    """
+    @functools.wraps(route)
+    async def in_turn(request: GenerateResearchRequest, user: dict, *args, **kwargs):
+        pair = (str(user["id"]), request.stock_id.upper(), request.investor_persona)
+        lock = _PAIR_LOCKS.get(pair)
+        if lock is None:
+            lock = _PAIR_LOCKS[pair] = asyncio.Lock()
+        async with lock:
+            return await route(request, user, *args, **kwargs)
+
+    return in_turn
+
 
 # ── Trigger Endpoint ─────────────────────────────────────────────────────────
 
 
 @router.post("/generate", response_model=ResearchGenerationResponse)
+@_one_start_per_pair
 async def generate_research_report(
     request: GenerateResearchRequest,
     user: dict = Depends(get_current_user),  # account-only: AI generation costs real money
@@ -229,6 +264,25 @@ async def generate_research_report(
                     f"global in-flight {global_count} >= cap {global_cap}"
                 ),
                 details={"in_flight": global_count, "max": global_cap},
+            )
+
+    # ── The same report again: ask first. The price of a second copy is unchanged; what was
+    #    missing is telling the buyer that it would be a copy.
+    if request.ask_if_repeat:
+        from app.services.research_service import ResearchService
+
+        repeat = await ResearchService().own_report_a_run_would_repeat(
+            user["id"], request.stock_id, request.investor_persona,
+            being_made=_reports_being_made())
+        if repeat:
+            logger.info(
+                "Research %s/%s asked again by user=%s: a new run would repeat report %s (%s) — "
+                "nothing charged, the app asks", request.stock_id, request.investor_persona,
+                user["id"], repeat["id"], repeat["status"],
+            )
+            return ResearchGenerationResponse(
+                report_id=repeat["id"], status=repeat["status"], estimated_seconds=None,
+                is_repeat=True,
             )
 
     # Atomic credit charge via the unified gate (report cost =
@@ -501,7 +555,7 @@ async def generate_research_report(
             _run_research_task(
                 report["id"], ticker, request.investor_persona, user["id"]
             ),
-            name=f"research:{report['id']}",
+            name=f"{_TASK_NAME}{report['id']}",
         )
         _RESEARCH_TASKS.add(task)
         charge_owned = False  # the worker (and the sweep behind it) owns the charge now
@@ -1675,10 +1729,23 @@ async def get_my_reports(
     # zero state — to a user who owns twenty paid reports — and a negative value
     # reached PostgREST as `LIMIT -1` and surfaced as an unhandled 500.
     limit: int = Query(20, ge=1, le=100),
+    # `Annotated` with a plain None default, so a direct call reads None and not a `Query` object.
+    before: Annotated[Optional[str], Query(max_length=128)] = None,
     user: dict = Depends(get_current_user),  # account-only: AI generation costs real money
     supabase: Client = Depends(get_supabase),
 ):
-    """Get current user's research reports (lightweight list).
+    """Get current user's research reports (lightweight list), newest first.
+
+    `before` is the page after: the caller sends the `created_at` and `id` of the last row it
+    holds, as `<created_at>|<id>`, and gets the rows older than that one. Without it the list
+    stopped at the newest `limit` rows, so an account with more than 50 could never open its
+    oldest reports again (2026-12-27). The body stays a bare array for the apps already
+    installed; a page shorter than `limit` is the last one.
+
+    A KEYSET, not an offset: a report added or deleted between two reads would make an offset
+    page repeat a row or skip one. Both halves of the sort key travel, so rows that share a
+    timestamp are neither lost nor repeated at a page's edge. A value this route cannot read is
+    400, never page 1 again: that page would be appended below the rows already on screen.
 
     `industry` and `current_step` are surfaced so the iOS Reports tab
     card can render the industry subtitle and the live progress text
@@ -1690,13 +1757,35 @@ async def get_my_reports(
     `refund_confirmed` is null on every row, so the list never 500s across the
     code-before-migration window. Off the event loop — iOS polls this every few seconds.
     """
+    cursor = None
+    if before is not None:
+        try:
+            cursor = parse_cursor(before)
+            if cursor[1] is None:
+                raise InvalidCursor("no report id in the cursor")
+        except InvalidCursor as e:
+            return make_error_response(
+                ErrorCode.INVALID_INPUT,
+                message=f"Invalid reports cursor: {e}",
+                user_message="We couldn't load your older analyses. Pull to refresh.",
+            )
+
     def _query(columns: str):
-        return supabase.table("research_reports").select(columns).eq(
+        query = supabase.table("research_reports").select(columns).eq(
             "user_id", user["id"]
         ).neq(
             "status", "deleted"
-        ).order(
+        )
+        if cursor:
+            stamp, last_id = cursor
+            query = query.or_(
+                f"created_at.lt.{stamp},and(created_at.eq.{stamp},id.lt.{last_id})"
+            )
+        return query.order(
             "created_at", desc=True
+        ).order(
+            # `created_at` is not unique, and a page edge inside a tie needs one fixed order.
+            "id", desc=True
         ).limit(limit)
 
     with_outcome = refund_outcome_column_available()

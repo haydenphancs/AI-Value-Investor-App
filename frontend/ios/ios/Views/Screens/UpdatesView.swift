@@ -1029,6 +1029,11 @@ struct ManageAssetsSheet: View {
     var onRemoveTicker: ((String) -> Void)?
 
     @State private var showTickerSearch = false
+    /// A removal waiting for the user's yes.
+    @State private var removal: HoldingRemoval?
+    /// The portfolios were read since this sheet opened. This tab never reads them itself, so the
+    /// ones in memory may miss an amount typed on another device.
+    @State private var knowsAmounts = false
 
     var body: some View {
         NavigationView {
@@ -1083,7 +1088,12 @@ struct ManageAssetsSheet: View {
                             // be a `print("Delete ticker")` — the row animated
                             // away and came straight back on the next refresh.
                             for index in offsets where index < tickers.count {
-                                onRemoveTicker?(tickers[index].scope)
+                                let ticker = tickers[index].scope
+                                if !knowsAmounts || PortfolioStore.shared.portfolios.contains(where: { $0.hasAmount(for: ticker) }) {
+                                    removal = HoldingRemoval(everywhere: ticker) { onRemoveTicker?(ticker) }
+                                } else {
+                                    onRemoveTicker?(ticker)
+                                }
                             }
                         }
                     }
@@ -1119,6 +1129,7 @@ struct ManageAssetsSheet: View {
             }
             .navigationTitle(groupName ?? "Your Tickers")
             .navigationBarTitleDisplayMode(.inline)
+            .holdingRemovalQuestion($removal)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
@@ -1130,6 +1141,7 @@ struct ManageAssetsSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .task { knowsAmounts = await PortfolioStore.shared.loadPortfolios() }
         .sheet(isPresented: $showTickerSearch) {
             TickerSearchSheet { item in
                 // The sheet filters to equities, so a missing type can only be "stock".

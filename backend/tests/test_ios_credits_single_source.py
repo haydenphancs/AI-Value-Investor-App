@@ -81,7 +81,7 @@ _LOAD_CREDITS = "func loadCredits() async"
 _LOAD_REPORTS = "func loadReports() async"
 _NOTE = "private func noteCreditMovingChanges(in rows: [BackendReportListItem])"
 _IDENTITY = "func handleIdentityChange(isActiveTab: Bool) async"
-_GENERATE = "func generateAnalysis()"
+_GENERATE = "func generateAnalysis("
 _RETRY = "func retryReport(_ report: AnalysisReport)"
 
 
@@ -339,7 +339,7 @@ def test_the_reports_list_notices_credit_movement_after_assigning():
     vm = _code(_VM)
     load = _block(vm, _LOAD_REPORTS)
     do_part = load[load.index("do {"): load.index("} catch {")]
-    assign = do_part.find("self.reports = backendReports")
+    assign = do_part.find("showReportsHeld()")
     note = do_part.find("noteCreditMovingChanges(in: backendReports)")
     assert assign != -1 and note > assign, (
         "loadReports no longer notices credit movement AFTER assigning the list")

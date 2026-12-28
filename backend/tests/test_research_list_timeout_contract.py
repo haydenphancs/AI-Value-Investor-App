@@ -56,9 +56,8 @@ def test_the_ios_list_dto_decodes_it():
 
 def test_the_timeout_pass_uses_two_clocks():
     src = _strip_swift_comments(_VM.read_text(encoding="utf-8"))
-    body = re.search(r"private func applyClientSideTimeoutPass\(serverTruth: Bool\) \{(.*?)\n    \}",
-                     src, re.S)
-    assert body, "applyClientSideTimeoutPass(serverTruth:) not found"
+    body = re.search(r"private func applyClientSideTimeoutPass\(\) \{(.*?)\n    \}", src, re.S)
+    assert body, "applyClientSideTimeoutPass() not found"
     b = body.group(1)
     assert "report.processingStartedAt" in b and "startedTimeoutSeconds" in b
     assert "queuedTimeoutSeconds" in b
@@ -93,7 +92,7 @@ def test_the_timeout_pass_uses_two_clocks():
 
 
 def _timeout_pass_body(src: str) -> str:
-    return _brace_block(src, "private func applyClientSideTimeoutPass(serverTruth: Bool)")
+    return _brace_block(src, "private func applyClientSideTimeoutPass()")
 
 
 def test_the_timeout_pass_never_ages_a_server_stamp_against_the_device_clock():
@@ -142,14 +141,26 @@ def test_the_anchors_are_pruned_on_server_truth_and_dropped_with_a_terminal_row(
     src = _strip_swift_comments(_VM.read_text(encoding="utf-8"))
     b = _timeout_pass_body(src)
     terminal = _brace_block(b, "if report.status == .ready || report.status == .failed")
-    guarded = _brace_block(terminal, "if serverTruth")
-    assert "timeoutClockAnchors.removeValue(forKey: backendId)" in guarded
-    assert "inFlightIds.insert(backendId)" in b
-    tail = b[b.rindex("if serverTruth"):]
-    prune = _brace_block(tail, "if serverTruth")
-    assert "timeoutClockAnchors = timeoutClockAnchors.filter { inFlightIds.contains($0.key) }" in prune
-    # …and NOT on a failed read, which would re-anchor every row and stall the flip.
-    assert b.count("timeoutClockAnchors.filter") == 1
+    assert "timeoutClockAnchors.removeValue(forKey: backendId)" in terminal
+    assert b.index(terminal) < b.index("inFlightIds.insert(backendId)"), (
+        "a terminal row must return before it is counted as running, or its anchor is never pruned")
+    prune = "timeoutClockAnchors = timeoutClockAnchors.filter { inFlightIds.contains($0.key) }"
+    assert b.count("timeoutClockAnchors.filter") == 1 and b.rstrip().endswith(prune), (
+        "the prune must follow the whole pass: inside it, the rows still to come lose their anchor")
+
+
+def test_the_timeout_pass_only_ever_reads_the_servers_rows():
+    """It clears a flag when a row says ready or failed. Over rows it has flipped itself (what a
+    failed read leaves on screen) that is its own verdict read back as the server's: the flag goes,
+    nothing is in flight any more, and the poll that would heal the card ends. So it has one
+    caller, which rebuilds the rows from the server's answers in the statement before."""
+    src = _strip_swift_comments(_VM.read_text(encoding="utf-8"))
+    assert len(re.findall(r"\bapplyClientSideTimeoutPass\(\)", src)) == 2, "a second caller of the pass"
+    show = " ".join(_brace_block(src, "private func showReportsHeld()").split())
+    assert ("reports = backendReportsHeld .filter { !dismissedReportIds.contains($0.id) } "
+            ".map { AnalysisReport.from($0) } applyClientSideTimeoutPass()") in show
+    for writer in re.findall(r"backendReportsHeld = ([^\n]*)", src):
+        assert writer.startswith(("[]", "Self.placing(")), f"the rows held are not the server's: {writer}"
 
 
 def _brace_block(src: str, opener: str) -> str:
@@ -238,7 +249,7 @@ def test_a_post_timeout_is_not_the_benign_poll_timeout():
     classified as the poll's client-side timeout: no error, no card, and the next tap could
     charge again."""
     src = _strip_swift_comments(_VM.read_text(encoding="utf-8"))
-    body = _brace_block(src, "func generateAnalysis()")
+    body = _brace_block(src, "func generateAnalysis(")
     assert "if case .timeout = appError, startedId != nil {" in body, \
         "the benign arm must be qualified by startedId != nil"
     post = body[body.index("} else if case .timeout = appError {"):]
@@ -299,7 +310,7 @@ def test_deleting_your_own_generating_card_is_not_an_error():
     """The monitor's next poll reads `deleted` — the outcome the user asked for. It used
     to pop an "Error: This analysis is no longer available" alert over the cleaned list."""
     src = _strip_swift_comments(_VM.read_text(encoding="utf-8"))
-    body = _brace_block(src, "func generateAnalysis()")
+    body = _brace_block(src, "func generateAnalysis(")
     failed = body[body.index("case .failed(let appError):"):]
     guard = failed.index("self.dismissedReportIds.contains(id)")
     deleted_code = failed.index("code == TaskPollingManager.deletedCode")
@@ -333,28 +344,24 @@ def test_a_successful_list_read_drains_the_flag_set_against_the_raw_server_list(
     src = _strip_swift_comments(_VM.read_text(encoding="utf-8"))
     body = _brace_block(src, "func loadReports() async")
     do_block = _brace_block(body, "do")
-    drain = do_block.index("locallyTimedOutReportIds.formIntersection(Set(backendReports.map(\\.id)))")
-    # Against the RAW list — before the dismissed filter builds `self.reports` — so a
-    # retry's pre-check still sees a row it has dismissed but not yet deleted.
-    assert drain < do_block.index("self.reports = backendReports")
-    assert drain < do_block.index("applyClientSideTimeoutPass(serverTruth: true)")
+    drain = do_block.index("locallyTimedOutReportIds.formIntersection(Set(backendReportsHeld.map(\\.id)))")
+    # Against the RAW rows, before the dismissed filter builds `reports`, so a retry's pre-check
+    # still sees a row it has dismissed but not yet deleted. All the rows held, not this page: a
+    # flipped card below the newest 50 is still running on the server.
+    assert do_block.index("backendReportsHeld = Self.placing(") < drain < do_block.index("showReportsHeld()")
 
 
 def test_a_failed_list_read_keeps_this_clients_own_flips():
     src = _strip_swift_comments(_VM.read_text(encoding="utf-8"))
     body = _brace_block(src, "func loadReports() async")
     catch = body[body.index("} catch {"):]
-    assert "applyClientSideTimeoutPass(serverTruth: false)" in catch, (
-        "the catch branch must run the pass WITHOUT server truth — in-memory rows carry the "
-        "local flip, and reading it as terminal removes the id and kills the poll"
-    )
+    failure = catch[catch.index("Analytics.shared.track(.backgroundSyncFailed"):]
+    assert failure.index("showReportsHeld()") < failure.index("if reports.isEmpty"), (
+        "after a failed read the stale rows no longer age out, or a report whose delete failed "
+        "does not come back")
+    # The rows are rebuilt from the server's last answer first (test above), so the local flip is
+    # never read as terminal.
     assert "formIntersection" not in catch, "never drain on a failed read"
-    # And the pass itself only clears on server truth.
-    pass_body = _brace_block(src, "private func applyClientSideTimeoutPass(serverTruth: Bool)")
-    terminal = _brace_block(pass_body, "if report.status == .ready || report.status == .failed")
-    assert "if serverTruth" in terminal and "locallyTimedOutReportIds.remove(backendId)" in terminal
-    guarded = _brace_block(terminal, "if serverTruth")
-    assert "locallyTimedOutReportIds.remove(backendId)" in guarded
 
 
 def test_a_cancelled_list_tick_is_not_a_sync_failure():
@@ -406,9 +413,8 @@ def test_bulk_delete_sends_the_retry_intent_only_for_client_flipped_cards_and_ke
     REPORT_ALREADY_COMPLETED, and that answer must be 'kept', not 'couldn't delete'."""
     src = _strip_swift_comments(_VM.read_text(encoding="utf-8"))
     bulk = _brace_block(src, "func deleteSelectedReports() async")
-    assert "let clientFlipped = locallyTimedOutReportIds.intersection(ids)" in bulk
     group = _brace_block(bulk, "await withTaskGroup")
-    assert "let forRetry = clientFlipped.contains(rid)" in group
+    assert "let forRetry = notSeenFinished.contains(rid)" in group
     assert ".deleteReport(reportId: rid, forRetry: forRetry)" in group
     assert 'code == "REPORT_ALREADY_COMPLETED"' in group
     assert "return (rid, .completedInstead)" in group
@@ -416,6 +422,19 @@ def test_bulk_delete_sends_the_retry_intent_only_for_client_flipped_cards_and_ke
     kept = kept[:kept.index("}")]
     assert "dismissedReportIds.remove(rid)" in kept and "locallyTimedOutReportIds.remove(rid)" in kept
     assert "failedIds.append(rid)" not in kept, "a finished report is not a failed delete"
+
+
+def test_a_report_that_finished_unseen_is_kept_by_a_bulk_delete():
+    """The cards stand still while the user picks, so one may say "processing" after the server has
+    finished it: a plain DELETE would throw the paid report away unrefunded and unseen. What was on
+    screen decides, so it is read before anything rebuilds the list."""
+    src = _strip_swift_comments(_VM.read_text(encoding="utf-8"))
+    bulk = " ".join(_brace_block(src, "func deleteSelectedReports() async").split())
+    seen = ("let notSeenFinished = locallyTimedOutReportIds .union(reports.filter { $0.status == "
+            ".processing }.compactMap(\\.backendId)) .intersection(ids)")
+    assert seen in bulk, "a card shown as running is deleted as if the user had seen it finished"
+    assert bulk.index(seen) < bulk.index("dismissedReportIds.insert(id)") < bulk.index("exitSelectionMode()")
+    assert "await" not in bulk[:bulk.index("exitSelectionMode()")], "the list may move before it is read"
 
 
 # ── Select All ───────────────────────────────────────────────────────────────────────
@@ -436,16 +455,18 @@ def test_select_all_covers_only_the_rows_on_screen():
 
 
 def test_the_delete_confirmation_says_when_older_reports_are_not_loaded():
-    """Select All reaches only the loaded page. Without the note, older reports showing up
-    after "delete all" read as the delete having failed (owner, 2026-12-19)."""
+    """Select All reaches only what is loaded. Without the note, older reports showing up
+    after "delete all" read as the delete having failed (owner, 2026-12-19). Since 2026-12-27 the
+    older pages are read too, so the note is for a read that is still running or that failed."""
     src = _strip_swift_comments(_VM.read_text(encoding="utf-8"))
     size = re.search(r"static let reportsPageSize = (\d+)", src).group(1)
     assert re.findall(r"\.getMyReports\(limit:\s*(\d+)\)", src) == [size]
-    assert "isReportsPageFull = backendReports.count >= Self.reportsPageSize" in _brace_block(
-        src, "func loadReports() async")
+    whole = _brace_block(_brace_block(src, "func loadReports() async"),
+                         "if backendReports.count < Self.reportsPageSize")
+    assert "olderReportsPhase = .complete" in whole, "a page that is not full is the whole account"
     message = _brace_block(src, "var deleteConfirmMessage: String")
-    note = _brace_block(message, "if isReportsPageFull && areAllVisibleReportsSelected")
-    assert "Self.reportsPageSize" in note
+    note = _brace_block(message, "if olderReportsPhase != .complete && areAllVisibleReportsSelected")
+    assert "not included" in note
 
 
 def test_bulk_delete_is_bounded_and_always_reloads_the_list():
@@ -496,7 +517,7 @@ def test_one_transient_status_poll_miss_does_not_end_the_monitor():
     # A cancelled monitor is not a failure the VM should alert on.
     assert "if error is CancellationError" in app_error
     vm = _strip_swift_comments(_VM.read_text(encoding="utf-8"))
-    failed = _brace_block(vm, "func generateAnalysis()")
+    failed = _brace_block(vm, "func generateAnalysis(")
     failed = failed[failed.index("case .failed(let appError):"):]
     assert failed.index("if appError.isCancellation") < failed.index("Analytics.shared.track(.reportFailed")
 

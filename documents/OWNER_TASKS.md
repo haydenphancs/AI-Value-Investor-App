@@ -117,11 +117,17 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 
 ### 2.1 Do now / verify once
 
-- [ ] **Five fixes from the whole-app check (2026-12-27; built and checked; committed to `main` on this Mac, NOT pushed).** Your "Fix the first group". No migration, no switch, no new variable; backend and app can ship in either order.
-  1. The backend deploy brings the search, for every app version: everyday names ("google", "coca cola", "gold", "bitcoin") and bigger companies first. No extra FMP call.
+- [ ] **Six more fixes from the whole-app check (2026-12-27; PUSHED to `main` 2026-12-28, your "Push to main").** Your "Fix these six". No migration, no switch, no new variable; backend and app can ship in either order.
+  1. Live with that push, for every app version: "People Also Check" with US listings only (fewer FMP calls), and one 12-month window for Congress trades on the Holders card, its chart and the report. Each stock's stored Holders answer rebuilds once (payload version 10), at its usual FMP reads.
+  2. The next iOS build brings the rest: a question before a chat, or a typed amount, is deleted; Back in Tracking → Whales; and, together with the backend, the older reports and "Buy the same report again?".
+  3. Your call, not built: a second copy on the same day still costs 20 credits, now after that question. Make it free?
+  4. What was wrong and what changed, with pictures: `documents/research/app-check-2026-12-27.md` (on this Mac only).
+
+- [ ] **Five fixes from the whole-app check (2026-12-27; PUSHED to `main` the same evening as `6e756a1b`, your "Test, then push"; the search is live).** Your "Fix the first group". No migration, no switch, no new variable; backend and app can ship in either order.
+  1. ✅ Live since 2026-12-27 20:31 MT, for every app version: the search knows everyday names ("google", "coca cola", "gold", "bitcoin") and puts bigger companies first. No extra FMP call. Seen in the app on the live server with 12 such words.
   2. The next iOS build brings the rest: Generate Analysis opens the credits message instead of staying grey, the chart dates stand under the right points, the chart line takes the color of the chosen period with its change above it, "Nothing found", and the Reports list says loading or failed instead of "No analyses yet".
   3. Log line `search_name_index: … everyday name(s) point at no listing` = a company was renamed or delisted: ask Claude to fix that entry.
-  4. Everything else on the list is open: `documents/research/app-check-2026-12-27.md` (on this Mac only).
+  4. Six more points are fixed (entry above); the rest of the list is open.
 
 - [ ] **Market value of companies with two share classes (2026-12-25; PUSHED to `main` 2026-12-26 as `f580b749`, your "Push to main"; live the same day).** Found by the payout card's share-count check. FMP's current market cap leaves the second class out for some companies: UPS showed $86.6B for $98.1B. One migration, no switch, no iOS change.
   1. ✅ Migration 226 applied by you 2026-12-26 (it keeps the counts over a restart). ✅ Re-dumped, Atlas regenerated and `public.share_class_cache` dropped from `_PENDING_MIGRATION_TABLES` the same day.

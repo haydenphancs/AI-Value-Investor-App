@@ -889,7 +889,7 @@ _STILL_LOADING_GATES = {
     # (2026-10-31): a whole-list PUT built from a list the server never sent is data loss.
     "func moveTickers(in portfolioId: String, to newOrder: [String])": "guard canEditPortfolio else",
     "func removeTickers(_ tickers: [String], from portfolioId: String)": "guard canEditPortfolio else",
-    "func removeAsset(_ asset: TrackedAsset)": "guard canEditHoldings else",
+    "func removeAsset(_ asset: TrackedAsset, from portfolioId: String?)": "guard canEditHoldings else",
     "func removeAssetFromAll(_ asset: TrackedAsset)": "guard canEditHoldings else",
 }
 
@@ -918,7 +918,9 @@ def _check_edit_entry_points_gated(s):
     )
     assert "configureEnabled: viewModel.canEditPortfolio" in _block(assets, "private var insightsSection: some View")
     swipe = _block_at(s["list"], _idx(s["list"], ".swipeActions(edge: .trailing, allowsFullSwipe: true)"))
-    assert re.match(r"\{\s*if allowsRemoval \{\s*Button\(role: \.destructive\)", swipe), (
+    assert re.match(
+        r"\{\s*if allowsRemoval \{\s*Button\(role: asksBeforeRemoving\(asset\) \? nil : \.destructive\)", swipe
+    ), (
         "the swipe-remove action is offered on rows the store does not hold"
     )
     panel = _block(s["header"], "private var portfolioPanel: some View")
@@ -1801,7 +1803,7 @@ MUTATIONS: list[tuple] = [
     ("new-portfolio-ungated", "edit_entry_points_gated", "vm",
      _W("func openNewPortfolioSheet()", _sub(r"guard canEditPortfolio else \{.*?return\s*\}\s*", "")), "OPENS with"),
     ("remove-ungated", "edit_entry_points_gated", "vm",
-     _W("func removeAsset(_ asset: TrackedAsset)", _sub(r"guard canEditHoldings else \{.*?return\s*\}\s*", "")), "OPENS with"),
+     _W("func removeAsset(_ asset: TrackedAsset, from portfolioId: String?)", _sub(r"guard canEditHoldings else \{.*?return\s*\}\s*", "")), "OPENS with"),
     ("remove-all-ungated", "edit_entry_points_gated", "vm",
      _W("func removeAssetFromAll(_ asset: TrackedAsset)", _sub(r"guard canEditHoldings else \{.*?return\s*\}\s*", "")),
      "OPENS with"),

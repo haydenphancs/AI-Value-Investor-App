@@ -111,7 +111,7 @@ _ACTIVATION_TASK = r"\.task\s*\(\s*id:\s*isActiveTab\s*\)"
 # Section 13: every session accessor a view could gate the activation load on.
 _SESSION_READ = _STATUS + r"|\bisRestoringSession\b|\bhasUnusedStoredCredential\b"
 # The two deliberate user-TAP gates (section 7): (declaration, requestSignIn reason).
-_TAP_GATES = (("func generateAnalysis()", "generate AI analysis"),
+_TAP_GATES = (("func generateAnalysis(", "generate AI analysis"),
               ("func retryReport(_ report: AnalysisReport)", "retry this analysis"))
 
 
@@ -209,7 +209,7 @@ def _line_of(src: str, m: re.Match | None) -> str | None:
 def _load() -> str:
     load = _block(_code(_VM), _LOAD_REPORTS)
     # Anti-vacuity: the live list load, not a same-named stub.
-    assert ".getMyReports(limit: 50)" in load and "self.reports = backendReports" in load, (
+    assert ".getMyReports(limit: 50)" in load and "showReportsHeld()" in load, (
         "the loadReports block is not the live list load — this guard is reading the wrong code")
     return load
 
@@ -703,7 +703,7 @@ def test_comment_stripping_is_real_and_load_bearing():
     (_VM, _LOAD_CREDITS),
     (_VM, _PERFORM),
     (_VM, _IDENTITY),
-    (_VM, "func generateAnalysis()"),
+    (_VM, "func generateAnalysis("),
     (_VM, "func retryReport(_ report: AnalysisReport)"),
     (_API, "func request<T: Decodable>("),
 ])
@@ -734,7 +734,10 @@ _CATCH_GUARD = "            guard seq > reportsAppliedSeq else {\n" + _CATCH_STA
     "                return\n            }\n")
 _DO_CLEARS = "            requiresSignInForReports = false\n            isReconnectingReports = false\n"
 _FAIL_CLEARS = _DO_CLEARS + "            Analytics.shared.track("
-_FAILURE_ANALYTICS = "            Analytics.shared.track(.backgroundSyncFailed"
+# With its `op`: the read of the older reports tracks the same event (2026-12-27).
+_FAILURE_ANALYTICS = (
+    '            Analytics.shared.track(.backgroundSyncFailed, [\n'
+    '                "op": .string("load_reports")')
 _STAMP_HEAD = (
     "        if !requiresSignInForReports && !isReconnectingReports {\n"
     "            if appliedReportAnswers != answersBefore {\n")

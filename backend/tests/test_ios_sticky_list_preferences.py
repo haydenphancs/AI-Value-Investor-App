@@ -37,7 +37,7 @@ its own message. Mutation-tested IN MEMORY as well (a monkeypatched `Path.read_t
 mutated source; nothing on disk was touched) — each of these turned the named test red:
   * `reportSortOption.storageID` → `.rawValue` in the didSet          → test_reports_sort_is_saved…
   * restore via `reportSortOption = savedSort` instead of the wrapper → test_reports_sort_is_saved…
-  * drop `sortReports()` after `self.reports = backendReports`        → test_reports_sort_is_saved…
+  * drop `sortReports()` from `showReportsHeld()`                     → test_reports_sort_is_saved…
   * `storageID` "date_newest" → "Newest First"                        → test_every_storage_id_is_stable…
   * drop the `.intersection(known)` on read                           → test_reports_persona_filter…
   * `selectedPersonaKeys` back to a plain `savedPersonaKeys`          → test_reports_persona_filter…
@@ -260,12 +260,15 @@ def test_reports_sort_is_saved_as_an_id_and_restored_without_a_write_back():
         "init must restore through `_reportSortOption`, never the observed property"
     )
 
-    # The restore does not fire didSet, so the rows are sorted where they are built.
-    load = _block(vm, "func loadReports() async {")
-    built = load.index("self.reports = backendReports")
-    assert "sortReports()" in load[built:load.index("} catch {", built)], (
+    # The restore does not fire didSet, so the rows are sorted where they are built: the one place
+    # that makes rows out of the server's answers.
+    assert len(re.findall(r"\bAnalysisReport\.from\(", vm)) == 1, "the list is built in a second place"
+    show = _block(vm, "private func showReportsHeld() {")
+    assert "sortReports()" in show[show.index("AnalysisReport.from("):], (
         "the restored sort must reach the rows after every list rebuild"
     )
+    load = _block(vm, "func loadReports() async {")
+    assert "showReportsHeld()" in load[:load.index("} catch {")], "a list answer no longer reaches the rows"
 
 
 # ── 3. Research → Reports: persona filter ────────────────────────────────────

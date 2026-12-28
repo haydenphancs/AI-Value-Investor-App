@@ -24,6 +24,8 @@ struct AssetsListSection: View {
     /// portfolio and, when no other portfolio holds it, off the watchlist too — so the caller,
     /// which knows the groups, words it.
     var removeLabel: ((TrackedAsset) -> String)?
+    /// True when `onRemoveAsset` opens a question for this row instead of removing it at once.
+    var asksBeforeRemoving: (TrackedAsset) -> Bool = { _ in false }
     /// Long-press path that fully removes the ticker from the master watchlist
     /// and every portfolio.
     var onRemoveFromAll: ((TrackedAsset) -> Void)?
@@ -78,11 +80,14 @@ struct AssetsListSection: View {
                     )
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                         if allowsRemoval {
-                            Button(role: .destructive) {
+                            // The destructive role slides the row away before the user has answered.
+                            Button(role: asksBeforeRemoving(asset) ? nil : .destructive) {
                                 onRemoveAsset?(asset)
                             } label: {
                                 Image(systemName: "trash.fill")
+                                    .accessibilityHidden(true)
                             }
+                            .tint(AppColors.lossGraphic)
                             .accessibilityLabel(removeLabel?(asset) ?? "Remove \(asset.ticker) from this portfolio")
                         }
                     }

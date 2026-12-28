@@ -58,6 +58,14 @@ class GenerateResearchRequest(BaseModel):
             "only path (~15s) and currently behaves the same as 'deep'."
         ),
     )
+    # Opt-in: an app that does not send it has no question to show, and is charged as ever.
+    ask_if_repeat: bool = Field(
+        default=False,
+        description=(
+            "When the caller already has the report a new run would hand back, start and "
+            "charge nothing and name that report instead (`is_repeat` in the answer)."
+        ),
+    )
 
 
 class RateReportRequest(BaseModel):
@@ -73,6 +81,9 @@ class ResearchGenerationResponse(BaseModel):
     status: str
     estimated_seconds: Optional[int] = 60
     poll_url: Optional[str] = None
+    # Only ever true for a request with `ask_if_repeat`: nothing was started or charged, and
+    # `report_id` / `status` are those of the caller's own report a new run would repeat.
+    is_repeat: bool = False
 
 
 class ResearchStatusResponse(BaseModel):

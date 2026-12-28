@@ -296,9 +296,11 @@ struct TrackingContentViewWithBinding: View {
             }
             .alertDestinationCover($openedAlertDestination)
             // Tracking is the one tab that reaches the ticker screen by a PUSH inside its own
-            // stack, so its list is the longest: the four `.navigationDestination` items as well
+            // stack, so its list is the longest: the `.navigationDestination` items as well
             // as the covers. Nil-ing the OUTERMOST item pops the whole chain — whale → trade
-            // group → ticker is three pushes and one assignment retires all of them.
+            // group → ticker is three pushes and one assignment retires all of them. The two
+            // "See All" lists are such an outermost push, and only from here: once a page opened
+            // from one covers it, the list itself no longer hears this reset.
             //
             // `pendingAlertDestination` FIRST, and it is not cosmetic: the alert sheet's
             // `onDismiss` does `openedAlertDestination = pendingAlertDestination`, which runs
@@ -316,6 +318,8 @@ struct TrackingContentViewWithBinding: View {
                 viewModel.selectedSearchResult = nil
                 viewModel.selectedWhaleId = nil
                 viewModel.selectedTradeGroup = nil
+                viewModel.showAllWhales = false
+                viewModel.showAllTrades = false
                 showProfile = false
                 showSearch = false
                 viewModel.showAddAssetSheet = false
@@ -454,6 +458,8 @@ struct AssetsTabContent: View {
     // Hosted here, above the list, via an anchor-preference overlay so the
     // popup floats over the scroll content and a tap anywhere dismisses it.
     @State private var activeHeaderMenu: PortfolioHeaderMenu?
+    /// A removal waiting for the user's yes.
+    @State private var removal: HoldingRemoval?
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -580,6 +586,8 @@ struct AssetsTabContent: View {
         .onChange(of: insightsAccountTrigger, initial: true) { _, _ in
             viewModel.reloadInsightsSetting()
         }
+        .holdingRemovalQuestion($removal)
+        .onPresentationReset { removal = nil }
     }
 
     /// What decides WHOSE Portfolio Insights switch this tab shows (`TrackingViewModel
@@ -609,13 +617,28 @@ struct AssetsTabContent: View {
         AssetsListSection(
             assets: viewModel.filteredAssets,
             onAssetTapped: { asset in viewModel.viewAssetDetail(asset) },
-            onRemoveAsset: { asset in viewModel.removeAsset(asset) },
+            onRemoveAsset: { asset in
+                // Held now: a switch to another portfolio can still settle, or fail, while the
+                // question is open.
+                let portfolio = viewModel.portfolioStore.activePortfolio
+                let remove = { viewModel.removeAsset(asset, from: portfolio?.id) }
+                removal = portfolio.flatMap { HoldingRemoval(of: [asset.ticker], from: $0, remove: remove) }
+                if removal == nil { remove() }
+            },
             removeLabel: { asset in
                 viewModel.isHeldByAnotherGroup(asset.ticker, besides: viewModel.portfolioStore.activePortfolioId)
                     ? "Remove \(asset.ticker) from this portfolio"
                     : "Remove \(asset.ticker) from your watchlist"
             },
-            onRemoveFromAll: { asset in viewModel.removeAssetFromAll(asset) },
+            asksBeforeRemoving: { asset in
+                viewModel.portfolioStore.activePortfolio?.hasAmount(for: asset.ticker) == true
+            },
+            onRemoveFromAll: { asset in
+                let remove = { viewModel.removeAssetFromAll(asset) }
+                // On saved rows it only says that it cannot act yet: nothing to ask.
+                guard viewModel.canEditHoldings else { return remove() }
+                removal = HoldingRemoval(everywhere: asset.ticker, remove: remove)
+            },
             changeDisplayMode: viewModel.changeDisplayMode,
             onToggleChangeDisplay: { viewModel.toggleChangeDisplayMode() },
             allowsRemoval: viewModel.canEditHoldings

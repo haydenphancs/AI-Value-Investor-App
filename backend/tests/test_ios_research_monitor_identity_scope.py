@@ -61,7 +61,7 @@ _VM = _IOS / "ViewModels" / "ResearchViewModel.swift"
 _POLL = _IOS / "Core" / "Services" / "TaskPollingManager.swift"
 _ACTIONS = _IOS / "Core" / "State" / "AppActions.swift"
 
-_GENERATE = "func generateAnalysis()"
+_GENERATE = "func generateAnalysis("
 _RETRY = "func retryReport(_ report: AnalysisReport)"
 _IDENTITY = "func handleIdentityChange(isActiveTab: Bool) async"
 _HELPER = "private func monitorMayAct(_ owner: String) -> Bool"

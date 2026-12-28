@@ -29,18 +29,34 @@ extension View {
     func portfolioPicker(
         isPresented: Binding<Bool>, ticker: String, onToggle: @escaping (String, Bool) -> Void
     ) -> some View {
-        overlayPreferenceValue(PortfolioPickerAnchorKey.self) { anchor in
-            if isPresented.wrappedValue, let anchor {
-                GeometryReader { proxy in
-                    PortfolioPickerMenu(
-                        ticker: ticker, starRect: proxy[anchor], containerSize: proxy.size,
-                        onToggle: onToggle, onDismiss: { isPresented.wrappedValue = false }
-                    )
+        modifier(PortfolioPicker(isPresented: isPresented, ticker: ticker, onToggle: onToggle))
+    }
+}
+
+private struct PortfolioPicker: ViewModifier {
+    @Binding var isPresented: Bool
+    let ticker: String
+    let onToggle: (String, Bool) -> Void
+
+    /// A removal waiting for the user's yes. Here and not in the popup: that one can be closed while
+    /// it still finds out whether to ask, and the question has to come all the same.
+    @State private var removal: HoldingRemoval?
+
+    func body(content: Content) -> some View {
+        content
+            .overlayPreferenceValue(PortfolioPickerAnchorKey.self) { anchor in
+                if isPresented, let anchor {
+                    GeometryReader { proxy in
+                        PortfolioPickerMenu(
+                            ticker: ticker, starRect: proxy[anchor], containerSize: proxy.size,
+                            onToggle: onToggle, onDismiss: { isPresented = false }, removal: $removal
+                        )
+                    }
+                    // On or off at once, like Tracking's menus.
+                    .transition(.identity)
                 }
-                // On or off at once, like Tracking's menus.
-                .transition(.identity)
             }
-        }
+            .holdingRemovalQuestion($removal)
     }
 }
 
@@ -51,8 +67,14 @@ struct PortfolioPickerMenu: View {
     let containerSize: CGSize
     let onToggle: (String, Bool) -> Void
     let onDismiss: () -> Void
+    @Binding var removal: HoldingRemoval?
 
     @State private var loadFailed = false
+    /// The lists were read since this popup opened.
+    @State private var isRead = false
+    /// A tick was tapped before that read had ended. One at a time: a second one could need its own
+    /// question.
+    @State private var isWaiting = false
     @State private var isNamingPortfolio = false
     @State private var newPortfolioName = ""
     @State private var isCreating = false
@@ -148,8 +170,11 @@ struct PortfolioPickerMenu: View {
         let ticked = store.placement(of: ticker)
         return VStack(spacing: 0) {
             ForEach(store.portfolios) { portfolio in
-                PortfolioMenuRow(title: portfolio.name, isChecked: ticked.contains(portfolio.id)) {
-                    onToggle(portfolio.id, !ticked.contains(portfolio.id))
+                PortfolioMenuRow(
+                    title: portfolio.name, isChecked: ticked.contains(portfolio.id),
+                    isDisabled: isWaiting && ticked.contains(portfolio.id)
+                ) {
+                    if ticked.contains(portfolio.id) { takeOut(of: portfolio.id) } else { onToggle(portfolio.id, true) }
                 }
             }
         }
@@ -173,12 +198,39 @@ struct PortfolioPickerMenu: View {
 
     // MARK: Actions
 
+    /// Asks first when an amount goes with the ticker. One in memory is reason enough to ask at once.
+    /// Without one the read of this opening has to end first: another device may have typed one
+    /// since. Where that read failed nobody knows, so it asks as well.
+    private func takeOut(of portfolioId: String) {
+        let remove = { onToggle(portfolioId, false) }
+        func question(amountsAreKnown: Bool) -> HoldingRemoval? {
+            store.portfolios.first { $0.id == portfolioId }.flatMap {
+                HoldingRemoval(of: [ticker], from: $0, amountsAreKnown: amountsAreKnown, remove: remove)
+            }
+        }
+        if let known = question(amountsAreKnown: true) {
+            removal = known
+        } else if isRead {
+            remove()
+        } else {
+            isWaiting = true
+            Task {
+                // Not read back from `isRead`: the popup may have closed meanwhile, and a view that
+                // is gone keeps no state.
+                let wasRead = await store.loadPortfolios()
+                isRead = wasRead
+                isWaiting = false
+                if let asked = question(amountsAreKnown: wasRead) { removal = asked } else { remove() }
+            }
+        }
+    }
+
     /// Refreshes on every open: another device may have changed the lists, and the rows already
     /// here stay on screen meanwhile.
     private func load() async {
         loadFailed = false
-        let loaded = await store.loadPortfolios()
-        guard !loaded, !store.hasLiveData, !Task.isCancelled else { return }
+        isRead = await store.loadPortfolios()
+        guard !isRead, !store.hasLiveData, !Task.isCancelled else { return }
         guard AppActions.shared.isSignedIn else {
             AppActions.shared.requestSignIn(for: "save this to a portfolio")
             onDismiss()
@@ -216,7 +268,7 @@ struct PortfolioPickerMenu: View {
             ticker: "NVDA",
             starRect: CGRect(x: 280, y: 0, width: 44, height: 44),
             containerSize: CGSize(width: 390, height: 700),
-            onToggle: { _, _ in }, onDismiss: {}
+            onToggle: { _, _ in }, onDismiss: {}, removal: .constant(nil)
         )
     }
 }

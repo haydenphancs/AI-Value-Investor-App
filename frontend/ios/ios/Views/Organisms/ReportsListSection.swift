@@ -15,6 +15,9 @@ struct ReportsListSection: View {
     /// What an empty `sections` means. No default on purpose: a caller that left it out would be
     /// back to telling someone whose reports did not load that they have none.
     let phase: ReportsListPhase
+    /// Whether `sections` holds the reports below the newest page too. No default either: without
+    /// it "No reports match" would be said of a list that is still being read.
+    let olderPhase: OlderReportsPhase
     @Binding var sortOption: ReportSortOption
     @Binding var searchText: String
     @Binding var isSearchActive: Bool
@@ -43,6 +46,8 @@ struct ReportsListSection: View {
     var isReconnecting: Bool = false
     /// "Try Again" on the failed state and on the not-refreshed notice.
     var onRetryLoad: (() -> Void)?
+    /// "Try Again" when only the older reports did not load.
+    var onRetryOlder: (() -> Void)?
 
     @State private var showSortMenu = false
 
@@ -54,9 +59,7 @@ struct ReportsListSection: View {
                 searchReveal
             }
 
-            if let notRefreshedMessage {
-                InlineRetryNotice(message: notRefreshedMessage, onRetry: onRetryLoad)
-            }
+            if !isSelecting { loadNotice }
 
             if sections.isEmpty && isReconnecting {
                 // Checked BEFORE `requiresSignIn`: during a restore we cannot prove the session
@@ -74,6 +77,8 @@ struct ReportsListSection: View {
                     title: "Couldn't load your analyses",
                     onRetry: onRetryLoad
                 )
+            } else if sections.isEmpty, isFiltered, let stillToCome {
+                olderReportsRow(stillToCome)   // the one they are after may be among them
             } else if sections.isEmpty && isFiltered {
                 // A FILTER matched nothing — the user has reports, just not these.
                 // `isFiltered` covers the persona chips as well as the search box:
@@ -91,6 +96,10 @@ struct ReportsListSection: View {
             } else {
                 list
             }
+
+            // Under the cards while the user picks: coming or going above them it would move them
+            // under the finger, and another report would be picked.
+            if isSelecting { loadNotice }
         }
         // Custom sort dropdown floats above the list, anchored under the Sort
         // button. Overlay sits BEFORE the horizontal padding so its leading
@@ -292,10 +301,44 @@ struct ReportsListSection: View {
                     )
                 }
             }
+
+            if let stillToCome { olderReportsRow(stillToCome) }
         }
     }
 
-    /// What to say ABOVE rows the newest read did not refresh; nil = nothing to say. The rows
+    /// Why the last card may not be the last one; nil = it is, or `loadNotice` says it.
+    private var stillToCome: String? {
+        switch olderPhase {
+        case .loading: return "Loading your older analyses…"
+        case .heldBack: return "Tap Done to see your older analyses."
+        case .unknown, .failed, .complete: return nil
+        }
+    }
+
+    private func olderReportsRow(_ text: String) -> some View {
+        HStack(spacing: AppSpacing.sm) {
+            if olderPhase == .loading { ProgressView() }
+            Text(text)
+                .font(AppTypography.bodySmall)
+                .foregroundColor(AppColors.textSecondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, AppSpacing.md)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// What did not load. On top, not under the last card: the search, the tags and every sort
+    /// order go over the list that is missing it.
+    @ViewBuilder
+    private var loadNotice: some View {
+        if let notRefreshedMessage {
+            InlineRetryNotice(message: notRefreshedMessage, onRetry: onRetryLoad)
+        } else if phase == .loaded, olderPhase == .failed {
+            InlineRetryNotice(message: "Couldn't load your older analyses.", onRetry: onRetryOlder)
+        }
+    }
+
+    /// What to say of rows the newest read did not refresh; nil = nothing to say. The rows
     /// stay: they are the user's own, only older than they look.
     private var notRefreshedMessage: String? {
         switch phase {
@@ -457,6 +500,7 @@ struct ReportsListSection: View {
         ReportsListSection(
             sections: [ReportSectionGroup(section: .recent, reports: AnalysisReport.mockReports)],
             phase: .stale,
+            olderPhase: .loading,
             sortOption: .constant(.dateNewest),
             searchText: .constant(""),
             isSearchActive: .constant(false),
@@ -480,6 +524,7 @@ struct ReportsListSection: View {
         ReportsListSection(
             sections: [],
             phase: .failed(message: "Unable to connect. Check your internet connection."),
+            olderPhase: .unknown,
             sortOption: .constant(.dateNewest),
             searchText: .constant(""),
             isSearchActive: .constant(false),

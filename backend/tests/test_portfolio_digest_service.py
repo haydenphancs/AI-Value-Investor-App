@@ -704,7 +704,8 @@ def _age_the_snapshot_note(env):
             sec.pop("subtitle")                        # a row saved before the field existed
 
 
-_OLD_MOVERS_NOTE = "Change from the Fri, Dec 4 close to the Fri, Dec 11 close. No weekly figure: GLD."
+_OLD_MOVERS_NOTE = ("Change from the Fri, Dec 4 close to the Fri, Dec 11 close. Crypto: CoinGecko daily "
+                    "close, Fri, Dec 4 to Fri, Dec 11 (UTC day). No weekly figure: GLD.")
 _OLD_INSIGHT = f"{_SENTENCES['S1']} {_SENTENCES['S3']}"
 _OLD_INSIGHT_SHOWN = f"{_SENTENCES['S4']} {_SENTENCES['S3']}"     # in the order it was saved
 
@@ -1812,7 +1813,7 @@ async def test_after_the_outage_the_next_tap_re_reads_instead_of_serving_the_gap
     r = await _generate()
     assert env.n("claim") == 2 and env.n("model") == 2
     movers = next(s for s in r.digest.sections if s.key == "movers")
-    assert "Not known" not in movers.note
+    assert movers.note is None                       # nothing is "Not known" any more
     assert ("AAPL", "+1.0%") in [(x.label, x.value) for x in movers.rows]
 
 

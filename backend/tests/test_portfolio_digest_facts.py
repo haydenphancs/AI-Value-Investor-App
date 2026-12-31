@@ -316,11 +316,6 @@ def test_fmt_pct_rounds_half_up_and_never_prints_minus_zero(value, signed, want)
     assert f.fmt_pct(value, signed=signed) == want
 
 
-def test_fmt_day():
-    assert f.fmt_day(date(2026, 12, 17)) == "Thu, Dec 17"
-    assert f.fmt_day(date(2026, 1, 5)) == "Mon, Jan 5"
-
-
 
 
 # ── build_facts: the movers ──────────────────────────────────────────────────────────────
@@ -437,10 +432,9 @@ def test_movers_show_figures_and_name_the_ones_without():
                                                      ("AAPL", "+1.2%")]
     assert all(r.detail is None for r in s.rows)          # the reason line is `_assemble`'s
     assert s.rows[1].change_pct == pytest.approx(-4.31)
-    assert "No weekly figure: JNJ." in s.note
-    assert s.subtitle is None and "Change from" not in s.note
-    assert "CoinGecko daily close, Fri, Dec 4 to Fri, Dec 11" in s.note
-    assert "Reasons come from" not in s.note             # owner 2026-12-13: "meaningless"
+    # Nothing else is said, with a coin among the rows too: not where the reasons come from (owner
+    # 2026-12-13: "meaningless"), nor whose closes the coins use (owner 2026-12-31).
+    assert s.note == "No weekly figure: JNJ." and s.subtitle is None
 
 
 @pytest.mark.parametrize("raw, text, sign, word", [
@@ -1038,7 +1032,8 @@ def test_the_movers_never_say_what_they_are_measured_between():
         assert s.status == SECTION_OK and s.subtitle is None
         assert "Change from" not in (s.note or "")
     coin = _facts(week=week, moves=[f.WeeklyMove("BTCUSD", 7.5, f.SOURCE_COINGECKO)]).sections["movers"]
-    assert coin.subtitle is None and "CoinGecko daily close" in coin.note     # its source stays
+    # owner 2026-12-31, of the coins' source and dates: "i don't think we need the line"
+    assert coin.status == SECTION_OK and coin.rows and (coin.subtitle, coin.note) == (None, None)
 
 
 def test_a_movers_section_without_rows_has_no_subtitle_and_never_a_bare_title():
@@ -1089,13 +1084,18 @@ def test_a_rating_that_was_lost_is_still_compared_with_the_last_summary():
     assert s.subtitle == "Since the week of Nov 16"
 
 
-def test_a_saved_movers_note_loses_the_retired_sentence():
+def test_a_saved_movers_note_loses_the_retired_sentences():
     coin = "Crypto: CoinGecko daily close, Fri, Dec 4 to Fri, Dec 11 (UTC day)."
     old = "Change from the Fri, Dec 4 close to the Fri, Dec 11 close."
-    assert f.current_movers_note(f"{old} {coin}") == coin
-    assert f.current_movers_note(old) is None
-    assert f.current_movers_note("Change from the Wed, Nov 25 close to the Fri, Dec 4 close.") is None
-    for note in (None, "", coin, "Change from the close.", 7):
+    rest = "Not known (could not be read just now): AAPL. No weekly figure: JNJ."
+    for gone in (coin, old, f"{old} {coin}",
+                 "Crypto: CoinGecko daily close, Fri, Dec 25 to Fri, Jan 1 (UTC day).",
+                 "Change from the Wed, Nov 25 close to the Fri, Dec 4 close."):
+        assert f.current_movers_note(gone) is None, gone
+        assert f.current_movers_note(f"{gone} {rest}") == rest, gone
+    no_session = "The market had no session in the covered week."
+    assert f.current_movers_note(f"{no_session} {coin} {rest}") == f"{no_session} {rest}"
+    for note in (None, "", rest, "Change from the close.", "Crypto: CoinGecko daily close.", 7):
         assert f.current_movers_note(note) == note
 
 

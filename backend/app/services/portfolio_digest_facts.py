@@ -29,7 +29,8 @@ time; it flips at Saturday 00:00 ET. Its equity anchors come from `app/utils/mar
 day before it when Friday is a holiday (Good Friday); the "from" close is the trading day
 before Monday. A bar must sit EXACTLY on both dates (`range_change_pct(tolerance_days=0)`),
 otherwise the holding has "no weekly figure" — never a figure over a different window.
-Crypto trades every day: its move is CoinGecko's daily close, Friday to Friday, labelled so.
+Crypto trades every day: its move is CoinGecko's daily close, Friday to Friday (UTC days). The
+card does not say so (owner 2026-12-31); CoinGecko is credited on the app's Data Sources page.
 """
 
 from __future__ import annotations
@@ -97,6 +98,9 @@ from app.utils.market_hours import ET, is_trading_day, previous_trading_day
 # from the …" and "Compared with the summary for …" notes are gone. The app draws the covered week
 # beside both titles; only a comparison with an OLDER week than the one before says so, in the
 # snapshots section's `subtitle` ("Since the week of Nov 16").
+# Still 14 (2026-12-31, owner: the "Crypto: CoinGecko daily close, …" line is not needed): a new
+# summary has no such note and a saved one loses it on read (`current_movers_note`), so both read
+# the same. A bump would only have marked every saved summary as written in an earlier format.
 FACTS_VERSION = 14
 
 # Mirrors `portfolio_insights_service.MIN_HOLDINGS` (a test pins the two equal): below it
@@ -449,11 +453,6 @@ def rendered_sign(value: Any) -> int:
 
 
 _DIRECTION_WORD = {1: "up", -1: "down", 0: "flat"}
-
-
-def fmt_day(d: date) -> str:
-    """'Thu, Dec 17' — no zero padding, no platform-specific strftime flags."""
-    return f"{d.strftime('%a')}, {d.strftime('%b')} {d.day}"
 
 
 def _list_tickers(tickers: Sequence[str]) -> str:
@@ -1577,11 +1576,6 @@ def _movers(moves: Sequence[WeeklyMove], weights: Mapping[str, float], week: Cov
     else:
         if week.last_session is None:
             notes.append("The market had no session in the covered week.")
-        if any(m.source == SOURCE_COINGECKO for m in shown_moves):
-            notes.append(
-                f"Crypto: CoinGecko daily close, {fmt_day(week.crypto_start)} to "
-                f"{fmt_day(week.crypto_end)} (UTC day)."
-            )
         if not_known:
             notes.append(f"Not known (could not be read just now): {_list_tickers(not_known)}.")
         if no_figure:
@@ -1948,6 +1942,10 @@ _OLD_MOVERS_NOTE_RE = re.compile(
     r"[A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2} close\.")
 _OLD_COMPARED_NOTE_RE = re.compile(
     r"Compared with the summary for ([A-Z][a-z]{2} \d{1,2}) to [A-Z][a-z]{2} \d{1,2}\.")
+# Retired on 2026-12-31 (owner: "i don't think we need the line").
+_OLD_COIN_NOTE_RE = re.compile(
+    r"Crypto: CoinGecko daily close, [A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2} to "
+    r"[A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2} \(UTC day\)\.")
 
 
 def _without(note: str, sentence: str) -> Optional[str]:
@@ -1955,10 +1953,14 @@ def _without(note: str, sentence: str) -> Optional[str]:
 
 
 def current_movers_note(note: Optional[str]) -> Optional[str]:
-    """A saved Top Movers note without the retired "Change from the Fri, Dec 4 close to the Fri,
-    Dec 11 close." sentence; None when nothing is left, unchanged without it. Pure."""
-    m = _OLD_MOVERS_NOTE_RE.search(note) if isinstance(note, str) else None
-    return note if m is None else _without(note, m.group(0))
+    """A saved Top Movers note without its two retired sentences ("Change from the Fri, Dec 4 close
+    to the Fri, Dec 11 close." and "Crypto: CoinGecko daily close, Fri, Dec 4 to Fri, Dec 11 (UTC
+    day)."); None when nothing is left, unchanged without them. Pure."""
+    for retired in (_OLD_MOVERS_NOTE_RE, _OLD_COIN_NOTE_RE):
+        m = retired.search(note) if isinstance(note, str) else None
+        if m is not None:
+            note = _without(note, m.group(0))
+    return note
 
 
 def current_snapshot_compare(subtitle: Optional[str], note: Optional[str],

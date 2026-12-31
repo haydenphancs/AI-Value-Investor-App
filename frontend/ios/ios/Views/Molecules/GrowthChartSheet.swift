@@ -125,7 +125,7 @@ struct GrowthChartSheet: View {
                     // note, in the same place, worded for a report that never refreshes).
                     if lostData { reportNote(Self.lostDataNote) }
                     if showsPeriodToggle { periodToggle }
-                    GrowthChartView(dataPoints: series)
+                    GrowthChartView(dataPoints: series, peerWord: peerWord)
                         .id("\(selectedMetric.rawValue)-\(selectedPeriod.rawValue)")
                         .animation(.easeInOut(duration: 0.25), value: selectedMetric)
                     legendAndDelta

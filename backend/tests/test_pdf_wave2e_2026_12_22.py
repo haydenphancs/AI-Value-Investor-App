@@ -625,7 +625,7 @@ def _check_sheet_notes(code: str) -> None:
     assert f'static let peerLostNote: String = "{_PEER}"' in code
     body = _ws(_body(code, "var body: some View"))
     i_lost = body.find("if lostData { reportNote(Self.lostDataNote) }")
-    i_chart = body.find("GrowthChartView(dataPoints: series)")
+    i_chart = body.find("GrowthChartView(dataPoints: series, peerWord: peerWord)")
     i_legend = body.find("legendAndDelta")
     i_notes = body.find("chartNotes")
     assert -1 not in (i_lost, i_chart, i_legend, i_notes)

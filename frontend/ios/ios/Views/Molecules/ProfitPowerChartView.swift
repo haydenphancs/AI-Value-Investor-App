@@ -360,6 +360,7 @@ struct ProfitPowerChartView: View {
             plotArea
                 .background(Color.clear)
         }
+        .chartSpeaks(spokenPeriods, scale: "Margin") { CompactNumberFormat.percentString($0) }
         .contentShape(Rectangle())
         .onTapGesture { location in
             updateSelection(at: location, chartWidth: contentWidth)
@@ -370,6 +371,25 @@ struct ProfitPowerChartView: View {
             let task = DispatchWorkItem { selectedDataPoint = nil }
             tooltipDismissTask = task
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: task)
+        }
+    }
+
+    /// What VoiceOver and Audio Graphs read: the real margins, never the plot's edge an outlier is
+    /// drawn at (`PlotVertex.drawn`). As the tooltip prints them, or an off-scale one as its label does.
+    private var spokenPeriods: [SpokenPeriod] {
+        let domain: ClosedRange<Double> = marginDomain
+        func text(_ margin: Double) -> String {
+            ChartDomain.isOffScale(margin, in: domain)
+                ? CompactNumberFormat.percentString(margin) : String(format: "%.1f%%", margin)
+        }
+        return dataPoints.map { point in
+            SpokenPeriod(point.period, [
+                .onScale("Gross Margin", point.grossMargin, text),
+                .onScale("Operating Margin", point.operatingMargin, text),
+                .onScale("FCF Margin", point.fcfMargin, text),
+                .onScale("Net Margin", point.netMargin, text),
+                .onScale("\(peerWord) Average Net Margin", point.sectorAverageNetMargin, text),
+            ])
         }
     }
 

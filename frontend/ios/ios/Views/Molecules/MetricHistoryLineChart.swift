@@ -33,6 +33,8 @@ struct MetricHistoryLineChart: View {
     /// Absolute-threshold zones (e.g. Altman Z bankruptcy bands) drawn INSTEAD of
     /// the industry band — for metrics with no benchmark line. nil → normal mode.
     var thresholds: MetricThresholdZones? = nil
+    /// "Industry" / "Sector": whose average the dashed line is, for VoiceOver — the legend's word.
+    var peerWord: String = "Sector"
 
     private let chartHeight: CGFloat = 220
     private let visibleColumnCount: CGFloat = 6
@@ -266,6 +268,18 @@ struct MetricHistoryLineChart: View {
         .chartYAxis(.hidden)
         .chartYScale(domain: yDomain)
         .chartPlotStyle { $0.background(Color.clear) }
+        .chartSpeaks(spokenPeriods, scale: "Value", format: fmtAxis)
+    }
+
+    /// What VoiceOver and Audio Graphs read: the numbers printed under each column, never the plot's
+    /// edge an outlier is drawn at (`clamped`).
+    private var spokenPeriods: [SpokenPeriod] {
+        rows.map { row in
+            SpokenPeriod(row.period, [
+                .onScale("Company", row.company, fmtValue),
+                .onScale("\(peerWord) Average", row.sector, fmtValue),
+            ])
+        }
     }
 
     // MARK: - Y-axis labels (unit-aware)

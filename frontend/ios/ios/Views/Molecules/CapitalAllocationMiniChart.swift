@@ -120,6 +120,7 @@ struct CapitalAllocationMiniChart: View {
             }
         }
         .chartLegend(.hidden)
+        .chartSpeaks(spokenQuarters, scale: viewType == .yield ? "Yield" : "Capital", format: cashText)
         .chartOverlay { proxy in
             GeometryReader { geo in
                 ZStack(alignment: .topLeading) {
@@ -144,6 +145,23 @@ struct CapitalAllocationMiniChart: View {
         .frame(height: chartHeight)
         .animation(.spring(response: 0.3, dampingFraction: 0.75), value: selectedPeriod)
         .animation(.easeInOut(duration: 0.25), value: viewType)
+    }
+
+    /// What VoiceOver and Audio Graphs read: the numbers of the popup, never the height the shares
+    /// line is drawn at (`normalizeShares`). A cell the popup prints as "—" is not said.
+    private var spokenQuarters: [SpokenPeriod] {
+        dataPoints.map { dp in
+            let cash: SignalOfConfidenceDataPoint? = popupPoint(dp).cashFlowReported ? dp : nil
+            return SpokenPeriod(dp.period, [
+                .onScale("Dividends", viewType == .yield ? cash?.dividendYield : cash?.dividendAmount, cashText),
+                .onScale("Buybacks", viewType == .yield ? cash?.buybackYield : cash?.buybackAmount, cashText),
+                .rescaled("Shares Outstanding", dp.sharesOutstanding, formatShares),
+            ])
+        }
+    }
+
+    private func cashText(_ value: Double) -> String {
+        viewType == .yield ? String(format: "%.2f%%", value) : formatMoney(value)
     }
 
     // MARK: - Marks

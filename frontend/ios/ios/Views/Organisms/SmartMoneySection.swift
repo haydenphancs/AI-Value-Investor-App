@@ -117,7 +117,9 @@ struct SmartMoneySection: View {
                         uniformVolumeAxis: true,
                         // Congress bars are dollars (STOCK Act ranges); Insider &
                         // Institutions are 13F/Form-4 SHARE counts. Marks the axis "$".
-                        isDollarDenominated: selectedTab == .congress
+                        isDollarDenominated: selectedTab == .congress,
+                        buyName: barLabels.buy,
+                        sellName: barLabels.sell
                     )
                     .id(selectedTab.rawValue)
                     .animation(.easeInOut(duration: 0.3), value: selectedTab)

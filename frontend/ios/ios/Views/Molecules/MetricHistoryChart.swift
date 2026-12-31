@@ -25,6 +25,8 @@ struct MetricHistoryChart: View {
     let points: [MetricHistoryPoint]   // oldest→newest (company)
     let unit: String?                  // "percent" | "x" | "score"
     var sector: [MetricHistoryPoint]? = nil  // sector-average overlay (aligned)
+    /// "Industry" / "Sector": whose average the dashed line is, for VoiceOver — the legend's word.
+    var peerWord: String = "Sector"
 
     private let chartHeight: CGFloat = 200
     private let yAxisWidth: CGFloat = 46
@@ -186,6 +188,19 @@ struct MetricHistoryChart: View {
         .chartXAxis(.hidden)
         .chartYAxis(.hidden)
         .chartPlotStyle { $0.background(Color.clear) }
+        .chartSpeaks(spokenPeriods, scale: "Value", format: format)
+    }
+
+    /// What VoiceOver and Audio Graphs read: the real numbers, never the plot's edge an outlier is
+    /// drawn at (`clamped`). A period with no value, the red mark at zero, says none.
+    private var spokenPeriods: [SpokenPeriod] {
+        points.map { point in
+            let peer: Double? = sectorValued.first { $0.period == point.period }?.value
+            return SpokenPeriod(point.period, [
+                .onScale("Company", point.value, format),
+                .onScale("\(peerWord) Average", peer, format),
+            ])
+        }
     }
 
     // MARK: - Fixed y-axis (manual labels, aligned to the gridlines)

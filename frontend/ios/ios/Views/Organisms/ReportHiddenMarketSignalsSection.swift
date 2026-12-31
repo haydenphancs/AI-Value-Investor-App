@@ -378,6 +378,16 @@ private struct ShortInterestTrendChart: View {
         return f
     }()
 
+    /// The full date for VoiceOver: two bars a month share one "12/26". In UTC, as the section's
+    /// `dateParser` read it.
+    private static let spokenDate: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "MMM d, yyyy"
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        return f
+    }()
+
     var body: some View {
         let vals = points.map { $0.sharesM }
         let lo = vals.min() ?? 0
@@ -488,6 +498,8 @@ private struct ShortInterestTrendChart: View {
                 AxisValueLabel { Text(verbatim: "00/00").font(.system(size: 11)).foregroundColor(.clear) }
             }
         }
+        // BEFORE the overlay: attached after it, the dates below would no longer be read.
+        .chartSpeaks(spokenDates(withDays: hasDTC), scale: shortName, format: shortText)
         .chartOverlay { proxy in
             GeometryReader { geo in
                 if let plot = proxy.plotFrame {
@@ -496,6 +508,25 @@ private struct ShortInterestTrendChart: View {
             }
         }
         .frame(height: 260)
+    }
+
+    /// What VoiceOver and Audio Graphs read for each settlement date: the bar in the left axis's unit
+    /// and the days to cover themselves, never the height that line is drawn at (`dtcToY`).
+    private func spokenDates(withDays: Bool) -> [SpokenPeriod] {
+        points.map { point in
+            SpokenPeriod(Self.spokenDate.string(from: point.date), [
+                .onScale(shortName, point.sharesM, shortText),
+                .rescaled("Days to cover", withDays ? point.dtc : nil) { String(format: "%.1f", $0) },
+            ])
+        }
+    }
+
+    /// The legend's word for the bars.
+    private var shortName: String { pctPerM != nil ? "Short float" : "Short interest" }
+
+    private func shortText(_ sharesM: Double) -> String {
+        if let k = pctPerM { return String(format: "%.1f%%", sharesM * k) }
+        return CompactNumberFormat.string(sharesM * 1_000_000)
     }
 
     /// The dates, each centred under its bar. Drawn here and not by Charts: on iOS 27 a label starts AT

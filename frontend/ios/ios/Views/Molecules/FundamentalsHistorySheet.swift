@@ -92,10 +92,12 @@ struct FundamentalsHistorySheet: View {
                 points: points(m), sector: sectorPoints(m), unit: m.historyUnit,
                 higherIsBetter: card.starRating > 0
                     ? DeepDiveMetric.higherIsBetter(forHistoryKey: m.historyKey) : nil,
-                thresholds: MetricThresholdZones.forHistoryKey(m.historyKey)
+                thresholds: MetricThresholdZones.forHistoryKey(m.historyKey),
+                peerWord: peerWord(m)
             )
         } else {
-            MetricHistoryChart(points: points(m), unit: m.historyUnit, sector: sectorPoints(m))
+            MetricHistoryChart(points: points(m), unit: m.historyUnit, sector: sectorPoints(m),
+                               peerWord: peerWord(m))
         }
     }
 

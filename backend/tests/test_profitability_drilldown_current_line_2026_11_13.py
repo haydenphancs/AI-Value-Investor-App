@@ -447,7 +447,7 @@ def test_an_unrated_card_paints_no_verdict():
     assert "guard card.starRating > 0, let pair = sectorPair else { return nil }" in good
     body = _decl_body(sheet, "var body: some View")
     assert re.search(r"ProfitabilityChartView\(points: current, "
-                     r"higherIsBetter: card\.starRating > 0 \? true : nil\)", body), body
+                     r"higherIsBetter: card\.starRating > 0 \? true : nil,\s*peerWord: peerWord\)", body), body
 
 
 # ── a Python port of the legend's decisions, bound to the Swift above ──────────

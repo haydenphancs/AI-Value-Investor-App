@@ -10,6 +10,8 @@ import Charts
 
 struct GrowthChartView: View {
     let dataPoints: [GrowthDataPoint]
+    /// "Industry" / "Sector": whose average the dashed line is, for VoiceOver — the legend's word.
+    var peerWord: String = "Sector"
     
     // Chart configuration
     private let chartHeight: CGFloat = 220
@@ -424,6 +426,19 @@ struct GrowthChartView: View {
         .chartPlotStyle { plotArea in
             plotArea
                 .background(Color.clear)
+        }
+        .chartSpeaks(spokenPeriods, scale: "Value", format: formatLargeNumber)
+    }
+
+    /// What VoiceOver and Audio Graphs read: the numbers printed under each column, never the
+    /// height the two % lines are drawn at (`normalizeYoY`).
+    private var spokenPeriods: [SpokenPeriod] {
+        dataPoints.map { point in
+            SpokenPeriod(point.period, [
+                .onScale("Value", point.value, formatLargeNumber),
+                .rescaled("YoY", point.yoyChangePercent, fmtYoY),
+                .rescaled("\(peerWord) Average (YoY)", point.sectorAverageYoY, fmtYoY),
+            ])
         }
     }
 

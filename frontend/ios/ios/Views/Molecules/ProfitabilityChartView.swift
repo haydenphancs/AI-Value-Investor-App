@@ -18,6 +18,8 @@ struct ProfitabilityChartView: View {
     /// nil → no good/bad band drawn. All profitability metrics are higher-is-better,
     /// so the sheet passes `true`; nil keeps legacy/preview callers band-free.
     var higherIsBetter: Bool? = nil
+    /// "Industry" / "Sector": whose average the dashed line is, for VoiceOver — the legend's word.
+    var peerWord: String = "Sector"
 
     private let chartHeight: CGFloat = 220
     private let visibleColumnCount: CGFloat = 6
@@ -276,6 +278,18 @@ struct ProfitabilityChartView: View {
         // plot; clamping is the overflow guard. The off-scale arrows sit just inside the
         // edge (`offScaleGlyphInset`) because the enclosing ScrollView does clip there.
         .chartPlotStyle { $0.background(Color.clear) }
+        .chartSpeaks(spokenPeriods, scale: "Percent", format: fmtPctAxis)
+    }
+
+    /// What VoiceOver and Audio Graphs read: the numbers printed under each column, never the plot's
+    /// edge an outlier is drawn at (`ChartDomain.clamp`).
+    private var spokenPeriods: [SpokenPeriod] {
+        points.map { point in
+            SpokenPeriod(point.period, [
+                .onScale("Company", point.company, fmtPct),
+                .onScale("\(peerWord) Average", point.sector, fmtPct),
+            ])
+        }
     }
 
     /// How far a pinned arrow is shifted inside the plot (about half its 9pt glyph), so it

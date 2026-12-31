@@ -53,6 +53,9 @@ struct SmartMoneyFlowChart: View {
     /// share-denominated Insider / Institutions (13F Form-4 share counts) tabs
     /// and the Ticker Report — unchanged.
     let isDollarDenominated: Bool
+    /// What the green and the red bars are called out loud: the words of the caller's legend.
+    let buyName: String
+    let sellName: String
 
     init(
         priceData: [StockPriceDataPoint],
@@ -64,7 +67,9 @@ struct SmartMoneyFlowChart: View {
         selectedMonth: Binding<String?> = .constant(nil),
         priceVolumeGap: CGFloat = 0,
         uniformVolumeAxis: Bool = false,
-        isDollarDenominated: Bool = false
+        isDollarDenominated: Bool = false,
+        buyName: String = "Bought",
+        sellName: String = "Sold"
     ) {
         self.priceData = priceData
         self.dailyPrices = dailyPrices
@@ -76,6 +81,8 @@ struct SmartMoneyFlowChart: View {
         self.priceVolumeGap = priceVolumeGap
         self.uniformVolumeAxis = uniformVolumeAxis
         self.isDollarDenominated = isDollarDenominated
+        self.buyName = buyName
+        self.sellName = sellName
     }
 
     /// Measured size of the value popup, so it can be clamped within the chart
@@ -410,6 +417,7 @@ struct SmartMoneyFlowChart: View {
         .chartPlotStyle { plotArea in
             plotArea.background(Color.clear)
         }
+        .chartSpeaks(spokenMonths, scale: "Volume", format: spokenVolume)
         .chartOverlay { proxy in
             GeometryReader { geo in
                 if monthlyCounts != nil {
@@ -457,6 +465,26 @@ struct SmartMoneyFlowChart: View {
         }
         .frame(height: volumeChartHeight)
         .animation(.spring(response: 0.3, dampingFraction: 0.75), value: selectedMonth)
+    }
+
+    /// What VoiceOver and Audio Graphs read: the real volumes, never the height a bar is drawn at
+    /// (`displayVolume` lifts a small one and cuts an outlier). A side with no bar is not said; a
+    /// month with neither, the gray dash, says both zeros.
+    private var spokenMonths: [SpokenPeriod] {
+        flowData.map { point in
+            let isQuiet: Bool = point.buyVolume <= 0 && point.sellVolume <= 0
+            let month: String = formatPopupMonth(point.month).replacingOccurrences(of: "\n", with: " ")
+            return SpokenPeriod(month, [
+                .onScale(buyName, isQuiet || point.buyVolume > 0 ? point.buyVolume : nil, spokenVolume),
+                .onScale(sellName, isQuiet || point.sellVolume > 0 ? point.sellVolume : nil, spokenVolume),
+            ])
+        }
+    }
+
+    /// `formatVolumeLabel`, with a volume under 1,000 in full: "82", not "0.1K".
+    private func spokenVolume(_ millions: Double) -> String {
+        let whole: Double = (millions * 1_000_000).rounded()
+        return whole < 1_000 ? volumeUnitPrefix + String(format: "%.0f", whole) : formatVolumeLabel(millions)
     }
 
     // MARK: - Insider value popup (tap a month)

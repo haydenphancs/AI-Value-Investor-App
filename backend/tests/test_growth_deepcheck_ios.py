@@ -330,7 +330,7 @@ def test_tab_card_opens_on_data_and_offers_only_metrics_with_data():
     card = _body(code, "private var card: some View")
     assert re.search(r"if\s+availablePeriods\.count\s*>\s*1", card), \
         "the period toggle must only offer periods the metric has"
-    assert "GrowthChartView(dataPoints: currentDataPoints)" in card
+    assert "GrowthChartView(dataPoints: currentDataPoints," in card
     current = _body(code, "private var currentDataPoints: [GrowthDataPoint]")
     assert "displayedMetric" in current and "displayedPeriod" in current
     body = _body(code, "var body: some View")

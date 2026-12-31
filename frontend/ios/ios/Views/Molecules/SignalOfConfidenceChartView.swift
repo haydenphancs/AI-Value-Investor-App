@@ -339,6 +339,24 @@ struct SignalOfConfidenceChartView: View {
                 // Clipping the PLOT (not the whole chart) leaves the axes untouched.
                 .clipped()
         }
+        .chartSpeaks(spokenQuarters, scale: viewType == .yield ? "Yield" : "Capital", format: cashText)
+    }
+
+    /// What VoiceOver and Audio Graphs read: the numbers printed under each quarter, never the
+    /// height the shares line is drawn at (`normalizeShares`). A cell that prints "—" is not said.
+    private var spokenQuarters: [SpokenPeriod] {
+        dataPoints.map { point in
+            let dividend: Double = viewType == .yield ? point.dividendYield : point.dividendAmount
+            return SpokenPeriod(point.period, [
+                .onScale("Dividends", dividendWithheld(point) ? nil : dividend, cashText),
+                .onScale("Buybacks", buybackWithheld(point) ? nil : shownBuyback(point), cashText),
+                .rescaled("Shares Outstanding", point.sharesOutstanding, formatSharesValue),
+            ])
+        }
+    }
+
+    private func cashText(_ value: Double) -> String {
+        viewType == .yield ? String(format: "%.2f%%", value) : formatLargeNumber(value)
     }
 
     // MARK: - Y-Axis Labels

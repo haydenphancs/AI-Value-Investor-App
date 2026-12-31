@@ -491,7 +491,7 @@ def test_rptfin3_gi1_gi4_the_growth_sheet_draws_its_notes():
     sheet = _block(_code(_SHEET), "struct GrowthChartSheet: View {")
     body = _block(sheet, "var body: some View {")
     _in_order(body, "header", "if lostData { reportNote(Self.lostDataNote) }",
-              "if showsPeriodToggle { periodToggle }", "GrowthChartView(dataPoints: series)",
+              "if showsPeriodToggle { periodToggle }", "GrowthChartView(dataPoints: series, peerWord: peerWord)",
               "legendAndDelta", "chartNotes")
     notes = _flat(_block(sheet, "private var chartNotes: some View {"))
     assert "let currency: String? = growthData.currencyCaption(fallbackCurrency: fallbackCurrency)" in notes

@@ -153,7 +153,8 @@ struct ProfitabilityChartSheet: View {
                     // 2026-12-21 (RPTFIN-3): a statement leg failed when this report was built.
                     if lostData { reportNote(GrowthChartSheet.lostDataNote) }
                     if showsPeriodToggle { periodToggle }
-                    ProfitabilityChartView(points: current, higherIsBetter: card.starRating > 0 ? true : nil)
+                    ProfitabilityChartView(points: current, higherIsBetter: card.starRating > 0 ? true : nil,
+                                           peerWord: peerWord)
                         .id("\(selectedMetric.rawValue)-\(selectedPeriod.rawValue)")
                     legendAndDelta
                     if showsROEBasisNote { roeBasisNote }

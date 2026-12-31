@@ -36,6 +36,23 @@ struct ReportForecastChart: View {
         return (maxRevenue * 0.70) / maxEPS
     }
 
+    /// What VoiceOver and Audio Graphs read: the labels printed at each bar and dot, never the
+    /// height the EPS line is drawn at (`epsScaleFactor`). The server sends 0 for a year with no
+    /// estimate, so a 0 is not said.
+    private var spokenYears: [SpokenPeriod] {
+        forecast.projections.map { year in
+            SpokenPeriod(year.period, [
+                .onScale("Revenue", year.revenue == 0 ? nil : year.revenue) { _ in year.revenueLabel },
+                .rescaled("EPS", year.eps == 0 ? nil : year.eps) { _ in year.epsLabel },
+            ])
+        }
+    }
+
+    /// A revenue on the bars' axis as its bar prints it: the number alone does not carry its unit.
+    private func revenueText(_ value: Double) -> String {
+        forecast.projections.first { $0.revenue == value }?.revenueLabel ?? String(format: "%.1f", value)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: AppSpacing.lg) {
             // Chart
@@ -108,6 +125,7 @@ struct ReportForecastChart: View {
                         .foregroundStyle(AppColors.textSecondary)
                 }
             }
+            .chartSpeaks(spokenYears, scale: "Revenue", format: revenueText)
             .frame(height: 140)
 
             // Legend row

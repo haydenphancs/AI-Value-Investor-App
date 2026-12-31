@@ -158,7 +158,8 @@ struct GrowthSectionCard: View {
             // (sign-corrected YoY, robust line scaling, no right axis). No leading
             // offset, so the fixed $-axis sits flush with the card padding exactly
             // like the report (the old -AppSpacing.md offset cramped the axis).
-            GrowthChartView(dataPoints: currentDataPoints)
+            GrowthChartView(dataPoints: currentDataPoints,
+                            peerWord: growthData.peerWord(for: displayedMetric, period: displayedPeriod))
                 .id("\(displayedMetric.rawValue)-\(displayedPeriod.rawValue)")
                 .padding(.top, AppSpacing.sm)
                 .animation(.easeInOut(duration: 0.3), value: selectedMetric)

@@ -376,14 +376,17 @@ async def test_an_old_count_of_one_class_needs_the_history(monkeypatch):
         "history", _CIK, "EntityCommonStockSharesOutstanding", "dei")
 
 
-# NuScale's covers, newest first (class A, class B, the day they are counted on).
+# NuScale's covers, newest first (class A, class B, the day they are counted on). Its one listed
+# class is named above both, as on the genuine page; the classes have only their counts.
 _SMR_COVERS = [(410_568_229, 19_332_018, "Oct. 30, 2026"), (410_389_522, 19_333_750, "Jul. 30, 2026"),
                (346_105_785, 19_375_371, "Apr. 30, 2026"), (318_603_143, 19_413_185, "Feb. 20, 2026"),
                (167_659_304, 130_817_571, "Oct. 31, 2025")]
 
 
 def _smr_pages(covers=_SMR_COVERS):
-    return [cover_html([(CLASS_A, a, "SMR"), (CLASS_B, b)], dates=("Sep. 30, 2026", day))
+    return [cover_html([(CLASS_A, a), (CLASS_B, b)], symbol="SMR",
+                       security="Class A common stock, $0.0001 par value per share",
+                       dates=("Sep. 30, 2026", day))
             for a, b, day in covers]
 
 
@@ -607,24 +610,28 @@ async def test_a_large_table_is_read_in_pages(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_what_the_first_rule_could_not_see_is_asked_again(monkeypatch):
+@pytest.mark.parametrize("version", [1, 2])
+async def test_what_an_earlier_rule_could_not_see_is_asked_again(monkeypatch, version):
     """Until 2026-12-28 an old count of a company with two classes was stored as "no class
-    matches", good for a month. A row of that rule is not read, so SEC is asked again."""
+    matches", good for a month, and so was NuScale's by the second rule. A row of those rules is
+    not read, so SEC is asked again."""
     clock = Clock()
     record = css._Record("SMR", 298_177_938, 410_458_377, "no_class_matches", clock.now)
-    first = dict(css._to_row(record), rule_version=1)
+    first = dict(css._to_row(record), rule_version=version)
     service = install(monkeypatch, *_smr_pages(), table=FakeTable([first]), clock=clock)
     await service.load()
     assert service._records == {}
     assert (await _ask_smr(service)).profile["mktCap"] == pytest.approx(410_568_229 * 100)
     await settled_writes(service)
     stored = service._supabase.rows["SMR"]
-    assert (stored["rule_version"], stored["reason"]) == (2, "old_count")
+    assert (stored["rule_version"], stored["reason"]) == (3, "old_count")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("version, reason, kept", [
     (1, "class_left_out", True), (1, "unclear", True), (1, "no_class_matches", False),
+    (1, "two_classes_match", False), (2, "two_classes_match", False), (2, "no_class_matches", False),
+    (2, "old_count", True), (2, "class_left_out", True), (2, "cover_agrees", True),
     (css.RULE_VERSION, "no_class_matches", True), (css.RULE_VERSION, "class_left_out", True),
     (0, "class_left_out", False), (None, "class_left_out", False),
 ])

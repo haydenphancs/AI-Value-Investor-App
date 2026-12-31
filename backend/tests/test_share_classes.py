@@ -43,7 +43,7 @@ def _no_price(symbol):
 def test_a_genuine_page_gives_one_count_per_class():
     page = sc.parse_cover_page(genuine_page("UPS"))
     assert [(c.label, c.shares, c.symbol) for c in page.classes] == [
-        ("Class A common stock", 99_812_037, None), ("Class B common stock", 751_657_335, None)]
+        ("Class A common stock", 99_812_037, None), ("Class B common stock", 751_657_335, "UPS")]
     # Its two listed notes have tickers of their own ("UPS28"), and are not common stock.
     assert page.symbols == {"UPS"} and page.as_of == date(2026, 10, 15) and page.problem is None
 
@@ -84,9 +84,75 @@ def test_what_is_not_a_cover_page_is_none(junk):
 
 
 def test_the_built_page_reads_like_a_genuine_one():
-    page = sc.parse_cover_page(two_classes(99_812_037, 751_657_335, symbol="UPS"))
+    page = sc.parse_cover_page(two_classes(
+        99_812_037, 751_657_335, symbol="UPS", security="Class B common stock, par value $0.01 per share"))
     genuine = sc.parse_cover_page(genuine_page("UPS"))
     assert page == genuine
+
+
+# NuScale's newest cover (10-Q of October 2026) as SEC prints it: one listed class, named with its
+# ticker above both classes, which have only their counts.
+_SMR_CLASSES = [(("Class A", "us-gaap_CommonClassAMember"), 410_568_229),
+                (("Class B", "us-gaap_CommonClassBMember"), 19_332_018)]
+_SMR_TITLE = "Class A common stock, $0.0001 par value per share"
+
+
+def _smr_cover(security=_SMR_TITLE, *, symbol="SMR", classes=_SMR_CLASSES):
+    return cover_html(classes, symbol=symbol, security=security, dates=("Sep. 30, 2026", "Oct. 30, 2026"))
+
+
+def test_the_one_listed_class_is_named_above_the_classes():
+    page = sc.parse_cover_page(_smr_cover())
+    assert [(c.label, c.shares, c.symbol) for c in page.classes] == [
+        ("Class A", 410_568_229, "SMR"), ("Class B", 19_332_018, None)]
+    assert page.symbols == {"SMR"} and page.as_of == date(2026, 10, 30)
+
+
+@pytest.mark.parametrize("security", [
+    None,
+    "Common stock, $0.0001 par value per share",                                       # which class?
+    "Class C capital stock",                                                           # not counted here
+    "Class A and Class B common stock",                                                # which of the two?
+    "Units, each consisting of one share of Class A common stock and one-half of one warrant",
+    "Warrants, each exercisable for one share of Class A common stock",
+    "American depositary shares, each representing two Class A ordinary shares",
+    "ADSs, each representing two Class A ordinary shares",
+])
+def test_a_title_that_is_not_one_of_the_classes_gives_no_class_a_ticker(security):
+    page = sc.parse_cover_page(_smr_cover(security))
+    assert [(c.shares, c.symbol) for c in page.classes] == [(410_568_229, None), (19_332_018, None)]
+
+
+def test_two_securities_above_the_classes_give_no_class_a_ticker():
+    """Which title belongs to which ticker is then not said."""
+    html = _smr_cover()
+    row = html[html.index("<tr class=\"re\">\n<td class=\"pl\" valign=\"top\"><a class=\"a\" "
+                          "href=\"javascript:void(0);\" onclick=\"Show.showAR( this, 'defref_dei_TradingSymbol'"):]
+    row = row[:row.index("</tr>\n") + 6]
+    twice = html.replace(row, row + row.replace("SMR", "SMR.B"), 1)
+    page = sc.parse_cover_page(twice)
+    assert page.symbols == {"SMR", "SMRB"}
+    assert [c.symbol for c in page.classes] == [None, None]
+
+
+def test_a_classs_own_ticker_is_not_replaced_by_the_one_above():
+    page = sc.parse_cover_page(_smr_cover(classes=[
+        (*_SMR_CLASSES[0], "SMR.A"), (*_SMR_CLASSES[1], "SMR.B")]))
+    assert [c.symbol for c in page.classes] == ["SMR.A", "SMR.B"]
+    # Two parts of the same class: nobody knows which one is meant.
+    page = sc.parse_cover_page(_smr_cover(classes=[_SMR_CLASSES[0], (("Class A, held in trust", "x_TrustMember"), 5e6)]))
+    assert [c.symbol for c in page.classes] == [None, None]
+
+
+def test_a_part_about_the_company_that_counts_shares_keeps_its_ticker():
+    """Class A twice: once above the classes with the ticker, once under its heading. Two owners of
+    one ticker would leave the row without a class."""
+    page = sc.parse_cover_page(_smr_cover(classes=[((None, ""), 410_568_229), *_SMR_CLASSES]))
+    assert [(c.shares, c.symbol) for c in page.classes] == [
+        (410_568_229, "SMR"), (410_568_229, None), (19_332_018, None)]
+    # The sum of the classes is no class: it is dropped, and its ticker goes to the one it names.
+    page = sc.parse_cover_page(_smr_cover(classes=[((None, ""), 429_900_247), *_SMR_CLASSES]))
+    assert [(c.shares, c.symbol) for c in page.classes] == [(410_568_229, "SMR"), (19_332_018, None)]
 
 
 @pytest.mark.parametrize("title, factor", [
@@ -292,6 +358,11 @@ def test_classes_of_one_size_are_told_apart_by_their_ticker_only():
     named = _page((500, "TWO.A"), (502, "TWO"), symbols=("TWO.A", "TWO"))
     whole = _judge(501, 1002, named).whole
     assert [(c.matched, c.symbol) for c in whole.classes] == [(False, "TWO-A"), (True, None)]
+    # One listed class, named above both.
+    above = sc.parse_cover_page(two_classes(
+        500e6, 502e6, symbol="TWO", security="Class B common stock, $0.01 par value"))
+    whole = _judge(501, 1002, above).whole
+    assert [(c.matched, c.symbol) for c in whole.classes] == [(False, None), (True, None)]
 
 
 def test_several_listed_classes_can_be_the_ones_counted():
@@ -387,6 +458,17 @@ def test_an_old_count_of_a_company_with_two_classes_is_put_right():
     assert not verdict.whole.describes(410_568_229) and not verdict.whole.describes(429_900_247)
 
 
+def test_an_old_count_is_put_right_from_the_page_as_sec_prints_it():
+    """2026-12-30: live, NuScale stayed on FMP's 298M. The ticker was looked for among the classes
+    only, so nobody knew which one is listed."""
+    page = sc.parse_cover_page(_smr_cover())
+    verdict = _judge(298.177938, 410.458377, page, symbol="SMR", form="10-Q", earlier=_SMR)
+    assert (verdict.reason, verdict.whole.total) == ("old_count", 410_568_229)
+    unnamed = sc.parse_cover_page(_smr_cover("Common stock"))
+    verdict = _judge(298.177938, 410.458377, unnamed, symbol="SMR", form="10-Q", earlier=_SMR)
+    assert (verdict.whole, verdict.reason) == (None, "no_class_matches")
+
+
 def test_the_whole_company_when_its_statement_counts_every_class():
     verdict = _smr(stated=429.5)
     assert verdict.reason == "old_count" and verdict.whole.total == pytest.approx(429_900_247)
@@ -395,6 +477,71 @@ def test_the_whole_company_when_its_statement_counts_every_class():
                  as_of=date(2026, 10, 30))
     whole = _judge(298.177938, 429.5, page, symbol="SMR", form="10-Q", earlier=_SMR).whole
     assert [(c.symbol, c.matched) for c in whole.classes] == [(None, False), ("SMR-B", False)]
+
+
+def _quarters(*totals):
+    """The covers of the year before 2026-10-30, oldest first: every class together, in millions."""
+    return [(day, n * 1e6) for (day, _), n in zip(_SMR, totals)]
+
+
+@pytest.mark.parametrize("listed, stated, a, b, earlier, total", [
+    # Both classes share in the earnings (Hims & Hers' real sizes). The statement's average trails
+    # the growing total and comes nearer to class A; above class A's own count it holds more than it.
+    (215.1, 228.0, 226.03, 8.38, (220, 224, 228, 231), 234.41),
+    (221.1, 230.1, 226.03, 8.38, (222, 226, 229, 232), 234.41),
+    # The listed class alone, which has shrunk since the quarter: every class together does not
+    # match the statement (3.8% off), so the second reading is the one.
+    (298.0, 408.0, 405.0, 19.0, (330, 350, 380, 410), 405.0),
+    # Both readings match the statement. Up to the listed class's newest count it is that class,
+    # above it every class.
+    (298.0, 409.9, 410.0, 8.0, (330, 350, 380, 417), 410.0),
+    (298.0, 410.0, 410.0, 8.0, (330, 350, 380, 417), 410.0),
+    (298.0, 410.1, 410.0, 8.0, (330, 350, 380, 417), 418.0),
+])
+def test_which_classes_an_old_count_is_replaced_by(listed, stated, a, b, earlier, total):
+    verdict = _smr(listed=listed, stated=stated, a=a, b=b, earlier=_quarters(*earlier))
+    assert verdict.reason == "old_count"
+    assert verdict.whole.total == pytest.approx(total * 1e6)
+
+
+@pytest.mark.parametrize("covers, moves", [
+    ((110, 112, 116, 120), False),   # below, at or under FMP's 115 on one of the last three covers
+    ((100, 114.9, 116, 120), False),
+    ((100, 115, 116, 120), False),
+    ((100, 115.1, 116, 120), True),  # above it on all three: what it was a year ago does not count
+])
+def test_the_listed_class_alone_must_have_stood_above_an_old_count(covers, moves):
+    """50M shares that only vote: with them every total stands far above FMP's 115M, although class
+    A had that many shares a few months ago. A one-class company with this history stays as it is."""
+    verdict = _smr(listed=115.0, stated=124.0, a=125.0, b=50.0,
+                   earlier=_quarters(*(n + 50 for n in covers)))
+    assert (verdict.whole is not None) is moves
+    assert verdict.reason == ("old_count" if moves else "no_class_matches")
+    if moves:
+        assert verdict.whole.total == pytest.approx(125e6)
+
+
+@pytest.mark.parametrize("listed, moves", [(393.0, False), (390.0, True)])
+def test_a_small_difference_from_the_listed_class_is_left_alone(listed, moves):
+    """4.5% and 5.3% below it."""
+    verdict = _smr(listed=listed, earlier=_quarters(405, 415, 425, 429))
+    assert (verdict.whole is not None) is moves
+
+
+def test_two_classes_with_the_rows_ticker_do_not_say_which_one_is_listed():
+    page = _page((200.0, "SMR"), (210.5, "SMR"), 19.3, symbols=("SMR",))
+    verdict = _judge(298.0, 410.0, page, symbol="SMR", form="10-Q", earlier=_SMR)
+    assert (verdict.whole, verdict.reason) == (None, "no_class_matches")
+
+
+def test_shares_taken_over_from_another_class_do_not_count_as_growth_or_loss():
+    """Class A was 60M and class B 80M; 60M of them became class A. The economic count was 120M, 125M
+    and 130M on the last three covers, not 60M."""
+    past = _quarters(136, 140, 145, 150)
+    verdict = _smr(listed=118.0, stated=134.0, a=135.0, b=20.0, earlier=past)
+    assert (verdict.reason, verdict.whole.total) == ("old_count", pytest.approx(135e6))
+    verdict = _smr(listed=121.0, stated=134.0, a=135.0, b=20.0, earlier=past)
+    assert (verdict.whole, verdict.reason) == (None, "no_class_matches")
 
 
 @pytest.mark.parametrize("kwargs, reason", [
@@ -465,6 +612,28 @@ def test_of_the_recorded_companies_exactly_fifteen_move():
             moved[symbol] = round(verdict.whole.total)
     assert moved == _MOVED
     assert asked == set(data["covers"]) and len(asked) == 37
+
+
+def test_the_recorded_companies_do_not_depend_on_which_class_is_listed():
+    """The recorded covers were read before a page's own part gave a class its ticker. Whichever
+    class gets it, every company keeps its answer."""
+    data, tried = recorded(), 0
+    for symbol, cover in data["covers"].items():
+        classes = [CoverClass(*c) for c in cover["classes"]]
+        if len(classes) < 2 or any(c.symbol for c in classes) or cover["problem"]:
+            continue
+        listed, stated = data["companies"][symbol]
+        for i in range(len(classes)):
+            named = tuple(CoverClass(c.label, c.shares, symbol if i == k else None)
+                          for k, c in enumerate(classes))
+            verdict = judge(
+                symbol, listed=listed, statement=stated, form=cover["form"],
+                page=CoverPage(named, frozenset(cover["symbols"]), sc.iso_day(cover["as_of"]), None),
+                earlier=[(sc.iso_day(day), n) for day, n in cover["earlier"]])
+            whole = verdict.whole and round(verdict.whole.total)
+            assert whole == _MOVED.get(symbol), (symbol, i, verdict.reason)
+            tried += 1
+    assert tried >= 26
 
 
 def test_every_correction_raises_the_cap():

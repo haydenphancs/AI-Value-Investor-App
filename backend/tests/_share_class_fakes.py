@@ -44,14 +44,18 @@ def cover_html(
     classes: Sequence[Tuple[Any, ...]],
     *,
     symbol: Optional[str] = None,
+    security: Optional[str] = None,
     dates: Sequence[str] = ("Sep. 30, 2026", "Oct. 15, 2026"),
     title: str = "Cover - shares",
     axis: str = "us-gaap_StatementClassOfStockAxis",
 ) -> str:
     """``classes``: ((label, member), count[, ticker]); a label of None is the company itself.
-    A count is a number, or the exact text to print; it goes in the last column."""
+    A count is a number, or the exact text to print; it goes in the last column. ``security`` and
+    ``symbol`` stand above every class: how a company with one listed class names it (UPS.htm)."""
     blank = [""] * (len(dates) - 1)
     body = _row("dei_DocumentType", "Document Type", ["10-Q", *blank])
+    if security:
+        body += _row("dei_Security12bTitle", "Title of 12(b) Security", [security, *blank])
     if symbol:
         body += _row("dei_TradingSymbol", "Trading Symbol", [symbol, *blank])
     for (label, member), count, *ticker in classes:

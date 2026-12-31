@@ -75,8 +75,10 @@ _PAGE_ROWS = 1000  # PostgREST's own cap on one answer
 #: reasons of older rows that it may now answer another way. Those rows are ignored; the others
 #: stay, or every list shows FMP's count again until somebody opens the company's page.
 #: 2 (2026-12-28): an old count is also shown for a company with several classes.
-RULE_VERSION = 2
-_ASKED_AGAIN: Dict[int, FrozenSet[str]] = {1: frozenset({"no_class_matches"})}
+#: 3 (2026-12-30): the listed class is also known when only the page's part about the company names it.
+RULE_VERSION = 3
+_CLASS_NOT_KNOWN = frozenset({"no_class_matches", "two_classes_match"})
+_ASKED_AGAIN: Dict[int, FrozenSet[str]] = {1: _CLASS_NOT_KNOWN, 2: _CLASS_NOT_KNOWN}
 
 #: A verdict is asked again after this long, or as soon as a newer statement is in hand...
 FRESH_FOR = timedelta(days=30)

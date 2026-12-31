@@ -181,6 +181,7 @@ class CoverPage:
 _DEFINITION_RE = re.compile(r"'defref_([^']+)'")
 _COUNT_CONCEPT = "dei_EntityCommonStockSharesOutstanding"
 _SYMBOL_CONCEPT = "dei_TradingSymbol"
+_TITLE_CONCEPT = "dei_Security12bTitle"
 # The two dimensions a class of stock is reported on (US GAAP, IFRS). A count under any other one
 # belongs to a subsidiary or an owner, not to a class of this company's stock.
 _CLASS_AXES = frozenset({
@@ -277,6 +278,7 @@ class _Block:
     readable: bool = True
     as_of: Optional[date] = None
     symbols: Tuple[str, ...] = ()
+    titles: Tuple[str, ...] = ()  # what the listed security is called ("Class A common stock, …")
 
 
 def _cell_date(text: str) -> Optional[date]:
@@ -352,6 +354,8 @@ def parse_cover_page(html: Any) -> Optional[CoverPage]:
                 c.strip().upper() for c in cells
                 if symbol_key(c) and symbol_key(c) not in ("NA", "NONE", "NOTAPPLICABLE")
             )
+        elif definition == _TITLE_CONCEPT:
+            blocks[-1].titles += tuple(c for c in cells if c.strip())
     return _cover_page(blocks)
 
 
@@ -400,18 +404,34 @@ def _class_letter(text: str) -> Optional[str]:
 def _own_ticker(
     block: _Block, counted: Sequence[_Block], common: Sequence[_Block],
 ) -> Optional[str]:
-    """The ticker the page gives this class. It is under the class's own heading, or under a
-    second one ("NEW YORK STOCK EXCHANGE | Class A") that names the same class."""
+    """The ticker the page gives this class. It is under the class's own heading, under a second
+    one ("NEW YORK STOCK EXCHANGE | Class A") that names the same class, or above every heading
+    (`_only_listed_class`). A line that counts shares itself keeps its ticker for them."""
     if block.symbols:
         return block.symbols[0]
     letter = _class_letter(block.text)
     if letter is None or sum(_class_letter(b.text) == letter for b in counted) != 1:
         return None
     for other in common:
-        if other is not block and other.axis and other.symbols:
-            if _class_letter(other.label.replace("|", " ")) == letter:
-                return other.symbols[0]
+        if not other.symbols or any(other is b for b in counted):
+            continue
+        named = other.label.replace("|", " ") if other.axis else _only_listed_class(other)
+        if _class_letter(named) == letter:
+            return other.symbols[0]
     return None
+
+
+def _only_listed_class(company: _Block) -> str:
+    """What the page's part about the company itself calls the one security it lists: a company
+    with one listed class prints "Class A common stock" and its ticker there, and gives the
+    classes only their counts. "" when it lists none or several, or one that is no share of
+    common stock (a unit, a depositary share): its ticker is then not a class's."""
+    if len(company.symbols) != 1 or len(company.titles) != 1:
+        return ""
+    title = company.titles[0]
+    if _NOT_COMMON_RE.search(title) or _DEPOSITARY_RE.search(title):
+        return ""
+    return title if len(set(_CLASS_LETTER_RE.findall(title))) == 1 else ""  # one class named
 
 
 # ── The judgement ──────────────────────────────────────────────────────
@@ -617,13 +637,14 @@ def _judge_old_classes(
     The case it was written for (2026-12-28): FMP on 298M shares, the newest page 411M class A and
     19M class B, the statement on 411M. A year before, all classes together were 298M, and every
     filing since has had more."""
-    own = [c for c in page.classes if symbol_key(c.symbol) == symbol_key(symbol)]
-    choices = [page.classes] + ([tuple(own)] if len(own) == 1 else [])
-    kept = min(choices, key=lambda picked: abs(sum(c.shares for c in picked) - statement))
-    filed = sum(c.shares for c in kept)
-    if (not _OLD_COUNT_MIN < filed / listed < _OLD_COUNT_MAX
-            or form not in _DOMESTIC_FORMS or page.as_of is None
-            or not _sides_with(filed, listed, statement, _OLD_COUNT_STATEMENT_TOLERANCE)):
+    if form not in _DOMESTIC_FORMS or page.as_of is None:
+        return None
+    for kept in _counted_in_statement(symbol, statement, page.classes):
+        filed = sum(c.shares for c in kept)
+        if (_OLD_COUNT_MIN < filed / listed < _OLD_COUNT_MAX
+                and _sides_with(filed, listed, statement, _OLD_COUNT_STATEMENT_TOLERANCE)):
+            break
+    else:
         return None
     past = _covers_before(page.as_of, earlier)
     if len(past) < _OLD_COUNT_MIN_FILINGS:
@@ -631,9 +652,27 @@ def _judge_old_classes(
     total = sum(c.shares for c in page.classes)
     if any(n <= listed for _, n in past) or total < past[0][1] * _OLD_COUNT_RISE:
         return None
+    # The covers before are every class together. A large class that is left out would hide that
+    # the kept one stood at FMP's count a few months ago, so what it has TODAY is taken off:
+    # shares that changed into the kept class since then were the company's already.
+    left_out = total - filed
+    if any(n - left_out <= listed for _, n in past[-_OLD_COUNT_MIN_FILINGS:]):
+        return None
     return Verdict(WholeCount(listed=listed, classes=tuple(
         CountedClass(shares=c.shares, matched=False, symbol=_other_ticker(c, symbol))
         for c in kept)), "old_count")
+
+
+def _counted_in_statement(
+    symbol: str, statement: float, classes: Tuple[CoverClass, ...],
+) -> List[Tuple[CoverClass, ...]]:
+    """Which classes the statement's figure can be a count of, the likelier answer first: all of
+    them, or the listed one alone when the others only vote. A figure above the listed class's
+    newest count holds more than that class."""
+    own = tuple(c for c in classes if symbol_key(c.symbol) == symbol_key(symbol))
+    if len(own) != 1:
+        return [classes]
+    return [own, classes] if statement <= own[0].shares else [classes, own]
 
 
 def _covers_before(

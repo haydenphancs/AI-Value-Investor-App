@@ -213,7 +213,9 @@ ORLY|O'Reilly Automotive, Inc.|NASDAQ|71|stock|5
 KSS|Kohl's Corporation|NYSE|2|stock|5
 M|Macy's, Inc.|NYSE|5|stock|5
 MSI|Motorola Solutions, Inc.|NYSE|74|stock|5
-WBD|Warner Bros. Discovery, Inc.|NASDAQ|78|stock|5
+SKYD|Skydance Corporation|NYSE|40|stock|5|Entertainment
+WMG|Warner Music Group Corp.|NASDAQ|15|stock|5|Entertainment
+PZG|Paramount Gold Nevada Corp.|AMEX|0.1|stock|5|Gold
 UPS|United Parcel Service, Inc.|NYSE|98|stock|5
 IBM|International Business Machines Corporation|NYSE|213|stock|5
 CVX|Chevron Corporation|NYSE|421|stock|5

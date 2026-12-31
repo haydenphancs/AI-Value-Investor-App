@@ -88,7 +88,11 @@ EVERYDAY_COMPANIES: Dict[str, Tuple[str, ...]] = {
     "booking.com": ("Booking Holdings Inc.",),
     "tesla motors": ("Tesla, Inc.",),
     "apple computer": ("Apple Inc.",),
-    "warner brothers": ("Warner Bros. Discovery, Inc.",),
+    # Paramount Skydance bought Warner Bros. Discovery in October 2026; the whole is called Skydance.
+    "paramount": ("Skydance Corporation",),
+    "warner bros": ("Skydance Corporation",),
+    "warner bros discovery": ("Skydance Corporation",),
+    "warner brothers": ("Skydance Corporation",),
     "under armor": ("Under Armour, Inc.",),
     "pepsi cola": ("PepsiCo, Inc.",),
     "proctor gamble": ("The Procter & Gamble Company",),

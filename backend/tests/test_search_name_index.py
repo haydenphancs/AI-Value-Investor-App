@@ -263,7 +263,17 @@ cvs pharmacy          | CVS
 ford cars             | F
 t mobile phone        | TMUS
 facebook app          | META
-warner brothers       | WBD
+warner brothers       | SKYD
+warner bros           | SKYD
+warner bros stock     | SKYD
+warner bros movies    | SKYD
+Warner Bros. Discovery, Inc. | SKYD
+paramount             | SKYD PZG
+paramount+            | SKYD PZG
+paramount plus        | SKYD
+paramount skydance    | SKYD
+paramount gold        | PZG
+warner music          | WMG
 under armor           | UAA UA
 pepsi cola            | PEP
 proctor gamble        | PG

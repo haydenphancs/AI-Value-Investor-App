@@ -16,6 +16,10 @@ it (measured on iOS 26.5 and macOS 27.2). So each chart hands its real numbers t
   is drawn at;
 * a missing value is left out: never "0", never "—".
 
+Two more were silent in another way and use the same words: the price line above the Smart Money bars,
+drawn over counted days ("0 to 25"), and the hand-drawn yearly forecast chart, whose EPS is only a dot
+on a line and was heard only after a tap.
+
 Comment-stripped, brace-bound, each check broken once by hand (`.claude/rules/testing.md` §3).
 """
 from __future__ import annotations
@@ -342,6 +346,87 @@ def test_the_flow_charts_default_words_are_the_reports_legend():
     assert 'SmartMoneyFlowLegend(buyLabel: "Bought", sellLabel: "Sold")' in report
 
 
+# ── The price line above the Smart Money bars ─────────────────────────────────────────────────
+
+_FLOW = ("Molecules/SmartMoneyFlowChart.swift", "struct SmartMoneyFlowChart: View")
+
+
+@pytest.mark.parametrize("line", ["dailyPriceChart", "monthlyPriceChart"])
+def test_the_price_line_does_not_say_counted_days(line: str):
+    view = _decl(_code(_FLOW[0]), _FLOW[1])
+    said = [call for name, call in _chart_modifiers(_decl(view, f"private var {line}: some View"))
+            if name == "chartSpeaks"]
+    assert said == ['.chartSpeaks(spokenCloses, scale: "Price", format: formatPriceValue)']
+
+
+def _stops(days: list[str], quarterly: bool) -> list[str]:
+    """Port of `spokenCloses`: the days VoiceOver stops at."""
+    def bar(day: str) -> str:
+        return f"{day[:4]}-Q{(int(day[5:7]) + 2) // 3}" if quarterly else day[:7]
+    return [day for i, day in enumerate(days) if i == len(days) - 1 or bar(day) != bar(days[i + 1])]
+
+
+def test_a_stop_on_the_price_line_is_the_last_close_of_its_bar_and_says_its_date():
+    view = _decl(_code(_FLOW[0]), _FLOW[1])
+    # The lines the port copies.
+    assert _flat(_decl(view, "private var spokenCloses: [SpokenPeriod]")) == (
+        "{ guard useDailyPrices else { "
+        "return priceData.map { spokenClose(spokenMonth($0.month), $0.price) } } "
+        "return dailyPrices.indices "
+        ".filter { $0 == dailyPrices.count - 1 || barPeriod(at: $0) != barPeriod(at: $0 + 1) } "
+        ".map { spokenClose(ProfileDateFormat.display(dailyPrices[$0].date), dailyPrices[$0].price) } }")
+    assert _flat(_decl(view, "private func barPeriod(at index: Int) -> String")) == (
+        "{ let date: String = dailyPrices[index].date "
+        "guard isQuarterly, let month = Int(date.dropFirst(5).prefix(2)) "
+        "else { return String(date.prefix(7)) } "
+        r'return "\(date.prefix(4))-Q\((month + 2) / 3)" }')
+    assert _flat(_decl(view, "private func spokenClose(")) == (
+        '{ SpokenPeriod(day, [.onScale("Price", price, formatPriceValue)]) }')
+    assert "Text(formatPriceValue(doubleValue))" in _flat(view), "the axis prints prices another way"
+
+    days = ["2025-12-31", "2026-01-02", "2026-01-30", "2026-02-02", "2026-03-31", "2026-04-01", "2026-04-02"]
+    assert _stops(days, quarterly=False) == [
+        "2025-12-31", "2026-01-30", "2026-02-02", "2026-03-31", "2026-04-02"]
+    assert _stops(days, quarterly=True) == ["2025-12-31", "2026-03-31", "2026-04-02"]
+    assert [_stops([f"2026-{m:02d}-15", "2027-01-15"], quarterly=True)[0][5:7] for m in range(1, 13)] == [
+        f"{m:02d}" for m in range(1, 13)], "a day of the last quarter falls out"
+
+
+# ── The yearly forecast chart: drawn by hand ──────────────────────────────────────────────────
+
+def test_the_forecast_chart_says_revenue_and_eps_of_every_year():
+    view = _decl(_code("Molecules/EarningsTimelineChart.swift"), "struct EarningsTimelineChart: View")
+    said = _flat(_decl(view, "private var spokenYears: [SpokenPeriod]"))
+    for part in (
+        # A forecast's only sign on the screen is its lighter bar.
+        'let fiscal: String = isOffCalendarFiscalYear ? "FY" : ""',
+        r'return points.map { pt in SpokenPeriod("\(fiscal)\(pt.year)\(pt.isForecast ? " forecast" : "")", [',
+        '.onScale("Revenue", pt.revenueLabel == "N/A" ? nil : pt.revenue) { _ in '
+        '[pt.revenueLabel, pt.revenueYoYText].compactMap { $0 }.joined(separator: ", ") }',
+        '.rescaled(epsSeriesLabel, pt.hasEPS ? pt.eps : nil) { _ in '
+        '[pt.epsLabel, pt.epsYoYText].compactMap { $0 }.joined(separator: ", ") }',
+    ):
+        assert part in said, f"no longer said: {part}\n{said}"
+    assert said.count(".onScale(") + said.count(".rescaled(") == 2, said
+
+    flat = _flat(view)
+    assert 'var hasEPS: Bool { epsLabel != "N/A" }' in flat
+    body = _flat(_decl(view, "var body: some View"))
+    # One stop over each column: the bars stand in equal columns between the two side pads.
+    assert body.count("SpokenColumns(periods: spokenYears) .padding(.horizontal, sidePad)") == 1
+    assert "let plotWidth = geo.size.width - sidePad * 2" in body
+    assert "let centerX: (Int) -> CGFloat = { i in sidePad + (CGFloat(i) + 0.5) * colW }" in body
+    # The texts a stop repeats are silent; the number box of a tapped year is still read.
+    for text in ("Text(pt.revenueLabel)", "Text(pt.revenueYoYText ?? \" \")"):
+        assert text in body
+    assert ".position(x: centerX(i), y: labelCenterY) .accessibilityHidden(true)" in body
+    assert (".position(x: centerX(i), y: plotBottom + labelStripHeight / 2) "
+            ".accessibilityHidden(true)") in body
+    assert flat.count(".accessibilityHidden(") == 2
+    popup = _flat(_decl(view, "private func inspectPopup("))
+    assert "value: pt.revenueLabel" in popup and "value: pt.epsLabel" in popup
+
+
 # ── The shared modifier ───────────────────────────────────────────────────────────────────────
 
 _MODIFIER = "Modifiers/ChartSpokenValues.swift"
@@ -362,10 +447,10 @@ def test_the_modifier_replaces_the_stops_and_the_audio_graph():
     src = _code(_MODIFIER)
     modifier = _decl(src, "private struct ChartSpokenValues: ViewModifier")
     body = _flat(_decl(modifier, "func body(content: Content) -> some View"))
-    assert ".accessibilityChildren { columns.padding(axisRoom) }" in body
+    assert ".accessibilityChildren { SpokenColumns(periods: periods).padding(axisRoom) }" in body
     assert (".accessibilityChartDescriptor(SpokenAudioGraph("
             "periods: periods, scale: scale, format: format))") in body
-    columns = _flat(_decl(modifier, "private var columns: some View"))
+    columns = _flat(_decl(src, "struct SpokenColumns: View"))
     # A period with nothing to say keeps its column and is no stop of its own.
     assert "if period.figures.isEmpty { Color.clear } else {" in columns
     assert ".accessibilityLabel(period.name)" in columns

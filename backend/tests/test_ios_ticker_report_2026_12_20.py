@@ -345,6 +345,17 @@ def g_price_axis(s):
         "a wide price wraps in the 40 pt column"
 
 
+def g_volume_axis_on_one_line(s):
+    """2026-12-31: the Congress tab's "$-200K" broke onto two lines, "$-200" above "K"."""
+    body = _flat(_block(s["flow"], "func formatVolumeValue("))
+    assert 'let p = (value < 0 ? "-" : "") + volumeUnitPrefix ' in body, "the minus stands after the dollar sign"
+    assert re.findall(r'"\\\(p\)%\.\df[BMK]", (\w+)', body) == ["absValue"] * 4, "a second minus after the first"
+    uniform = _flat(_block(s["flow"], "if uniformVolumeAxis {"))
+    assert re.search(r"Text\(formatVolumeValue\(doubleValue\)\) \.font\(\.system\(size: 11\)\) \.foregroundStyle\([\w.]+\) "
+                     r"\.lineLimit\(1\) \.minimumScaleFactor\(0\.7\) \.frame\(width: yAxisLabelWidth", uniform), \
+        "a wide amount wraps in the 40 pt column"
+
+
 def g_congress_unavailable(s):
     """insider#8 / ios-contract#3 / ios-sections#3"""
     dto = _block(s["dto"], "struct HiddenMarketSignalsDTO")
@@ -492,6 +503,10 @@ MUTATIONS = [
     ("g_price_axis", "flow", 'return "$" + whole.formatted(usStyle.precision(.fractionLength(0)))',
      'return String(format: "$%.0fK", whole / 1000)'),
     ("g_price_axis", "flow", ".lineLimit(1)\n", "\n"),
+    ("g_volume_axis_on_one_line", "flow", '(value < 0 ? "-" : "") + volumeUnitPrefix', "volumeUnitPrefix"),
+    ("g_volume_axis_on_one_line", "flow", '%.0fK", absValue * 1000)', '%.0fK", value * 1000)'),
+    ("g_volume_axis_on_one_line", "flow", ".lineLimit(1)\n", "\n"),
+    ("g_volume_axis_on_one_line", "flow", ".minimumScaleFactor(0.7)\n", "\n"),
     ("g_congress_unavailable", "dto", "let congressUnavailable: Bool?", "let congressUnavailable: Bool"),
     ("g_congress_unavailable", "dto", '"congress_unavailable"', '"congressUnavailable"'),
     ("g_congress_unavailable", "dto", "hms.congressUnavailable == true", "false"),

@@ -87,7 +87,7 @@ private struct ChartSpokenValues: ViewModifier {
                         }
                 }
             }
-            .accessibilityChildren { columns.padding(axisRoom) }
+            .accessibilityChildren { SpokenColumns(periods: periods).padding(axisRoom) }
             .accessibilityChartDescriptor(SpokenAudioGraph(periods: periods, scale: scale, format: format))
     }
 
@@ -99,9 +99,14 @@ private struct ChartSpokenValues: ViewModifier {
             bottom: geometry.size.height - plot.maxY, trailing: geometry.size.width - plot.maxX
         )
     }
+}
 
-    /// Equal columns, as the marks have. A period with nothing to say keeps its column.
-    private var columns: some View {
+/// The stops themselves: equal columns, as the marks have. A period with nothing to say keeps its
+/// column. A chart drawn by hand lays this over its own columns and hides the texts it repeats.
+struct SpokenColumns: View {
+    let periods: [SpokenPeriod]
+
+    var body: some View {
         HStack(spacing: 0) {
             ForEach(Array(periods.enumerated()), id: \.offset) { _, period in
                 if period.figures.isEmpty {

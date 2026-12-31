@@ -233,6 +233,7 @@ struct SmartMoneyFlowChart: View {
         .chartPlotStyle { plotArea in
             plotArea.background(Color.clear)
         }
+        .chartSpeaks(spokenCloses, scale: "Price", format: formatPriceValue)
         .frame(height: priceChartHeight)
     }
 
@@ -294,6 +295,7 @@ struct SmartMoneyFlowChart: View {
         .chartPlotStyle { plotArea in
             plotArea.background(Color.clear)
         }
+        .chartSpeaks(spokenCloses, scale: "Price", format: formatPriceValue)
         .frame(height: priceChartHeight)
     }
 
@@ -390,6 +392,9 @@ struct SmartMoneyFlowChart: View {
                                 Text(formatVolumeValue(doubleValue))
                                     .font(.system(size: 11))
                                     .foregroundStyle(AppColors.textMuted)
+                                    // "-$200K" must not wrap inside the 40 pt column.
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
                                     // Fixed-width left-aligned column → the volume
                                     // labels share one straight left edge with the
                                     // price axis ("2" of 200K sits under "$").
@@ -473,12 +478,39 @@ struct SmartMoneyFlowChart: View {
     private var spokenMonths: [SpokenPeriod] {
         flowData.map { point in
             let isQuiet: Bool = point.buyVolume <= 0 && point.sellVolume <= 0
-            let month: String = formatPopupMonth(point.month).replacingOccurrences(of: "\n", with: " ")
-            return SpokenPeriod(month, [
+            return SpokenPeriod(spokenMonth(point.month), [
                 .onScale(buyName, isQuiet || point.buyVolume > 0 ? point.buyVolume : nil, spokenVolume),
                 .onScale(sellName, isQuiet || point.sellVolume > 0 ? point.sellVolume : nil, spokenVolume),
             ])
         }
+    }
+
+    /// "Jun 2025", or "Q1 '25" without the line break of its axis label.
+    private func spokenMonth(_ month: String) -> String {
+        formatPopupMonth(month).replacingOccurrences(of: "\n", with: " ")
+    }
+
+    /// The same for the price line: the last close of each month (of each quarter above quarterly
+    /// bars), under its own date. The line is drawn over counted days, so on its own it said
+    /// "0 to 25".
+    private var spokenCloses: [SpokenPeriod] {
+        guard useDailyPrices else {
+            return priceData.map { spokenClose(spokenMonth($0.month), $0.price) }
+        }
+        return dailyPrices.indices
+            .filter { $0 == dailyPrices.count - 1 || barPeriod(at: $0) != barPeriod(at: $0 + 1) }
+            .map { spokenClose(ProfileDateFormat.display(dailyPrices[$0].date), dailyPrices[$0].price) }
+    }
+
+    private func spokenClose(_ day: String, _ price: Double) -> SpokenPeriod {
+        SpokenPeriod(day, [.onScale("Price", price, formatPriceValue)])
+    }
+
+    /// The month of a "2026-03-31" close, "2026-03", or its quarter under quarterly bars.
+    private func barPeriod(at index: Int) -> String {
+        let date: String = dailyPrices[index].date
+        guard isQuarterly, let month = Int(date.dropFirst(5).prefix(2)) else { return String(date.prefix(7)) }
+        return "\(date.prefix(4))-Q\((month + 2) / 3)"
     }
 
     /// `formatVolumeLabel`, with a volume under 1,000 in full: "82", not "0.1K".
@@ -703,18 +735,19 @@ struct SmartMoneyFlowChart: View {
 
     private func formatVolumeValue(_ value: Double) -> String {
         let absValue = abs(value)
-        let p = volumeUnitPrefix
+        // The minus stands before the unit: "-$200K", not "$-200K".
+        let p = (value < 0 ? "-" : "") + volumeUnitPrefix
         if absValue >= 1000 {
-            return String(format: "\(p)%.0fB", value / 1000)
+            return String(format: "\(p)%.0fB", absValue / 1000)
         } else if absValue >= 1 {
-            return String(format: "\(p)%.0fM", value)
+            return String(format: "\(p)%.0fM", absValue)
         } else if absValue >= 0.01 {
             // Thousands unit. For share tabs this is a share count — NOT dollars
             // (Form-4 share volumes); for the Congress tab the "$" prefix marks
             // it as dollars. The old unconditional "$%.0fK" mislabeled shares.
-            return String(format: "\(p)%.0fK", value * 1000)
+            return String(format: "\(p)%.0fK", absValue * 1000)
         } else if absValue > 0 {
-            return String(format: "\(p)%.1fK", value * 1000)
+            return String(format: "\(p)%.1fK", absValue * 1000)
         }
         return "0"
     }

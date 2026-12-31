@@ -104,6 +104,23 @@ struct EarningsTimelineChart: View {
         RevenueProjection.showsAdjustedEPS(timeline) ? "Adj. EPS" : "EPS"
     }
 
+    /// What VoiceOver reads, one stop per year: the texts above the bar with their name, and the
+    /// EPS, which is drawn as a dot and printed only in the popup. A figure the server sends as
+    /// "N/A" is not said. A forecast year says so: on the screen its lighter bar does.
+    private var spokenYears: [SpokenPeriod] {
+        let fiscal: String = isOffCalendarFiscalYear ? "FY" : ""
+        return points.map { pt in
+            SpokenPeriod("\(fiscal)\(pt.year)\(pt.isForecast ? " forecast" : "")", [
+                .onScale("Revenue", pt.revenueLabel == "N/A" ? nil : pt.revenue) { _ in
+                    [pt.revenueLabel, pt.revenueYoYText].compactMap { $0 }.joined(separator: ", ")
+                },
+                .rescaled(epsSeriesLabel, pt.hasEPS ? pt.eps : nil) { _ in
+                    [pt.epsLabel, pt.epsYoYText].compactMap { $0 }.joined(separator: ", ")
+                },
+            ])
+        }
+    }
+
     // Magnitudes (abs) so the EPS scaling and value domain handle NEGATIVE
     // revenue / EPS gracefully instead of collapsing to a 1-floor.
     private var maxAbsRevenue: Double { max(points.map { abs($0.revenue) }.max() ?? 1, 1) }
@@ -391,12 +408,17 @@ struct EarningsTimelineChart: View {
                             }
                             .fixedSize()
                             .position(x: centerX(i), y: labelCenterY)
+                            .accessibilityHidden(true)   // said by `spokenYears`
 
                             Text(offCalendar ? "FY\(pt.year)" : String(pt.year))
                                 .font(.system(size: 11))
                                 .foregroundColor(AppColors.textSecondary)
                                 .position(x: centerX(i), y: plotBottom + labelStripHeight / 2)
+                                .accessibilityHidden(true)
                         }
+
+                        SpokenColumns(periods: spokenYears)
+                            .padding(.horizontal, sidePad)
 
                         // No dashed actual | forecast divider (owner, 2026-11-14): with the
                         // price line on fiscal year-ends (`yearEndShift`) a divider in the gap

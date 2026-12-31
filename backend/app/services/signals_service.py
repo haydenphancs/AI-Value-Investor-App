@@ -100,9 +100,11 @@ from app.services._whale_common import (
     parse_congress_amount_bounds,
     format_amount_range,
 )
+from app.services._whale_congress import _OLDEST_TRADE_YEAR
 from app.services._insider_common import (
     ceo_role_label,
     classify_insider_transaction,
+    drop_copied_filings,
     insider_reporter_key,
     is_ceo_role,
     is_common_stock,
@@ -401,6 +403,30 @@ class _CongressBuy(NamedTuple):
     row: Dict[str, Any]
 
 
+def _congress_trade_day(buy: _CongressBuy) -> str:
+    """The trade day (``YYYY-MM-DD``), or ``""`` when the filed one cannot be right: unreadable,
+    a typing error ("0001-01-01"), or later than its own disclosure. The app prints this day with
+    its year, so a wrong one is left out."""
+    traded = _parse_iso_date(buy.row.get("transactionDate"))
+    disclosed = _parse_iso_date(buy.disclosure)
+    if traded is None or traded.year < _OLDEST_TRADE_YEAR:
+        return ""
+    if disclosed is not None and traded > disclosed:
+        return ""
+    return traded.strftime("%Y-%m-%d")
+
+
+def _congress_subtitle(buy: _CongressBuy, traded: str) -> str:
+    """The member's role, plus " · 2020 trade" when the trade was made more than a year before
+    it was disclosed. App versions 1.0-1.05 print both days without a year, so a trade of
+    March 2020 disclosed this month read as one of this March."""
+    role = _congress_role(str(buy.row.get("district") or "").strip(), buy.chamber)
+    # Compared as text: a year after February 29 there is no such day.
+    if traded and f"{int(traded[:4]) + 1}{traded[4:]}" < buy.disclosure:
+        return f"{role} · {traded[:4]} trade"
+    return role
+
+
 def _congress_buy_rows(
     senate: Any,
     house: Any,
@@ -409,7 +435,7 @@ def _congress_buy_rows(
     window_days: int = _CONGRESS_WINDOW_DAYS,
 ) -> List[_CongressBuy]:
     """The congressional buys behind Congressional Buys — ONE filter for the card's count and
-    for the drill-down's list, so "N members buying" always opens onto N members.
+    for the drill-down's list, so "N members disclosed buys" always opens onto N members.
 
     A purchase (``_congress_is_purchase``) of a real symbol by an identifiable member,
     windowed on the DISCLOSURE date (−2 … ``window_days`` days). If no buy in the WHOLE feed
@@ -999,16 +1025,15 @@ def _extract_ceo_buys(
       * an amendment SUPERSEDES: when a 4/A is present, only the rows of the most recently
         filed amendment count — a corrected 4/A must replace the original, not add to it;
       * the same (shares, price) line reported on two different filings counts once
-        (the earliest filing). Identical lines on ONE filing are distinct fills and all
-        count (FMP rows carry no line number; the pager already drops page-shift repeats).
+        (the earliest filing; copies filed the same day: `drop_copied_filings`). Identical
+        lines on ONE filing are distinct fills and all count (FMP rows carry no line number;
+        the pager already drops page-shift repeats).
     """
     if not isinstance(rows, list):
         return []
     now = now or datetime.now(timezone.utc)
     kept: List[_CeoBuy] = []
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
+    for row in drop_copied_filings(rows):
         tx = row.get("transactionType")
         if not isinstance(tx, str) or classify_insider_transaction(tx) != "Informative Buy":
             continue
@@ -1221,7 +1246,7 @@ def _redact_group(
         # ONE masked entry, not ten. iOS derives the headline from entries[0] and a
         # locked row can't expand, so the other nine rows are pure leak surface with
         # nothing to render them. `value` survives verbatim — it is the stat the card
-        # shows ("3 members buying"), and it names no ticker.
+        # shows ("3 members disclosed buys"), and it names no ticker.
         entries=[
             SignalRowResponse(
                 rank=top.rank,
@@ -1649,7 +1674,7 @@ class SignalsService:
         # than by the outer gather's generic warning.
         for label, res in (("senate", senate), ("house", house)):
             if isinstance(res, BaseException):
-                # The card's headline is a COUNT ("N members buying"). A
+                # The card's headline is a COUNT ("N members disclosed buys"). A
                 # truncated feed would under-count it while looking complete, so
                 # omit the card rather than publish a number we know is short.
                 logger.warning(
@@ -2120,7 +2145,7 @@ class SignalsService:
 
         # Every list is windowed on the moment the CARD on screen was built, not the tap: the
         # card can be ~12 h old (up to 24 h while held), and re-windowing at the tap let a
-        # "2 members buying" row open onto members aged out of the 30 days — or a 13F quarter
+        # "2 members disclosed buys" row open onto members aged out of the 30 days — or a 13F quarter
         # flip — in between.
         anchor = self._card_content_time()
         if kind == "whale":
@@ -2296,8 +2321,8 @@ class SignalsService:
     ) -> Tuple[List[SignalHolderResponse], Optional[str]]:
         """Members who bought this ticker — SAME FMP feed + 30d disclosure window as
         the card. ONE row per DISTINCT MEMBER (so the count matches the card's
-        "N members buying"), showing their most recent filing. Tappable only for
-        the ~8 politicians in our registry."""
+        "N members disclosed buys"), showing the newest trade of their most recent filing.
+        Tappable only for the ~8 politicians in our registry."""
         senate, house = await asyncio.gather(
             self.fmp.get_senate_latest(_CONGRESS_FEED_ROWS),
             self.fmp.get_house_latest(_CONGRESS_FEED_ROWS),
@@ -2324,20 +2349,21 @@ class SignalsService:
 
         # The card's own rows (`_congress_buy_rows`: purchases only, same window, same
         # undated-row rule, same member key), narrowed to this ticker — then ONE row per
-        # member, their most recent filing. So the list length IS the card's "N members".
-        best: Dict[str, _CongressBuy] = {}
+        # member. So the list length IS the card's "N members". A filing of December 22, 2026
+        # listed one member's Alphabet buys from 2019 to 2026: the newest trade stands for it.
+        best: Dict[str, Tuple[str, str, _CongressBuy]] = {}
         for buy in _congress_buy_rows(senate, house, now=now):
             if buy.symbol != sym:
                 continue
+            traded = _congress_trade_day(buy)
             prev = best.get(buy.member)
-            if prev is not None and buy.disclosure <= prev.disclosure:
-                continue  # keep the member's most recent filing (first-seen on ties)
-            best[buy.member] = buy
+            if prev is not None and (buy.disclosure, traded) <= prev[:2]:
+                continue  # first-seen on ties
+            best[buy.member] = (buy.disclosure, traded, buy)
 
         entries: List[SignalHolderResponse] = []
-        for buy in best.values():
+        for _, traded, buy in best.values():
             row = buy.row
-            tdate = str(row.get("transactionDate") or "")[:10]
             low, high = parse_congress_amount_bounds(row.get("amount") or "")
             amount_range = format_amount_range(low, high) if (low or high) else None
             entries.append(SignalHolderResponse(
@@ -2348,8 +2374,8 @@ class SignalsService:
                     or reg.get((buy.chamber, _norm_name(row.get("office"))))
                 ),
                 name=buy.name,
-                subtitle=_congress_role(str(row.get("district") or "").strip(), buy.chamber),
-                transaction_date=tdate or None,
+                subtitle=_congress_subtitle(buy, traded),
+                transaction_date=traded or None,
                 disclosure_date=buy.disclosure or None,
                 amount_range=amount_range,
                 owner=(str(row.get("owner") or "").strip() or None),

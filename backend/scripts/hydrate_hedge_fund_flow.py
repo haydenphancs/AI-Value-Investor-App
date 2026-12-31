@@ -16,7 +16,7 @@ FMP-only feature — no Gemini / AI cost.
 Correctness equals the live reader because this script REUSES
 ``HoldersService`` verbatim:
   * static math   : ``_generate_quarter_keys`` / ``_compute_quarter_flow``
-                    (net = numberOf13FsharesChange / 1e6; buy/sell estimated)
+                    (net = numberOf13FsharesChange / 1e6, on the buy or the sell side)
   * DB helpers     : ``_load_existing_quarters`` (resume) + ``_save_quarters``
   * floor constant : ``_HFQ_SHARES_FLOOR`` and ``_REFRESH_RECENT_QUARTERS``
 
@@ -336,7 +336,7 @@ class HedgeFundFlowHydrator:
         settled = [p for p in target_pairs if p not in volatile]
 
         # Read current DB state. _load_existing_quarters already applies the
-        # floor + zero-row + one-sided filters, so any present key is good/fresh.
+        # floor + zero-row filters, so any present key is good/fresh.
         existing = await asyncio.to_thread(
             self.svc._load_existing_quarters, ticker, target_pairs
         )

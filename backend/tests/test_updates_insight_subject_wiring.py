@@ -404,6 +404,12 @@ def test_the_sweep_passes_the_resolved_company_name_into_the_subject_filter(monk
 
 # ── 3. The endpoint shows a card whenever the FEED has news ──────────────────
 
+def _written(hours_ago):
+    """A card's `generated_at`, against the REAL clock like `_live_row`: the badge covers the
+    card's own age (2026-12-28), so a fixed date reads "96h" once it is four days old."""
+    return (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 class _NewsStub:
     def __init__(self, articles):
         self._articles = articles
@@ -494,7 +500,7 @@ def test_an_ai_card_whose_own_corpus_aged_out_does_not_claim_a_24h_window(monkey
             return {"PLUG": {
                 "scope": "PLUG", "headline": "Plug Power margin progress",
                 "bullets": ["a", "b"], "sentiment": "Neutral",
-                "article_count": 4, "generated_at": "2026-08-21T12:00:00Z",
+                "article_count": 4, "generated_at": _written(2),
                 "is_stale": False, "refreshing": False, "ai_generated": True,
                 "trigger_reason": None, "sources": [],
             }}
@@ -653,7 +659,7 @@ def test_a_crypto_ai_card_is_badged_from_articles_the_coin_name_admits(monkeypat
             return {"ETHUSD": {
                 "scope": "ETHUSD", "headline": "Ethereum rallies", "bullets": ["a", "b"],
                 "sentiment": "Bullish", "article_count": 3,
-                "generated_at": "2026-09-20T12:00:00Z", "is_stale": False,
+                "generated_at": _written(1), "is_stale": False,
                 "refreshing": False, "ai_generated": True, "trigger_reason": None,
                 "sources": [],
             }}
@@ -686,7 +692,7 @@ def test_a_widened_card_keeps_its_48h_badge_after_the_day_fills_in(monkeypatch):
             return {"PLUG": {
                 "scope": "PLUG", "headline": "Plug Power sees mixed demand",
                 "bullets": ["a", "b"], "sentiment": "Neutral", "article_count": 2,
-                "generated_at": "2026-09-11T02:00:00Z", "is_stale": False,
+                "generated_at": _written(2.5), "is_stale": False,
                 "refreshing": False, "ai_generated": True, "trigger_reason": None,
                 "sources": [{"title": "t", "url": "https://x/3"}, {"title": "t", "url": "https://x/2"}],
             }}
@@ -711,7 +717,7 @@ def test_a_fresh_card_is_still_badged_24h(monkeypatch):
         async def get_cards(self, scopes):
             return {"PLUG": {
                 "scope": "PLUG", "headline": "h", "bullets": ["a", "b"], "sentiment": "Neutral",
-                "article_count": 3, "generated_at": "2026-09-11T02:00:00Z", "is_stale": False,
+                "article_count": 3, "generated_at": _written(0.5), "is_stale": False,
                 "refreshing": False, "ai_generated": True, "trigger_reason": None,
                 "sources": [{"title": "t", "url": "https://x/0"}, {"title": "t", "url": "https://x/2"}],
             }}

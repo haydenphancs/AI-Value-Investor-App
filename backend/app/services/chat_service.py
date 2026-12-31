@@ -49,6 +49,7 @@ if TYPE_CHECKING:  # annotation only; the endpoint builds the lens
 from app.services.asset_class import (
     canonical_stored_symbol,
     detect_asset_class,
+    profile_is_fund,
     trades_extended_hours,
     uses_coingecko_price,
 )
@@ -64,9 +65,11 @@ from app.services.agents.chat_tools import (
     build_chat_tool_handlers,
     capability_block,
     chip_scope_block,
+    subject_label,
     tools_for_asset_type,
     widget_from_tool_result,
     widget_key,
+    with_data_pill,
 )
 from app.services.chat_chip_filter import filter_answerable_chips
 from app.services.chat_market_tools import coin_week_change_percent
@@ -417,6 +420,10 @@ _US_HOURS_VENUES = frozenset({
     "NYSE", "NEW YORK STOCK EXCHANGE", "NYSE ARCA", "NYSEARCA", "NEW YORK STOCK EXCHANGE ARCA",
     "AMEX", "NYSE AMERICAN", "BATS", "CBOE", "OTC", "PNK", "OTC MARKETS", "OTHER OTC",
 })
+
+# How long a price card waits for the stored fund row that carries its net assets. It is read beside
+# the chart, so in practice the card waits for nothing; past this the card goes out without the row.
+_FUND_ASSETS_READ_SECONDS = 2.0
 
 
 def _upstream_error(e: BaseException) -> Dict[str, Any]:
@@ -1116,6 +1123,10 @@ class ChatService:
                 **_chat_thinking_level_kwargs(),
             )
         else:
+            # What the answer was built from: one pill per data tool that delivered. Never on
+            # the plain-text fallback above, which saw none of the results.
+            for used in response.get("tools_used") or []:
+                sources = with_data_pill(sources, used.get("name"), used.get("result"))
             web_used = web_turn is not None and any(
                 web_results_delivered(r) for r in (response.get("tool_results") or [])
             )
@@ -1457,6 +1468,9 @@ class ChatService:
         sources = self._build_sources(
             context_type, reference_id, citations, resolved_context=context, grounded=grounded,
         )
+        if quote_line:
+            # The prompt itself holds this price, so the answer can state it without a tool call.
+            sources = with_data_pill(sources, "get_stock_chart_data", widget)
 
         return {
             "prompt": prompt,
@@ -1896,6 +1910,10 @@ class ChatService:
                                    "result": {"web_search": True, "status": "unused",
                                               "deferred": True}}
                     continue
+                if signals is not None and (r.get("failed") or not r.get("answer")):
+                    # A lens that never answered: its reads still count for the settlement,
+                    # but the merged answer holds none of them, so they are no source of it.
+                    signals.setdefault("unanswered_lens_tools", []).append(ev)
                 yield "tool", ev
         results = answered
 
@@ -2035,6 +2053,9 @@ class ChatService:
             # the user gets one lens's raw answer where a merged one was promised.
             if signals is not None:
                 signals["degraded"] = "unmerged"
+                if any(r["tool_events"] for r in results[1:]):
+                    # What the other lenses read is in no answer now, so it is no source of this one.
+                    signals["answer_tools"] = results[0]["tool_events"]
             yield "answer", results[0]["answer"]
             if results[0].get("finish"):
                 # The salvaged text is the specialist's own cut answer: hand the endpoint
@@ -2102,12 +2123,13 @@ class ChatService:
             detail = None
             ref = (reference_id or "").strip()
             if ref and ctype in cls._TICKER_CONTEXTS:
-                detail = ref.split("|")[0].strip().upper() or None
+                # Named like the data pills beside it: "BTC", "Gold", "S&P 500", never a code.
+                detail = subject_label(ref.split("|")[0])
             elif ctype == "UPDATES_SCOPE":
                 # The market feed's reserved key is not something to show a person, and the
                 # "|ETF" class hint is not part of the name.
                 scope = ref.split("|")[0].strip()
-                detail = "Market" if scope == "__MARKET__" else (scope.upper()[:32] or None)
+                detail = "Market" if scope == "__MARKET__" else subject_label(scope)
             elif ctype == "BOOK":
                 # From the TRUSTED registry, never the caller's raw reference: a curriculum
                 # order is meaningless as a label even when it is valid.
@@ -2510,6 +2532,13 @@ class ChatService:
                     "note": "Say the price is not available; never state a price or a day move.",
                 }
 
+            # A fund's card states its net assets, when the app already holds them, in the place of
+            # a market cap. Read beside the chart, so it never makes the card wait.
+            fund_assets = (
+                asyncio.create_task(self._cached_fund_assets(ticker, quote.get("currency")))
+                if profile_is_fund(quote) else None
+            )
+
             # Historical 30-day chart. Degrades on its own rather than sharing the quote's fate:
             # a rate-limited / failed history call used to propagate to the outer handler and
             # throw away a perfectly good live quote, so the user got NO card instead of a card
@@ -2633,6 +2662,7 @@ class ChatService:
                 listing=listing,
                 change_7d_percent=(coin_week_change_percent(historical_data, live_price)
                                    if uses_coingecko_price(ticker) else None),
+                total_assets=(await fund_assets if fund_assets is not None else None),
             )
 
         except Exception as e:
@@ -2641,6 +2671,38 @@ class ChatService:
                 ticker, type(e).__name__, e, exc_info=True,
             )
             return _upstream_error(e)
+
+    async def _cached_fund_assets(self, ticker: str, currency: Any) -> Optional[float]:
+        """A fund's net assets from the fund data the app ALREADY holds — the ETF screen's memory
+        entry, else its stored row, at the screen's own freshness — or None. Never a call to the
+        data provider: one row of a card is not worth it. None too when the fund states its figures
+        in another currency than the card's price, or in none. Never raises."""
+        try:
+            from app.services.etf_service import ETFService, _cache_get
+
+            symbol = ticker.strip().upper()
+            bundle = _cache_get(f"etf:fund:{symbol}")
+            if bundle is None:
+                bundle = await asyncio.wait_for(
+                    asyncio.to_thread(ETFService._tier2_get, symbol, "fundamentals"),
+                    timeout=_FUND_ASSETS_READ_SECONDS,
+                )
+            info = bundle.get("etf_info") if isinstance(bundle, dict) else None
+            if not isinstance(info, dict):
+                return None
+            # The price row's code, compared as sent: pence ("GBX") never pass for pounds.
+            code = currency_code(info.get("navCurrency"))
+            if code is None or code != currency:
+                return None
+            # The fund page's own reading order (`ETFService`, "Total Assets").
+            raw = (info.get("assetsUnderManagement") or info.get("totalAssets")
+                   or info.get("aum") or info.get("netAssets"))
+            amount = None if isinstance(raw, bool) else _finite_or_none(raw)
+            return amount if amount is not None and amount > 0 else None
+        except Exception as e:  # noqa: BLE001 — the card stands without this row
+            logger.warning("chat widget: fund assets not read for %s (%s: %s) — row left out",
+                           ticker, type(e).__name__, e)
+            return None
 
     # FMP fields arrive as present-but-null for halted / thinly-traded / pre-market / newly-listed
     # tickers. `dict.get(k, 0)` only substitutes on an ABSENT key, so int(None) — or a None fed into
@@ -2712,11 +2774,16 @@ class ChatService:
         currency: Optional[str] = None,
         listing: Optional[DelistedListing] = None,
         change_7d_percent: Optional[float] = None,
+        total_assets: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Build the StockChartWidget payload from a raw FMP quote + normalized history. Null-coerces
         the REQUIRED numeric fields (`or 0`) so a null price/change/volume degrades to 0 instead of
         raising a Pydantic ValidationError that drops the entire card; the genuinely-optional fields
         (market_cap / pe / year hi-lo) stay None when absent."""
+        # A fund has no market cap: the quote's figure is what its listed shares trade for, not what
+        # the fund holds (QQQM: $75.7B on the card beside about $114B of assets, 2026-12-27). This
+        # dict is also what the chat model reads, so the answer could repeat it.
+        is_fund = profile_is_fund(quote)
         pct_raw = (
             quote.get("changePercentage")
             if quote.get("changePercentage") is not None
@@ -2747,7 +2814,8 @@ class ChatService:
             # `int(nan)` raises ValueError inside the caller's try → the entire card disappears.
             volume=int(_finite_or_none(quote.get("volume")) or 0),
             avg_volume=avg_volume,
-            market_cap=quote.get("marketCap"),
+            market_cap=None if is_fund else quote.get("marketCap"),
+            total_assets=_finite_or_none(total_assets) if is_fund else None,
             pe_ratio=quote.get("pe"),
             year_high=quote.get("yearHigh"),
             year_low=quote.get("yearLow"),

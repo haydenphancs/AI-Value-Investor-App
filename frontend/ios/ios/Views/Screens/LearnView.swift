@@ -22,10 +22,14 @@ struct LearnContentView: View {
     @State private var showBookChat = false
     @State private var showingInvestorJourney = false
     @State private var shouldScrollToNextLesson = false
+    /// The lesson the Journey page opens as it arrives. nil when it was opened any other way.
+    @State private var lessonToOpen: String?
     @State private var showingMoneyMovesDetail = false
     @State private var showingBookLibrary = false
     @State private var showProfile = false
     @State private var showSearch = false
+    /// A lesson picked in the search, held until the search has closed (`openSearchedLesson`).
+    @State private var searchedLesson: String?
     @State private var selectedMoneyMoveArticle: MoneyMoveArticle?
     @State private var selectedLibraryBook: LibraryBook?
 
@@ -60,7 +64,7 @@ struct LearnContentView: View {
             }
         }
         .navigationDestination(isPresented: $showingInvestorJourney) {
-            InvestorJourneyView(scrollToNextLesson: shouldScrollToNextLesson)
+            InvestorJourneyView(scrollToNextLesson: shouldScrollToNextLesson, openLesson: lessonToOpen)
                 .environmentObject(audioManager)
         }
         .navigationDestination(isPresented: $showingMoneyMovesDetail) {
@@ -78,6 +82,7 @@ struct LearnContentView: View {
             selectedMoneyMoveArticle = nil
             selectedLibraryBook = nil
             showProfile = false
+            searchedLesson = nil   // or closing the search would open the lesson
             showSearch = false
             showBookChat = false
         }
@@ -98,8 +103,11 @@ struct LearnContentView: View {
                 .environment(appState)
                 .environment(\.appState, appState)
         }
-        .fullScreenCover(isPresented: $showSearch) {
-            SearchView()
+        .fullScreenCover(isPresented: $showSearch, onDismiss: openSearchedLesson) {
+            SearchView(searchesLearn: true, onLessonPicked: { searchedLesson = $0 })
+                .environmentObject(audioManager)
+                .environment(appState)
+                .environment(\.appState, appState)
         }
         .navigationBarHidden(true)
         // `.task(id: isActiveTab)`, matching the other four tab roots. This was a plain
@@ -311,16 +319,28 @@ struct LearnContentView: View {
         showSearch = true
     }
 
+    /// Runs whenever the search has closed; only a picked lesson leads on from it. The Journey opens
+    /// that lesson, not the search: a lesson's cover silently fails to present inside another cover.
+    private func openSearchedLesson() {
+        guard let title = searchedLesson else { return }
+        searchedLesson = nil
+        lessonToOpen = title
+        shouldScrollToNextLesson = false
+        showingInvestorJourney = true
+    }
+
     private func handleProfileTapped() {
         showProfile = true
     }
 
     private func handleSeeAllJourney() {
+        lessonToOpen = nil
         shouldScrollToNextLesson = false
         showingInvestorJourney = true
     }
 
     private func handleContinueJourney() {
+        lessonToOpen = nil
         shouldScrollToNextLesson = true
         showingInvestorJourney = true
     }

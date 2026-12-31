@@ -72,15 +72,18 @@ from app.services.news_cache_service import (
 )
 from app.services.insight_move import KIND_NONE, MOVE_DIRECTIONS, MOVE_KINDS, MoveTag
 from app.services.news_insight_service import (
+    CORPUS_WINDOW_HOURS,
     PRIMARY_WINDOW_HOURS,
     WEB_ONLY_BADGE,
     cited_window_floor,
+    count_newer_stories,
     move_card_current,
     move_card_today,
     select_recent_corpus,
     get_news_insight_service,
     subject_name_for,
     web_only_card_visible,
+    window_for_age,
 )
 from app.services.news_sentiment_trend_service import (
     TREND_DAYS,
@@ -656,9 +659,9 @@ async def get_updates_feed(
         # so it shows no card, and the fallback never lists one as a headline. The
         # timeline (`articles` above) still carries them.
         feed_recent, feed_window = select_recent_corpus(raw_articles, now)
-        subject_recent, subject_window = select_recent_corpus(
-            raw_articles, now,
-            scope=None if scope == MARKET_SCOPE else scope,
+        # Who the card is about: read by its window and by the count of newer stories.
+        subject = {
+            "scope": None if scope == MARKET_SCOPE else scope,
             # A coin's name is a pure lookup, so it costs this hot path nothing.
             # An equity's is the name the SWEEPER windowed its corpus with
             # (`subject_name_for`, a process-local memo it fills each sweep — never a
@@ -668,11 +671,12 @@ async def get_updates_feed(
             # first sweep after a restart — symbol + lead tag alone, as before.
             # GATED on is_crypto_scope: LINK / BTC / ATOM / ONE are listed
             # securities whose tickers collide with coin names.
-            company_name=(
+            "company_name": (
                 crypto_display_name(scope) if is_crypto_scope(scope)
                 else subject_name_for(scope)
             ),
-        )
+        }
+        subject_recent, subject_window = select_recent_corpus(raw_articles, now, **subject)
         # Entered over an EMPTY window too (2026-11-12, "Web search fills it"): a jumper
         # with no FMP news in its window may hold a card written from the jump search's
         # web pages ALONE, and that card is the one thing served over an empty feed.
@@ -751,17 +755,16 @@ async def get_updates_feed(
                     # AI card badge reflects the ACTUAL freshness window: "24h" when
                     # the scope has at least MIN_CORPUS_ARTICLES stories in the last
                     # 24h, else the window the corpus had to widen to ("48h", or
-                    # 72/96h across a closed market). The deterministic fallback
-                    # keeps its own "Latest headlines" label.
+                    # 72/96h across a closed market), and never less than the card's
+                    # own age. The deterministic fallback keeps its own "Latest
+                    # headlines" label.
                     #
                     # Measured over the SUBJECT corpus, because that is what the
                     # sweeper summarised. When that corpus is empty the card's own
-                    # inputs have aged out of the window entirely and we no longer
-                    # know what span it covers — so assert nothing and let the
-                    # schema default ("48h", the widest span we ever summarise over)
-                    # stand. Badging it from the FEED window instead would print
-                    # "24h" over a brief written days ago, on the strength of peer
-                    # articles that were never in it.
+                    # inputs have aged out of the window entirely, so "48h" is the
+                    # least it can say. Badging it from the FEED window instead would
+                    # print "24h" over a brief written days ago, on the strength of
+                    # peer articles that were never in it.
                     if web_only:
                         # Its pages were at most ~24 h old when kept, and it is shown on
                         # its ET day only: never the recomputed corpus window (the FMP
@@ -779,14 +782,22 @@ async def get_updates_feed(
                         cited = cited_window_floor(card.get("sources"), raw_articles, now)
                         window_hours = max(_MOVE_CARD_MIN_BADGE_HOURS, cited or 0)
                         card = {**card, "badge": f"{window_hours}h"}
-                    elif card.get("ai_generated", True) and subject_recent:
+                    elif card.get("ai_generated", True):
                         # The recompute can under-claim once a thin day fills in:
                         # a brief written over 48h (yesterday's story cited) must
                         # not read "24h" because three fresh articles landed while
                         # the sweeper was capped. The card's own sources are the
-                        # floor — see `cited_window_floor`.
+                        # floor — see `cited_window_floor`. So is its AGE: nothing
+                        # rewrites a card while the market is closed, and Thursday's
+                        # was badged "24h" on Monday because none of its sources was
+                        # left on the first page (2026-12-28).
                         cited = cited_window_floor(card.get("sources"), raw_articles, now)
-                        window_hours = max(subject_window, cited or 0)
+                        age_h = _card_age_hours(card, now)
+                        window_hours = max(
+                            subject_window if subject_recent else CORPUS_WINDOW_HOURS,
+                            cited or 0,
+                            window_for_age(age_h) if age_h is not None else 0,
+                        )
                         card = {**card, "badge": f"{window_hours}h"}
                     # `web_assisted` (a card written with the jump search's web pages),
                     # `web_only` (written from those pages alone) and `move` (a move card's
@@ -796,6 +807,11 @@ async def get_updates_feed(
                         k: v for k, v in card.items()
                         if k not in _SERVER_ONLY_CARD_KEYS
                     }
+                    if card.get("ai_generated", True):
+                        # The headline list is built from these very stories: nothing to say.
+                        card["newer_stories"] = count_newer_stories(
+                            raw_articles, card.get("generated_at"), now, **subject,
+                        )
                     insight = AIInsightCardResponse(**card)
                     insight_web_only = web_only
             except Exception as e:

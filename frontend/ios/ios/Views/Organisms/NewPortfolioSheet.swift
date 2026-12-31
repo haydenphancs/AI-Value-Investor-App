@@ -30,6 +30,8 @@ struct NewPortfolioSheet: View {
 
                     TextField("Portfolio name", text: $name)
                         .textFieldStyle(.roundedBorder)
+                        // A name, often a ticker: the keyboard put its own word in its place.
+                        .autocorrectionDisabled()
                         .focused($nameFocused)
                         .submitLabel(.done)
                         .onSubmit { submit() }

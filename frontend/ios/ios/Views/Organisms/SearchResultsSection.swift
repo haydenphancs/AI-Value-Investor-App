@@ -16,12 +16,15 @@ struct SearchResultsSection: View {
     /// The text a FINISHED search found nothing for. nil while none has finished, so nothing is
     /// drawn for a debounce in flight or a failed search (that one has its own banner).
     let nothingFoundFor: String?
+    /// Wiser's search lists its own lessons and books above these rows. There the rows are named for
+    /// what they are, and the hint names what else that search can find.
+    var isBelowLearn = false
     var onItemTapped: ((SearchResultItem) -> Void)?
 
     var body: some View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: AppSpacing.md) {
-                Text("Results")
+                Text(isBelowLearn ? "Companies, Funds & Coins" : "Results")
                     .font(AppTypography.heading)
                     .foregroundColor(AppColors.textPrimary)
                     .padding(.horizontal, AppSpacing.lg)
@@ -50,7 +53,9 @@ struct SearchResultsSection: View {
                     .foregroundColor(AppColors.textPrimary)
                     .lineLimit(3)
 
-                Text("Try the name or ticker of a company, fund or coin.")
+                Text(isBelowLearn
+                     ? "Try a topic, a book or the name of a company."
+                     : "Try the name or ticker of a company, fund or coin.")
                     .font(AppTypography.bodySmall)
                     .foregroundColor(AppColors.textSecondary)
             }
@@ -67,6 +72,7 @@ struct SearchResultsSection: View {
     ScrollView {
         SearchResultsSection(items: SearchResultItem.sampleData, nothingFoundFor: nil)
         SearchResultsSection(items: [], nothingFoundFor: "zzqqx")
+        SearchResultsSection(items: [], nothingFoundFor: "zzqqx", isBelowLearn: true)
     }
     .background(AppColors.background)
 }

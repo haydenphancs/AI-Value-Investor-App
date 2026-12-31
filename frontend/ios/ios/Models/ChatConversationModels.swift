@@ -38,7 +38,7 @@ enum ChatContextType: String {
     /// One portfolio the user entered (batch 2, 2026-12-10). `reference_id` is the portfolio's
     /// server uuid and NOTHING else is sent: the backend builds the description itself from the
     /// owner's rows (owner-scoped, re-checked every turn, consent v4) and pins the session to
-    /// that portfolio. The chip never names the portfolio (`groundingReferenceLabel` → nil).
+    /// that portfolio. Nothing on screen names the portfolio (`subjectLabel` → nil).
     /// Opened only from `PortfolioAskCayAIEntry`.
     case portfolio = "PORTFOLIO"
     case none = "NONE"
@@ -97,6 +97,77 @@ enum ChatContextType: String {
         case .portfolio: return "briefcase.fill"
         case .none: return AppSymbols.ai
         }
+    }
+}
+
+// MARK: - What a chat is about
+
+extension ChatContextType {
+    /// What a chat on this screen is about, in words a reader knows: "ORCL", "S&P 500", a book's
+    /// title. The grounding chip and the history row both ask here, so they can never name one
+    /// chat two ways. nil when the reference has no readable name: a data code ("^GSPC", "GCUSD"),
+    /// an article's slug and a portfolio's id are never shown.
+    func subjectLabel(referenceId: String?) -> String? {
+        guard let ref = referenceId, !ref.isEmpty else { return nil }
+        // First segment KEEPING empty parts (like the backend's split): "|peter_lynch"
+        // has no ticker, and must not show "PETER_LYNCH" in the ticker's place.
+        let symbol = ref.split(separator: "|", omittingEmptySubsequences: false)
+            .first.map(String.init) ?? ""
+        switch self {
+        case .tickerReport, .stock, .etf:
+            return Self.tickerSubject(symbol)
+        case .crypto:
+            // The coin, never its data pair ("BTCUSD").
+            return Self.tickerSubject(CryptoSymbol.bare(symbol))
+        case .index:
+            // The market's name, never its data code: "Grounded on Market · ^GSPC" (2026-12-22).
+            // The chat stays grounded on the code. An index the name map does not know shows no
+            // name: "Grounded on Market".
+            return MarketSubjectName.indexLabel(symbol)
+        case .commodity:
+            return MarketSubjectName.commodityLabel(symbol)
+        case .updatesScope:
+            // The "|ETF" class hint is not part of the name.
+            return Self.symbolSubject(symbol)
+        case .book:
+            // Resolve the curriculum order to a title. NEVER fall back to the raw order —
+            // "Grounded on 2" is noise, not a reference.
+            return LibraryBook.sampleData
+                .first(where: { String($0.curriculumOrder) == ref })?.title
+        case .journeyLesson:
+            return ref   // the lesson's title
+        case .moneyMovesArticle:
+            // The reference is the article's slug: only its title is for reading, and only when
+            // the app holds the article.
+            return MoneyMovesContentStore.shared.article(forSlug: ref)?.title
+        case .portfolio:
+            // The reference is the portfolio's uuid: never shown, and the portfolio's NAME is
+            // never shown either (it is not sent to the AI, so the chip must not imply it was).
+            // The chip reads exactly "Grounded on Portfolio".
+            return nil
+        case .none:
+            return nil
+        }
+    }
+
+    /// The subject of a bare symbol whose kind of asset is not known here: an Updates feed, or an
+    /// older chat that saved no screen. An index or a commodity by its name, a coin without its
+    /// "USD", else the ticker.
+    static func symbolSubject(_ symbol: String) -> String? {
+        // The market feed's reserved key is not something to show a person.
+        if symbol == UpdatesScope.market { return "Market" }
+        if let market = MarketSubjectName.feedLabel(symbol) { return market }
+        let code = symbol.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        // A futures code the name map does not know: cut like a coin's, "ZSUSD" (soybeans) would
+        // read "ZS", which is Zscaler's ticker.
+        if MarketHoursUtil.commoditySymbols.contains(code) { return nil }
+        return tickerSubject(CryptoSymbol.bare(code))
+    }
+
+    /// A ticker as the app writes it; nil for a blank one and for an index code ("^VIX").
+    private static func tickerSubject(_ symbol: String) -> String? {
+        let ticker = symbol.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return ticker.isEmpty || ticker.hasPrefix("^") ? nil : ticker
     }
 }
 
@@ -172,8 +243,9 @@ enum RichContentType {
 
 /// One "source" pill for the thinking card. Two kinds share the wire shape:
 ///
-/// * a GROUNDING pill (a screen context or a filing section) — `label`/`detail` only, exactly
-///   what the backend's `_build_sources` writes and what every shipped build decodes;
+/// * a GROUNDING pill (the screen the chat was opened on, and since 2026-12-28 each Caydex data
+///   read the answer was built from: "Company financials · KO") — `label`/`detail` only, what
+///   the backend writes and what every shipped build decodes;
 /// * a WEB pill (report chat's live web search, 2026-10-02) — `kind: "web"`, `label: "Web"`,
 ///   `detail` = the publisher (derived server-side from the article's URL host, never from the
 ///   page's own metadata), plus `title`, `url` (https) and `published_at` ("YYYY-MM-DD" or null).
@@ -206,8 +278,8 @@ struct ChatSource: nonisolated Codable, Identifiable, Sendable, Hashable {
 
     /// The longest address a pill may open. Longer is not an article link.
     static let maxURLLength = 2048
-    /// The most pills one answer can show. The server sends at most 6 grounding + 5 web pills;
-    /// the cap only stops a malformed row from drawing an unbounded horizontal row.
+    /// The most pills one answer can show. The server sends at most 11 grounding (`MAX_BASE_PILLS`)
+    /// + 5 web pills; the cap only stops a malformed row from drawing an unbounded horizontal row.
     static let maxPills = 16
 
     init(label: String, detail: String?, kind: String? = nil, title: String? = nil,
@@ -600,6 +672,9 @@ struct StockChartWidgetData: nonisolated Codable, Identifiable {
     let volume: Int
     let avgVolume: Int
     let marketCap: Double?
+    /// A fund's net assets, sent in the place of a market cap (a fund has none) and in the card's
+    /// own currency. nil for a company, and when the server does not hold the figure.
+    let totalAssets: Double?
     let peRatio: Double?
     let yearHigh: Double?
     let yearLow: Double?
@@ -638,6 +713,7 @@ struct StockChartWidgetData: nonisolated Codable, Identifiable {
         case volume
         case avgVolume = "avg_volume"
         case marketCap = "market_cap"
+        case totalAssets = "total_assets"
         case peRatio = "pe_ratio"
         case yearHigh = "year_high"
         case yearLow = "year_low"
@@ -722,11 +798,17 @@ struct StockChartWidgetData: nonisolated Codable, Identifiable {
     var formattedDayHigh: String { hasDayRange ? Self.money(dayHigh, prefix: currencyPrefix) : "—" }
     var formattedDayLow: String { hasDayRange ? Self.money(dayLow, prefix: currencyPrefix) : "—" }
 
-    var formattedVolume: String { Self.abbreviate(Double(volume)) }
-    var formattedAvgVolume: String { Self.abbreviate(Double(avgVolume)) }
+    /// 0 = nobody reported it, like the day range above.
+    var formattedVolume: String { volume > 0 ? Self.abbreviate(Double(volume)) : "—" }
+    var formattedAvgVolume: String { avgVolume > 0 ? Self.abbreviate(Double(avgVolume)) : "—" }
     var formattedMarketCap: String? {
         guard let mc = marketCap else { return nil }
         return Self.abbreviate(mc)
+    }
+    /// nil draws no row: an unknown size is never shown as zero.
+    var formattedTotalAssets: String? {
+        guard let assets = totalAssets, assets.isFinite, assets > 0 else { return nil }
+        return currencyPrefix + Self.abbreviate(assets)
     }
 
     /// The points the chart may actually plot.
@@ -1104,6 +1186,11 @@ struct ChatSessionDTO: nonisolated Codable, Identifiable, Sendable {
     let isSaved: Bool
     let createdAt: String
     let lastMessageAt: String?
+    /// The company, fund or coin behind the chat's symbol ("Oracle Corporation"). Only the history
+    /// search reads it. nil from an older server, or when the server does not know the name.
+    let subjectName: String?
+    /// What people also call it ("google" for Alphabet), for the same search.
+    let subjectAliases: [String]?
 
     enum CodingKeys: String, CodingKey {
         case id, title
@@ -1116,11 +1203,20 @@ struct ChatSessionDTO: nonisolated Codable, Identifiable, Sendable {
         case isSaved = "is_saved"
         case createdAt = "created_at"
         case lastMessageAt = "last_message_at"
+        case subjectName = "subject_name"
+        case subjectAliases = "subject_aliases"
     }
 
     /// Parsed context type (nil for legacy/general sessions).
     var chatContextType: ChatContextType? {
         contextType.flatMap { ChatContextType(rawValue: $0) }
+    }
+
+    /// What this chat is about, by the grounding chip's own rule. A chat that saved no screen
+    /// still has the symbol it was opened on. nil for a general chat.
+    var subject: String? {
+        chatContextType?.subjectLabel(referenceId: referenceId)
+            ?? stockId.flatMap { ChatContextType.symbolSubject($0) }
     }
 
     /// Map session_type to ChatHistoryItemType for the history panel.
@@ -1152,7 +1248,10 @@ struct ChatSessionDTO: nonisolated Codable, Identifiable, Sendable {
             title: title ?? "Chat",
             preview: previewMessage ?? "",
             timestamp: date,
-            isSaved: isSaved
+            isSaved: isSaved,
+            subject: subject,
+            subjectName: subjectName,
+            subjectAliases: subjectAliases ?? []
         )
     }
 }
@@ -1471,6 +1570,7 @@ extension StockChartWidgetData {
         volume: 124_500_000,
         avgVolume: 98_200_000,
         marketCap: 789_000_000_000,
+        totalAssets: nil,
         peRatio: 62.3,
         yearHigh: 299.29,
         yearLow: 138.80,

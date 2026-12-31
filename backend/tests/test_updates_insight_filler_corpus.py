@@ -463,7 +463,9 @@ def _ai_card():
         "bullets": ["Azure gets new chips.", "OpenAI ties deepen.",
                     "The cloud bet keeps widening."],
         "sentiment": "Bullish", "article_count": 3,
-        "generated_at": "2026-10-07T17:00:00Z", "is_stale": False, "refreshing": False,
+        # Fresh against the REAL clock: the badge also covers the card's own age (2026-12-28).
+        "generated_at": (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),
+        "is_stale": False, "refreshing": False,
         "ai_generated": True, "trigger_reason": None, "sources": [],
     }
 

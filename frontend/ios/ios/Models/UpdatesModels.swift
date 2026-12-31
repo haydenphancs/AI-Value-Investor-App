@@ -306,6 +306,21 @@ struct NewsInsightSummary: Identifiable {
     /// A real AI card is being produced; the client re-polls a couple of times.
     var isRefreshing: Bool = false
     var articleCount: Int = 0
+    /// Stories in the list below that came out after this summary, as the server counted them.
+    /// Nil from an older server, for the headline list, and when the summary's time is unknown.
+    var newerStories: Int? = nil
+
+    /// Nothing rewrites a summary while the market is closed: on Monday morning Thursday's still
+    /// said "up to date" above fifty newer stories. For a quiet ticker one story can be all the
+    /// news there is, so a single newer one already takes that claim away.
+    var hasNewerStories: Bool {
+        (newerStories ?? 0) > 0
+    }
+
+    /// Enough of them to point at the list. One or two may be small news.
+    var hasNewerStoriesBelow: Bool {
+        (newerStories ?? 0) >= 3
+    }
 
     var timeAgo: String {
         let interval = Date().timeIntervalSince(updatedAt)
@@ -573,9 +588,12 @@ struct AIInsightCardDTO: nonisolated Codable, Sendable {
     /// Always null from the backend now; Optional so any payload decodes. Not mapped.
     let priceMove: PriceMoveDTO?
     let sources: [InsightSourceDTO]?
+    /// Optional: older servers and Market snapshots saved before it do not carry it.
+    let newerStories: Int?
 
     enum CodingKeys: String, CodingKey {
         case scope, headline, bullets, sentiment, badge, sources
+        case newerStories = "newer_stories"
         case articleCount = "article_count"
         case generatedAt = "generated_at"
         case isStale = "is_stale"
@@ -751,6 +769,7 @@ extension NewsInsightSummary {
         self.isStale = dto.isStale ?? false
         self.isRefreshing = dto.refreshing ?? false
         self.articleCount = dto.articleCount ?? 0
+        self.newerStories = dto.newerStories
         self.sources = (dto.sources ?? []).compactMap { s in
             let title = s.title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !title.isEmpty else { return nil }

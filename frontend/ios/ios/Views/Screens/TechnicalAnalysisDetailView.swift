@@ -9,6 +9,8 @@ import SwiftUI
 
 struct TechnicalAnalysisDetailView: View {
     let detailData: TechnicalAnalysisDetailData
+    /// The price on the screen that opened this sheet; nil keeps the one the levels came with.
+    let livePrice: Double?
     @Environment(\.dismiss) private var dismiss
     /// The SAME key the Analysis tab's `TechnicalMeter` reads. This was its own
     /// `@State .daily`, so a meter showing Weekly opened Details on Daily — and a Weekly
@@ -66,7 +68,10 @@ struct TechnicalAnalysisDetailView: View {
                         FibonacciRetracementSection(fibData: detailData.fibonacciRetracement)
 
                         // Key Support & Resistance
-                        SupportResistanceSection(srData: detailData.supportResistance)
+                        SupportResistanceSection(
+                            srData: detailData.supportResistance.at(
+                                livePrice: livePrice, pivots: detailData.pivotPoints.levels)
+                        )
 
                         // Disclaimer — `.rating`: this screen is the meter in full, and the
                         // rating is rules-based, not AI-generated.
@@ -119,5 +124,5 @@ struct TechnicalDetailHeader: View {
 }
 
 #Preview {
-    TechnicalAnalysisDetailView(detailData: TechnicalAnalysisDetailData.sampleData)
+    TechnicalAnalysisDetailView(detailData: TechnicalAnalysisDetailData.sampleData, livePrice: 179.05)
 }

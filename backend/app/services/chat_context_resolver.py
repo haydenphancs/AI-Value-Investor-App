@@ -1202,7 +1202,7 @@ _FIG_SEGMENTS_CAP = 480
 _FIG_FORECAST_CAP = 340
 _FIG_TRACK_CAP = 240
 _FIG_OFFICERS_CAP = 600      # five officers with 48-char filing titles
-_FIG_TOP_HOLDERS_CAP = 260
+_FIG_TOP_HOLDERS_CAP = 360     # a title can name the fund the shares are held through
 _FIG_CARD_CAP = 340          # one fundamentals card (five metrics with their peer medians)
 _FIG_CARDS_CAP = 1150        # every fundamentals card together
 _FIG_SCAN_ROWS = 50          # the most list rows any group reads (a corrupt list is bounded)
@@ -1810,7 +1810,7 @@ def _manager_item(row: Any, top_holder: bool) -> Optional[Tuple[str, str]]:
     name = _clean_label(row.get("name"), _FIG_NAME_CAP)
     if not name or name.lower() == "data unavailable":   # the collector's placeholder row
         return None
-    title = _clean_label(row.get("title"), 48)
+    title = _clean_label(row.get("title"), 64 if top_holder else 48)
     if top_holder and title and title.lower() in _REDUNDANT_HOLDER_TITLES:
         title = None   # each row's own percent says it
     holding: List[str] = []

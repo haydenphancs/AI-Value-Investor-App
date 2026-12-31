@@ -259,10 +259,15 @@ def _check_models(conv: str, chat_models: str, screen: str) -> None:
         'the chip must read "Grounded on Portfolio"'
     )
     assert re.search(r"case \.portfolio:\s*return \"[\w.]+\"", _block(enum, "var groundingIcon"))
-    ref = _block(screen, "private var groundingReferenceLabel")
+    # The chip and the history row ask one rule (2026-12-28), so neither can name the portfolio.
+    ref = _block(conv, "func subjectLabel(")
     assert re.search(r"case \.portfolio:\s*return nil", ref), (
         "the chip must never name the portfolio (the name is not sent to the AI)"
     )
+    chip = _block(screen, "private var groundingReferenceLabel")
+    assert chip.split() == [
+        "{", "viewModel.currentContextType?.subjectLabel(referenceId:",
+        "viewModel.currentReferenceId)", "}"], "the chip has a second rule of its own"
     hist = _block(conv, "var historyItemType: ChatHistoryItemType")
     assert re.search(r'case "PORTFOLIO":\s*return \.portfolio', hist)
     items = _block(chat_models, "enum ChatHistoryItemType")
@@ -410,7 +415,12 @@ def _mutations():
          (entry, _mutate_in_block(vm, "func prepareGroundedConversation(",
                                   "portfolioChatRefusedId = nil", ""))),
         ("chip names portfolio", _check_models, models,
-         (conv, chat_models, re.sub(r"(case \.portfolio:\s*)return nil", r'\1return "My portfolio"', screen))),
+         (re.sub(r"(case \.portfolio:\s*)return nil", r'\1return "My portfolio"', conv), chat_models, screen)),
+        ("chip draws the raw id", _check_models, models,
+         (conv, chat_models, _mutate_in_block(
+             screen, "private var groundingReferenceLabel",
+             "viewModel.currentContextType?.subjectLabel(referenceId: viewModel.currentReferenceId)",
+             "viewModel.currentReferenceId"))),
         ("history unmapped", _check_models, models,
          (conv.replace('case "PORTFOLIO": return .portfolio', ""), chat_models, screen)),
         ("badge graphic token", _check_models, models,

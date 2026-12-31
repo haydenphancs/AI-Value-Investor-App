@@ -43,6 +43,10 @@ class CryptoDetailViewModel: ObservableObject {
         if let cryptoData { return cryptoData }
         return coreData
     }
+
+    /// The price in the header, for the price-alert form.
+    var alertFormPrice: Double? { cryptoData?.currentPrice ?? coreData?.currentPrice }
+
     /// The News tab's feed and its server paging (`NewsFeedPager`, shared by the five tabs).
     @Published private(set) var newsPager = NewsFeedPager()
     /// The rows on screen.

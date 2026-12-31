@@ -40,10 +40,10 @@ struct TrackingHeader: View {
             // The Alerts segment carries the unread-notification badge — the same count the
             // Tracking item in the bottom tab bar shows, through the same `UnreadCountBadge`.
             // A TestFlight tester asked for it: the count was previously only visible on the
-            // tab bar, and only ever refreshed BY the Alerts tab, which clears it on sight.
+            // tab bar, and only ever refreshed BY the Alerts tab.
             //
-            // It is therefore visible only while Assets/Whales is selected, which is the point —
-            // opening Alerts marks everything read and the badge goes away.
+            // On Alerts it stays until Activity has been on the screen: that marks everything
+            // read and the badge goes away.
             SegmentedTabControl(
                 tabs: TrackingTab.allCases,
                 selectedTab: $selectedTab,

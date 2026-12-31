@@ -256,8 +256,9 @@ async def test_each_listed_holder_carries_its_change_and_new_positions_say_new(m
                                                           held=0.045),
             _inst("Seller Fund", -80.0, -4.1)]
     flow = RecentActivitiesFlowSummarySchema(period_description="Apr - Jun 2026",
-                                             quarter_description="Q2", in_flow_in_billions=1.2,
-                                             out_flow_in_billions=0.8)
+                                             quarter_description="Q2", in_flow_in_billions=0.0,
+                                             out_flow_in_billions=12.2, net_flow_in_billions=-12.2,
+                                             institutions_added=2789, institutions_trimmed=3396)
     _serve(monkeypatch, _resp(inst_acts=acts, inst_flow=flow))
     inst = (await cot.fetch_ownership("CRWV"))["institutions"]
     assert inst["largest_institutions"][0].endswith(
@@ -266,7 +267,34 @@ async def test_each_listed_holder_carries_its_change_and_new_positions_say_new(m
     assert others[0] == "Fresh Capital LP: a NEW position in the quarter, worth about $45.00 million"
     assert "+100" not in others[0], "a new position never reads as 'doubled'"
     assert others[1] == "Seller Fund: -4.1% shares in the quarter (sold about $80.00 million)"
-    assert inst["quarter_flow"].startswith("Q2 (Apr - Jun 2026): about $1.20 billion bought and $800.00 million sold")
+    assert inst["quarter_flow"] == (
+        "Q2 (Apr - Jun 2026): all 13F filers together cut a net $12.20 billion of stock (change in "
+        "shares held, at the quarter-end price); 2,789 institutions added or opened a position, "
+        "3,396 trimmed or closed one")
+
+
+@pytest.mark.parametrize("fields,text", [
+    # Only the listed holders could be added up: said so, never passed off as the whole quarter.
+    (dict(net_flow_in_billions=0.4, listed_holders_only=True),
+     "the institutions listed here added a net $400.00 million of stock"),
+    # A quarter with a split has no counts; counts without a total stand alone.
+    (dict(net_flow_in_billions=1.0), "all 13F filers together added a net $1.00 billion of stock"),
+    (dict(institutions_added=0, institutions_trimmed=4),
+     "Q2: 0 institutions added or opened a position, 4 trimmed or closed one"),
+])
+def test_the_quarter_text_states_only_what_is_known(fields, text):
+    out = cot._flow_text(RecentActivitiesFlowSummarySchema(quarter_description="Q2", **fields))
+    assert text in out
+    assert "bought" not in out and "sold" not in out and "None" not in out
+
+
+@pytest.mark.parametrize("fields", [{}, dict(net_flow_in_billions=0.0),
+                                    dict(net_flow_in_billions=float("nan")),
+                                    dict(institutions_added=5)])
+def test_no_known_figure_no_text(fields):
+    flow = RecentActivitiesFlowSummarySchema.model_construct(**{
+        **RecentActivitiesFlowSummarySchema().model_dump(), **fields})
+    assert cot._flow_text(flow) is None
 
 
 @pytest.mark.asyncio
@@ -333,6 +361,43 @@ def test_the_holders_build_stamps_only_real_float_figures():
         assert stamped.get("free_float_percent") is None and stamped.get("float_shares") is None
         assert stamped.get("float_as_of") is None
     assert _float_stamps(None) == {} and _float_stamps("x") == {}
+
+
+@pytest.mark.asyncio
+async def test_the_float_is_the_newest_one_the_app_has_read(monkeypatch):
+    """The ownership build is kept for a day; the stock page can have read a newer row since. Both
+    blocks and the insiders' share follow it (2026-12-28: Home and the page had shown 97.3% and
+    85.60% of one stock's free shares sold short)."""
+    from app.services.free_float import newest_float_row
+
+    async def _short(sym):
+        return {"shares_short": 30_433_963, "settlement_date": "2026-12-15"}
+    monkeypatch.setattr(cot, "_load_short_interest", _short)
+    old = {"float_shares": 31_268_840, "outstanding_shares": 53_581_878, "company_shares": 53_581_878,
+           "free_float_percent": 58.36, "float_as_of": "2026-12-26"}
+    _serve(monkeypatch, _resp(detail_extra=old))
+    before = await cot.fetch_ownership("CRWV")
+    assert before["short_interest"]["percent_of_float"] == 97.33
+    newest_float_row("CRWV", {"floatShares": 35_552_381, "outstandingShares": 53_581_878,
+                              "freeFloat": 66.35, "date": "2026-12-27 03:11:30"})
+    after = await cot.fetch_ownership("CRWV")
+    assert after["short_interest"]["percent_of_float"] == 85.6
+    assert after["float"]["as_of"] == "2026-12-27" and after["float"]["free_float_percent"] == 66.35
+    assert after["institutions"]["insiders_percent"] == 33.65
+
+
+@pytest.mark.asyncio
+async def test_a_float_from_before_new_shares_were_issued_is_not_stated(monkeypatch):
+    async def _short(sym):
+        return {"shares_short": 100_792_724, "settlement_date": "2026-12-15"}
+    monkeypatch.setattr(cot, "_load_short_interest", _short)
+    _serve(monkeypatch, _resp(detail_extra={
+        "float_shares": 130_148_378, "outstanding_shares": 133_910_243, "free_float_percent": 97.19,
+        "float_as_of": "2026-12-27", "company_shares": 298_177_938}))
+    out = await cot.fetch_ownership("CRWV")
+    assert out["float"]["available"] is False and "do not fit" in out["float"]["note"]
+    assert "percent_of_float" not in out["short_interest"]
+    assert out["short_interest"]["shares_short"] == "100.79 million shares"
 
 
 # ── short interest ──────────────────────────────────────────────────────────────────────
@@ -504,8 +569,8 @@ async def test_forty_insiders_and_full_side_lists_fit_and_everyone_is_shown_or_n
                                            public_other_percent=20.3,
                                            top_10_owners=Top10OwnersSchema(institutions=insts))
     acts = [_inst(f"Institution With A Long Name {i} " + "x" * 40, 10.0 + i, 1.5) for i in range(15)]
-    flow = RecentActivitiesFlowSummarySchema(quarter_description="Q2", in_flow_in_billions=1.0,
-                                             out_flow_in_billions=1.0)
+    flow = RecentActivitiesFlowSummarySchema(quarter_description="Q2", net_flow_in_billions=1.0,
+                                             institutions_added=2789, institutions_trimmed=3396)
     _serve(monkeypatch, _resp(people=people, breakdown=breakdown, inst_acts=acts, inst_flow=flow))
     out = await cot.fetch_ownership("CRWV", user_tier="pro")
     from app.config import settings

@@ -2,8 +2,8 @@
 //  ReportKeyManagementTable.swift
 //  ios
 //
-//  Molecule: Key management table with two sub-sections — Top Holders
-//  (10%+ owners, paired with 13G filings) and Officers (sorted by role
+//  Molecule: Key management table with two sub-sections — Top Individual Holders
+//  (people only: 5%+ owners from 13D/G filings; a fund is never listed) and Officers (sorted by role
 //  rank: CEO → CFO → COO → …).
 //
 
@@ -30,7 +30,7 @@ struct ReportKeyManagementTable: View {
                 .foregroundColor(AppColors.textSecondary)
 
             if !management.topHolders.isEmpty {
-                managerSubsection("Top Holders", management.topHolders, expanded: $showAllTopHolders)
+                managerSubsection("Top Individual Holders", management.topHolders, expanded: $showAllTopHolders)
             }
 
             if !management.officers.isEmpty {
@@ -139,10 +139,13 @@ struct ReportKeyManagementTable: View {
                                 )
                         }
                     }
+                    // "10% Owner through Neos Partners, LP" needs a second line on a phone, and
+                    // the end of it says whose shares these are.
                     Text(manager.title)
                         .font(AppTypography.caption)
                         .foregroundColor(AppColors.textMuted)
-                        .lineLimit(1)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 

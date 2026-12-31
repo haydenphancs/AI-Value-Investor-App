@@ -56,8 +56,8 @@ enum AnalyticsEventName: String {
     case lessonCompleted = "lesson_completed"
     case audioPlayed = "audio_played"
     /// First-run funnel. `onboardingCompleted` carries `count` — the activation
-    /// metric, since a populated watchlist is what makes Updates, the Home strip,
-    /// and push relevant at all.
+    /// metric, since a filled Tracking tab is what makes Updates and push relevant
+    /// at all. It counts the picks that were kept, not the taps (from 1.06).
     case onboardingCompleted = "onboarding_completed"
     case onboardingSkipped = "onboarding_skipped"
     /// Personalized explanations opted in / out. Deliberately property-less: the point

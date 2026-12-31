@@ -23,7 +23,17 @@ class TrackingViewModel: ObservableObject {
     /// The early re-ask after a feed the server answered at its time budget (`complete` false):
     /// `scheduleFeedCatchUp`. Cancelled with the poll, on an identity change and when this
     /// view model is released.
-    private var feedCatchUpTask: Task<Void, Never>?
+    private var feedCatchUpTask: Task<Void, Never>? {
+        didSet {
+            let isWaiting: Bool = feedCatchUpTask != nil
+            if isAskingForTheRest != isWaiting { isAskingForTheRest = isWaiting }
+        }
+    }
+    /// `feedCatchUpTask` is there: the last answer was partial, and the rest is on its way.
+    @Published private(set) var isAskingForTheRest = false
+    /// The last answer could say which reports are coming (`upcomingKnown`), whatever else in it
+    /// was late: a row's sparkline takes nothing away from "Nothing scheduled".
+    private var lastFeedKnewUpcoming = true
     /// Re-asks that actually RAN in a row for partial answers; a complete answer, a stopped
     /// poll (the tab went away) and an identity change reset it.
     private var feedCatchUpsInARow = 0
@@ -838,6 +848,16 @@ class TrackingViewModel: ObservableObject {
     var holdingsErrorMessage: String? {
         if let feedError = assetsErrorMessage { return feedError }
         return portfolioStore.hasLiveData ? nil : portfolioStore.loadErrorMessage
+    }
+
+    /// What is coming up is not known yet, and an answer that may say it is on its way.
+    var isAskingForUpcoming: Bool { isAskingForTheRest && !lastFeedKnewUpcoming }
+
+    /// Why no card under Upcoming does not mean there is none: no live answer yet, or one that
+    /// could not say. Nil once one could.
+    var digestProblem: String? {
+        if hasLiveHoldings && lastFeedKnewUpcoming { return nil }
+        return (hasLiveHoldings ? nil : holdingsErrorMessage) ?? "We couldn't load what's coming up."
     }
 
     /// A load (or pull-to-refresh) is on the wire for the Holdings list.
@@ -1920,6 +1940,7 @@ class TrackingViewModel: ObservableObject {
             self.alertsRevision &+= 1
             self.lastLiveFeedBody = body
             self.hasLiveFeed = true
+            self.lastFeedKnewUpcoming = feed.upcomingKnown ?? feedComplete
             self.feedOffersOvernight = feed.overnightEnabled ?? false
             self.lastFeedBuildAt = Date()
             self.assetsErrorMessage = nil

@@ -130,7 +130,8 @@ def _a_visit_ends(src: str) -> None:
 def _the_tab_ends_the_visit(src: str) -> None:
     change = _block(src, ".onChange(of: isActiveTab)")
     assert "if !isActive { notifications.endViewingSession() }" in change
-    assert "endViewingSession()" in _block(src, ".onDisappear")
+    # The page's own: the Activity header has an `.onDisappear` too, for what is on the screen.
+    assert "        .onDisappear { notifications.endViewingSession() }\n" in src
 
 
 def _only_a_landed_page_is_marked_read(src: str) -> None:
@@ -698,8 +699,12 @@ _CASES = [
     (_only_a_landed_page_is_marked_read, _TAB, [
         ("{ Task { await loadAll() } }\n                .padding",
          "{ notifications.load() }\n                .padding"),
-        ("if await notifications.loadAndWait() {\n            await notifications.markAllReadOnView()\n        }\n        await priceAlerts.load()",
-         "_ = await notifications.loadAndWait()\n        await notifications.markAllReadOnView()\n        await priceAlerts.load()"),
+        ("if await notifications.loadAndWait() {\n            if activityIsInFront {\n"
+         "                await notifications.markAllReadOnView()\n            } else {\n"
+         "                waitingPageUnread = appState.unreadNotificationCount\n            }\n        }\n"
+         "        await priceAlertsLoad\n        await digestLoad",
+         "_ = await notifications.loadAndWait()\n        await notifications.markAllReadOnView()\n"
+         "        await priceAlertsLoad\n        await digestLoad"),
     ]),
     (_load_reports_whether_it_landed, _VM, [
         (" && lastLoadApplied && visit == viewingEpoch", ""),

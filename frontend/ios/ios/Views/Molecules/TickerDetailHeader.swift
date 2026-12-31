@@ -45,27 +45,7 @@ struct TickerDetailHeader: View {
                 }
                 .buttonStyle(PlainButtonStyle())
 
-                // Ticker symbol (always visible)
-                Text(tickerSymbol)
-                    .font(AppTypography.heading)
-                    .foregroundColor(AppColors.textPrimary)
-
-                // Price (shown when pinned/scrolled).
-                //
-                // MUST stay one line. An index quote is five digits plus decimals
-                // ("$26541.35" on ^IXIC, vs "$771.10" for an ETF), which wrapped onto a second
-                // line and pushed the header taller than the ticker symbol beside it. It only
-                // became visible once the pin state was made reliable — before that this label
-                // was mostly never shown. Shrink-to-fit rather than truncate: a clipped price
-                // is a wrong number, and a wrong number is worse than a small one.
-                if let price = tickerPrice {
-                    Text(price)
-                        .font(AppTypography.body)
-                        .foregroundColor(AppColors.textSecondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .transition(.opacity.combined(with: .move(edge: .leading)))
-                }
+                symbolAndPrice
             }
 
             Spacer()
@@ -139,6 +119,43 @@ struct TickerDetailHeader: View {
         }
         .padding(.horizontal, AppSpacing.sm)
     }
+
+    /// Side by side while both fit, else the price under the symbol. Beside the icons there is
+    /// room for little more than "AAPL $345.67", and the symbol, which was free to wrap, broke
+    /// inside the word ("GOOG / L").
+    private var symbolAndPrice: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: AppSpacing.xs) { symbolThenPrice }
+            VStack(alignment: .leading, spacing: 0) { symbolThenPrice }
+        }
+    }
+
+    @ViewBuilder
+    private var symbolThenPrice: some View {
+        // Ticker symbol (always visible)
+        Text(tickerSymbol)
+            .font(AppTypography.heading)
+            .foregroundColor(AppColors.textPrimary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+
+        // Price (shown when pinned/scrolled).
+        //
+        // MUST stay one line. An index quote is five digits plus decimals
+        // ("$26541.35" on ^IXIC, vs "$771.10" for an ETF), which wrapped onto a second
+        // line and pushed the header taller than the ticker symbol beside it. It only
+        // became visible once the pin state was made reliable — before that this label
+        // was mostly never shown. Shrink-to-fit rather than truncate: a clipped price
+        // is a wrong number, and a wrong number is worse than a small one.
+        if let price = tickerPrice {
+            Text(price)
+                .font(AppTypography.body)
+                .foregroundColor(AppColors.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .transition(.opacity.combined(with: .move(edge: .leading)))
+        }
+    }
 }
 
 #Preview {
@@ -149,6 +166,12 @@ struct TickerDetailHeader: View {
             isFavorite: false,
             tickerSymbol: "AAPL",
             tickerPrice: "$178.42"
+        )
+        // All four icons and a longer pair: the price goes under the symbol.
+        TickerDetailHeader(
+            onNotificationTapped: {},
+            tickerSymbol: "^IXIC",
+            tickerPrice: "$26541.35"
         )
     }
     .background(AppColors.background)

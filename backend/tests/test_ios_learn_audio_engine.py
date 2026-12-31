@@ -1106,7 +1106,7 @@ def the_reader_respects_voiceover_and_reduce_motion(s):
            why="the chapter title is no heading, or Back to Top cannot land VoiceOver on it")
     assert ".accessibilityLabel(playButtonLabel)" in header
     label = _block(core, "private var playButtonLabel: String")
-    assert "entitlement.isLocked(bookEpisode)" in label and "isPreparingAudio" in label, (
+    assert "entitlement.offersPlan(for: bookEpisode)" in label and "isPreparingAudio" in label, (
         'the play button says "Play this core" over a lock and over a spinner')
     assert ".accessibilityAddTraits(.isHeader)" in _block(core, "private struct CoreHeadingView: View")
     assert ".accessibilityAddTraits(.isHeader)" in _block(s["read_along"], "if block.isHeading {")

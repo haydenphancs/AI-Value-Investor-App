@@ -9,8 +9,8 @@
 import SwiftUI
 
 struct SmartMoneyFlowLegend: View {
-    // Defaults match the dollar-denominated tabs (Insider/Congress). The
-    // hedge-fund tab is in shares, so it passes "Shares Bought/Sold".
+    // The caller names what its bars are: volumes in dollars (Congress), shares bought and
+    // sold (Insider), or the net of a quarter (Institutions).
     var buyLabel: String = "Buy Volume"
     var sellLabel: String = "Sell Volume"
     var font: Font = AppTypography.caption

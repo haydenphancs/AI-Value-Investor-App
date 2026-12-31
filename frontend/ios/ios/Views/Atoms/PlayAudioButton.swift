@@ -59,9 +59,9 @@ struct PlayAudioButton: View {
                 // Narration is Pro/Max. The engine refuses a locked episode and raises the
                 // paywall (see LearnAudioEntitlement), so the control stays tappable — it just
                 // has to LOOK like an offer rather than a broken play button.
-                Image(systemName: isLocked ? "lock.fill" : (showsPause ? "pause.fill" : "play.fill"))
+                Image(systemName: offersPlan ? "lock.fill" : (showsPause ? "pause.fill" : "play.fill"))
                     .font(.system(size: size.iconSize, weight: .semibold))
-                    .offset(x: (showsPause || isLocked) ? 0 : 1)
+                    .offset(x: (showsPause || offersPlan) ? 0 : 1)
 
                 if style != .minimal {
                     Text(buttonLabel)
@@ -77,11 +77,11 @@ struct PlayAudioButton: View {
         .buttonStyle(PlainButtonStyle())
     }
 
-    /// Whether this episode's narration is behind the caller's plan.
-    private var isLocked: Bool { entitlement.isLocked(episode) }
+    /// This episode's narration is behind the caller's plan, and that plan has been read.
+    private var offersPlan: Bool { entitlement.offersPlan(for: episode) }
 
     private var buttonLabel: String {
-        if isLocked {
+        if offersPlan {
             return "Listen"          // the offer, not an error — the tap opens the plan sheet
         } else if showsPause {
             return "Pause"
@@ -161,14 +161,15 @@ struct LargePlayButton: View {
                         .fill(AppColors.mediaSurface)
                         .frame(width: 48, height: 48)
 
-                    Image(systemName: entitlement.isLocked(episode)
+                    Image(systemName: entitlement.offersPlan(for: episode)
                           ? "lock.fill" : (showsPause ? "pause.fill" : "play.fill"))
                         .font(AppTypography.iconMedium).fontWeight(.bold)
                         // NOT `AppColors.background`: that is #F4F5F8 in light, so this
                         // play triangle measured 1.09:1 on its own white circle and was
                         // simply invisible on every Money Moves hero in light mode.
                         .foregroundColor(AppColors.textOnMediaSurface)
-                        .offset(x: showsPause ? 0 : 2)
+                        // The nudge centers the play triangle. A lock is already centered.
+                        .offset(x: showsPause || entitlement.offersPlan(for: episode) ? 0 : 2)
                 }
 
                 // The playing indicator lives HERE, immediately right of the button, rather
@@ -189,7 +190,7 @@ struct LargePlayButton: View {
                         // — the Listen Now / Now Playing row was invisible in light mode. The
                         // button's own circle keeps `textOnMediaSurface`: that IS on a filled
                         // white disc, so it is the one part that really is on-accent.
-                        Text(entitlement.isLocked(episode)
+                        Text(entitlement.offersPlan(for: episode)
                              ? "Listen with Pro"
                              : (showsPause ? "Now Playing"
                                 : (audioManager.savedResumePoint(for: episode) != nil ? "Resume" : "Listen Now")))

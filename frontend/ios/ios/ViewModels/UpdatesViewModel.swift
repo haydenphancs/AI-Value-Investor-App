@@ -1828,6 +1828,7 @@ final class UpdatesViewModel: ObservableObject {
            shown.isAIGenerated == fresh.isAIGenerated {
             shown.isStale = fresh.isStale
             shown.isRefreshing = fresh.isRefreshing
+            shown.newerStories = fresh.newerStories
             insightSummary = shown
         } else {
             insightSummary = card

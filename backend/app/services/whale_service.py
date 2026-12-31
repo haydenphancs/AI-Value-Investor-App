@@ -69,7 +69,9 @@ from app.services._whale_common import (
     ACTIVITY_LATE,
     ACTIVITY_UNKNOWN,
     DATA_SOURCE_13F,
+    complete_name_lines,
     congress_range_from_insights,
+    without_name_lines,
     snapshot_db_row,
     thirteen_f_holdings,
     thirteen_f_raw_hash,
@@ -216,7 +218,9 @@ _ASSET_TYPE_CHUNK = 150
 #
 # 2: rows built from a truncated trades read (cards with no trades and a midpoint figure),
 #    with a range re-summed from capped rows, or with `asset_type` never set.
-WHALE_PROFILE_SHAPE = 2
+# 3: "Exited: V, MA, UNH" that did not say how many it leaves out, and a politician's guessed
+#    weights, trade types and "New positions" line.
+WHALE_PROFILE_SHAPE = 3
 _PROFILE_SHAPE_KEY = "_shape"      # ignored by `WhaleProfileResponse`, an older build included
 
 # How far a sector breakdown may sum from 100% before it is corrected. Wide enough to
@@ -2791,6 +2795,12 @@ class WhaleService:
         capped or doubled rows showed a different figure from the line beside it. A filing
         whose buys and sells balance has NO range. 13F groups leave all three ``None`` and
         keep the precise ``net_amount``.
+
+        A politician's trades go out without weights: what a member holds is not disclosed, so
+        "0.10% → 0.00%" was a guess from the trades we happen to have. 0.0 on both sides, never
+        null: every version of the app hides the line then, and an old one cannot decode a null.
+        Their type only tells a purchase from a sale, never "New" or "Closed", whatever is stored:
+        older apps fill tabs of that name from it, and what a member held before is not known.
         """
         # `or`-form: `net_action` is NOT NULL in the schema today, but this method also
         # receives untyped SNAPSHOT dicts where it can genuinely be absent or null, and
@@ -2833,6 +2843,14 @@ class WhaleService:
                     if low > 0 or (high is not None and high > 0):
                         net_amount_range = format_amount_range(low, high)
 
+        if _is_politician_filing(tg, trades):
+            insights = without_name_lines(tg.get("insights"))
+            for t in trades:
+                t.previous_allocation = t.new_allocation = 0.0
+                t.trade_type = "Increased" if t.action == "BOUGHT" else "Decreased"
+        else:
+            insights = complete_name_lines(tg.get("insights"), trades, trade_count)
+
         return WhaleTradeGroupResponse(
             id=group_id,
             date=tg.get("date") or "",
@@ -2843,7 +2861,7 @@ class WhaleService:
             disclosure_date=disclosure_date,
             transaction_date=transaction_date,
             summary=tg.get("summary"),
-            insights=tg.get("insights") or [],
+            insights=insights,
             trades=_largest_trades(trades) if card else trades,
         )
 
@@ -3900,6 +3918,18 @@ def _trade_symbol(trade: Mapping[str, Any]) -> str:
     if not trade.get("amount_range"):
         return ticker
     return normalize_congress_ticker(ticker) or ticker
+
+
+def _is_politician_filing(group: Mapping[str, Any], trades: List[WhaleTradeResponse]) -> bool:
+    """Whether a trade group is a member of Congress's. Only theirs has a disclosure date or a
+    disclosed range: on the group, on a trade, or in its own line, which is all that is left of
+    a filing whose trades were never stored."""
+    return bool(
+        group.get("disclosure_date") or group.get("net_amount_range")
+        or any(t.amount_range or t.disclosure_date for t in trades)
+        or any(congress_range_from_insights(group.get("insights"), side)
+               for side in ("BOUGHT", "SOLD"))
+    )
 
 
 def _largest_trades(trades: List[WhaleTradeResponse]) -> List[WhaleTradeResponse]:

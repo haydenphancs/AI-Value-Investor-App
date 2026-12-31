@@ -95,6 +95,7 @@ struct ThemeDetailView: View {
         }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topInset = $0 }
         .navigationBarHidden(true)
+        .backSwipe { dismiss() }
         // A cover hides the root's player, so this screen draws its own.
         .globalAudioOverlay(token: playerToken, showBottomMiniPlayer: true)
         .task { await viewModel.load() }

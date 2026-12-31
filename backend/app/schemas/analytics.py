@@ -51,8 +51,9 @@ ALLOWED_EVENTS: frozenset[str] = frozenset({
     "lesson_completed",
     "audio_played",
     # First-run funnel. `onboarding_completed` carries the ticker count, which is
-    # THE activation number for this app: a populated watchlist is what makes
-    # Updates, the personalized Home strip, and (later) push relevant at all.
+    # THE activation number for this app: a filled Tracking tab is what makes
+    # Updates and push relevant at all. From 1.06 it counts the picks that were
+    # kept; older builds count the taps.
     "onboarding_completed",
     "onboarding_skipped",
     # Personalized-explanations opt-in / withdrawal. Property-less on purpose: the value

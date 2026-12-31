@@ -384,11 +384,13 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
         case .insufficientCredits(let required, let available):
             // required <= 0 → the amount/balance wasn't plumbed (the backend
             // INSUFFICIENT_CREDITS path carries no required/available on businessError):
-            // show a generic upgrade message instead of a nonsensical "requires 0 credits".
+            // show the general sentence instead of a nonsensical "needs 0 credits". Both say what
+            // the button under them does (`actionTitle`): it adds credits, it does not change a plan.
             if required <= 0 {
-                return "You don't have enough credits. Upgrade your tier or wait for the monthly reset."
+                return "You don't have enough credits. Add credits or wait for the monthly reset."
             }
-            return "This action requires \(required) credits, but you only have \(available). Upgrade your plan to get more."
+            let price: String = required == 1 ? "1 credit" : "\(required) credits"
+            return "This needs \(price), and you have \(available). Add credits to continue."
         case .planUpgradeRequired(let message):
             // The backend's own copy verbatim — it knows WHICH limit was hit and stays
             // number-free so the plan table is the only place the numbers live.
@@ -556,6 +558,13 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
         case .cancelled:
             return .goBack
         }
+    }
+
+    /// The words on the button under this error. `.upgrade` opens the credit packs, whose own title
+    /// is "Add Credits", so someone out of credits reads that and not "Upgrade".
+    var actionTitle: String {
+        if case .insufficientCredits = self { return "Add Credits" }
+        return suggestedAction.buttonTitle
     }
 
     /// Nobody is waiting for this result any more, so it must never reach a toast, a banner or
@@ -800,9 +809,9 @@ enum AppError: Error, Identifiable, Equatable, Sendable {
         case .businessError(let code, let message):
             // Map backend error codes. The backend emits the flat code INSUFFICIENT_CREDITS
             // (HTTP 402). required/available aren't carried on businessError, so this uses the
-            // generic-upgrade branch of .insufficientCredits (required==0 → no "requires 0
-            // credits" copy) while still giving the "Insufficient Credits" title + "Upgrade"
-            // action instead of a generic .apiError.
+            // general sentence of .insufficientCredits (required==0 → no "needs 0 credits"
+            // copy) while still giving the "Insufficient Credits" title + "Add Credits"
+            // button instead of a generic .apiError.
             if code == "INSUFFICIENT_CREDITS" {
                 return .insufficientCredits(required: 0, available: 0)
             }

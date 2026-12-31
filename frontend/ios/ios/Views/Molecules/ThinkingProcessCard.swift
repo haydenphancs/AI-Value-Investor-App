@@ -266,7 +266,7 @@ struct ThinkingProcessCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// A grounding pill (what the answer read on this screen). Not a link.
+    /// A grounding pill: what the answer read on this screen, or data it was built from. Not a link.
     private func sourcePill(_ source: ChatSource) -> some View {
         HStack(spacing: 3) {
             Image(systemName: "doc.text.magnifyingglass")

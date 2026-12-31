@@ -236,9 +236,14 @@ class RevenueForecastResponse(BaseModel):
 
 class InsiderTransactionResponse(BaseModel):
     type: str  # "Buys" | "Sells"
+    # Trades: one person, one trade day, one direction. A report built before 2026-12-28
+    # counted the price lines of the filings ("67 insider sales" were 10 sales by 4 people).
     count: int
     shares: str
     value: str
+    # How many different people those trades are by. None when a filing names nobody, and on
+    # every report built before 2026-12-28.
+    people: Optional[int] = None
 
 
 class CapitalAllocationResponse(BaseModel):
@@ -356,7 +361,9 @@ class PriceActionResponse(BaseModel):
     # Volatility-aware additions (optional so older cached reports decode).
     # `tier` is the user-facing label (Typical/Notable/Unusual/Extreme).
     # `z_score`, `sigma_daily_pct`, `expected_band_pct` back the sub-label
-    # "Normal range: ±X% (Y% daily σ)" on iOS.
+    # "Normal range: ±X% (Y% daily σ)" on iOS. The band is ONE sigma over the window, the
+    # line where `tier` turns from Typical to Notable (two on a report stored before
+    # 2026-12-28, corrected on read by `report_display_patches`).
     tier: Optional[str] = None
     z_score: Optional[float] = None
     sigma_daily_pct: Optional[float] = None

@@ -376,6 +376,76 @@ async def test_an_old_count_of_one_class_needs_the_history(monkeypatch):
         "history", _CIK, "EntityCommonStockSharesOutstanding", "dei")
 
 
+# NuScale's covers, newest first (class A, class B, the day they are counted on).
+_SMR_COVERS = [(410_568_229, 19_332_018, "Oct. 30, 2026"), (410_389_522, 19_333_750, "Jul. 30, 2026"),
+               (346_105_785, 19_375_371, "Apr. 30, 2026"), (318_603_143, 19_413_185, "Feb. 20, 2026"),
+               (167_659_304, 130_817_571, "Oct. 31, 2025")]
+
+
+def _smr_pages(covers=_SMR_COVERS):
+    return [cover_html([(CLASS_A, a, "SMR"), (CLASS_B, b)], dates=("Sep. 30, 2026", day))
+            for a, b, day in covers]
+
+
+async def _ask_smr(service):
+    return await _ask(service, count=298_177_938, stated=410_458_377, symbol="SMR")
+
+
+@pytest.mark.asyncio
+async def test_an_old_count_of_two_classes_is_shown_by_the_covers_of_a_year(monkeypatch):
+    """SEC keeps no history of a company with two classes, so its earlier covers are read."""
+    service = install(monkeypatch, *_smr_pages())
+    rows = await _ask_smr(service)
+    assert rows.profile["mktCap"] == pytest.approx(410_568_229 * 100) and rows.settled
+    assert service._client.kinds() == ["submissions"] + ["page"] * 5
+    record = service._records["SMR"]
+    # The newest filing is the one the answer rests on, not the last one read.
+    assert (record.reason, record.accession) == ("old_count", "0009999999-26-000100")
+    await _ask_smr(service)
+    assert len(service._client.calls) == 6, "remembered: the covers are read once"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("covers, reads", [
+    (_SMR_COVERS[:3], 3),                                                      # listed this year
+    ([_SMR_COVERS[0], *[(200e6, 98e6, d) for _, _, d in _SMR_COVERS[1:]]], 5),  # as low before
+])
+async def test_without_that_year_fmps_figure_stands(monkeypatch, covers, reads):
+    service = install(monkeypatch, *_smr_pages(covers))
+    rows = await _ask_smr(service)
+    assert rows.profile["mktCap"] == 298_177_938 * 100 and rows.settled
+    assert service._records["SMR"].whole is None
+    assert service._client.kinds() == ["submissions"] + ["page"] * reads
+
+
+@pytest.mark.asyncio
+async def test_covers_that_cannot_be_compared_are_left_out(monkeypatch):
+    """No page, an unreadable count, another number of classes: three covers are left, enough."""
+    pages = _smr_pages()
+    odd = [None, cover_html([(CLASS_A, "about 1,000"), (CLASS_B, 5e6)], symbol="SMR"),
+           cover_html([((None, ""), 9e6)], symbol="SMR")]
+    for i, page in enumerate(odd):
+        service = install(monkeypatch, *pages[:2], page, *pages[2:])
+        rows = await _ask_smr(service)
+        assert rows.profile["mktCap"] == pytest.approx(410_568_229 * 100), i
+
+
+@pytest.mark.asyncio
+async def test_covers_older_than_the_year_are_not_read(monkeypatch):
+    pages = _smr_pages() + _smr_pages([(150e6, 131e6, "Jul. 31, 2025"), (140e6, 132e6, "Apr. 30, 2025")])
+    service = install(monkeypatch, *pages)
+    assert (await _ask_smr(service)).profile["mktCap"] == pytest.approx(410_568_229 * 100)
+    assert service._client.kinds() == ["submissions"] + ["page"] * 5
+
+
+@pytest.mark.asyncio
+async def test_a_failed_cover_read_is_tried_again_and_nothing_is_remembered(monkeypatch):
+    service = install(monkeypatch, *_smr_pages()[:3], SECUnavailableException("503"))
+    rows = await _ask_smr(service)
+    assert rows.profile["mktCap"] == 298_177_938 * 100 and rows.settled is False
+    assert "SMR" not in service._records
+
+
 @pytest.mark.asyncio
 async def test_a_page_too_old_for_today_is_not_asked_for_its_history(monkeypatch):
     service = install(monkeypatch, one_class(396.3e6, dates=("Jun. 30, 2026", "Jul. 02, 2026")),
@@ -534,6 +604,38 @@ async def test_a_large_table_is_read_in_pages(monkeypatch):
     service = install(monkeypatch, table=FakeTable(rows), clock=clock)
     await service.load()
     assert len(service._records) == 2300 and service._supabase.reads == 3
+
+
+@pytest.mark.asyncio
+async def test_what_the_first_rule_could_not_see_is_asked_again(monkeypatch):
+    """Until 2026-12-28 an old count of a company with two classes was stored as "no class
+    matches", good for a month. A row of that rule is not read, so SEC is asked again."""
+    clock = Clock()
+    record = css._Record("SMR", 298_177_938, 410_458_377, "no_class_matches", clock.now)
+    first = dict(css._to_row(record), rule_version=1)
+    service = install(monkeypatch, *_smr_pages(), table=FakeTable([first]), clock=clock)
+    await service.load()
+    assert service._records == {}
+    assert (await _ask_smr(service)).profile["mktCap"] == pytest.approx(410_568_229 * 100)
+    await settled_writes(service)
+    stored = service._supabase.rows["SMR"]
+    assert (stored["rule_version"], stored["reason"]) == (2, "old_count")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version, reason, kept", [
+    (1, "class_left_out", True), (1, "unclear", True), (1, "no_class_matches", False),
+    (css.RULE_VERSION, "no_class_matches", True), (css.RULE_VERSION, "class_left_out", True),
+    (0, "class_left_out", False), (None, "class_left_out", False),
+])
+async def test_an_older_rows_answer_stays_while_todays_rules_give_it(monkeypatch, version, reason, kept):
+    """Lists only look in memory: with every older row ignored, Home and Tracking showed FMP's
+    wrong cap again after a deploy, until somebody opened the company's page."""
+    clock = Clock()
+    row = dict(css._to_row(css._Record("UPS", 720e6, 850e6, reason, clock.now)), rule_version=version)
+    service = install(monkeypatch, table=FakeTable([row]), clock=clock)
+    await service.load()
+    assert set(service._records) == ({"UPS"} if kept else set())
 
 
 @pytest.mark.asyncio

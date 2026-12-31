@@ -1599,8 +1599,8 @@ def test_the_claim_docstring_names_the_plan_that_re_renders():
 #
 # When this fails: bump `PDF_RENDER_VERSION` and add the printed fingerprint for the NEW
 # version below — stored files re-render on their next open. Before any file at the current
-# version has been DEPLOYED, re-pinning the CURRENT version's entry is enough (versions 2 and 3
-# both shipped on 2026-12-22, so a change now needs version 4).
+# version has been DEPLOYED, re-pinning the CURRENT version's entry is enough (versions 2, 3 and
+# 4 have all shipped).
 
 _PINNED_PYTHON = (3, 11)
 _PINNED_FINGERPRINTS = {
@@ -1616,6 +1616,10 @@ _PINNED_FINGERPRINTS = {
     # "other" as "Other" (MERGE-1), so a stored report's lone "OTHER [member]" prints "Other",
     # as the app shows it. Version-3 files re-render on their next open.
     4: "6bd5141bb4c370c9a50808457472860fb0f5e3c995746f1480672080c17a3875",
+    # 5 (2026-12-28, after version 4 went live): `report_display_patches` halves the "Normal
+    # Range" of a report stored with a two-sigma one, and the table of people is headed "Top
+    # Individual Holders", as in the app.
+    5: "8afaff778f10a0c61a013e4276ce8e83ffdeaee24412e6e90c4b1d9cdabb3c2a",
 }
 
 _STORE_NAMES = frozenset({

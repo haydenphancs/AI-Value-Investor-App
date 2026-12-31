@@ -292,6 +292,7 @@ struct TickerDetailView: View {
         .sheet(isPresented: $showPriceAlerts) {
             // A delisted listing gets no add form: its price no longer moves (Phase 2).
             PriceAlertsSheet(ticker: tickerSymbol, assetType: "stock",
+                             currentPrice: viewModel.tickerData?.currentPrice ?? viewModel.coreData?.currentPrice,
                              isDelisted: viewModel.delisting != nil)
                 // A sheet draws ABOVE the root's error toast, so a refused add, toggle or delete
                 // was never seen (`ErrorPresentationHost`).
@@ -347,7 +348,10 @@ struct TickerDetailView: View {
         }
         .sheet(isPresented: $showTechnicalAnalysisDetail) {
             if let detailData = viewModel.technicalAnalysisDetailData {
-                TechnicalAnalysisDetailView(detailData: detailData)
+                TechnicalAnalysisDetailView(
+                    detailData: detailData,
+                    livePrice: viewModel.tickerData?.currentPrice ?? viewModel.coreData?.currentPrice
+                )
             } else {
                 Group {
                     if viewModel.isTechnicalDetailLoading {

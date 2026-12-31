@@ -606,9 +606,10 @@ def test_a_big_move_gets_the_price_line_and_no_already_explained_block(svc):
 def test_the_market_prompts_are_byte_identical_to_the_golden_capture(svc):
     """The price rule is for tickers only (owner, 2026-10-09: "Tickers only"). The market
     card's card and repair prompts were captured BEFORE the v8 edit; any drift here means
-    the ticker change leaked into the market card. The ONE intended market change since:
-    the points line (owner, 2026-10-09: "ideally 2 - 3 bullet points"), re-captured after
-    a diff showed it was the only changed line."""
+    the ticker change leaked into the market card. The TWO intended market changes since,
+    each re-captured after a diff showed nothing else had moved: the points line (owner,
+    2026-10-09: "ideally 2 - 3 bullet points") and the INDEX MOVES rule of the card prompt
+    (2026-12-30: "the S&P 500 up nearly 7% in the past week", days later)."""
     from pathlib import Path
 
     from app.services.insight_conclusion import ConclusionCheck

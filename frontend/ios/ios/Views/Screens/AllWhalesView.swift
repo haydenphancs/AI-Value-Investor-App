@@ -91,6 +91,9 @@ struct AllWhalesView: View {
                             TextField("Search whales...", text: $searchText)
                                 .font(AppTypography.body)
                                 .foregroundColor(AppColors.textPrimary)
+                                // Names are not dictionary words: "Akre" became "Kate".
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
                                 .focused($isSearchFocused)
 
                             if !searchText.isEmpty {

@@ -75,6 +75,9 @@ from app.services.stock_overview_service import get_stock_overview_service
 from app.services.valuation_snapshot_service import gate_caydex_estimate
 from app.services.analyst_service import get_analyst_service
 from app.services.company_shares_service import get_company_shares_service
+from app.services.free_float import (
+    company_count, float_row_problem, newest_float_row, short_percent_of_float,
+)
 from app.services.earnings_service import get_earnings_service
 from app.schemas.earnings import EarningsResponse
 from app.schemas.growth import GROWTH_CHAT_ONLY_SERIES, GrowthResponse
@@ -709,14 +712,26 @@ async def get_stock_details(ticker: str):
             digits = emp.replace(",", "").strip()
             response["full_time_employees"] = int(digits) if digits.isdigit() else None
 
-        # Float & insider % from shares-float endpoint
-        if isinstance(shares_float, dict) and shares_float:
-            float_shares = shares_float.get("floatShares")
-            free_float = shares_float.get("freeFloat")
+        # Float, insider % and short % of float: the reading and the rule of every other screen
+        # (`free_float`); a row that cannot be right shows none of the three.
+        float_row = newest_float_row(ticker, shares_float)
+        float_shares = float_row.get("floatShares")
+        company_shares = company_count(profile)
+        problem = float_row_problem(float_row, short_data, company_shares)
+        if problem:
+            logger.warning(
+                "[stock-details-float] %s: float row not used (%s): float=%r of %r, the company has %r",
+                ticker, problem, float_shares, float_row.get("outstandingShares"), company_shares)
+        else:
+            free_float = float_row.get("freeFloat")
             if float_shares is not None:
                 response["float_shares"] = float(float_shares)
             if free_float is not None:
                 response["percent_insiders"] = round(100 - float(free_float), 4)
+        short_percent = short_percent_of_float(
+            short_data, float_shares, outstanding=float_row.get("outstandingShares"), company=company_shares)
+        if short_percent is not None:
+            response["short_percent_float"] = short_percent
 
         # Institutional ownership % from ownership summary — OMITTED (iOS renders "--")
         # when the 13F roll-up is implausible beside the insider block, the same gate the
@@ -725,10 +740,6 @@ async def get_stock_details(ticker: str):
         own_val = _plausible_percent_institutional(inst_summary, response.get("percent_insiders"), ticker)
         if own_val is not None:
             response["percent_institutional"] = own_val
-
-        # Short % of Float from the short-interest integration
-        if isinstance(short_data, dict) and short_data.get("short_percent_of_float") is not None:
-            response["short_percent_float"] = short_data["short_percent_of_float"]
 
         # The "Delisted" label — this route is the detail screen's fallback when /overview
         # fails, so it carries the same four fields (all None unless a delisting is confirmed;

@@ -342,9 +342,10 @@ async def test_holdings_unavailable_gives_an_empty_sheet_never_the_raw_roster():
     assert resp.shareholder_breakdown.top_10_owners.insiders == []
 
 
-def test_the_payload_version_is_9():
-    # 9 (2026-12-21): the breakdown carries `insiders_unknown`.
-    assert hs._HOLDERS_PAYLOAD_VERSION == 10
+def test_the_payload_version_is_11():
+    # 11 (2026-12-28): an institutions quarter carries its net on one side, copied insider
+    # filings count once, people who left are off the insider list.
+    assert hs._HOLDERS_PAYLOAD_VERSION == 11
 
 
 # ── source guards: neither builder reads the raw roster for holdings ──────────────────

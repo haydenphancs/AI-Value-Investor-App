@@ -134,7 +134,7 @@ struct AppSettingsView: View {
                 // The subscription sentence is Apple's account-deletion guidance for apps that sell
                 // auto-renewable subscriptions: billing is Apple's, so deleting the account here
                 // cannot stop it, and the user must be told how to.
-                Text("This action is permanent and cannot be undone. All your research reports, watchlists, and settings will be deleted.\n\nDeleting your account does not cancel a Pro or Max subscription billed by Apple. Cancel it first under Manage Subscription, or in Settings › your name › Subscriptions.\n\nA new account made with the same email, Apple ID or Google account within 90 days won't get the free welcome credits again.")
+                Text("This action is permanent and cannot be undone. All your research reports, watchlists, and settings will be deleted, along with any credits you have left, including credits you bought.\n\nDeleting your account does not cancel a Pro or Max subscription billed by Apple. Cancel it first under Manage Subscription, or in Settings › your name › Subscriptions.\n\nA new account made with the same email, Apple ID or Google account within 90 days won't get the free welcome credits again.")
             }
             // The deletion starts once the sheet is GONE: an instant failure raised its alert
             // while the sheet was still closing, when nothing can be presented. No proof, no
@@ -1067,16 +1067,26 @@ struct AppSettingsView: View {
         //    moment it had actually succeeded.
         guard !isDeleting else { return }
         isDeleting = true
+        // Whose deletion this is. The answer can take a minute, and it is this account's alone.
+        let account = appState.user.profile?.id
         Task {
             defer { isDeleting = false }
             do {
                 try await appState.apiClient.request(endpoint: .deleteAccount(reauthToken: reauthToken))
+                if leftBeforeDeletion(of: account) { return }
                 // Revokes this device's Google grant, then signs out (SOC-04).
                 appState.signOutAfterAccountDeletion()
             } catch {
                 let isUnconfirmed = Self.mayStillHaveDeleted(error)
                 if isUnconfirmed, await accountIsGone() {
+                    if leftBeforeDeletion(of: account) { return }
                     appState.signOutAfterAccountDeletion()
+                    return
+                }
+                guard !appState.hasMovedOn(from: account) else {
+                    // Not the usual report: "your account" would be the one signed in now.
+                    Self.log.warning("deletion not confirmed, and another account is here: \(AppError.from(error).analyticsCode, privacy: .public)")
+                    appState.showToast("We couldn't confirm the account deletion you started. Sign in to that account to check.", type: .error)
                     return
                 }
                 // The alert belongs to this screen. After Back, the failure goes to the toast
@@ -1090,6 +1100,15 @@ struct AppSettingsView: View {
                     : AppError.from(error).message
             }
         }
+    }
+
+    /// True when the deleted account had already left this phone to another one: that one stays
+    /// signed in and is told nothing. Only what the deleted account left behind here goes.
+    private func leftBeforeDeletion(of account: String?) -> Bool {
+        guard appState.hasMovedOn(from: account) else { return false }
+        Self.log.notice("a deletion was answered after another account took over this phone")
+        EndedLearnProgress.drop(for: account)
+        return true
     }
 
     /// A request that timed out or lost its connection may still have been carried out.

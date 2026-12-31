@@ -440,8 +440,9 @@ final class HomeRepository: HomeRepositoryProtocol {
                 title: "Congressional Buys",
                 iconSystemName: "building.columns.fill",
                 accent: AppColors.primaryBlue,
-                headline: { "\(Self.wholeCount($0.value)) members buying" },
-                leaderStat: { "\(Self.wholeCount($0.value)) buys" }
+                // The value counts members, and a disclosed buy can be years old: never "buying".
+                headline: { "\(Self.wholeCount($0.value)) members disclosed buys" },
+                leaderStat: { $0.value == 1 ? "1 member" : "\(Self.wholeCount($0.value)) members" }
             ))
         }
 
@@ -499,7 +500,7 @@ final class HomeRepository: HomeRepositoryProtocol {
     /// `symbol` already replaced by a bullet mask and only the headline row present, so
     /// nothing here needs to hide anything — it carries the flag through so the row can
     /// blur the mask and route the tap to the paywall. `value` survives redaction, which
-    /// is why `headline` still produces a true "3 members buying" on a locked card.
+    /// is why `headline` still produces a true "3 members disclosed buys" on a locked card.
     ///
     /// `leaders` is dropped when locked: the backend sent one masked row, and a list of
     /// bullets is worse than no list. The row never expands anyway.
@@ -742,11 +743,11 @@ final class MockHomeRepository: HomeRepositoryProtocol {
             iconSystemName: "building.columns.fill",
             accent: AppColors.primaryBlue,
             topSymbol: "NVDA",
-            topStat: "7 members buying",
+            topStat: "7 members disclosed buys",
             leaders: [
-                SignalLeader(symbol: "NVDA", companyName: "", stat: "4 buys"),
-                SignalLeader(symbol: "MSFT", companyName: "", stat: "3 buys"),
-                SignalLeader(symbol: "GOOGL", companyName: "", stat: "2 buys"),
+                SignalLeader(symbol: "NVDA", companyName: "", stat: "7 members"),
+                SignalLeader(symbol: "MSFT", companyName: "", stat: "3 members"),
+                SignalLeader(symbol: "GOOGL", companyName: "", stat: "2 members"),
             ]
         ),
         ExclusiveSignal(

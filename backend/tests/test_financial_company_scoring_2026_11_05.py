@@ -556,7 +556,7 @@ def test_the_executive_summary_stays_a_company_overview():
     shell = _shell()
     shell["_scoring_inputs"] = {**vitals, **shell["_scoring_inputs"]}
     job = _jobs(shell)["executive_summary_text"]
-    assert job.postprocess is None
+    assert job.postprocess("A bank.") == "A bank."
     assert job.fallback_value == np_.FALLBACK["executive_summary_text"]
 
 

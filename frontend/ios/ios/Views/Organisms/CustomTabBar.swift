@@ -31,11 +31,14 @@ struct CustomTabBar: View {
     /// not clear the count, and the only surface that could was buried at
     /// `Profile → Notification History`. Tracking owns the data (7 of the 9 notification
     /// kinds fire on a watchlist ticker or a followed investor), and its Alerts segment marks
-    /// everything read on sight.
+    /// everything read once Activity has been on the screen.
     ///
     /// Device-global state, so `AppState` resets it when a session ends; otherwise the next
     /// account inherits the previous user's count.
-    var unreadNotifications: Int = 0
+    ///
+    /// No default, on purpose. Every tab draws its own bar, and while there was one, Home and
+    /// Updates drew theirs without the count, so the badge was missing there.
+    var unreadNotifications: Int
 
     var body: some View {
         HStack(spacing: 0) {
@@ -101,7 +104,7 @@ struct TabBarHeightKey: PreferenceKey {
 #Preview {
     VStack {
         Spacer()
-        CustomTabBar(selectedTab: .constant(.home))
+        CustomTabBar(selectedTab: .constant(.home), unreadNotifications: 3)
     }
     .background(AppColors.background)
 }

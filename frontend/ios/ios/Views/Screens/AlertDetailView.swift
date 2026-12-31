@@ -313,6 +313,7 @@ struct AlertDetailView: View {
             Text(value)
                 .font(AppTypography.bodySmallEmphasis)
                 .foregroundColor(AppColors.textPrimary)
+                .multilineTextAlignment(.trailing)
         }
     }
 }

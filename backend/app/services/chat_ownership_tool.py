@@ -35,7 +35,7 @@ for any of it:
   * `float` — float, shares outstanding and free float from the build's ONE shares-float
     read (`ownership_detail.float_*`); the insiders' percentage is derived from that same
     figure, never from a second read;
-  * `short_interest` — the Key Stats rule (`stock_overview_service.short_percent_of_float`)
+  * `short_interest` — the Key Stats rule (`free_float.short_percent_of_float`)
     over the exchange-reported short interest, read through its own cache and waited on for
     at most `_SHORT_INTEREST_WAIT` seconds; otherwise omitted with a note;
   * `congress` — ONLY through `congress_holders_unlocked(user_tier)` / `redact_congress`:
@@ -80,6 +80,8 @@ _HOW_TO_READ = (
     "10% owners) report each trade on Form 4 within two business days; each holding below is "
     "the number of shares the person reported holding right AFTER the transaction on its "
     "'as of' date, so say 'as of <date>' and never present it as a live or current count. "
+    "A role is the one on that filing, and people who have left stay listed: after an old "
+    "filing say what they filed as and when, never that they hold the post now. "
     "filings_checked_at is when Caydex last read the filings: a trade filed after it is not "
     "included, so if the user mentions a newer trade, say these figures predate it; when "
     "freshness is present, say what it says. "
@@ -565,6 +567,34 @@ def _count_or_none(value: Any) -> Optional[int]:
     return int(number) if number is not None and number >= 0 else None
 
 
+def _with_newest_float(sym: str, resp: Any, short_interest: Any) -> Any:
+    """``resp`` with the float figures the app's own screens show (`free_float`, 2026-12-28), as a
+    copy: the Holders build is kept for a day, and the stock page can hold a newer reading. All
+    four figures come from that one reading. A reading that cannot be right (a float from before
+    new shares were issued) is left out here as it is there: the float block then says so."""
+    from app.services.free_float import float_row_problem, newest_float_row
+    from app.services.holders_service import _float_stamps
+
+    detail = getattr(resp, "ownership_detail", None)
+    if detail is None:
+        return resp
+    try:
+        row = newest_float_row(sym, {
+            "floatShares": detail.float_shares, "outstandingShares": detail.outstanding_shares,
+            "freeFloat": detail.free_float_percent, "date": detail.float_as_of,
+        })
+        stamps = _float_stamps(row)
+        problem = float_row_problem(row, short_interest, detail.company_shares)
+        if problem is not None:
+            logger.info("chat tool check_ownership_filings: %s float left out (%s)", sym, problem)
+            stamps = dict.fromkeys(stamps)
+        return resp.model_copy(update={"ownership_detail": detail.model_copy(update=stamps)})
+    except Exception as e:  # noqa: BLE001 — four figures, never the answer
+        logger.warning("chat tool check_ownership_filings: %s step=newest_float: %s: %s",
+                       sym, type(e).__name__, e, exc_info=True)
+        return resp
+
+
 def _float_block(resp: Any) -> Dict[str, Any]:
     """Float, shares outstanding and free float from the build's ONE shares-float read."""
     detail = getattr(resp, "ownership_detail", None)
@@ -576,7 +606,8 @@ def _float_block(resp: Any) -> Dict[str, Any]:
     free_pct = free_pct if free_pct is not None and 0 < free_pct <= 100 else None
     if float_shares is None and outstanding is None and free_pct is None:
         return {"available": False,
-                "note": "The float and shares outstanding could not be loaded right now; do not state them."}
+                "note": "The float and shares outstanding could not be loaded, or do not fit the "
+                        "company's own share count, right now; do not state them."}
     as_of = getattr(detail, "float_as_of", None)
     block: Dict[str, Any] = {"as_of": as_of if isinstance(as_of, str) and as_of else "date not reported"}
     if outstanding is not None:
@@ -611,10 +642,11 @@ def _short_block(short_interest: Any, status: str, resp: Any) -> Dict[str, Any]:
     if clean.get("shares_short") is not None and clean["shares_short"] >= 0:
         block["shares_short"] = _big_count_text(clean["shares_short"])
     try:
-        from app.services.stock_overview_service import short_percent_of_float
+        from app.services.free_float import short_percent_of_float
 
         pct = _finite(short_percent_of_float(
-            clean, float_shares if float_shares is not None and float_shares > 0 else None))
+            clean, float_shares, outstanding=getattr(detail, "outstanding_shares", None),
+            company=getattr(detail, "company_shares", None)))
     except Exception as e:  # noqa: BLE001 — one figure, never the answer
         logger.warning("chat tool check_ownership_filings: short %% of float failed: %s: %s",
                        type(e).__name__, e)
@@ -815,15 +847,26 @@ def _change_text(act: Any, *, with_worth: bool = False) -> Optional[str]:
 
 
 def _flow_text(flow: Any) -> Optional[str]:
-    inflow = _finite(getattr(flow, "in_flow_in_billions", None))
-    outflow = _finite(getattr(flow, "out_flow_in_billions", None))
-    if not inflow and not outflow:
+    """The newest 13F quarter over all filers: the net change, and how many institutions added
+    and trimmed. Never an amount bought and an amount sold: 13F shows positions, not trades."""
+    parts: List[str] = []
+    net = _finite(getattr(flow, "net_flow_in_billions", None))
+    if net:
+        who = ("the institutions listed here" if getattr(flow, "listed_holders_only", False)
+               else "all 13F filers together")
+        parts.append(f"{who} {'added' if net > 0 else 'cut'} a net {_usd_text(abs(net) * 1e9)} "
+                     "of stock (change in shares held, at the quarter-end price)")
+    added = getattr(flow, "institutions_added", None)
+    trimmed = getattr(flow, "institutions_trimmed", None)
+    if isinstance(added, int) and isinstance(trimmed, int):
+        parts.append(f"{added:,} institutions added or opened a position, "
+                     f"{trimmed:,} trimmed or closed one")
+    if not parts:
         return None
     quarter = str(getattr(flow, "quarter_description", "") or "").strip()[:10]
     period = str(getattr(flow, "period_description", "") or "").strip()[:30]
     label = " ".join(x for x in (quarter, f"({period})" if period else "") if x) or "the latest quarter"
-    return (f"{label}: about {_usd_text((inflow or 0.0) * 1e9)} bought and "
-            f"{_usd_text((outflow or 0.0) * 1e9)} sold across 13F filers (estimated)")
+    return f"{label}: " + "; ".join(parts)
 
 
 def _fit(result: Dict[str, Any], budget: int) -> Dict[str, Any]:
@@ -1314,6 +1357,7 @@ async def fetch_ownership(ticker: str, user_tier: Optional[str] = None) -> Dict[
             insiders["foreign_issuer"] = _FOREIGN_ISSUER_NOTE
     short_interest, short_status = await _await_side(
         short_task, _SHORT_INTEREST_WAIT - (time.monotonic() - started))
+    resp = _with_newest_float(sym, resp, short_interest)
     result: Dict[str, Any] = {
         "ticker": sym,
         "resolved_as": _resolved_as(sym),

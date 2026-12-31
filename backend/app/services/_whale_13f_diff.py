@@ -31,6 +31,7 @@ from app.services._whale_common import (
     generate_trade_summary,
     is_13f_non_share_row,
     is_implausible_share_flow,
+    names_line,
     positions_word,
     restate_prev_shares_confirmed,
     thirteen_f_book_value,
@@ -387,9 +388,9 @@ def diff_13f_quarters(
         insights.append(
             f"Sold {format_amount_short(sold)} across {len(sells)} {positions_word(len(sells))}")
     if new:
-        insights.append(f"New positions: {', '.join(t['ticker'] for t in new[:3])}")
+        insights.append(names_line("New positions", (t["ticker"] for t in new)))
     if closed:
-        insights.append(f"Exited: {', '.join(t['ticker'] for t in closed[:3])}")
+        insights.append(names_line("Exited", (t["ticker"] for t in closed)))
 
     return {
         "date": filing_date,

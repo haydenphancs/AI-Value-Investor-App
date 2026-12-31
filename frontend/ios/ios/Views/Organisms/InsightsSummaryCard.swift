@@ -36,10 +36,17 @@ struct InsightsSummaryCard: View {
     /// been checked and nothing has changed, which is the opposite of stale.
     /// `isStale` (the sweeper hasn't re-checked recently) and `isRefreshing` (a
     /// new AI card is being produced) still take precedence and say so.
+    ///
+    /// Neither flag is set while the market is closed, because nothing is coming
+    /// then. So the third one is the server's count of the stories that came out
+    /// after this brief: with one of them in the list below it is not "up to date"
+    /// (the age stands alone), and with several the line points at them.
     private var footerText: String {
         if checkIsDue { return summary.timeAgo }
         if summary.isRefreshing { return "\(summary.timeAgo) · catching up" }
         if summary.isStale { return "\(summary.timeAgo) · checking for updates" }
+        if summary.hasNewerStoriesBelow { return "\(summary.timeAgo) · newer stories below" }
+        if summary.hasNewerStories { return summary.timeAgo }
         return "\(summary.timeAgo) · up to date"
     }
 
@@ -135,8 +142,9 @@ struct InsightsSummaryCard: View {
 
             // Footer: the timestamp on the LEFT, the sources affordance on the
             // SAME row to the right. Never swallow the timestamp — "checking for
-            // updates"/"catching up" are claims about the SWEEPER, and "up to date"
-            // means checked-and-unchanged; all three keep the content age.
+            // updates"/"catching up" are claims about the SWEEPER, "newer stories
+            // below" points at the list, and "up to date" means
+            // checked-and-unchanged; all four keep the content age.
             HStack {
                 Text(footerText)
                     .font(AppTypography.caption)

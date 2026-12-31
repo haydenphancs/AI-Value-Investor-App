@@ -494,7 +494,10 @@ def _with_current_copy(body: DigestBodyResponse,
     The comparison and the repeats (owner 2026-12-18) — the two notes saying what a section
     compares are dropped (a comparison with an older week than the one before keeps a `subtitle`,
     `facts_mod.current_snapshot_compare`), and a sentence the rows already show leaves the
-    Snapshot Insight (`sentences_mod.without_row_repeats`)."""
+    Snapshot Insight (`sentences_mod.without_row_repeats`).
+    The reason (app check 2026-12-27) — a sentence about the companies with no company behind it
+    leaves the Snapshot Insight too, and a cleared amount no longer reads as a holding that left
+    (`sentences_mod.current_text`)."""
     update: Dict[str, Any] = {}
     if body.disclaimer != PORTFOLIO_DIGEST_DISCLAIMER:
         update["disclaimer"] = PORTFOLIO_DIGEST_DISCLAIMER
@@ -515,7 +518,7 @@ def _section_with_current_copy(sec: DigestSectionResponse,
     elif sec.key == facts_mod.SECTION_SNAPSHOTS:
         subtitle, note = facts_mod.current_snapshot_compare(
             subtitle, facts_mod.current_snapshot_note(note), week)
-        text = sentences_mod.without_row_repeats(text, sec.rows)
+        text = sentences_mod.current_text(text, sec.rows)
     label = facts_mod.AI_LABEL if sec.ai_label else sec.ai_label
     if sec.key == facts_mod.SECTION_SNAPSHOTS and sec.text and not text:
         label = None   # the label marks the text; with none left there is nothing to mark
@@ -2109,9 +2112,10 @@ def _assemble(facts: facts_mod.DigestFacts, catalogue: sentences_mod.Catalogue,
                 "rows": rows, "text": text,
                 "ai_label": facts_mod.AI_LABEL if ok and (ai or text) else None})
         elif key == SECTION_SNAPSHOTS and facts.section_has_data(key):
-            text = sentences_mod.without_row_repeats(
-                sentences_mod.picks_to_text(catalogue, sentences_mod.with_required(
-                    catalogue, answer.get(facts_mod.FIELD_INSIGHT) or [])), section.rows)
+            picks = sentences_mod.with_reasons(catalogue, sentences_mod.with_required(
+                catalogue, answer.get(facts_mod.FIELD_INSIGHT) or []))
+            text = sentences_mod.current_text(
+                sentences_mod.picks_to_text(catalogue, picks), section.rows)
             section = section.model_copy(update={
                 "text": text, "ai_label": facts_mod.AI_LABEL if text else None})
         sections.append(section)

@@ -39,6 +39,10 @@ class ETFDetailViewModel: ObservableObject {
         if let etfData { return etfData }
         return coreData
     }
+
+    /// The price in the header, for the price-alert form.
+    var alertFormPrice: Double? { etfData?.currentPrice ?? coreData?.currentPrice }
+
     /// The News tab's feed and its server paging (`NewsFeedPager`, shared by the five tabs).
     @Published private(set) var newsPager = NewsFeedPager()
     /// The rows on screen.

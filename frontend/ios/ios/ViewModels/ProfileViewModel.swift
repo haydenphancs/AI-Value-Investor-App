@@ -254,6 +254,7 @@ class ProfileViewModel: BaseViewModel {
 
     func deleteAccount() {
         isDeleting = true
+        let account = appState?.user.profile?.id
         performTask("deleteAccount") { [weak self] in
             // Actually delete the account (cascades all data), THEN sign out.
             // performTask surfaces any failure via errorMessage instead of signing out.
@@ -261,6 +262,11 @@ class ProfileViewModel: BaseViewModel {
             // Without a proof this works only while ACCOUNT_DELETE_REQUIRE_REAUTH is off.
             try await self?.apiClient.request(endpoint: .deleteAccount(reauthToken: nil))
             self?.isDeleting = false
+            // Another account may be here by now: it stays signed in (as in `AppSettingsView`).
+            guard self?.appState?.hasMovedOn(from: account) != true else {
+                EndedLearnProgress.drop(for: account)
+                return
+            }
             // Revokes this device's Google grant, then signs out (SOC-04).
             self?.appState?.signOutAfterAccountDeletion()
         }

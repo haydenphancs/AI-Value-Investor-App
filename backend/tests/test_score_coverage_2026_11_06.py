@@ -306,7 +306,7 @@ def test_the_moat_note_does_not_take_its_place():
 
 def test_a_well_covered_report_keeps_its_summary_job():
     job = _jobs(_report("wall_street"))["executive_summary_text"]
-    assert job.postprocess is None
+    assert job.postprocess("A bank.") == "A bank."      # no line added
     assert job.fallback_value == np_.FALLBACK["executive_summary_text"]
 
 
@@ -317,7 +317,7 @@ def test_the_line_follows_the_style_of_the_report():
 
 def test_a_shell_with_no_scores_builds_as_before():
     job = _jobs({})["executive_summary_text"]
-    assert job.postprocess is None
+    assert job.postprocess("A bank.") == "A bank."
 
 
 def test_the_summary_prompt_tells_the_model_what_was_not_rated():

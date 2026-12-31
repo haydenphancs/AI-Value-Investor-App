@@ -2,8 +2,7 @@
 //  RecentActivitiesFlowLegend.swift
 //  ios
 //
-//  Molecule: Legend for the In Flow / Out Flow bar
-//  Shows green for In Flow and red for Out Flow
+//  Molecule: Legend for the bar of institutions that added (green) and trimmed (red)
 //
 
 import SwiftUI
@@ -11,11 +10,9 @@ import SwiftUI
 struct RecentActivitiesFlowLegend: View {
     var body: some View {
         HStack(spacing: AppSpacing.lg) {
-            // In Flow: dot on left
-            legendItem(color: AppColors.bullish, label: "In Flow", dotOnRight: false)
+            legendItem(color: AppColors.bullish, label: "Institutions that added", dotOnRight: false)
             Spacer()
-            // Out Flow: dot on right
-            legendItem(color: AppColors.bearish, label: "Out Flow", dotOnRight: true)
+            legendItem(color: AppColors.bearish, label: "Institutions that trimmed", dotOnRight: true)
         }
     }
 

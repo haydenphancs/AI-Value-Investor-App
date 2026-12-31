@@ -659,7 +659,7 @@ class TickerReportViewModel: ObservableObject {
                 case "REPORT_NOT_READY":
                     return "The report is still generating. Try again in a few seconds."
                 case "INSUFFICIENT_CREDITS":
-                    return "You're out of credits. Upgrade your tier or wait for the monthly reset."
+                    return "You're out of credits. Add credits or wait for the monthly reset."
                 default:
                     // Unknown code — show backend's user_message
                     // verbatim so we still surface the cause without

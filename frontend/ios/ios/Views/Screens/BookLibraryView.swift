@@ -130,6 +130,7 @@ struct BookLibraryView: View {
             }
         }
         .navigationBarHidden(true)
+        .backSwipe { dismiss() }
         .onAppear {
             loadBooks()
         }

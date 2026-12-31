@@ -52,8 +52,9 @@ final class LearnAudioEntitlement: ObservableObject {
 
     /// Whether an account's plan has actually been read. False on a cold launch until
     /// `/users/me` answers, and again once a session ends. "Locked" then means "not known yet",
-    /// and offering a plan to someone who may already own it is the wrong answer to a tap.
-    private(set) var tierIsKnown = false
+    /// and offering a plan to someone who may already own it is the wrong answer to a tap, and the
+    /// wrong words on a button: published, so the buttons read "Listen with Pro" once it is known.
+    @Published private(set) var tierIsKnown = false
 
     /// Fired when a locked caller tried to play something. Screens turn this into a paywall.
     /// A subject rather than a `@Published Bool` because two different taps in a row must
@@ -66,7 +67,7 @@ final class LearnAudioEntitlement: ObservableObject {
     func update(tier: UserTier) {
         // Before the early return: a Free account changes nothing below, and must still count as
         // known or it would never see the plan sheet.
-        tierIsKnown = true
+        if !tierIsKnown { tierIsKnown = true }   // every profile read ends here
         let unlocked = (tier == .pro || tier == .premium)
         guard unlocked != isUnlocked else { return }
         isUnlocked = unlocked
@@ -109,6 +110,13 @@ final class LearnAudioEntitlement: ObservableObject {
         return episode.category == .moneyMoves
             || episode.category == .books
             || episode.bookCurriculumOrder != nil
+    }
+
+    /// Whether a button draws this episode as an offer: the padlock, and words that name the plan.
+    /// Only once the plan has been read, or on a slow start it is offered to people who pay for it.
+    /// What plays asks `isLocked`.
+    func offersPlan(for episode: AudioEpisode) -> Bool {
+        tierIsKnown && isLocked(episode)
     }
 
     /// Refuse a TAP on locked narration and say why. Returns `true` when the caller should stop.

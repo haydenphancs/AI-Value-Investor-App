@@ -107,11 +107,12 @@ struct SignalDisclosureRow: View {
 
                     VStack(alignment: .trailing, spacing: 2) {
                         topSymbolView
-                        // Survives the lock on purpose: "3 members buying" names no
-                        // ticker, and it is what makes the upgrade worth taking.
+                        // Survives the lock on purpose: "3 members disclosed buys" names
+                        // no ticker, and it is what makes the upgrade worth taking.
                         Text(signal.topStat)
                             .font(AppTypography.captionSmall)
                             .foregroundColor(AppColors.textMuted)
+                            .multilineTextAlignment(.trailing)
                     }
 
                     Image(systemName: "chevron.down")

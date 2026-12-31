@@ -75,14 +75,18 @@ struct SignInView: View {
                     CaydexLogoMark(size: 80)
                         .padding(.top, 40)
 
-                    Text(mode == .signIn ? "Welcome back" : "Create account")
+                    Text(pageTitle)
                         .font(AppTypography.titleLarge)
                         .foregroundColor(AppColors.textPrimary)
                         .accessibilityAddTraits(.isHeader)
+                        // The app gives way to this page by itself once a deletion is answered.
+                        .onChange(of: accountWasDeleted, initial: true) { _, deleted in
+                            guard deleted else { return }
+                            let line: String = pageTitle + ". " + pageSubtitle
+                            AccessibilityNotification.Announcement(line).post()
+                        }
 
-                    Text(mode == .signIn
-                         ? "Sign in to access your research and credits."
-                         : "New accounts start with 50 free credits.")
+                    Text(pageSubtitle)
                         .font(AppTypography.body)
                         .foregroundColor(AppColors.textSecondary)
                         .padding(.bottom, 8)
@@ -92,6 +96,8 @@ struct SignInView: View {
                             TextField("", text: $displayName)
                                 .textContentType(.name)
                                 .autocapitalization(.words)
+                                // A name is not a misspelled word (2026-12-28).
+                                .autocorrectionDisabled()
                                 .focused($focusedField, equals: .displayName)
                                 .submitLabel(.next)
                                 .onSubmit { focusedField = .email }
@@ -292,6 +298,33 @@ struct SignInView: View {
         .onChange(of: appState.user.profile?.email) { _, _ in
             if appState.auth.isAuthenticated, sessionClosesThisView() { dismiss() }
         }
+    }
+
+    // MARK: - Title
+
+    /// The account signed in here was just deleted, and nobody has signed in since. Only on the
+    /// sign-in wall: over somebody's session this page is not about that account.
+    private var accountWasDeleted: Bool {
+        appState.showsAccountDeleted && appState.auth.status == .unauthenticated
+    }
+
+    /// "Welcome back" after a deletion read as if nothing had been deleted (2026-12-28).
+    private var pageTitle: String {
+        guard mode == .signIn else { return "Create account" }
+        return accountWasDeleted ? "Your account is deleted" : "Welcome back"
+    }
+
+    private var pageSubtitle: String {
+        guard mode == .signIn else {
+            // Word for word what the question before the deletion said: this person's next account
+            // may start with no free credits.
+            return accountWasDeleted
+                ? "A new account made with the same email, Apple ID or Google account within 90 days won't get the free welcome credits again."
+                : "New accounts start with 50 free credits."
+        }
+        return accountWasDeleted
+            ? "Your account and its data are gone. Want to come back? You can create a new account below."
+            : "Sign in to access your research and credits."
     }
 
     // MARK: - Password field

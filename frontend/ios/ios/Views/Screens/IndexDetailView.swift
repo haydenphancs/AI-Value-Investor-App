@@ -273,7 +273,10 @@ struct IndexDetailView: View {
         }
         .sheet(isPresented: $showTechnicalAnalysisDetail) {
             if let detailData = viewModel.technicalAnalysisDetailData {
-                TechnicalAnalysisDetailView(detailData: detailData)
+                TechnicalAnalysisDetailView(
+                    detailData: detailData,
+                    livePrice: viewModel.indexData?.currentPrice
+                )
             } else {
                 Group {
                     if viewModel.isTechnicalDetailLoading {

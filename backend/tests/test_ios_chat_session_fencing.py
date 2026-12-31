@@ -174,8 +174,9 @@ def test_an_edited_refused_question_keeps_its_subject():
 
 def test_the_refused_question_is_sent_about_the_screen_it_was_typed_on():
     body = _fn("sendMessage")
-    # Only the draft itself: a follow-up chip with the same words is about the chat on screen.
-    held = _block(body, "if let held = refusedSeed, fromRefusedQuestion {")
+    # Only the draft itself: a follow-up chip with the same words is about the chat on screen. A
+    # FAILED question typed again by hand is that question too (`isTypedAgain`, 2026-12-28).
+    held = _block(body, "if let held = refusedSeed, fromRefusedQuestion || held.isTypedAgain(as: text) {")
     assert "held.contextType == currentContextType, held.referenceId == currentReferenceId" in held
     assert "currentContext = held.context" in held, "same book, but the core on screen moved on"
     other = held[held.index("startNewConversation("):]

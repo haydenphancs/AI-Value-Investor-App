@@ -193,8 +193,11 @@ def test_only_closing_a_finished_lesson_counts():
 def test_only_backing_out_of_a_read_report_counts():
     src = " ".join(_code(_REPORT.read_text()).split())
     assert src.count("noteMoment") == 1
-    back = _block(_REPORT, "ReportHeaderBar", "()")
-    back = back[back.index("onBack:"):back.index("onShare:")]
+    # Two ways out, one function: the arrow, and the swipe from the left edge (2026-12-28).
+    assert src.count("leaveReport") == 3
+    assert "onBack: leaveReport," in src
+    assert ".backSwipe(edgeWidth: BackSwipe.narrowEdgeWidth) { leaveReport() }" in src
+    back = _block(_REPORT, "private func leaveReport()")
     assert "if ReviewPromptPolicy.wasRead(openedAt: reportShownAt, closedAt: Date())" in back
     assert back.index("noteMoment") < back.index("dismiss()")
     # A phone left locked on a report has not been reading it.

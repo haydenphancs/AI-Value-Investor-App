@@ -188,6 +188,7 @@ struct WhaleProfileView: View {
             }
         }
         .navigationBarBackButtonHidden(true)
+        .backSwipe { dismiss() }
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
                 NavBackButton(weight: .medium) { dismiss() }

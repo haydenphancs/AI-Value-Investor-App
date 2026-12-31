@@ -238,6 +238,7 @@ private struct PortfolioDetailEditor: View {
                     HStack(spacing: AppSpacing.sm) {
                         TextField("Portfolio name", text: $draftName)
                             .textFieldStyle(.roundedBorder)
+                            .autocorrectionDisabled()
                             .submitLabel(.done)
                             .onSubmit { saveName() }
                             .disabled(isSavingName)

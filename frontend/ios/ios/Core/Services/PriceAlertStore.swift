@@ -213,6 +213,10 @@ final class PriceAlertStore: ObservableObject {
         // that guard refused an ARMED request that would have succeeded. `GET /alerts/price` is
         // `.signInRequired`, so an UNARMED call is refused by `APIClient.buildRequest` before
         // any I/O and arrives typed as `AppError.signInRequired`.
+
+        // With no rows on the screen this is a first load again, and it says so: Alerts waits for
+        // these rows to take their places, and took the notice of the last failure for them.
+        if state != .loaded { state = .loading }
         let generation = mutationGeneration
         let epoch = identityEpoch
         do {

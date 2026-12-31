@@ -8,8 +8,9 @@ ownership data; the UI labels it "Institutions" (SmartMoneyTab.hedgeFunds).
 The flow is stored in MILLIONS OF SHARES (not dollars): the net is the real
 ``numberOf13FsharesChange`` from the positions-summary — comparable across
 quarters, and the one institutional-flow figure FMP reports completely. The
-gross buy/sell SPLIT is estimated from the net + buyer/seller counts (13F
-discloses positions, not transactions, so only the net is measured).
+buy OR the sell side carries that net and the other is 0: 13F discloses
+positions, not transactions, so a gross split is not known (it was estimated
+until 2026-12-28).
 
 Background — the bugs these guard against:
   * The old DOLLAR formula multiplied the net share change by a quarter-end
@@ -55,20 +56,17 @@ def test_flow_net_is_share_change_in_millions():
     buy, sell, net, buyers, sellers = HoldersService._compute_quarter_flow(
         _summary(-40_832_086)
     )
-    assert abs(net - (-40.83)) < 0.01
+    assert net == -40.83
     assert buyers == 1900 and sellers == 1900   # 200+1700 , 500+1400
-    # The gross split must preserve buy - sell == net (buy/sell each round to
-    # 2 dp, so allow a hair of rounding slack).
-    assert abs((buy - sell) - net) < 0.05
-    assert buy >= 0 and sell >= 0
+    assert (buy, sell) == (0.0, 40.83)
 
 
 def test_flow_positive_net_means_net_buying():
     buy, sell, net, _, _ = HoldersService._compute_quarter_flow(
         _summary(13_033_736)
     )
-    assert net > 0
-    assert buy > sell
+    assert net == 13.03
+    assert (buy, sell) == (13.03, 0.0)
 
 
 def test_flow_has_no_price_dependency():

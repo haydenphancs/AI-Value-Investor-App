@@ -69,28 +69,19 @@ class TradeGroupDetailViewModel: ObservableObject {
 
     // MARK: - Computed Properties
 
+    var filterTabs: [TradeFilterTab] {
+        showsCongressionalTrades ? TradeFilterTab.disclosedTrades : TradeFilterTab.positionChanges
+    }
+
     var filteredTrades: [WhaleTrade] {
-        switch selectedFilter {
-        case .all:
-            return tradeGroup.trades
-        case .new:
-            return tradeGroup.trades.filter { $0.tradeType == .new }
-        case .increased:
-            return tradeGroup.trades.filter { $0.tradeType == .increased }
-        case .decreased:
-            return tradeGroup.trades.filter { $0.tradeType == .decreased }
-        case .closed:
-            return tradeGroup.trades.filter { $0.tradeType == .closed }
-        }
+        tradeGroup.trades.filter { selectedFilter.includes($0) }
     }
 
     var filterCounts: [TradeFilterTab: Int] {
         var counts: [TradeFilterTab: Int] = [:]
-        counts[.all] = tradeGroup.trades.count
-        counts[.new] = tradeGroup.trades.filter { $0.tradeType == .new }.count
-        counts[.increased] = tradeGroup.trades.filter { $0.tradeType == .increased }.count
-        counts[.decreased] = tradeGroup.trades.filter { $0.tradeType == .decreased }.count
-        counts[.closed] = tradeGroup.trades.filter { $0.tradeType == .closed }.count
+        for tab in filterTabs {
+            counts[tab] = tradeGroup.trades.filter { tab.includes($0) }.count
+        }
         return counts
     }
 

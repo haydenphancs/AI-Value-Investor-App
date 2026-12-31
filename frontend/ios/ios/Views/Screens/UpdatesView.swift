@@ -333,7 +333,10 @@ struct UpdatesView: View {
                     }
 
                     // Tab Bar
-                    CustomTabBar(selectedTab: $selectedTab)
+                    CustomTabBar(
+                        selectedTab: $selectedTab,
+                        unreadNotifications: appState.unreadNotificationCount
+                    )
                 }
             }
             .navigationBarHidden(true)

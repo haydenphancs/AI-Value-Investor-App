@@ -169,10 +169,13 @@ def test_tracking_feed_schema_parity():
 
     assert set(payload.keys()) == {
         "assets", "alerts", "recent_earnings_alerts", "overnight_enabled", "complete",
+        "upcoming_known",
     }
     # `complete` (2026-12-21, the feed's time budget) is a plain bool, True by default: a
     # shipped build ignores the key, a newer one re-asks early only on an explicit False.
     assert payload["complete"] is True
+    # `upcoming_known` (2026-12-30): the app says "Nothing scheduled" only on true.
+    assert payload["upcoming_known"] is True
 
     # Assets
     assert payload["assets"], "expected at least one asset"

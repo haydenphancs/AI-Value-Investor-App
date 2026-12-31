@@ -126,7 +126,7 @@ struct InvestorPreferencesView: View {
             Text("How would you like Cay AI to explain things?")
                 .font(AppTypography.bodyEmphasis)
                 .foregroundColor(AppColors.textPrimary)
-            Text("These only change what gets covered first and how it is worded. They never change our analysis, ratings or estimates — those are the same for everyone.")
+            Text("These only change what gets covered first and how it is worded. They never change our analysis, ratings or estimates — those are the same for everyone. Cay AI uses them on Pro and Max, when Personalized Explanations is on in Settings.")
                 .font(AppTypography.caption)
                 .foregroundColor(AppColors.textSecondary)
         }

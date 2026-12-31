@@ -228,6 +228,23 @@ _EVERYDAY: Dict[str, Tuple[str, ...]] = {
 _EVERYDAY_COINS: Dict[str, str] = {_key(name): symbol for name, symbol in EVERYDAY_COINS.items()}
 
 
+def _by_registered_name() -> Dict[str, Tuple[str, ...]]:
+    pairs = [(name, everyday) for everyday, names in EVERYDAY_COMPANIES.items() for name in names]
+    pairs += [(CRYPTO_NAMES[symbol], everyday) for everyday, symbol in EVERYDAY_COINS.items()]
+    out: Dict[str, Tuple[str, ...]] = {}
+    for name, everyday in pairs:
+        out[_key(name)] = (*out.get(_key(name), ()), everyday)
+    return out
+
+
+_NAMES_PEOPLE_USE = _by_registered_name()
+
+
+def everyday_names_of(name: Optional[str]) -> List[str]:
+    """What people also call the company or coin of that name: "Alphabet Inc." → google, youtube."""
+    return list(_NAMES_PEOPLE_USE.get(_key(name), ()))
+
+
 class SearchText(NamedTuple):
     """What was typed, in every form a match needs."""
 

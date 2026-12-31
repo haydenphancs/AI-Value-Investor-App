@@ -246,6 +246,11 @@ class TrackingFeedResponse(BaseModel):
     # comes outside price hours — so they are given a longer budget instead
     # (`TRACKING_FEED_BUDGET_OLD_APP_SECONDS`).
     complete: bool = True
+    # False when nobody could say which reports are coming: the earnings calendar could not be
+    # read, or its part was left out at the budget and this person has no earlier answer for it.
+    # `complete` cannot tell: a slow sparkline makes it false, a failed calendar does not. The app
+    # says "Nothing scheduled" only on true; 1.05 and older say it either way.
+    upcoming_known: bool = True
 
 
 # ── Live earnings results (GET /tracking/earnings/{ticker}/live) ────

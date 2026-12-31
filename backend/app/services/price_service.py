@@ -325,6 +325,9 @@ def _cache_set(key: str, value: Any) -> None:
 #: The screener universe's cache key. `home_dashboard_service._PRICE_UNIVERSE_KEY` mirrors
 #: it (pinned by tests/test_home_dashboard_warmer.py).
 _UNIVERSE_KEY = "price:universe"
+#: The newest list again, for `peek_universe` alone: a stale one is dropped BEFORE its rebuild, and
+#: during an outage no other comes.
+_UNIVERSE_LAST_KEY = "price:universe:last"
 
 
 def peek_universe() -> Optional[Dict[str, Dict[str, Any]]]:
@@ -333,7 +336,7 @@ def peek_universe() -> Optional[Dict[str, Dict[str, Any]]]:
     For a reader of names and rough sizes only (`search_name_index`: finding a company by its
     name). Anything that shows a price goes through `get_quotes`, which checks the age.
     """
-    entry = _cache.get(_UNIVERSE_KEY)
+    entry = _cache.get(_UNIVERSE_KEY) or _cache.get(_UNIVERSE_LAST_KEY)
     return entry[1] if entry is not None else None
 
 
@@ -1796,7 +1799,7 @@ class PriceService:
                     len(rows), int(_UNIVERSE_DEGRADED_TTL),
                 )
                 raise FMPUnavailableException("screener universe returned no rows")
-            _cache[key] = (started, universe)
+            _cache[key] = _cache[_UNIVERSE_LAST_KEY] = (started, universe)
             _cache.pop(_UNIVERSE_DEGRADED_KEY, None)
             if not future.done():
                 future.set_result(universe)

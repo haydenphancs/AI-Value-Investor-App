@@ -30,6 +30,7 @@ DETAIL = IOS / "Views" / "Screens" / "InsightsDetailView.swift"
 CHART = IOS / "Views" / "Molecules" / "NewsSentimentTrendChart.swift"
 CHAT_VM = IOS / "ViewModels" / "ChatViewModel.swift"
 CHAT_SCREEN = IOS / "Views" / "Screens" / "AIChatScreen.swift"
+CONV_MODELS = IOS / "Models" / "ChatConversationModels.swift"
 
 
 def _read(path: Path) -> str:
@@ -290,8 +291,13 @@ def test_a_fund_is_declared_to_the_chat():
     ref = _decl_block(tab, "var chatReferenceId: String")
     assert '"etf" ? "\\(scope)|ETF" : scope' in ref
     assert "case assetType = \"asset_type\"" in _decl_block(_read(MODELS), "struct UpdatesTabDTO")
-    label = _decl_block(_read(CHAT_SCREEN), "private var groundingReferenceLabel: String?")
-    assert 'ref.split(separator: "|").first' in label.split("case .updatesScope:")[1]
+    # The "|ETF" is a hint for the server, never part of the name on the chip or in the history.
+    chip = _decl_block(_read(CHAT_SCREEN), "private var groundingReferenceLabel: String?")
+    assert "subjectLabel(referenceId: viewModel.currentReferenceId)" in chip
+    label = _decl_block(_read(CONV_MODELS), "func subjectLabel(referenceId: String?)")
+    head, arms = label.split("switch self {")
+    assert 'let symbol = ref.split(separator: "|", omittingEmptySubsequences: false)' in head
+    assert "return Self.symbolSubject(symbol)" in arms.split("case .updatesScope:")[1].split("case .")[0]
 
 
 

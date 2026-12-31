@@ -73,7 +73,7 @@ UPDATES_TICKER_LIMITS = {
 # that unlocks — rather than at "whatever is one step up".
 #
 # What is gated is the TICKER, not the card. All three rows stay on screen with their
-# icon, title, description and aggregate stat ("3 members buying"); only the symbol is
+# icon, title, description and aggregate stat ("3 members disclosed buys"); only the symbol is
 # withheld, and the drill-down leaders with it. That keeps the same 5.1.1(v) posture as
 # the Updates limit above — the screen still demonstrates what it does. On a ticker's own
 # Holders tab the Insider and Institutions data stay free; the CONGRESS segment (and the

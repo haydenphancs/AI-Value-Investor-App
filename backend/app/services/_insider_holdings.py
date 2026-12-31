@@ -49,20 +49,24 @@ from __future__ import annotations
 import logging
 import math
 import re
+import unicodedata
 from collections import deque
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
 
 from app.services._insider_common import (
     _display_name,
     _filing_date,
     _finite_number,
     _form_type,
+    _normalize_cik,
     _share_class_token,
     clean_role_title,
+    filter_issuer_rows,
     insider_reporter_key,
     is_equity_line,
+    officer_title,
     share_class_multiple,
 )
 
@@ -1044,3 +1048,222 @@ def unlisted_filers(
             "basis": ROSTER_BASIS,
         })
     return out
+
+
+# ── Who has left (2026-12-28) ──────────────────────────────────────────────────────────
+#
+# Nobody files "I have left", so the roster kept everyone who had filed within two years: Intel
+# showed Patrick Gelsinger as CEO beside Lip-Bu Tan, Teradyne two finance chiefs. Two things tell:
+# somebody else now files under a title only one person can hold, or a regular filer has gone
+# silent while the others kept filing. The limits were chosen on the filings of 101 companies,
+# replayed month by month over ten years.
+
+#: Late forms: a CEO, CFO or COO who still filed after the successor had begun is off the list
+#: once the successor's newest filing is more than this many days younger. Only these three
+#: seats: many officers file once a year.
+SEAT_SILENT_DAYS = 180
+#: A regular filer more than this many days behind the company's newest filing has left ...
+FILER_SILENT_DAYS = 400
+#: ... if at least this many others filed within the last year. Where few people file (Berkshire
+#: Hathaway, Tesla), a silent year says nothing.
+MIN_ACTIVE_FILERS = 8
+
+_TOP_SEATS = {
+    "CEO": re.compile(r"\bceo\b|\bchief executive\b"),
+    "CFO": re.compile(r"\bcfo\b|\b(?:chief|principal)(?: \w+)? financial\b"),
+    "COO": re.compile(r"\bcoo\b|\bchief(?: \w+)? operating\b"),
+}
+# The words of a company-wide title. Any other word names a part of the company ("SVP, CFO
+# Europe", "CEO Amazon Web Services"), whose head never replaces the head of the whole.
+_COMPANY_TITLE_WORDS = frozenset(
+    "ceo cfo coo cto cio cao clo cpo cco cob chief executive financial operating operations "
+    "accounting administrative technology information legal product strategy architect principal "
+    "officer off offcr ofcr ofc president pres chairman chairwoman chairperson chair board bod "
+    "vice executive exec senior sr evp svp sevp vp corporate corp treasurer secretary secy asst "
+    "assistant controller finance director directors member founder interim acting of the "
+    "company".split()
+)
+# With one of these a title is shared, one of several alike, or not held today.
+_NO_SEAT_WORDS = frozenset(
+    "co group division divisional segment sector unit region regional area deputy former retired "
+    "past previous emeritus outgoing incoming elect ex until".split()
+)
+_BELOW_CHIEF_RE = re.compile(
+    r"\b(?:vice|assistant|asst|associate) (?:ceo|cfo|coo|chief|principal)\b")
+_CHIEF_RE = re.compile(r"\bchief\b|\bc[a-z]{1,2}o\b")
+_PRESIDENT_RE = re.compile(r"(?<!vice )\bpres(?:ident)?\b")
+_TEN_PERCENT_OWNER_RE = re.compile(r"\b10(?: percent|\s*%) owner", re.I)
+
+
+@dataclass
+class _Filer:
+    """One reporting person: their name as displayed, and per filing day the role strings."""
+    name: str
+    roles: Dict[str, Set[str]]
+
+    @property
+    def last(self) -> str:
+        return max(self.roles)
+
+
+def _seats(role: Any) -> FrozenSet[str]:
+    """What a filing's role string says that only ONE person can be: "CEO", "CFO", "COO", else
+    the cleaned title itself when it names a chief ("evp chief legal officer") or one particular
+    president ("president semiconductor test"). Empty for a title several people can hold."""
+    text = re.sub(r"[.'\u2019]", "", officer_title(role).lower())
+    text = re.sub(r"\bco\W*founder", "founder", text)
+    words = [w for w in re.findall(r"[a-z0-9]+", text) if w != "and"]
+    text = " ".join(words)
+    if not words or _NO_SEAT_WORDS & set(words) or _BELOW_CHIEF_RE.search(text):
+        return frozenset()
+    if set(words) <= _COMPANY_TITLE_WORDS:
+        top = frozenset(seat for seat, pattern in _TOP_SEATS.items() if pattern.search(text))
+        if top:
+            return top
+    elif _PRESIDENT_RE.search(text):
+        return frozenset({text})
+    return frozenset({text}) if _CHIEF_RE.search(text) else frozenset()
+
+
+def _held_since(filer: _Filer, seat: str) -> str:
+    """The first filing day of the person's unbroken run under `seat` up to their newest filing.
+    The run, not the first ever: an interim CFO who went back to her old job and is now the CFO
+    holds the seat only since then."""
+    since = filer.last
+    for day in sorted(filer.roles, reverse=True):
+        if not any(seat in _seats(role) for role in filer.roles[day]):
+            break
+        since = day
+    return since
+
+
+def _successor(
+    seat: str, mine: Set[str], last: str, holders: Dict[str, str], filers: Dict[str, _Filer],
+) -> Optional[str]:
+    """Who holds `seat` now ({reporter: since when} in `holders`) instead of the person behind
+    the reporters `mine`, whose newest filing is `last`; None when nobody took it over."""
+    others = {who: since for who, since in holders.items() if who not in mine}
+    found = [who for who, since in others.items() if since > last]
+    began = min((holders[who] for who in mine if who in holders), default="")
+    if not found and began and seat in _TOP_SEATS:
+        # Late forms after a handover. Two who kept filing side by side for longer share the title.
+        found = [who for who, since in others.items()
+                 if began < since and _days_between(since, last) <= SEAT_SILENT_DAYS
+                 and _days_between(last, filers[who].last) > SEAT_SILENT_DAYS]
+    return max(found, key=lambda who: filers[who].last) if found else None
+
+
+def _name_tokens(name: Any) -> FrozenSet[str]:
+    """A name without accents, apostrophes and initials, so that the company profile's "Stéphane
+    Bancel" is the filings' "Bancel Stephane"."""
+    if not isinstance(name, str):
+        return frozenset()
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    return frozenset(t for t in re.split(r"[^a-z0-9]+", plain.replace("'", "")) if len(t) > 1)
+
+
+def former_insiders(
+    roster: Any, rows: Any, *, ceo_name: Any = None, today: Optional[date] = None,
+) -> Dict[str, str]:
+    """The people on `roster` who no longer hold the post their last filing names, as
+    ``{roster_name_key: why}``. `rows` are this issuer's filings on ANY security line: an option
+    grant shows that a person is still there.
+
+      * Somebody else holds every seat of the person's title (`_seats`): they began filing under
+        it after this person's last filing (or see `SEAT_SILENT_DAYS`).
+      * Or the person filed in at least two quarters of their last year on file and has been
+        silent since (`FILER_SILENT_DAYS`, `MIN_ACTIVE_FILERS`).
+
+    Never the CEO the company profile names (`ceo_name`; when nobody listed has that name, the
+    newest filer under the CEO title), never a 10 percent owner, never everybody. Rows naming
+    several issuers say nothing about this one. Pure; malformed rows are skipped."""
+    latest = ((today or datetime.now(timezone.utc).date()) + timedelta(days=1)).isoformat()
+    filers: Dict[str, _Filer] = {}
+    by_name: Dict[str, Set[str]] = {}
+    issuers: Set[str] = set()
+    for raw in rows if isinstance(rows, list) else []:
+        if not isinstance(raw, dict):
+            continue
+        who, day = insider_reporter_key(raw), _filed_day(raw, latest)
+        if not who or not day:
+            continue
+        issuer = _normalize_cik(raw.get("companyCik"))
+        if issuer:
+            issuers.add(issuer)
+        name = _display_name(raw.get("reportingName"))
+        by_name.setdefault(roster_name_key(name), set()).add(who)
+        filer = filers.setdefault(who, _Filer(name, {}))
+        filer.roles.setdefault(day, set()).add(_text(raw.get("typeOfOwner")))
+    people: Dict[str, Any] = {}
+    for row in roster if isinstance(roster, list) else []:
+        key = roster_name_key(_field(row, "display_name"))
+        if key:
+            people.setdefault(key, row)
+    if not filers or not people or len(issuers) > 1:
+        return {}
+
+    newest = max(filer.last for filer in filers.values())
+    holders: Dict[str, Dict[str, str]] = {}        # seat -> {reporter: since when}
+    for who, filer in filers.items():
+        for seat in {seat for role in filer.roles[filer.last] for seat in _seats(role)}:
+            holders.setdefault(seat, {})[who] = _held_since(filer, seat)
+
+    ceo = _name_tokens(ceo_name)
+    names = {key: _name_tokens(_field(row, "display_name")) for key, row in people.items()}
+    sitting = {key for key, own in names.items() if ceo and own and (ceo <= own or own <= ceo)}
+    if not sitting and holders.get("CEO"):
+        top = max(holders["CEO"], key=lambda who: filers[who].last)
+        sitting = {key for key in people if top in by_name.get(key, ())}
+
+    gone: Dict[str, str] = {}
+    for key, row in people.items():
+        mine = by_name.get(key)
+        if not mine or key in sitting:
+            continue
+        title = _text(_field(row, "title"))
+        last = max(filers[who].last for who in mine)
+        if any(_TEN_PERCENT_OWNER_RE.search(role) for role in
+               [title, *(r for who in mine for r in filers[who].roles.get(last, ()))]):
+            continue
+        after = {seat: _successor(seat, mine, last, holders.get(seat, {}), filers)
+                 for seat in sorted(_seats(title))}
+        if after and all(after.values()):
+            gone[key] = "last filed %s; %s" % (last, ", ".join(
+                "%s since %s: %s" % (seat, holders[seat][who], filers[who].name)
+                for seat, who in after.items()))
+            continue
+        silent = _days_between(last, newest)
+        others = sum(1 for who, filer in filers.items()
+                     if who not in mine and _days_between(filer.last, newest) <= 365)
+        quarters = {(day[:4], (int(day[5:7]) - 1) // 3) for who in mine
+                    for day in filers[who].roles if _days_between(day, last) <= 365}
+        if silent > FILER_SILENT_DAYS and others >= MIN_ACTIVE_FILERS and len(quarters) >= 2:
+            gone[key] = "last filed %s, %d days before the company's newest filing" % (last, silent)
+    return gone if len(gone) < len(people) else {}
+
+
+def without_former_insiders(
+    roster: List[Dict[str, Any]], rows: Any, issuer_cik: Any, *,
+    ceo_name: Any = None, symbol: object = "", today: Optional[date] = None,
+) -> List[Dict[str, Any]]:
+    """`roster` without the people `former_insiders` names, each logged with the reason. `rows`
+    is the raw insider feed; it is cut to this issuer here. Never raises: when the check itself
+    fails, everybody stays listed."""
+    try:
+        own, _ = filter_issuer_rows(rows, issuer_cik)
+        gone = former_insiders(roster, own, ceo_name=ceo_name, today=today)
+        if not gone:
+            return roster
+        kept, left = [], []
+        for row in roster:
+            why = gone.get(roster_name_key(_field(row, "display_name")))
+            if why is None:
+                kept.append(row)
+            else:
+                left.append(f"{_field(row, 'display_name')} ({why})")
+    except Exception:  # noqa: BLE001 — a defect here must never cost the list its people
+        logger.exception("[insider-roster] %s: could not tell who has left", symbol)
+        return roster
+    logger.info("[insider-roster] %s: %d of %d people no longer hold the post on file and are "
+                "not listed: %s", symbol, len(left), len(roster), "; ".join(left))
+    return kept

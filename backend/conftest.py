@@ -225,6 +225,19 @@ def _isolate_price_cache():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_free_float_rows():
+    """Clear `free_float`'s remembered shares-float rows between tests.
+
+    The same leak as the price cache above: a dated row one test left for a ticker beats an
+    older one of a later test, and stands in for a float read that test makes fail on purpose.
+    """
+    from app.services.free_float import _rows
+    _rows.clear()
+    yield
+    _rows.clear()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_refund_outcome_latch():
     """Reset `research_reconciliation_service`'s "refund_outcome column missing" latch.
 

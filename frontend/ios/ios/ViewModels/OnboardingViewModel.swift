@@ -7,9 +7,10 @@
 //  DESIGN RULE: onboarding may never trap or stall the user. Every network call here
 //  is best-effort and OPTIMISTIC — a tap toggles local selection instantly and the
 //  backend write happens behind it. If the write fails, the user still reaches the
-//  app with the tickers they picked shown as selected; the watchlist just reconciles
-//  on the next successful sync. Blocking a first-run screen on a flaky connection is
-//  a far worse outcome than a watchlist that is briefly one ticker short.
+//  app and the chip stays ticked, but NOTHING sends that pick again by itself. So the
+//  last page names what is not there and offers it again (`pickSummary`), and a failure
+//  after that is reported once the pages are gone. Blocking a first-run screen on a flaky
+//  connection is a far worse outcome than a watchlist that is one ticker short.
 //
 
 import Combine
@@ -32,6 +33,20 @@ final class OnboardingViewModel: ObservableObject {
     /// has its lists already: there the second tap on Apple took it out of every portfolio, with the
     /// amount typed for it (2026-12-27).
     private var writes: [String: Task<WatchlistAddResponseDTO?, Never>] = [:]
+
+    /// What became of each pick, for the last page. The chip stays ticked whatever this says.
+    private enum SaveState { case saving, saved, failed(Error) }
+    @Published private var saveStates: [String: SaveState] = [:]
+    /// The asset class each pick was sent with, so "Try Again" sends the same one. None: undeclared
+    /// (see `toggle`).
+    private var declaredTypes: [String: String] = [:]
+    /// Tickers that an un-tap leaves alone although they may be there, each with what to say then: the
+    /// answer to the save was lost, or another group had the ticker already.
+    private var unconfirmed: [String: Error] = [:]
+    /// Un-taps that could not take the ticker back, each with why.
+    private var removeErrors: [String: Error] = [:]
+    /// The save of the answers. Its value is why they are not saved, nil once they are.
+    private var preferencesSave: Task<Error?, Never>?
 
     private let apiClient: APIClient
 
@@ -56,6 +71,10 @@ final class OnboardingViewModel: ObservableObject {
         OnboardingTicker(symbol: "JPM", name: "JPMorgan"),
         OnboardingTicker(symbol: "DIS", name: "Disney"),
     ]
+
+    /// The suggestions that are coins. Sent undeclared, the server stores one as its pair (BTC →
+    /// BTCUSD); a bare BTC in a list is the Grayscale ETF.
+    private static let coinSuggestions: Set<String> = ["BTC"]
 
     var allChips: [OnboardingTicker] { Self.suggestions + extraSuggestions }
 
@@ -143,12 +162,14 @@ final class OnboardingViewModel: ObservableObject {
             explanationStyle: explanationStyle,
             topics: topics.isEmpty ? nil : topics
         )
-        Task { await self.putProfile(body) }
+        preferencesSave = Task { await self.putProfile(body) }
     }
 
-    private func putProfile(_ body: UpdateInvestorProfileBody) async {
+    /// nil once the answers are saved, otherwise why they are not (`reportFailuresAfterLeaving`).
+    private func putProfile(_ body: UpdateInvestorProfileBody) async -> Error? {
         do {
             try await apiClient.request(endpoint: .updateMyInvestorProfile(body: body))
+            return nil
         } catch {
             // Same posture as the watchlist writes above: non-fatal, not rolled back,
             // but release-visible. A systematically failing profile write would leave
@@ -160,12 +181,13 @@ final class OnboardingViewModel: ObservableObject {
             #if DEBUG
             print("⚠️ [Onboarding] investor profile save failed: \(error)")
             #endif
+            return error
         }
     }
 
     func trackCompleted() {
         Analytics.shared.track(.onboardingCompleted, [
-            "count": .int(selected.count),
+            "count": .int(keptCount),
             "prefs": .int(answeredPreferenceCount),
         ])
     }
@@ -181,27 +203,107 @@ final class OnboardingViewModel: ObservableObject {
     }
 
     func trackSkipped() {
-        Analytics.shared.track(.onboardingSkipped, ["count": .int(selected.count)])
+        Analytics.shared.track(.onboardingSkipped, ["count": .int(keptCount)])
+    }
+
+    // MARK: - What became of the picks
+
+    /// Picks that are not on the account, in tap order. One that was un-ticked is no pick any more.
+    private var notSaved: [String] { selected.filter { failure(of: $0) != nil } }
+
+    /// Picks that are saved, or on their way.
+    var keptCount: Int { selected.count - notSaved.count }
+
+    /// What the last page says.
+    var pickSummary: OnboardingPickSummary {
+        let isSaving = selected.contains { symbol in
+            if case .saving? = saveStates[symbol] { return true }
+            return false
+        }
+        return OnboardingPickSummary(picked: selected.count, notSaved: notSaved, isSaving: isSaving)
+    }
+
+    private func failure(of symbol: String) -> Error? {
+        if case .failed(let error)? = saveStates[symbol] { return error }
+        return nil
+    }
+
+    /// "Try Again" on the last page: each pick that is not there, sent as it was the first time.
+    func retryNotSaved() {
+        for symbol in notSaved {
+            self.add(symbol, assetType: declaredTypes[symbol])
+        }
+    }
+
+    /// For after the pages are gone, because they cover the toasts. Waits for every save still on
+    /// its way, then says in ONE message what is not saved: two toasts would replace each other.
+    func reportFailuresAfterLeaving() {
+        let account = AppActions.shared.currentAccountId
+        Task {
+            for write in writes.values { _ = await write.value }
+            let preferencesError = await preferencesSave?.value
+            // A save or a removal can land while its answer is lost, so the live list decides again.
+            // One that cannot be read clears nothing.
+            let untapped = removeErrors.keys.sorted().filter { !isSelected($0) }
+            var tickers: [String]?
+            if !notSaved.isEmpty || !untapped.isEmpty { tickers = await activeTickers() }
+            let notAdded = notSaved.filter { holds(tickers, $0) != true }
+            let notRemoved = untapped.filter { holds(tickers, $0) != false }
+            // Somebody else's failure by now, or nobody's.
+            guard AppActions.shared.currentAccountId == account else { return }
+
+            var missed: [String] = []
+            if !notAdded.isEmpty {
+                missed.append("add \(OnboardingPickSummary.names(notAdded)) to your watchlist")
+            }
+            if !notRemoved.isEmpty {
+                missed.append("remove \(OnboardingPickSummary.names(notRemoved)) from your watchlist")
+            }
+            if preferencesError != nil {
+                missed.append("save your learning preferences")
+            }
+            let pickError = notAdded.last.flatMap { failure(of: $0) }
+            let removeError = notRemoved.last.flatMap { removeErrors[$0] }
+            guard let error = pickError ?? removeError ?? preferencesError else { return }
+            AppActions.shared.reportMutationFailure(error, action: missed.joined(separator: " or "))
+        }
     }
 
     // MARK: - Best-effort backend sync
 
     private func add(_ symbol: String, assetType: String?) {
+        declaredTypes[symbol] = assetType
+        saveStates[symbol] = .saving
         let earlier = writes[symbol]
         writes[symbol] = Task {
             // Not nil when an un-tap could not take it back: it is still there, and still ours.
             let ours = await earlier?.value
+            // Again: an earlier tap's save may have ended while this one waited for it.
+            saveStates[symbol] = .saving
             do {
                 let added = try await apiClient.request(
                     endpoint: .addToWatchlist(stockId: symbol, assetType: assetType),
                     responseType: WatchlistAddResponseDTO.self
                 )
+                saveStates[symbol] = .saved
+                if added.alreadyTracked == true, unconfirmed[symbol] == nil {
+                    // Another group had it; this tap put it in the active one as well.
+                    unconfirmed[symbol] = APIError.unknown(
+                        message: "Tickers you already had in another group stay in Tracking.")
+                }
                 return added.alreadyTracked == false ? added : ours
             } catch {
-                // Intentionally non-fatal, and deliberately NOT rolled back in the UI: the
-                // user's intent is recorded locally, and un-checking a chip they just
-                // tapped because of a network blip is more confusing than a watchlist that
-                // syncs late. Logged so a systematically failing write is diagnosable.
+                // The live list decides, not the answer: a ticker that was there already is
+                // refused (409), and a save can land while its answer is lost.
+                if Self.mayHaveLanded(error) { unconfirmed[symbol] = error }
+                if holds(await activeTickers(), symbol) == true {
+                    saveStates[symbol] = .saved
+                    return ours
+                }
+                saveStates[symbol] = .failed(error)
+                // Intentionally non-fatal, and deliberately NOT rolled back in the UI:
+                // un-checking a chip they just tapped because of a network blip is confusing.
+                // The last page names it and offers it again (`pickSummary`).
                 // Release-visible. Onboarding is where the guest watchlist is BUILT, and a
                 // silently-dropped ticker here is the difference between a populated first run and
                 // an empty one — the activation metric this screen exists to move.
@@ -217,16 +319,47 @@ final class OnboardingViewModel: ObservableObject {
         }
     }
 
+    /// Whether a save that failed can have landed all the same.
+    private static func mayHaveLanded(_ error: Error) -> Bool {
+        switch error as? APIError {
+        case .unknown?, .authRequired?:
+            return false  // the refusal of a ticker that is there already; never sent
+        case .networkError(let cause)?:
+            return ChatViewModel.errorIfNeverSent(cause) == nil
+        default:
+            return true
+        }
+    }
+
+    /// What the ACTIVE group holds, read live. It is the one the server files every add in, and the
+    /// one that Tracking opens on and that Updates and the alerts follow. nil when it cannot be read.
+    private func activeTickers() async -> [String]? {
+        let store = PortfolioStore.shared
+        guard await store.loadPortfolios() else { return nil }
+        return store.activePortfolio?.tickers
+    }
+
+    /// Whether this pick is among them, nil when nobody knows.
+    private func holds(_ tickers: [String]?, _ symbol: String) -> Bool? {
+        let isCoin = declaredTypes[symbol] == nil && Self.coinSuggestions.contains(symbol)
+        return tickers?.contains(isCoin ? CryptoSymbol.pair(symbol) : symbol)
+    }
+
     private func remove(_ symbol: String) {
         let earlier = writes[symbol]
         writes[symbol] = Task {
-            guard let added = await earlier?.value else { return nil }
+            guard let added = await earlier?.value else {
+                removeErrors[symbol] = unconfirmed[symbol]
+                return nil
+            }
             do {
                 try await apiClient.request(
                     endpoint: .removeFromWatchlist(stockId: added.ticker, assetType: added.assetType)
                 )
+                removeErrors[symbol] = nil
                 return nil
             } catch {
+                removeErrors[symbol] = error
                 Analytics.shared.track(.backgroundSyncFailed, [
                     "op": .string("onboarding_watchlist_remove"),
                     "code": .string(AppError.from(error).analyticsCode),
@@ -246,4 +379,43 @@ struct OnboardingTicker: Identifiable, Equatable {
     var id: String { symbol }
     let symbol: String
     let name: String
+}
+
+/// What the last page says about the picks. Plain values only, so that every case can be run
+/// without the app (tests/test_ios_app_check_2026_12_28_account_swift.py).
+nonisolated struct OnboardingPickSummary: Equatable {
+    let picked: Int
+    /// The picks that are not on the account, in tap order.
+    let notSaved: [String]
+    let isSaving: Bool
+
+    /// Whether "Try Again" has anything to send.
+    var offersRetry: Bool { !isSaving && !notSaved.isEmpty }
+
+    var text: String {
+        if picked == 0 {
+            return "Add tickers any time from the star icon. Head to Research to generate your first AI analysis on any company."
+        }
+        if isSaving { return "Saving your picks…" }
+        if notSaved.isEmpty {
+            let picks = picked == 1 ? "Your pick is" : "Your \(picked) picks are"
+            // Every plan's rule rather than this account's: these pages do not know the plan, and
+            // they also show on a new phone of an account that pays and has its tickers already.
+            return "\(picks) in the Tracking tab. Updates has news for one ticker on Free, more on Pro and Max. Next, try a full AI analysis in the Research tab."
+        }
+        let names = Self.names(notSaved)
+        let saved = picked - notSaved.count
+        guard saved > 0 else {
+            return "We couldn't add \(names). Try again, or add \(notSaved.count == 1 ? "it" : "them") later in Tracking."
+        }
+        return "\(saved) of your \(picked) picks \(saved == 1 ? "is" : "are") in the Tracking tab. We couldn't add \(names)."
+    }
+
+    /// "COST" · "COST and DIS" · "COST, DIS and JPM" · "COST, DIS, JPM and 2 more".
+    static func names(_ symbols: [String]) -> String {
+        var parts = Array(symbols.prefix(3))
+        if symbols.count > parts.count { parts.append("\(symbols.count - parts.count) more") }
+        guard parts.count > 1 else { return parts.first ?? "" }
+        return parts.dropLast().joined(separator: ", ") + " and " + parts[parts.count - 1]
+    }
 }

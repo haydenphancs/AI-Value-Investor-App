@@ -517,8 +517,8 @@ def test_the_welcome_pages_take_back_only_what_they_added():
               "} catch {", "return ours }")
     _in_order(_flat(_block(welcome, "private func remove(_ symbol: String)")),
               "let earlier = writes[symbol] writes[symbol] = Task {",
-              "guard let added = await earlier?.value else { return nil }",
-              "endpoint: .removeFromWatchlist(stockId: added.ticker, assetType: added.assetType) ) return nil",
+              "guard let added = await earlier?.value else { removeErrors[symbol] = unconfirmed[symbol] return nil }",
+              "endpoint: .removeFromWatchlist(stockId: added.ticker, assetType: added.assetType) )", "return nil",
               "} catch {", "return added }")
 
 
@@ -689,8 +689,9 @@ _MUTATIONS = [
      "        .task { knowsAmounts = true }\n", test_an_amount_typed_on_another_device_is_asked_about_too),
     ("welcome-deletes-what-was-there", _WELCOME, "added.alreadyTracked == false ? added : ours", "added",
      test_the_welcome_pages_take_back_only_what_they_added),
-    ("welcome-does-not-wait", _WELCOME, "guard let added = await earlier?.value else { return nil }",
-     "let added = WatchlistAddResponseDTO(ticker: symbol, assetType: nil, alreadyTracked: nil)",
+    ("welcome-does-not-wait", _WELCOME, "            guard let added = await earlier?.value else {\n"
+     "                removeErrors[symbol] = unconfirmed[symbol]\n                return nil\n            }\n",
+     "            let added = WatchlistAddResponseDTO(ticker: symbol, assetType: nil, alreadyTracked: nil)\n",
      test_the_welcome_pages_take_back_only_what_they_added),
     ("welcome-forgets-what-stayed", _WELCOME, "                return added\n            }\n", "                return nil\n            }\n",
      test_the_welcome_pages_take_back_only_what_they_added),

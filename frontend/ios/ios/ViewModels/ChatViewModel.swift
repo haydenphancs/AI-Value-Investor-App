@@ -143,13 +143,12 @@ class ChatViewModel: ObservableObject {
         }
     }
 
-    /// Surface a failed turn BOTH in the chat's own banner and through the global error
-    /// host, and always log it.
+    /// Say that a turn failed ONCE, and always log it.
     ///
-    /// Two surfaces on purpose: the banner keeps the explanation next to the conversation
-    /// it belongs to, while `handleError` is what attaches the ACTION — `.insufficientCredits`
-    /// carries `.upgrade`, which is what opens Buy Credits. Setting only `errorMessage`, as
-    /// this used to, produced a dead-end red banner with an ✕ and no way to fix the problem.
+    /// The chat's own banner explains it, next to the conversation it belongs to. An error whose
+    /// button opens something goes to the global host instead, which draws that button:
+    /// `.insufficientCredits` carries `.upgrade`, the way to Buy Credits, and in the banner it was
+    /// a dead end with an ✕. Every failure used to be shown in both places (2026-12-28).
     private func reportTurnFailure(_ error: Error) {
         let appError = AppError.from(error)
         guard !appError.isCancellation else { return }
@@ -158,15 +157,26 @@ class ChatViewModel: ObservableObject {
         // for a permission the user may grant a second later, and no global toast over it.
         if offerConsentAgainAfterServerRefusal(appError) { return }
         notePortfolioChatRefusal(appError)
-        errorMessage = appError.message
         // Refused for want of a session while the account is reconnecting (`.restoring`), or
         // reconnected by the refusal's own restore: the user is signed in, so the banner must not
-        // say "Sign in" (AppState.handleError keeps the same rule for its prompt).
+        // say "Sign in" (AppState.handleError keeps the same rule for its prompt). The restore
+        // starts from here, because `handleError` would add a "Reconnecting" toast of its own.
         if case .signInRequired = appError, let appState,
            appState.hasUnusedStoredCredential || appState.auth.status == .authenticated {
             errorMessage = "Reconnecting your account. Send your question again in a moment."
+            Task { await appState.restoreSessionIfNeeded(trigger: "chatTurn") }
+            return
         }
-        appState?.handleError(error)
+        switch appError.suggestedAction {
+        case .upgrade, .signIn:
+            appState?.handleError(error)
+            // It keeps some sign-in errors to itself (while a sign-in runs, for one). Those are
+            // said here: a question that failed without a word is worse than one said twice.
+            if let appState, appState.currentError == appError { return }
+        default:
+            break
+        }
+        errorMessage = appError.message
     }
 
     /// The portfolio whose chat the server refused as switched off (403
@@ -190,8 +200,8 @@ class ChatViewModel: ObservableObject {
     /// Brings the consent sheet back ONLY while this build's consent is not held (withdrawn or
     /// reset between the local gate and the request); the user sends again once it is allowed.
     /// When it IS held, the server needs a NEWER text than this build can show, so asking again
-    /// would loop: the server's sentence (which says to update the app) stays in the banner and
-    /// the global host shows it. Returns true when the sheet was presented.
+    /// would loop: the banner shows the server's sentence, which says to update the app. Returns
+    /// true when the sheet was presented.
     private func offerConsentAgainAfterServerRefusal(_ appError: AppError) -> Bool {
         guard case .aiConsentRequired = appError else { return false }
         guard !AIConsentStore.shared.hasConsented else { return false }
@@ -319,6 +329,24 @@ class ChatViewModel: ObservableObject {
         let referenceId: String?
         /// See `sendMessage(_:fromRefusedQuestion:)`.
         var fromRefusedQuestion = false
+        /// The bubble of a turn that failed unsaved (`returnToInput`). Sending its question again
+        /// replaces that bubble, or the question would stand in the chat twice.
+        var failedBubbleId: UUID? = nil
+        /// Whose question it is, read the moment it is kept.
+        let accountId: String? = ChatViewModel.askingAccountId
+
+        /// Only a FAILED question: one that was refused while another answer ran may ask the same
+        /// words about another subject ("Explain this", a chapter later).
+        func isTypedAgain(as text: String) -> Bool {
+            failedBubbleId != nil && message.trimmingCharacters(in: .whitespacesAndNewlines)
+                == text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    /// The signed-in account, or the one whose credential is reconnecting. Lowercased: the profile
+    /// and the credential need not spell one id alike.
+    private static var askingAccountId: String? {
+        (AppActions.shared.currentAccountId ?? AppActions.shared.restoringAccountId)?.lowercased()
     }
 
     /// Set when a send is blocked awaiting consent; the view presents the consent sheet.
@@ -411,6 +439,38 @@ class ChatViewModel: ObservableObject {
     /// erased, or replaced by a newer question or another conversation, so closing the chat before
     /// its turn came does not lose it.
     var refusedQuestion: String? { refusedSeed?.message }
+
+    /// Some hosts keep this view model through an account switch without resetting it (the pushed
+    /// detail pages). A question waiting for the input must not reach the next account there.
+    func dropQuestionOfAnotherAccount() {
+        guard let waiting = refusedSeed, waiting.accountId != Self.askingAccountId else { return }
+        dropRefusedSeed()
+    }
+
+    // MARK: - A question whose turn failed
+
+    /// The question of the turn that just failed, on the subject it was asked about. Read it BEFORE
+    /// anything resets the conversation.
+    private func failedQuestion(_ message: String) -> PendingChatSend {
+        PendingChatSend(
+            message: message, startsNewConversation: false,
+            stockId: currentStockId, context: currentContext,
+            contextType: currentContextType, referenceId: currentReferenceId,
+            failedBubbleId: messages.last(where: { $0.role == .user })?.id
+        )
+    }
+
+    /// Hand a failed question back to the chat input, for the user to send again. ONLY when the
+    /// turn is PROVEN unsaved: refused before it ran, or its credit already returned. An
+    /// unconfirmed turn may be saved and charged, and sending that one again would pay twice.
+    private func returnToInput(_ question: PendingChatSend) {
+        // Refused while this one was running, so asked after it: the newer question keeps its place.
+        if let waiting = refusedSeed, waiting.failedBubbleId == nil { return }
+        refusedSeed = question
+    }
+
+    /// Changes each time a question is handed back, which is when the open chat fills its input.
+    var returnedQuestionId: UUID? { refusedSeed?.failedBubbleId }
 
     /// The last thing in the thread is a question nobody answered, so the error about it still
     /// matters. A seeded question can fail before this screen is even up (offline, at once).
@@ -659,6 +719,9 @@ class ChatViewModel: ObservableObject {
                 // must not paint an error onto a chat that has already moved on. (`isAITyping`
                 // is cleared by whichever seed IS current.)
                 guard !Task.isCancelled, seed == seedGeneration else { return }
+                // Only the create can fail here, so the question itself was never sent. A cancelled
+                // create means the account changed: its question is not for the next one.
+                if !AppError.from(error).isCancellation { returnToInput(failedQuestion(firstMessage)) }
                 isAITyping = false
                 // Every cause says WHY (offline, the rate limit, a busy server, a refused
                 // portfolio chat), with its action, like a failed later turn does.
@@ -700,11 +763,14 @@ class ChatViewModel: ObservableObject {
         // the new question absent. The load's catch resets the flag, so the gate releases.
         guard !isAITyping, !isLoadingSession else { return }
 
-        // The refused question, now sent from the chat input: it keeps the subject it was typed
-        // on. Same subject → this conversation, on the passage now on screen; another one → its
+        // The refused question, now sent from the chat input (or typed again by hand while a failed
+        // one still waited: left there, it would come back after its answer and be paid for twice).
+        // It keeps the subject it was typed on. Same subject → this conversation, on the passage now on screen; another one → its
         // own conversation, or a question about article B would be answered from article A.
-        if let held = refusedSeed, fromRefusedQuestion {
+        if let held = refusedSeed, fromRefusedQuestion || held.isTypedAgain(as: text) {
             dropRefusedSeed()
+            // It failed in this chat and is asked again: the new bubble replaces the failed one.
+            if let failed = held.failedBubbleId { messages.removeAll { $0.id == failed } }
             if held.contextType == currentContextType, held.referenceId == currentReferenceId {
                 currentContext = held.context
             } else {
@@ -1211,10 +1277,15 @@ class ChatViewModel: ObservableObject {
             // chat are dead — this catch is also the terminus of the stream→non-stream fallback,
             // so it's where those backend messages actually reach the user.
             //
-            // `reportTurnFailure` also publishes to the GLOBAL error host, which is what
-            // attaches the action: `.insufficientCredits` carries `.upgrade`, i.e. the route
-            // to Buy Credits. Setting only `errorMessage`, as this did, left a user who had
-            // run out of credits staring at a red banner with an ✕ and no way to fix it.
+            // `reportTurnFailure` also picks the place: `.insufficientCredits` goes to the GLOBAL
+            // error host, which draws its button, i.e. the route to Buy Credits. Setting only
+            // `errorMessage`, as this did, left a user who had run out of credits staring at a
+            // red banner with an ✕ and no way to fix it.
+            //
+            // Refused before it ran, or refunded: the question goes back to the input. Any other
+            // failure here proves nothing, since this door saves and charges on its own.
+            let question: PendingChatSend? = Self.isTerminalPreflightRefusal(error)
+                ? failedQuestion(message) : nil
             if case APIError.notFound = error {
                 // Parity with the stream door: the ghost row goes FIRST (its reset clears
                 // `errorMessage`), then the chat copy.
@@ -1223,6 +1294,7 @@ class ChatViewModel: ObservableObject {
             } else {
                 reportTurnFailure(error)
             }
+            if let question { returnToInput(question) }
             // A 402 means our local balance was already stale — that is exactly what the
             // server just corrected us on. Only the 402: the classifier now also covers
             // 401/404 refusals, on which a balance read would fail the same way.
@@ -1606,6 +1678,7 @@ class ChatViewModel: ObservableObject {
             // reader learned to decode 402 it ended as a bare red banner with no way out.
             if Self.isTerminalPreflightRefusal(error) {
                 isAITyping = false
+                let question = failedQuestion(message)
                 if case APIError.notFound = error {
                     // `AppError.from` renders a bare 404 as a generic "not found"; drop the
                     // ghost row FIRST (resets the conversation when it is the current one,
@@ -1617,6 +1690,8 @@ class ChatViewModel: ObservableObject {
                 } else {
                     reportTurnFailure(error)
                 }
+                // After the reset above, which forgets a waiting question.
+                returnToInput(question)
                 // Same as the non-streaming door: a 402 means the local balance was already
                 // stale — the server just corrected us. Only the 402 (a 401/404 read would
                 // fail the same way).
@@ -1632,6 +1707,7 @@ class ChatViewModel: ObservableObject {
             if !receivedFrame, let unsent = Self.errorIfNeverSent(error) {
                 isAITyping = false
                 reportTurnFailure(unsent)
+                returnToInput(failedQuestion(message))
                 return
             }
             // A 5xx instead of a stream: generation runs inside the stream body, so there is
@@ -1685,6 +1761,8 @@ class ChatViewModel: ObservableObject {
             refreshCreditsIfMoved(nil)
             return
         }
+        // The history was read and the turn is not in it. A history nobody could read proves nothing.
+        if case .fetched = read { returnToInput(failedQuestion(message)) }
         reportTurnFailure(error)
         refreshCreditsAfterAbandonedTurn()
     }

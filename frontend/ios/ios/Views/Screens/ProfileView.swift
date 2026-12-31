@@ -598,7 +598,8 @@ struct ProfileView: View {
                 // Tracking, so this was the one surface the badge could not lead you to.
                 // Two surfaces meant two sets of read semantics to keep correct for no gain.
                 // The only thing it had that Alerts lacks was an explicit "Mark all read"
-                // button, and Alerts marks read ON SIGHT, which makes that redundant.
+                // button, and Alerts marks read once Activity is ON SCREEN, which makes that
+                // redundant.
                 //
                 // The row below is notification PREFERENCES — a different feature. Do not
                 // confuse the two and delete it as well.

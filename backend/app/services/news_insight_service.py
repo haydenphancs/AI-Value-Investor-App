@@ -70,6 +70,7 @@ from app.services.insight_conclusion import (
     stale_timing_claims,
     unsupported_figures,
 )
+from app.services.insight_index_moves import index_period_moves
 from app.services.insight_move import (
     BASIS_BAND,
     BASIS_FLOOR,
@@ -97,7 +98,7 @@ from app.services.insight_move import (
 )
 from app.services.market_news_quality import is_material_headline
 from app.services.news_cache_service import MARKET_SCOPE as _MARKET_SCOPE, is_crypto_scope
-from app.services.news_tone_filters import is_filler_article
+from app.services.news_tone_filters import is_filler_article, title_key
 from app.services.ticker_report_cache import current_close_cycle_start
 from app.services.updates_materiality import PROMPT_VERSION, finite
 from app.utils.grounding_links import is_grounding_redirect as _is_grounding_redirect
@@ -590,7 +591,7 @@ class NewsInsightService:
                 raise ValueError("empty headline")
 
             scope_key = str(row.get("scope") or "")
-            if price_rule_applies(scope_key):
+            if scope_key:
                 bullets = _price_net(scope_key, headline, bullets, row.get("generated_at"))
                 if bullets is None:
                     return None
@@ -679,13 +680,13 @@ class NewsInsightService:
         fabricated one.
         """
         usable = [r for r in corpus if isinstance(r, dict) and (r.get("headline") or "").strip()]
-        if price_rule_applies(scope):
-            # The fallback sits in the AI card's slot, undated, beside a live % chip — so the
-            # ticker card's price rule holds here too: "CoreWeave Stock Slips 2.2%" from a
-            # day-old story is exactly the contradiction the rule removes. The stories stay
-            # in the timeline below, each under its own timestamp.
-            terms = price_terms(scope)
-            usable = [r for r in usable if not price_claims(r.get("headline") or "", terms)]
+        # The fallback sits in the AI card's slot, undated, beside a live % chip — so the
+        # ticker card's price rule holds here too: "CoreWeave Stock Slips 2.2%" from a
+        # day-old story is exactly the contradiction the rule removes. The market list drops
+        # what the market card drops: "S&P 500 Gains 1.8% This Week", read days later. The
+        # stories stay in the timeline below, each under its own timestamp.
+        terms = price_terms(scope)
+        usable = [r for r in usable if not _price_talk(scope, r.get("headline") or "", terms)]
         if not usable:
             return None
 
@@ -1266,6 +1267,8 @@ class NewsInsightService:
         as a full card; price talk in the conclusion takes the conclusion repair. The
         TestFlight CRWV card (2026-10-06) is the reason: "shares experienced a 2.2% slip"
         and "recent price declines" under a +6.3% chip, written that same session.
+        The MARKET card takes the same path for one thing only (`_price_talk`): a stock
+        index's percentage move over more than one session ("up nearly 7% in the past week").
 
         Write policy: rejected — nothing written, the previous card keeps serving — when
         the conclusion carries a figure no article supports (a fabricated number on a
@@ -1372,15 +1375,13 @@ class NewsInsightService:
             ]
 
         def _strip(card: Dict[str, Any]) -> Dict[str, Any]:
-            """Drop the points that talk about the price — and, on a web-only card, the points
-            no page supports; remember what went (and why)."""
-            if not price_rule:
-                return {**card, "_price_dropped": [], "_ground_dropped": []}
+            """Drop the points that talk about the price (`_price_talk`) — and, on a web-only
+            card, the points no page supports; remember what went (and why)."""
             kept: List[str] = []
             dropped: List[str] = []
             ground_dropped: List[str] = []
             for i, point in enumerate(card["points"]):
-                hits = price_claims(point, p_terms)
+                hits = _price_talk(scope, point, p_terms)
                 if hits:
                     dropped.append(f'point {i + 1}: "{hits[0]}"')
                     continue
@@ -1401,10 +1402,10 @@ class NewsInsightService:
         def _price_blockers(card: Dict[str, Any]) -> List[str]:
             """Price talk no deterministic edit can remove: the headline, the conclusion,
             or a card with no point left (because of price talk)."""
-            if not price_rule:
-                return []
-            out = [f'headline: "{t}"' for t in price_claims(card["headline"], p_terms)]
-            out += [f'conclusion: "{t}"' for t in price_claims(card["conclusion"], p_terms)]
+            out = [f'headline: "{t}"' for t in _price_talk(scope, card["headline"], p_terms)]
+            out += [
+                f'conclusion: "{t}"' for t in _price_talk(scope, card["conclusion"], p_terms)
+            ]
             # Any dropped price point keeps the refusal a `price_guard` one (the sweeper alerts
             # watchers on it); only a card emptied by grounding alone is `web_only_guard`'s.
             if not card["points"] and (
@@ -1493,13 +1494,13 @@ class NewsInsightService:
 
         first = _strip(first)
         first_check = _check(first)
-        head_price = price_claims(first["headline"], p_terms) if price_rule else []
-        conclusion_price = price_claims(first["conclusion"], p_terms) if price_rule else []
+        head_price = _price_talk(scope, first["headline"], p_terms)
+        conclusion_price = _price_talk(scope, first["conclusion"], p_terms)
         head_ground = _headline_ungrounded(first)
         head_title = _head_title(first)
         needs_full = (
             bool(first_check.timing) or bool(head_price) or bool(head_ground) or head_title
-            or (price_rule and not first["points"])
+            or not first["points"]
         )
         conclusion_ground = _conclusion_ungrounded(first)
         needs_conclusion = (
@@ -1534,7 +1535,7 @@ class NewsInsightService:
                 elif not first_check.clean:
                     note = repair_note(first_check)
                 if price_issues:
-                    note = (note + " " if note else "") + _price_repair_note(price_issues)
+                    note = (note + " " if note else "") + _price_talk_note(scope, price_issues)
                 if ground_issues:
                     note = (note + " " if note else "") + _ground_repair_note(ground_issues)
                 if head_title:
@@ -1545,7 +1546,8 @@ class NewsInsightService:
                 fixed, _why = await self._repair_conclusion(
                     scope, first, first_check, now=now, earnings=earnings, web_only=web_only,
                     extra_note=" ".join(n for n in (
-                        _price_repair_note([f'conclusion: "{t}"' for t in conclusion_price])
+                        _price_talk_note(
+                            scope, [f'conclusion: "{t}"' for t in conclusion_price])
                         if conclusion_price else "",
                         # Web only: the conclusion's own unsupported tokens (never page text).
                         _ground_repair_note(conclusion_ground) if conclusion_ground else "",
@@ -2754,13 +2756,11 @@ class NewsInsightService:
                 + f"\n<<<END_ARTICLE {i}>>>"
             )
 
-        price_line = ""
-        if price_rule:
-            price_line = _price_rule_text(subject, scope)
-        elif quote:
+        price_line = _price_rule_text(subject, scope) if price_rule else _INDEX_MOVE_RULE
+        if quote and not price_rule:
             pct = finite(quote.get("changePercentage"))
             if pct is not None:
-                price_line = (
+                price_line += (
                     f"\nPrice context: {subject} is {'up' if pct >= 0 else 'down'} "
                     f"{abs(pct):.2f}% in the latest regular session"
                     + (f" ({price_band} move)." if price_band else ".")
@@ -2853,7 +2853,7 @@ Input set: {inputset_id}
         """The conclusion-only repair: the card's own headline + points, no articles.
 
         ``extra_note`` is why the guard sent it back beyond the conclusion checks (the
-        price rule); empty for the market card, whose repair prompt stays as it was.
+        price rule, `_price_talk_note`); without one the market card's prompt stays as it was.
         ``web_only`` (a card written from web pages alone): the takeaway rule is the web-only
         one, the rule the judge enforces; False keeps every other prompt byte-identical.
         """
@@ -3041,6 +3041,10 @@ def _subject_terms(scope: str) -> List[str]:
 # and any move an article reports is out of date by the time the card is read. Market cap
 # as a size and valuation multiples stay. The market card is exempt: index moves are its
 # subject and it has no chip. Detector: `insight_conclusion.price_claims`.
+# One thing the market card may not say either (2026-12-28): how far a stock index moved over
+# a week, a month or a year. "The S&P 500 up nearly 7% in the past week" was still on it three
+# days later, and that week was +1.8%. Detector: `insight_index_moves`; both sit in
+# `_price_talk`.
 
 # Derived single-word heads of multi-word company names that are ordinary words or
 # sector/commodity nouns: "Energy rose 2%" or "Gold climbed" on an Energy Transfer or Gold
@@ -3091,6 +3095,15 @@ def price_terms(scope: str, company_name: Optional[str] = None) -> List[str]:
         if len(words) >= 3 and words[1] not in _NAME_PREFIX_STOPS:
             terms.append(" ".join(words[:2]))
     return list(dict.fromkeys(t for t in terms if t))
+
+
+def _price_talk(scope: str, text: str, terms: Sequence[str]) -> List[str]:
+    """What the card of ``scope`` may not say, found in ``text``: any price talk on a ticker
+    card (`price_claims`), only a stock index's percentage move over more than one session on
+    the market card (`index_period_moves`)."""
+    if price_rule_applies(scope):
+        return price_claims(text, terms)
+    return index_period_moves(text)
 
 
 def _move_rule_text(subject: str) -> str:
@@ -4455,7 +4468,7 @@ def _parse_judge(parsed: Any, n_points: int) -> Optional[Tuple[bool, List[bool],
 
 
 def _price_rule_text(subject: str, scope: str = "") -> str:
-    """The prompt's PRICE rule — every scope but the market card (which keeps its line).
+    """The prompt's PRICE rule — every scope but the market card (`_INDEX_MOVE_RULE`).
 
     A commodity or index scope IS a price, so the allowance for "commodity prices that
     drive the business" would invite exactly what the rule bans (review 2026-10-09: "Never
@@ -4480,12 +4493,37 @@ def _price_rule_text(subject: str, scope: str = "") -> str:
   ("30 times earnings").{allowance}"""
 
 
+#: The market card's own rule (2026-12-30), said before the check (`_price_talk`) has to act: a
+#: figure it finds in the headline or the takeaway costs a second model call. No PROMPT_VERSION
+#: bump: that would rewrite every ticker's card, and this one is rewritten in every session.
+_INDEX_MOVE_RULE = (
+    "- INDEX MOVES. Give a stock index's percentage move for one named day only (\"the S&P 500\n"
+    "  fell 1.2% on Tuesday\"). Never write how far an index moved over several days, a week, a\n"
+    "  month or a year, or from a high or a low, even when an article says so: this brief stays on\n"
+    "  the screen for days, and that figure is no longer true by then."
+)
+
+
 def _price_repair_note(issues: Sequence[str]) -> str:
     """The retry's price sentence: which fields talked about the price, never article text."""
     return (
         "The previous draft described the price (" + "; ".join(issues) + "). Rewrite it with "
         "no mention of the price, of any price move or of any price level, in any wording — "
         "cover the news itself."
+    )
+
+
+def _price_talk_note(scope: str, issues: Sequence[str]) -> str:
+    """The retry's sentence for what `_price_talk` found. The market card's names the fields
+    only, and says what stays allowed: one named day's move is that card's subject."""
+    if price_rule_applies(scope):
+        return _price_repair_note(issues)
+    fields = ", ".join(issue.split(":", 1)[0] for issue in issues)
+    return (
+        "The previous draft gave a stock index's percentage move over more than one trading "
+        f"day ({fields}). Rewrite it without any index's percentage move over several days, a "
+        "week, a month or a year: this brief can be read days later, when that figure is no "
+        "longer true. The move of one named day is fine."
     )
 
 
@@ -4499,12 +4537,13 @@ def _price_net(
     conclusion (always the last bullet), or no point left, hides the card — the feed then
     serves the headline fallback (filtered the same way) until the sweeper regenerates it.
     Only the symbol and coin names are known here (no company name), so this net is the
-    generic half of the guard.
+    generic half of the guard. The market card comes through here too: only an index's move
+    over more than one session counts there (`_price_talk`).
     """
     terms = price_terms(scope)
-    head = price_claims(headline, terms)
-    conclusion = price_claims(bullets[-1], terms)
-    kept = [b for b in bullets[:-1] if not price_claims(b, terms)]
+    head = _price_talk(scope, headline, terms)
+    conclusion = _price_talk(scope, bullets[-1], terms)
+    kept = [b for b in bullets[:-1] if not _price_talk(scope, b, terms)]
     key = (scope, str(generated_at))
     first_time = key not in _price_net_logged
     if first_time:
@@ -5377,8 +5416,51 @@ def select_recent_corpus(
     return [], extended_hours
 
 
-# The badge vocabulary, narrowest first. `cited_window_floor` snaps an age to one.
+# The badge vocabulary, narrowest first. `window_for_age` snaps an age to one.
 _STANDARD_WINDOWS = (PRIMARY_WINDOW_HOURS, CORPUS_WINDOW_HOURS, 72, MAX_WINDOW_HOURS)
+
+
+def window_for_age(hours: float) -> int:
+    """The narrowest badge window that still reaches ``hours`` back; past the widest, the
+    widest."""
+    return next((w for w in _STANDARD_WINDOWS if hours <= w), MAX_WINDOW_HOURS)
+
+
+def count_newer_stories(
+    rows: Sequence[Dict[str, Any]],
+    generated_at: Any,
+    now: datetime,
+    scope: Optional[str] = None,
+    company_name: Optional[str] = None,
+) -> Optional[int]:
+    """How many different stories of ``rows`` came out after the card was written.
+
+    A card is not rewritten while the market is closed, so on Monday morning Thursday's card
+    can sit above fifty newer stories: the app then says "newer stories below", never "up to
+    date" (2026-12-28). Counted like the card's own corpus: news only, and for a ticker only
+    stories about it (``scope`` / ``company_name`` as in `select_recent_corpus`). An undated
+    or future-dated story is not counted. None when the card's own time is unknown or ahead
+    of ``now``.
+    """
+    now = _as_utc(now)
+    written = _parse_ts(generated_at)
+    if written is None or written > now:
+        return None
+    latest = now + timedelta(hours=_FUTURE_SKEW_HOURS)
+    titles = set()
+    for row in rows or ():
+        if not isinstance(row, dict):
+            continue
+        key = title_key(row.get("headline"))
+        published = _parse_ts(row.get("published_at"))
+        if key is None or published is None or not written < published <= latest:
+            continue
+        if is_filler_article(row):
+            continue
+        if scope and not article_is_about(row, scope, company_name):
+            continue
+        titles.add(key)
+    return len(titles)
 
 
 def cited_window_floor(
@@ -5424,12 +5506,7 @@ def cited_window_floor(
         if not math.isfinite(age):
             continue
         oldest_hours = age if oldest_hours is None else max(oldest_hours, age)
-    if oldest_hours is None:
-        return None
-    for window in _STANDARD_WINDOWS:
-        if oldest_hours <= window:
-            return window
-    return MAX_WINDOW_HOURS
+    return None if oldest_hours is None else window_for_age(oldest_hours)
 
 
 def _closed_market_window_hours(now: datetime) -> int:

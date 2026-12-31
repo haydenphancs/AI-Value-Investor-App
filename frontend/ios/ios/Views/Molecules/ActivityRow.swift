@@ -41,6 +41,10 @@ struct ActivityRow<Trailing: View>: View {
     let iconColor: Color
     let title: String
     let subtitle: String
+    /// How many lines the subtitle may take. Bounded, so one long body cannot push a whole feed
+    /// off screen; a row whose sentences are the app's own passes nil, so that a larger text size
+    /// never cuts one ("Waits for a rise above, then…").
+    var subtitleLineLimit: Int? = 3
     /// Small print under the subtitle — a relative time, a delivery note. Optional
     /// because the digest roll-ups have no timestamp to show.
     var footnote: String?
@@ -105,10 +109,9 @@ struct ActivityRow<Trailing: View>: View {
                         .font(AppTypography.bodySmall)
                         .foregroundColor(AppColors.textSecondary)
                         .multilineTextAlignment(.leading)
-                        // Bounded so one long body cannot push a whole feed off screen,
-                        // but `fixedSize` vertically so it is never clipped mid-line at
-                        // large Dynamic Type sizes.
-                        .lineLimit(3)
+                        // `fixedSize` vertically, so it is never clipped mid-line at large
+                        // Dynamic Type sizes.
+                        .lineLimit(subtitleLineLimit)
                         .fixedSize(horizontal: false, vertical: true)
 
                     if let detail {

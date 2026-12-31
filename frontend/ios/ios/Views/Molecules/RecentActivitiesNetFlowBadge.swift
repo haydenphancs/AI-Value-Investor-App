@@ -12,14 +12,16 @@ struct RecentActivitiesNetFlowBadge: View {
     let summary: RecentActivitiesFlowSummary
 
     var body: some View {
-        HStack(spacing: AppSpacing.sm) {
-            Text("\(summary.quarterDescription) Net Flow:")
-                .font(AppTypography.bodySmall)
-                .foregroundColor(AppColors.textSecondary)
+        if let net = summary.formattedNetFlow {
+            HStack(spacing: AppSpacing.sm) {
+                Text(summary.netFlowLabel)
+                    .font(AppTypography.bodySmall)
+                    .foregroundColor(AppColors.textSecondary)
 
-            Text(summary.formattedNetFlow)
-                .font(AppTypography.bodySmallEmphasis)
-                .foregroundColor(summary.netFlowColor)
+                Text(net)
+                    .font(AppTypography.bodySmallEmphasis)
+                    .foregroundColor(summary.netFlowColor)
+            }
         }
     }
 }
@@ -34,8 +36,7 @@ struct RecentActivitiesNetFlowBadge: View {
                 summary: RecentActivitiesFlowSummary(
                     periodDescription: "Oct - Dec 2025",
                     quarterDescription: "Q4",
-                    inFlowInBillions: 2.1,
-                    outFlowInBillions: 1.8
+                    netFlowInBillions: 0.3
                 )
             )
 
@@ -43,8 +44,8 @@ struct RecentActivitiesNetFlowBadge: View {
                 summary: RecentActivitiesFlowSummary(
                     periodDescription: "Jul - Sep 2025",
                     quarterDescription: "Q3",
-                    inFlowInBillions: 1.2,
-                    outFlowInBillions: 1.8
+                    netFlowInBillions: -0.6,
+                    listedHoldersOnly: true
                 )
             )
         }

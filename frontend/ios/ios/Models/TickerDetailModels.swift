@@ -2371,10 +2371,24 @@ extension FibonacciRetracementData {
 
 // MARK: - Support/Resistance Level
 struct SupportResistanceLevel: Identifiable {
-    let id = UUID()
+    /// One of each name in a list. `at(livePrice:pivots:)` makes the rows anew at every price.
+    var id: String { name }
     let name: String
     let value: Double
     let strength: LevelStrength
+}
+
+extension SupportResistanceLevel {
+    /// The farther out a pivot level is, the stronger: the server's own scale.
+    init(pivot: PivotPointLevel) {
+        let strength: LevelStrength
+        switch pivot.name {
+        case "R1", "S1": strength = .weak
+        case "R3", "S3": strength = .strong
+        default: strength = .moderate
+        }
+        self.init(name: pivot.name, value: pivot.value, strength: strength)
+    }
 }
 
 enum LevelStrength: String {
@@ -2399,6 +2413,23 @@ struct SupportResistanceData {
 
     var formattedCurrentPrice: String {
         currentPrice.asPriceLevelCurrency
+    }
+
+    /// The card at the price on the screen. The server's answer can be hours old while the market
+    /// is open, and it leaves out a level ITS price had passed: the price can come back. So both
+    /// lists are made from the pivot points of the same answer, which always hold all of them. A
+    /// "resistance" below the price is not one.
+    func at(livePrice: Double?, pivots: [PivotPointLevel]) -> SupportResistanceData {
+        guard let price = livePrice, price.isFinite, price > 0 else { return self }
+        return SupportResistanceData(
+            currentPrice: price,
+            resistanceLevels: pivots
+                .filter { $0.levelType == .resistance && $0.value >= price }
+                .map { SupportResistanceLevel(pivot: $0) },
+            supportLevels: pivots
+                .filter { $0.levelType == .support && $0.value <= price }
+                .map { SupportResistanceLevel(pivot: $0) }
+        )
     }
 }
 

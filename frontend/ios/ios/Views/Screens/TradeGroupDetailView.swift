@@ -106,6 +106,7 @@ struct TradeGroupDetailView: View {
                         // whale made none of it (small-value ones were omitted),
                         // so keep every tab visible instead of hiding it.
                         TradeFilterTabBar(
+                            tabs: viewModel.filterTabs,
                             selectedFilter: viewModel.selectedFilter,
                             filterCounts: viewModel.filterCounts,
                             isTruncated: viewModel.tradeGroup.tradeCount > viewModel.tradeGroup.trades.count,
@@ -167,6 +168,8 @@ struct TradeGroupDetailView: View {
             .miniPlayerSafeArea()
         }
         .navigationBarBackButtonHidden(true)
+        // Narrow: the filter pills scroll sideways.
+        .backSwipe(edgeWidth: BackSwipe.narrowEdgeWidth) { dismiss() }
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
                 NavBackButton(weight: .medium) { dismiss() }
@@ -211,6 +214,7 @@ struct TradeGroupDetailView: View {
 
 // MARK: - Filter Tab Bar
 struct TradeFilterTabBar: View {
+    let tabs: [TradeFilterTab]
     let selectedFilter: TradeFilterTab
     let filterCounts: [TradeFilterTab: Int]
     var isTruncated: Bool = false
@@ -219,7 +223,7 @@ struct TradeFilterTabBar: View {
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: AppSpacing.sm) {
-                ForEach(TradeFilterTab.allCases, id: \.self) { tab in
+                ForEach(tabs, id: \.self) { tab in
                     TradeFilterPill(
                         tab: tab,
                         isSelected: selectedFilter == tab,
@@ -322,6 +326,13 @@ struct TradeDetailCard: View {
         trade.displayAmount(whaleIsCongressional: whaleIsCongressional)
     }
 
+    /// The weight before and after the trade, on a 13F only. A member of Congress does not
+    /// disclose what they hold, so any weight would be a guess.
+    private var showsWeights: Bool {
+        if whaleIsCongressional || trade.isCongressional { return false }
+        return trade.previousAllocation != 0 || trade.newAllocation != 0
+    }
+
     var body: some View {
         Button {
             onTap?()
@@ -348,7 +359,7 @@ struct TradeDetailCard: View {
                             .foregroundColor(AppColors.textMuted)
                     }
 
-                    if trade.previousAllocation != 0 || trade.newAllocation != 0 {
+                    if showsWeights {
                         AllocationChangeText(allocationChange: trade.formattedAllocationChange)
                     }
                 }

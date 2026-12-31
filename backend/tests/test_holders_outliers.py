@@ -26,8 +26,6 @@ import pytest
 from app.schemas.holders import (
     DailyPricePointSchema,
     HoldersResponse,
-    SmartMoneyDataSchema,
-    SmartMoneyFlowSummarySchema,
 )
 from app.services.holders_service import (
     HoldersService,
@@ -398,11 +396,9 @@ def test_flow_summary_keeps_sub_billion_resolution():
         },
         daily_prices=[DailyPricePointSchema(date=quarter_end, price=12.0)],
     )
-    total = out.in_flow_in_billions + out.out_flow_in_billions
-    assert total > 0.0, "a real quarter must not serialize as 0.0 / 0.0"
-    # $36M net on a 50/50 buyer/seller split — well under $0.05B, which the old
-    # 1-dp rounding erased entirely.
-    assert total < 1.0
+    # $36M net — well under $0.05B, which the old 1-dp rounding erased entirely.
+    assert (out.in_flow_in_billions, out.out_flow_in_billions) == (0.036, 0.0)
+    assert out.net_flow_in_billions == 0.036
 
 
 def test_flow_summary_does_not_use_an_implied_price_when_close_is_missing():
@@ -524,15 +520,3 @@ async def test_cancelled_build_does_not_hang_joined_waiters():
     with pytest.raises(Exception):
         await asyncio.wait_for(joiner, timeout=2.0)  # resolves fast, never hangs
 
-
-def test_one_sided_cache_check_tolerates_missing_counts():
-    """Legacy persisted rows carry no buyers/sellers counts; the staleness probe
-    must not treat them as corrupt (that forced a 12-call FMP rebuild per read)."""
-    hf = SmartMoneyDataSchema(
-        tab="Institutions",
-        flow_data=[{"month": "Q1\n'26", "buy_volume": 5.0, "sell_volume": 0.0,
-                    "has_activity": True}],
-        summary=SmartMoneyFlowSummarySchema(),
-    )
-    resp = HoldersResponse(symbol="X", hedge_funds_data=hf)
-    assert HoldersService._has_one_sided_hedge_fund_data(resp) is False

@@ -123,6 +123,20 @@ async def test_rows_are_byte_equal_to_the_screens_key_stats(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_the_float_is_the_newest_one_the_app_has_read(monkeypatch):
+    """The bundle is kept for a day; Home can have read a newer float since (`free_float`)."""
+    from app.services.free_float import newest_float_row
+
+    older = {"floatShares": 14.0e9, "outstandingShares": 14.84e9, "freeFloat": 94.3,
+             "date": "2026-10-01 03:00:00"}
+    svc = _svc(monkeypatch, bundle=_bundle(shares_float=older))
+    assert (await svc.get_key_facts("AAPL"))["rows"]["Free Float"] == "14.00B"
+    newest_float_row("AAPL", {**older, "floatShares": 14.8e9, "date": "2026-10-02 03:00:00"})
+    rows = (await svc.get_key_facts("AAPL"))["rows"]
+    assert (rows["Free Float"], rows["Short % of Float"]) == ("14.80B", "0.81%")
+
+
+@pytest.mark.asyncio
 async def test_the_live_trading_day_rows_are_left_to_the_price_tool(monkeypatch):
     facts = await _svc(monkeypatch).get_key_facts("AAPL")
     for label in ("Open", "Previous Close", "Day High", "Day Low", "Volume", "Avg. Volume (3M)"):

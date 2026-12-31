@@ -740,12 +740,22 @@ struct InstitutionalActivity: Identifiable {
 
 // MARK: - Recent Activities Flow Summary
 
-/// Summary of recent institutional flow
+/// The newest filed 13F quarter over all institutions.
+///
+/// Filings show what an institution holds at the end of a quarter, never what it bought and sold
+/// in between. So there is a net and the number of institutions on each side, and no amount
+/// bought or sold: the "In Flow" and "Out Flow" shown until 2026-12-28 were estimated.
 struct RecentActivitiesFlowSummary {
     let periodDescription: String  // e.g., "Oct - Dec 2025"
     let quarterDescription: String  // e.g., "Q4"
-    let inFlowInBillions: Double
-    let outFlowInBillions: Double
+    /// Net change in shares held over the quarter, at its closing price ($B). nil = not known.
+    let netFlowInBillions: Double?
+    /// Institutions that opened or added to a position, and that trimmed or closed one. nil =
+    /// not known (a stock split makes nearly every holder look as if it had added).
+    var institutionsAdded: Int? = nil
+    var institutionsTrimmed: Int? = nil
+    /// The quarter's total couldn't be read: the net adds up only the institutions listed below.
+    var listedHoldersOnly: Bool = false
 
     /// Quarter + year for the header, e.g. "Q1 2026". Year is the trailing token
     /// of `periodDescription` ("Jan - Mar 2026"); falls back to the quarter alone
@@ -757,47 +767,27 @@ struct RecentActivitiesFlowSummary {
         return quarterDescription
     }
 
-    var netFlowInMillions: Double {
-        (inFlowInBillions - outFlowInBillions) * 1000
+    var netFlowLabel: String {
+        listedHoldersOnly
+            ? "\(quarterDescription) Net Flow of the holders below:"
+            : "\(quarterDescription) Net Flow:"
     }
 
-    var isNetPositive: Bool {
-        netFlowInMillions >= 0
-    }
-
-    /// Billions-denominated flow, but most tickers' quarterly institutional flow
-    /// is far under $1B. Hard-printing `$%.1fB` made both sides read "$0.0B" on
-    /// every non-mega-cap — next to a bar whose split was derived from the same
-    /// two numbers. Step down to M/K like the sibling summaries do.
-    private static func formatFlow(_ billions: Double) -> String {
-        let mag = abs(billions)
-        if mag >= 1 { return String(format: "$%.2fB", mag) }
-        if mag >= 0.001 { return String(format: "$%.0fM", mag * 1000) }
-        return String(format: "$%.0fK", mag * 1_000_000)
-    }
-
-    var formattedInFlow: String { Self.formatFlow(inFlowInBillions) }
-
-    var formattedOutFlow: String { Self.formatFlow(outFlowInBillions) }
-
-    var formattedNetFlow: String {
-        let sign = netFlowInMillions >= 0 ? "+ " : "- "
-        let mag = abs(netFlowInMillions)
-        if mag >= 1000 { return "\(sign)$\(String(format: "%.2f", mag / 1000))B" }
-        // `%.0fM` floored every sub-$1M net to "$0M"; step down to K.
-        if mag >= 1 { return "\(sign)$\(String(format: "%.0f", mag))M" }
-        return "\(sign)$\(String(format: "%.0f", mag * 1000))K"
+    /// "+ $12.20B", "- $40M", "+ $350K" — most companies' quarterly flow is far under $1B.
+    /// nil = nothing known, so nothing is printed.
+    var formattedNetFlow: String? {
+        guard let net = netFlowInBillions, net.isFinite else { return nil }
+        let mag: Double = abs(net)
+        guard mag > 0 else { return "$0" }
+        let sign: String = net > 0 ? "+ " : "- "
+        if mag >= 0.9995 { return sign + String(format: "$%.2fB", mag) }
+        if mag >= 0.0009995 { return sign + String(format: "$%.0fM", mag * 1000) }
+        return sign + String(format: "$%.0fK", mag * 1_000_000)
     }
 
     var netFlowColor: Color {
-        isNetPositive ? AppColors.bullish : AppColors.bearish
-    }
-
-    /// Percentage of in flow vs total flow for the bar visualization
-    var inFlowPercent: Double {
-        let total = inFlowInBillions + outFlowInBillions
-        guard total > 0 else { return 0.5 }
-        return inFlowInBillions / total
+        guard let net = netFlowInBillions, net != 0 else { return AppColors.textSecondary }
+        return net > 0 ? AppColors.bullish : AppColors.bearish
     }
 }
 
@@ -825,8 +815,9 @@ extension RecentActivitiesFlowSummary {
     static let sampleData = RecentActivitiesFlowSummary(
         periodDescription: "Oct - Dec 2025",
         quarterDescription: "Q4",
-        inFlowInBillions: 2.1,
-        outFlowInBillions: 1.8
+        netFlowInBillions: 0.3,
+        institutionsAdded: 2417,
+        institutionsTrimmed: 1905
     )
 }
 

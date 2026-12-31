@@ -1649,10 +1649,14 @@ _RENDERABLE_WIDGET_TYPES = {"stock_chart", "market_overview"}
 
 def _for_the_model(result: Any) -> Any:
     """The quote tool's result as the model reads it: a closed market's numbers name their
-    session, and a volume nobody reported (0) is left out. A COPY; the card keeps its zeros."""
+    session, and a volume nobody reported (0) and a size not at hand (None) are left out: an
+    empty field reads as "Caydex does not have it". A COPY; `widget_from_tool_result` gives the
+    card its zeros back."""
     if not isinstance(result, dict) or not result.get("current_price"):
         return result
-    out = {k: v for k, v in result.items() if k not in ("volume", "avg_volume") or v}
+    out = {k: v for k, v in result.items()
+           if (v or k not in ("volume", "avg_volume"))
+           and (v is not None or k not in ("market_cap", "total_assets"))}
     if out.get("is_market_open") is False and out.get("listing_status") != "delisted":
         from app.services.chat_service import _closed_session_note
         from app.utils.market_hours import last_regular_session
@@ -1690,9 +1694,12 @@ def _with_delisted_note(result: Any) -> Any:
 
 def widget_from_tool_result(result: Any) -> Any:
     """Return the tool result if it's a renderable widget payload (has a known widget_type), else None."""
-    if isinstance(result, dict) and result.get("widget_type") in _RENDERABLE_WIDGET_TYPES:
-        return result
-    return None
+    if not isinstance(result, dict) or result.get("widget_type") not in _RENDERABLE_WIDGET_TYPES:
+        return None
+    if result["widget_type"] == "stock_chart":
+        # The app draws no price card without these two numbers, and `_for_the_model` left a 0 out.
+        return {"volume": 0, "avg_volume": 0, **result}
+    return result
 
 
 def widget_key(widget: Dict[str, Any]) -> str:
@@ -1700,3 +1707,99 @@ def widget_key(widget: Dict[str, Any]) -> str:
     wt = widget.get("widget_type", "")
     ident = widget.get("ticker") or widget.get("symbol") or ""
     return f"{wt}:{str(ident).upper()}"
+
+
+# ── The data pills: what an answer was built from ("Sources") ────────────────
+#
+# One pill per Caydex data tool that DELIVERED, beside the screen's own: an answer full of
+# Coca-Cola's revenue named only "Money Moves article", which holds none of it (2026-12-28).
+# Both doors build them here, so the live answer and the reopened chat show one list. The words
+# are the app's own: never a tool's name, a data provider or a raw code.
+DATA_PILL_LABELS: Dict[str, str] = {
+    "get_stock_chart_data": "Price data",
+    "get_analyst_analysis": "Analyst ratings",
+    "get_sentiment_analysis": "News sentiment",
+    "get_ticker_news": "News",
+    "explain_price_move": "Price move data",
+    FINANCIALS_TOOL: "Company financials",
+    OWNERSHIP_TOOL: "Ownership filings",
+    PROFILE_TOOL: "Key facts",
+    _MARKET_TOOL: "Market data",
+    "get_market_overview": "Market data",
+}
+#: They read the whole market, so their pill names no subject.
+_MARKET_WIDE_TOOLS = frozenset({_MARKET_TOOL, "get_market_overview"})
+#: The most pills beside the web ones: the app draws at most 16 (`ChatSource.maxPills`), and up to
+#: 5 of them are web pills (`MAX_WEB_PILLS`), which the data pills must never push out.
+MAX_BASE_PILLS = 11
+#: The indexes by the names the app's chat uses (`MarketSubjectName.indexLabel`).
+_INDEX_LABELS = {"^GSPC": "S&P 500", "^IXIC": "Nasdaq Composite", "^DJI": "Dow Jones"}
+
+
+def subject_label(symbol: Any) -> Optional[str]:
+    """What a source pill calls a symbol: "KO", "BTC" for Bitcoin's pair, "Gold", "S&P 500". None
+    for an index or futures code with no such name (a code is never shown) and for anything that
+    is not a symbol."""
+    from app.services.asset_class import detect_asset_class
+    from app.services.coingecko_adapter import crypto_base_symbol
+
+    sym = _symbol_of(symbol) if isinstance(symbol, str) else None
+    if not sym:
+        return None
+    kind = detect_asset_class(sym)
+    if kind == "index":
+        return _INDEX_LABELS.get(sym)
+    if kind == "commodity":
+        root = _commodity_root(sym)
+        return _COMMODITY_SCREEN_ALIASES[root][0].title() if root else None
+    return crypto_base_symbol(sym) if kind == "crypto" else sym
+
+
+def _delivered_data(name: str, result: Dict[str, Any]) -> bool:
+    """Whether this tool result handed the model data. A failed read, a "not available" answer, a
+    move that could not be read, an empty news feed and a company with nothing reported did not."""
+    if name == "get_ticker_news":
+        # Before the error: press releases can load while the headline feed fails.
+        return bool(result.get("articles") or result.get("press_releases"))
+    if result.get("error") or result.get("available") is False:
+        return False
+    if name == "explain_price_move":
+        return result.get("move_readable") is not False
+    if name == FINANCIALS_TOOL:
+        # Every figure sits in a block; with none, the only dict left is the currency note.
+        return any(isinstance(v, dict) for k, v in result.items() if k != "currency")
+    return True
+
+
+def data_source_pill(name: Any, result: Any) -> Optional[Dict[str, Optional[str]]]:
+    """The "Sources" pill of one tool result, `{label, detail}`. None when the tool delivered
+    nothing, for the web search (its pills are the articles) and for a name that is no tool."""
+    label = DATA_PILL_LABELS.get(name) if isinstance(name, str) else None
+    if label is None or not isinstance(result, dict) or not result:
+        return None
+    if not _delivered_data(name, result):
+        return None
+    if name == "get_sentiment_analysis" and result.get("news_known") is False:
+        # The news could not be read: this mood rests on social posts and the price alone.
+        label = "Market mood"
+    if name in _MARKET_WIDE_TOOLS:
+        return {"label": label, "detail": None}
+    return {"label": label, "detail": subject_label(result.get("ticker") or result.get("symbol"))}
+
+
+def _pill_key(pill: Any) -> Tuple[str, str]:
+    p = pill if isinstance(pill, dict) else {}
+    return str(p.get("label") or "").casefold(), str(p.get("detail") or "").casefold()
+
+
+def with_data_pill(sources: Any, name: Any, result: Any) -> List[Any]:
+    """`sources` (the screen, library and data pills; no web pills) with this tool result's pill
+    added last. The same label and subject appear once (a stock screen's own pill already reads
+    "Company financials · KO"), and at most `MAX_BASE_PILLS` are kept. Always a new list."""
+    out = list(sources) if isinstance(sources, list) else []
+    pill = data_source_pill(name, result)
+    if pill is None or len(out) >= MAX_BASE_PILLS:
+        return out
+    if any(_pill_key(p) == _pill_key(pill) for p in out):
+        return out
+    return out + [pill]

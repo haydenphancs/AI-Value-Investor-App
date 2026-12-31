@@ -584,7 +584,7 @@ final class StoreShotHomeRepository: HomeRepositoryProtocol {
 
     private static var openSignals: [ExclusiveSignal] {
         var rows: [ExclusiveSignal] = []
-        rows.append(openSignal("congress", "TMRX", "5 members buying",
+        rows.append(openSignal("congress", "TMRX", "5 members disclosed buys",
                                "Congressional Buys", "building.columns.fill", AppColors.primaryBlue))
         rows.append(openSignal("whale", "VNTQ", "11 funds adding",
                                "Whale Accumulation", "square.3.layers.3d.down.right", AppColors.alertOrange))

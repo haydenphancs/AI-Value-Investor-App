@@ -210,12 +210,13 @@ final class PersonalizationConsentViewModel: ObservableObject {
     /// Copy for the row's subtitle — honest about which of the four conditions is the
     /// one currently stopping it.
     ///
-    /// The last two branches used to be one, reading `requiredTier ?? "Pro"`. That was
-    /// wrong for the case this build actually ships in: the server's `applied` now also
-    /// reflects the `CHAT_PERSONALIZATION_ENABLED` feature flag, so a consented Pro
-    /// subscriber can be `!isApplied` with NO tier problem at all — and the old copy told
-    /// them "available on Pro", i.e. upgrade to the plan they are already on. `requiredTier`
-    /// is nil exactly when the tier is not the blocker, so it separates the two cleanly.
+    /// The PLAN is asked first. It used to come last and read "On — available on Pro": on Free the
+    /// switch turned blue, and the line sent the reader off to add answers nothing would use
+    /// (2026-12-27).
+    ///
+    /// `requiredTier` is nil exactly when the plan is not the blocker. The server's `applied` also
+    /// reflects the `CHAT_PERSONALIZATION_ENABLED` feature flag, so a consented Pro subscriber can
+    /// be `!isApplied` with NO plan problem at all, and must not be told to buy what they have.
     var statusText: String {
         // UNKNOWN is not OFF. On a failed load `isOn` keeps its initial `false`, so the row
         // used to state "Off — answers are the same for everyone" with total confidence while
@@ -225,6 +226,10 @@ final class PersonalizationConsentViewModel: ObservableObject {
         if phase == .checking { return "Checking…" }
         if hasLoadFailed { return "Couldn't check — tap to retry" }
         if pendingValue != nil { return "Saving…" }
+        // The plans by their names, not the server's word for one: Max is "premium" there.
+        if requiredTier != nil {
+            return isOn ? "Saved, but not used on Free. Works with Pro or Max" : "Off — works with Pro or Max"
+        }
         if !isOn { return "Off — answers are the same for everyone" }
         // "Stated nothing" and "stated things that change nothing" are DIFFERENT, and the
         // old copy answered both with the first. A reader who chose "Still learning" +
@@ -238,9 +243,6 @@ final class PersonalizationConsentViewModel: ObservableObject {
             return "On — your answers match our defaults, so replies look the same. Add a subject to see a difference"
         }
         if !isApplied {
-            if let plan = requiredTier {
-                return "On — available on \(plan.capitalized)"
-            }
             return "On — not switched on yet, we'll start using it soon"
         }
         // Owner's wording, 2026-11-15 ("Cay AI personal for only you"). It keeps "explains":

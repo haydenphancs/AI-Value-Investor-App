@@ -109,10 +109,12 @@ def test_driver_text():
     L = "Profitability"
     assert s.driver_text(L, f.Driver(f.DRIVER_RATING, "NVDA", 3, 4)) == \
         "NVDA's Profitability rating moved from Moderate to Solid."
+    # Both speak of the amount, never of the list: a holding whose amount was typed in or cleared
+    # was there all along (app check 2026-12-27: INTC, still listed, read "no longer in the portfolio").
     assert s.driver_text(L, f.Driver(f.DRIVER_ADDED, "MSFT", 0, 5)) == \
-        "MSFT, added since the last summary, is rated High on Profitability."
+        "MSFT, which had no amount in the last summary, is rated High on Profitability."
     assert s.driver_text(L, f.Driver(f.DRIVER_REMOVED, "INTC", 1, 0)) == \
-        "INTC, no longer in the portfolio, was rated Low on Profitability."
+        "INTC no longer has an amount in this portfolio; it was rated Low on Profitability."
     assert s.driver_text(L, f.Driver(f.DRIVER_NOW_COUNTS, "AAPL", 0, 4)) == \
         "AAPL now counts on Profitability, rated Solid."
     assert s.driver_text(L, f.Driver(f.DRIVER_NO_LONGER_COUNTS, "AAPL", 2, 0)) == \

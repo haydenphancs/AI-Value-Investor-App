@@ -481,7 +481,6 @@ def _no_live_supabase(monkeypatch):
 def _fresh_service(monkeypatch, *, short_pct=33.0, short_delay=0.0):
     HomeDashboardService._scanner_cache.clear()
     HomeDashboardService._scanner_inflight.clear()
-    HomeDashboardService._float_cache.clear()
     # Prime an empty signals cache — get_dashboard() now fans out a 3rd branch
     # (App-Exclusive Signals). These are SCANNER tests; the signals aggregation is
     # exercised in test_signals_service.py. Priming keeps it network-free here.
@@ -782,9 +781,8 @@ async def test_scanners_surface_on_next_request_after_timeout(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_cached_float_does_not_pin_none_on_transient_failure(monkeypatch):
+async def test_a_failed_float_read_is_not_remembered(monkeypatch):
     s = _fresh_service(monkeypatch)
-    HomeDashboardService._float_cache.clear()
     calls = {"n": 0}
 
     async def flaky_float(ticker):
@@ -794,8 +792,9 @@ async def test_cached_float_does_not_pin_none_on_transient_failure(monkeypatch):
         return {"floatShares": 5e7}
 
     s.fmp.get_shares_float = flaky_float  # type: ignore[assignment]
-    assert await s._cached_float("XYZ") is None    # first call failed
-    assert await s._cached_float("XYZ") == 5e7      # retried — None was NOT pinned
+    assert await s._float_row("XYZ") == {}                          # first call failed
+    assert (await s._float_row("XYZ"))["floatShares"] == 5e7        # retried, not pinned
+    assert (await s._float_row("XYZ"))["floatShares"] == 5e7 and calls["n"] == 2  # remembered
 
 
 @pytest.mark.asyncio
@@ -803,7 +802,6 @@ async def test_shorts_computes_from_float_when_precomputed_zero(monkeypatch):
     """A Yahoo short% of 0 (falsy-but-present) must NOT suppress the FINRA/float
     compute path."""
     s = _fresh_service(monkeypatch)
-    HomeDashboardService._float_cache.clear()
 
     async def si(ticker):
         if ticker == "AAA":
@@ -826,7 +824,6 @@ async def test_shorts_applies_250m_floor_and_settlement_freshness(monkeypatch):
     from datetime import datetime, timezone, timedelta
     HomeDashboardService._scanner_cache.clear()
     HomeDashboardService._scanner_inflight.clear()
-    HomeDashboardService._float_cache.clear()
     s = HomeDashboardService()
 
     now = datetime.now(timezone.utc)

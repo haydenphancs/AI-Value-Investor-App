@@ -1,0 +1,219 @@
+"""A company's free float: one reading and one rule for every screen (2026-12-28).
+
+Home said 97.3% of a stock's free shares were sold short while the stock's own page said 85.60%.
+Both divided the same FINRA count by FMP's float, but each kept its own copy of that float: Home
+for a day in memory, the page inside its day-long bundle, so the two were from different days.
+Another page said 77.44%, on a float row that knew less than half of the company's shares.
+
+* `newest_float_row` remembers FMP's newest shares-float row per ticker and answers every reader
+  with it, whoever read it first. Newest by the row's OWN date, never by the time it was read: a
+  bundle built yesterday can be opened a minute after Home read today's row.
+* `short_percent_of_float` is the one percentage. It is refused (None, never a wrong number) above
+  100%, on a float larger than the company itself, and, when it is very high, on a float row that
+  counts far fewer shares than the company's market value does.
+
+No I/O: the callers read FMP. Process memory only: after a restart the first reader fills it.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Mapping, NamedTuple, Optional
+
+from app.utils.share_classes import row_count, shares_beside_cap
+
+__all__ = [
+    "FLOAT_ABOVE_COMPANY",
+    "OLD_SHARE_COUNT",
+    "company_count",
+    "float_problem",
+    "float_row_problem",
+    "newest_float_row",
+    "remembered_float_row",
+    "short_percent_of_float",
+]
+
+#: Why a float row is not used. Its float is larger than its own share count...
+FLOAT_ABOVE_COMPANY = "float_above_company"
+#: ...or that count is far below the company's, so the row is from before new shares were issued.
+OLD_SHARE_COUNT = "old_share_count"
+
+#: Genuine short interest essentially never passes the whole float: above it one side is old.
+_PERCENT_MAX = 100.0
+#: FMP's own two figures drift a few percent apart between refreshes (3% seen).
+_FLOAT_OVER_COMPANY = 1.1
+#: The row's share count against the company's. A company whose second class is not listed can
+#: sit far below it and still be right, so the row is doubted only beside a very high percentage:
+#: of 162 stored bundles both held for two, and both were wrong.
+_COUNT_KNOWN = 2.0 / 3.0
+_HIGH_PERCENT = 40.0
+
+_MAX_ROWS = 5_000
+#: How long a remembered row still stands in for a read that failed.
+_STANDS_IN_SECONDS = 2 * 86_400
+#: A stamp further ahead than this is not a date FMP can have refreshed the row on.
+_CLOCK_SKEW = timedelta(days=1)
+
+
+class _Reading(NamedTuple):
+    row: Dict[str, Any]
+    dated: Optional[datetime]  # FMP's own stamp; None when it sent none
+    noted_at: float
+
+
+_rows: Dict[str, _Reading] = {}
+
+
+def _positive(value: Any) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and number > 0 else None
+
+
+def _key(symbol: Any) -> str:
+    return symbol.strip().upper() if isinstance(symbol, str) else ""
+
+
+def _stamp(row: Mapping[str, Any]) -> Optional[datetime]:
+    """FMP's own time of a row ("2026-12-27 03:11:30"), or None when it is not one."""
+    raw = row.get("date")
+    if not isinstance(raw, str):
+        return None
+    try:
+        found = datetime.fromisoformat(raw.strip())
+        if found.tzinfo is not None:
+            found = found.astimezone(timezone.utc).replace(tzinfo=None)
+    except (ValueError, OverflowError):
+        return None
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    return found if found <= now + _CLOCK_SKEW else None
+
+
+# ── One reading ────────────────────────────────────────────────────────
+
+
+def newest_float_row(symbol: Any, row: Any = None) -> Dict[str, Any]:
+    """The newest shares-float row known for ``symbol``: the caller's own ``row`` (which can come
+    out of a day-old bundle), or one another screen has read since. Remembers ``row``.
+
+    Another screen's row wins only when both are dated and its date is later, or when the caller
+    has no float at all (a failed read). A failed, empty or zero float is never remembered."""
+    key = _key(symbol)
+    mine = row if isinstance(row, dict) else {}
+    if not key:
+        return mine
+    known = _rows.get(key)
+    if _positive(mine.get("floatShares")) is None:
+        return remembered_float_row(key, _STANDS_IN_SECONDS) or mine
+    dated = _stamp(mine)
+    if known is not None:
+        if known.dated is not None and dated is not None and known.dated > dated:
+            return known.row
+        if known.dated == dated and known.row == mine:
+            return known.row  # the same row again: it does not become younger by being shown
+    _rows.pop(key, None)
+    _rows[key] = _Reading(dict(mine), dated, time.time())
+    while len(_rows) > _MAX_ROWS:
+        _rows.pop(next(iter(_rows)))
+    return mine
+
+
+def remembered_float_row(symbol: Any, max_age_seconds: float) -> Optional[Dict[str, Any]]:
+    """The row in memory for a reader that has none, while it was noted within
+    ``max_age_seconds``; else None, and the caller reads FMP."""
+    known = _rows.get(_key(symbol))
+    if known is None or not 0 <= time.time() - known.noted_at < max_age_seconds:
+        return None
+    return known.row
+
+
+# ── One rule ───────────────────────────────────────────────────────────
+
+
+def company_count(*rows: Any) -> Optional[float]:
+    """The company's own share count, from the first of ``rows`` (a quote, a profile) that shows
+    one: every class of a repaired row, else what FMP built the row's market cap on. None when no
+    row has both a cap and a price."""
+    for row in rows:
+        count = _positive(shares_beside_cap(row, None)) or row_count(row)
+        if count is not None:
+            return count
+    return None
+
+
+def float_problem(
+    float_shares: Any, outstanding: Any, *, company: Any = None, percent: Any = None,
+) -> Optional[str]:
+    """Why a float row cannot be used, or None when nothing speaks against it.
+
+    ``outstanding`` is the row's own share count, ``company`` the company's (`company_count`),
+    ``percent`` the short interest worked out on this float. An unknown count proves nothing."""
+    free, counted = _positive(float_shares), _positive(outstanding)
+    if counted is None:
+        return None
+    if free is not None and free > counted * _FLOAT_OVER_COMPANY:
+        return FLOAT_ABOVE_COMPANY
+    whole, high = _positive(company), _positive(percent)
+    if (whole is not None and high is not None and high >= _HIGH_PERCENT
+            and counted < whole * _COUNT_KNOWN):
+        return OLD_SHARE_COUNT
+    return None
+
+
+def _raw_percent(short_interest: Any, float_shares: Any) -> Optional[float]:
+    """Shares sold short ÷ the float × 100, before anything is refused."""
+    si = short_interest if isinstance(short_interest, dict) else {}
+    shorted, free = _positive(si.get("shares_short")), _positive(float_shares)
+    return round(shorted / free * 100, 2) if shorted is not None and free is not None else None
+
+
+def float_row_problem(row: Any, short_interest: Any, company: Any = None) -> Optional[str]:
+    """`float_problem` for one shares-float row and the short interest shown beside it."""
+    row = row if isinstance(row, dict) else {}
+    free = row.get("floatShares")
+    return float_problem(free, row.get("outstandingShares"), company=company,
+                         percent=_raw_percent(short_interest, free))
+
+
+def short_percent_of_float(
+    short_interest: Any, float_shares: Any, key_metrics: Any = None,
+    *, outstanding: Any = None, company: Any = None,
+) -> Optional[float]:
+    """Short interest as a % of the public float, for Home, the stock page, Ask Cay AI and the
+    report. Pure.
+
+    1. ``shares_short`` (FINRA / Nasdaq) ÷ ``float_shares`` × 100, rounded to 2 dp, when both are
+       positive, unless it passes 100% or the float cannot be right (`float_problem`, with the
+       float row's own ``outstanding`` and the ``company``'s count);
+    2. else the source's own pre-computed ``short_percent_of_float``, when it is above 0 and at
+       most 100;
+    3. else, only when nothing was worked out in 1, FMP key metrics' ``shortPercentOutstanding`` /
+       ``shortPercentFloat`` (a fraction below 1 is scaled to a percent) — rarely present on the
+       stable API.
+    None when none applies: the screens then say "N/A" or leave the row out."""
+    worked = _raw_percent(short_interest, float_shares)
+    if (worked is not None and worked <= _PERCENT_MAX
+            and float_problem(float_shares, outstanding, company=company, percent=worked) is None):
+        return worked
+
+    si = short_interest if isinstance(short_interest, dict) else {}
+    own = _positive(si.get("short_percent_of_float"))
+    if own is not None and own <= _PERCENT_MAX:
+        return round(own, 2)
+    if worked is not None:
+        return None
+
+    metrics = key_metrics[0] if isinstance(key_metrics, (list, tuple)) and key_metrics else {}
+    if not isinstance(metrics, dict):
+        return None
+    listed = _positive(metrics.get("shortPercentOutstanding") or metrics.get("shortPercentFloat"))
+    if listed is None:
+        return None
+    percent = listed * 100 if listed < 1 else listed
+    return percent if percent <= _PERCENT_MAX else None

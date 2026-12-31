@@ -26,17 +26,22 @@ The kinds, in catalogue order:
              "Every Snapshot point is at the same level as in the last summary." (none moved —
              the POINTS; a holding's own rating may still have moved inside an unchanged level)
   driver     what moved a point, at most `DRIVERS_PER_AXIS` per point: a holding's own rating
-             ("NVDA's Profitability rating moved from Moderate to Solid."), a holding added or no
-             longer entered, one that now counts or no longer counts, a larger or smaller share
-             of the largest holdings' value
-  meaning    one per moved point and direction: what that move says about the rated stocks,
-             from what the rating measures. Price adds that it is not a fair-value estimate.
+             ("NVDA's Profitability rating moved from Moderate to Solid."), a holding that has an
+             amount now or no longer has one (never "added" or "no longer in the portfolio": a
+             holding whose amount was cleared is still listed there), one that now counts or no
+             longer counts, a larger or smaller share of the largest holdings' value
+  meaning    what a move says about the rated stocks, from what the rating measures: one per
+             point and direction, offered only when the companies' own ratings moved the point.
+             Price adds that it is not a fair-value estimate.
   unknown    "Some ratings could not be read just now, so those points are not compared."
   baseline   "The last summary could not be read just now, so no point is compared."
 
 The model still picks `change` sentences (what moved first, then why), but the card does not show
-them: each moved point is its own row there ("Moderate → Solid"), so `without_row_repeats` drops
-the sentence that says the same and puts that point's `meaning` in its place (owner 2026-12-18).
+them: each moved point is its own row there ("Moderate → Solid"; owner 2026-12-18). `with_reasons`
+puts the point's largest driver in their place, with the `meaning` after it. A meaning never
+stands alone: "On average, the rated stocks now show higher margins …" was the whole Insight in a
+week when no company had changed and only one amount had been cleared (app check 2026-12-27). Every
+text, a saved one included, goes through `current_text`, which holds the same rule.
 
 "Every Snapshot point is at the same level …" is said only when ALL five points were compared and
 none moved; otherwise the points that stayed are named. The first / no_points / baseline line,
@@ -169,10 +174,13 @@ def driver_text(label: str, d: "facts_mod.Driver") -> Optional[str]:
     old, new = _level(d.old), _level(d.new)
     if d.kind == facts_mod.DRIVER_RATING and old and new:
         return f"{d.ticker}'s {label} rating moved from {old} to {new}."
+    # Only a holding with an amount is known here, so these two speak of the amount: true of a
+    # holding that came or left, and of one whose amount was typed in or cleared.
     if d.kind == facts_mod.DRIVER_ADDED and new:
-        return f"{d.ticker}, added since the last summary, is rated {new} on {label}."
+        return f"{d.ticker}, which had no amount in the last summary, is rated {new} on {label}."
     if d.kind == facts_mod.DRIVER_REMOVED and old:
-        return f"{d.ticker}, no longer in the portfolio, was rated {old} on {label}."
+        return (f"{d.ticker} no longer has an amount in this portfolio; it was rated {old} on "
+                f"{label}.")
     if d.kind == facts_mod.DRIVER_NOW_COUNTS and new:
         return f"{d.ticker} now counts on {label}, rated {new}."
     if d.kind == facts_mod.DRIVER_NO_LONGER_COUNTS and old:
@@ -212,7 +220,11 @@ def _texts(changes: Sequence["facts_mod.AxisChange"]) -> List[Tuple[str, Optiona
             if text:
                 out.append((KIND_DRIVER, c.key, text))
     for c in moved:
-        meaning = MEANINGS.get((c.key, c.state))
+        # A meaning speaks about the companies, so it is offered only when their own ratings
+        # moved the point, never for an amount added, cleared or changed in the portfolio.
+        companies = (c.by_companies and c.drivers
+                     and c.drivers[0].kind == facts_mod.DRIVER_RATING)
+        meaning = MEANINGS.get((c.key, c.state)) if companies else None
         if meaning:
             out.append((KIND_MEANING, c.key, meaning))
     if any(c.state == facts_mod.STATE_UNKNOWN for c in changes):
@@ -248,13 +260,13 @@ def catalogue_payload(catalogue: Catalogue) -> List[Dict[str, str]]:
 
 def default_pick(catalogue: Catalogue) -> List[str]:
     """Code's own choice when the model's picks are unusable (and the whole insight when there
-    is nothing to choose): the first MOVED point's change (one with a meaning — a point that is
-    no longer rated has neither driver nor meaning, so it comes only when nothing moved; 2026-12-12
-    review), its first driver and its meaning; with nothing moved, the first-summary /
-    nothing-changed lines, then the unknown line. At most `MAX_PICKS`."""
+    is nothing to choose): the first MOVED point's change (one with a driver or a meaning — a point
+    that is no longer rated has neither, so it comes only when nothing moved; 2026-12-12 review),
+    its first driver and its meaning; with nothing moved, the first-summary / nothing-changed
+    lines, then the unknown line. At most `MAX_PICKS`."""
     changes = [s for s in catalogue if s.kind == KIND_CHANGE]
     if changes:
-        moved = {s.axis for s in catalogue if s.kind == KIND_MEANING}
+        moved = {s.axis for s in catalogue if s.kind in (KIND_DRIVER, KIND_MEANING)}
         lead = next((s for s in changes if s.axis in moved), changes[0])
         axis = lead.axis
         picks = [lead]
@@ -319,3 +331,73 @@ def without_row_repeats(text: str, rows: Sequence[DigestRowResponse]) -> str:
         return meaning
 
     return re.sub(r"\s+", " ", _MOVED_SENTENCE_RE.sub(swap, text)).strip()
+
+
+def _company_moved(text: str, axis: str) -> bool:
+    """Whether `text` names a company whose own rating on this point moved (`driver_text`)."""
+    return f"'s {facts_mod.SNAPSHOT_LABELS[axis]} rating moved from " in text
+
+
+def _cause_words(s: Sentence) -> str:
+    """A driver's words up to the rating. A holding that came, left or weighs more has the same
+    ones on every point it moved ("INTC no longer has an amount in this portfolio; it was")."""
+    return s.text.split(" rated ", 1)[0]
+
+
+def with_reasons(catalogue: Catalogue, ids: Sequence[str]) -> List[str]:
+    """`ids` with the reason in place of the move: a moved point's change, or its meaning, becomes
+    that point's largest driver, and its meaning follows when there is room. Drivers come first,
+    so a meaning is never shown without its company (at most `MAX_PICKS` in all). A move with no
+    driver to name is left out: its row shows it. A cause that reads the same on two points is
+    said once; the second point gives its next driver instead."""
+    index = by_id(catalogue)
+    drivers = [s for s in catalogue if s.kind == KIND_DRIVER]
+    picked: List[Sentence] = []
+    points: List[str] = []               # the moved points named, in the order picked
+    for s in (index[i] for i in ids if i in index):
+        options = [s]
+        if s.kind == KIND_MEANING or (
+                s.kind == KIND_CHANGE and _MOVED_SENTENCE_RE.fullmatch(s.text)):
+            points.append(s.axis)
+            options = [d for d in drivers if d.axis == s.axis]
+        said = {_cause_words(p) for p in picked if p.kind == KIND_DRIVER and p.axis != s.axis}
+        reason = next((o for o in options
+                       if o.kind != KIND_DRIVER or _cause_words(o) not in said), None)
+        if reason is not None and reason not in picked:
+            picked.append(reason)
+    picked = picked[:MAX_PICKS]
+    for axis in dict.fromkeys(points):
+        meaning = next((s for s in catalogue if s.kind == KIND_MEANING and s.axis == axis), None)
+        at = next((n for n, p in enumerate(picked)
+                   if p.axis == axis and _company_moved(p.text, axis)), None)
+        if meaning is not None and at is not None and len(picked) < MAX_PICKS:
+            picked.insert(at + 1, meaning)
+    return [s.id for s in picked]
+
+
+def without_unproven_meanings(text: str) -> str:
+    """`text` without a meaning that nothing in it supports: what a move says about the companies
+    is kept only beside a company whose own rating on that point moved."""
+    for (axis, _), meaning in MEANINGS.items():
+        if meaning in text and not _company_moved(text, axis):
+            text = text.replace(meaning, " ")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+# Driver wordings of the summaries saved before 2026-12-28 → today's (`driver_text`). The old ones
+# were also said of a holding that was still listed, only without its amount.
+_REWORDED: Dict[str, str] = {
+    ", added since the last summary, is rated ":
+        ", which had no amount in the last summary, is rated ",
+    ", no longer in the portfolio, was rated ":
+        " no longer has an amount in this portfolio; it was rated ",
+}
+
+
+def current_text(text: str, rows: Sequence[DigestRowResponse]) -> str:
+    """The AI Insight as it may be shown, for a new answer and for a saved summary alike: today's
+    wording, nothing its rows already show, no meaning without its cause. "" when nothing is
+    left."""
+    for old, new in _REWORDED.items():
+        text = text.replace(old, new)
+    return without_unproven_meanings(without_row_repeats(text, rows))

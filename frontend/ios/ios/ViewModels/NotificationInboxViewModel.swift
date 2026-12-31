@@ -36,10 +36,11 @@ final class NotificationInboxViewModel: ObservableObject {
     /// The ONE instance.
     ///
     /// It used to be a `@StateObject` private to `AlertsTabContent`, which meant the unread count
-    /// only ever refreshed while the Alerts segment was on screen — and that screen marks
-    /// everything read on sight. So the number behind the tab-bar badge was updated exclusively by
-    /// the surface that immediately zeroes it; on Assets or Whales it was whatever the last push
-    /// tap left, and for a user whose pushes are not arriving at all, permanently `0`.
+    /// only ever refreshed while the Alerts segment was on screen — and that screen marked
+    /// everything read on sight (since 2026-12-28: once Activity has been on the screen). So the
+    /// number behind the tab-bar badge was updated exclusively by the surface that immediately
+    /// zeroes it; on Assets or Whales it was whatever the last push tap left, and for a user
+    /// whose pushes are not arriving at all, permanently `0`.
     ///
     /// Shared so `refreshUnreadCount()` can run from launch and foreground, and so the badge on
     /// the Alerts segment has something true to draw. Same shape and the same reason as
@@ -125,8 +126,8 @@ final class NotificationInboxViewModel: ObservableObject {
 
     /// `load()` that the caller can await.
     ///
-    /// The Alerts tab has to mark everything read as soon as it has something to mark — that
-    /// is what clears the badge — and it cannot do that before the first page lands.
+    /// The Alerts tab has to mark everything read once Activity is on the screen — that is
+    /// what clears the badge — and it cannot do that before the first page lands.
     /// Sequencing on `state` instead would miss the case where the page is ALREADY loaded on
     /// re-entry, since `.onChange` does not fire when nothing changed.
     ///
@@ -436,8 +437,8 @@ final class NotificationInboxViewModel: ObservableObject {
     /// process that is about to be suspended. Read the client's token (auth.md §8 — never
     /// the Keychain, the two deliberately diverge during `.restoring`) and skip if absent.
     ///
-    /// Skipping costs nothing durable: opening Alerts marks everything read on sight, so
-    /// the state converges the next time the user looks. A push OPENED straight into its screen
+    /// Skipping costs nothing durable: Alerts marks everything read once Activity has been on
+    /// the screen, so the state converges the next time the user looks. A push OPENED straight into its screen
     /// also comes through here, and there the badge would come back for the alert on screen, so
     /// a read that did not land is held and retried (`retryHeldReads`).
     ///
@@ -510,7 +511,7 @@ final class NotificationInboxViewModel: ObservableObject {
         } catch {
             // No toast is possible — the app is in the background and this action
             // deliberately does not foreground it. Logged rather than silent, per
-            // auth.md §6, and self-healing: Alerts marks everything read on sight.
+            // auth.md §6, and self-healing: Alerts marks everything read when Activity is seen.
             let appError = AppError.from(error)
             log.warning("mark-as-read from notification failed: \(appError.message, privacy: .public)")
             holdRead(dedupKey, sentTo: sentTo, session: session)
@@ -683,8 +684,8 @@ final class NotificationInboxViewModel: ObservableObject {
 
     /// Ids that were still unread when this viewing session began.
     ///
-    /// The Alerts tab clears the badge by marking everything read the moment it is shown —
-    /// which is the whole point, since the reported bug was a badge nothing could clear.
+    /// The Alerts tab clears the badge by marking everything read once Activity is on the
+    /// screen — which is the whole point, since the reported bug was a badge nothing could clear.
     /// Without this snapshot that would blank every row as it appeared, so the screen you
     /// opened to see what was new would tell you nothing.
     @Published private(set) var unreadOnOpen: Set<String> = []

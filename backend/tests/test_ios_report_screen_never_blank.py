@@ -145,6 +145,8 @@ def test_every_state_has_a_way_back():
         decl = _block(src, reached[condition])
         if "waitingView(" in decl:
             decl = _block(src, "private func waitingView(")
+        if "leaveReport" in decl:  # the loaded report's arrow, shared with the swipe back
+            decl = _block(src, "private func leaveReport()")
         assert "dismiss()" in decl, f"the `{condition or 'else'}` state has no way back"
 
 

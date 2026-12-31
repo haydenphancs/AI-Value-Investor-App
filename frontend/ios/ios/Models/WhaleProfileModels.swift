@@ -550,19 +550,39 @@ enum WhaleTradeType: String, CaseIterable, Codable {
 }
 
 // MARK: - Trade Filter Tab
-enum TradeFilterTab: String, CaseIterable {
+enum TradeFilterTab: String {
     case all = "All"
     case new = "New"
     case increased = "Increased"
     case decreased = "Decreased"
     case closed = "Closed"
+    case bought = "Bought"
+    case sold = "Sold"
+
+    /// A 13F: how each position changed from one quarter end to the next.
+    static let positionChanges: [TradeFilterTab] = [.all, .new, .increased, .decreased, .closed]
+    /// A member of Congress discloses a purchase or a sale, never whether it opened or closed a
+    /// position, so "New" and "Closed" would be guesses.
+    static let disclosedTrades: [TradeFilterTab] = [.all, .bought, .sold]
+
+    func includes(_ trade: WhaleTrade) -> Bool {
+        switch self {
+        case .all: return true
+        case .new: return trade.tradeType == .new
+        case .increased: return trade.tradeType == .increased
+        case .decreased: return trade.tradeType == .decreased
+        case .closed: return trade.tradeType == .closed
+        case .bought: return trade.action == .bought
+        case .sold: return trade.action == .sold
+        }
+    }
 
     var iconName: String? {
         switch self {
         case .all: return nil
         case .new: return "plus.circle.fill"
-        case .increased: return "plus"
-        case .decreased: return "minus"
+        case .increased, .bought: return "plus"
+        case .decreased, .sold: return "minus"
         case .closed: return "minus.circle.fill"
         }
     }
@@ -570,10 +590,8 @@ enum TradeFilterTab: String, CaseIterable {
     var iconColor: Color {
         switch self {
         case .all: return .clear
-        case .new: return AppColors.bullish
-        case .increased: return AppColors.bullish
-        case .decreased: return AppColors.bearish
-        case .closed: return AppColors.bearish
+        case .new, .increased, .bought: return AppColors.bullish
+        case .decreased, .closed, .sold: return AppColors.bearish
         }
     }
 }

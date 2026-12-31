@@ -58,7 +58,7 @@ struct SupportView: View {
     var body: some View {
         LegalDocumentView(
             title: "Help & Support",
-            lastUpdated: "December 10, 2026",
+            lastUpdated: "December 28, 2026",
             intro: "Investment research and education — not investment advice. Caydex turns public market data into structured research: ratings, scores, fair-value estimates and AI-written summaries you can read before you form your own view.",
             sections: Self.sections
         ) {
@@ -185,7 +185,7 @@ struct SupportView: View {
         LegalSection(
             heading: "Common questions",
             paragraphs: [
-                "How do I delete my account and data? In the app: Profile → Settings → Delete Account. This permanently removes your account, watchlists, portfolios, saved reports, chat history and learning progress. It cannot be undone, and it does not cancel an Apple subscription — cancel that separately, as above. You can also email us and we will action it for you.",
+                "How do I delete my account and data? In the app: Profile → Settings → Delete Account. This permanently removes your account, watchlists, portfolios, saved reports, chat history, learning progress and any remaining credits, including ones you bought. It cannot be undone, and it does not cancel an Apple subscription — cancel that separately, as above. You can also email us and we will action it for you.",
                 "I did not receive a confirmation or password-reset email. Check your spam folder first. If it still has not arrived after a few minutes, use Resend confirmation email on the confirmation screen, or contact us.",
                 "Is my brokerage account connected? No. Caydex never connects to a brokerage, never holds funds, and cannot place trades. Any holdings shown in Portfolio Insights are figures you typed in yourself, and the diagnostics it returns describe only the data you entered.",
                 "A number looks wrong. Tell us the ticker and the screen and we will look. Upstream data does contain errors. The company's own SEC filings at sec.gov/edgar are the authoritative source and should be preferred over anything shown in the app."

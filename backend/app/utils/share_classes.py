@@ -16,8 +16,11 @@ one is judged by three counts.
 
 * **a class left out** — LISTED is one of the page's classes and STATEMENT sides with all of them
   together;
-* **an old count** — one class only, LISTED is below every count the company filed in the last
-  year while that count has been rising, and COVER agrees with STATEMENT.
+* **an old count** — LISTED is below every count the company filed in the last year while that
+  count has been rising, and COVER agrees with STATEMENT. With several classes (2026-12-28) the
+  counts compared over the year are those of all classes together, because one class can grow by
+  taking over another; the whole count is then the listed class or every class, whichever the
+  statement agrees with.
 
 STATEMENT alone never overrules FMP. It is a quarter's average, so after a big buyback it is
 higher than today's count and FMP's cap is right. A holding company whose second class has votes
@@ -42,6 +45,7 @@ from html.parser import HTMLParser
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 __all__ = [
+    "OLD_COUNT_WINDOW",
     "SUSPECT_RATIO",
     "CountedClass",
     "CoverClass",
@@ -95,7 +99,7 @@ _UNCLEAR_MIN_GAP = 0.05
 _OLD_COUNT_MIN = 1.05
 _OLD_COUNT_MAX = 1.5
 _OLD_COUNT_RISE = 1.05
-_OLD_COUNT_WINDOW = timedelta(days=400)
+OLD_COUNT_WINDOW = timedelta(days=400)
 _OLD_COUNT_MIN_FILINGS = 3
 _OLD_COUNT_PAGE_MAX_AGE = timedelta(days=150)
 _DOMESTIC_FORMS = frozenset({"10-Q", "10-K", "10-QT", "10-KT"})
@@ -514,8 +518,9 @@ def judge(
 ) -> Verdict:
     """Whether the filing's cover page shows that ``listed`` leaves shares out.
 
-    ``earlier``: the company's earlier cover counts, (date, count), for a company with ONE class
-    (SEC publishes that history only for those). Without them an old count is never repaired."""
+    ``earlier``: the company's earlier cover counts, (date, count): every class together when it
+    has several. Without them an old count is never repaired, and the reason is
+    ``too_few_covers`` when they are all that is missing."""
     if page is None:
         return Verdict(None, "no_cover_page")
     if page.problem:
@@ -525,7 +530,10 @@ def judge(
         return Verdict(None, "symbol_not_on_cover")
     if len(page.classes) == 1:
         return _judge_old_count(listed, statement, page, form, earlier)
-    return _judge_classes(symbol, listed, statement, page)
+    verdict = _judge_classes(symbol, listed, statement, page)
+    if verdict.reason != "no_class_matches":
+        return verdict
+    return _judge_old_classes(symbol, listed, statement, page, form, earlier) or verdict
 
 
 def _judge_classes(symbol: str, listed: float, statement: float, page: CoverPage) -> Verdict:
@@ -557,12 +565,7 @@ def _judge_classes(symbol: str, listed: float, statement: float, page: CoverPage
         picked = own[0]
 
     whole = WholeCount(listed=listed, classes=tuple(
-        CountedClass(
-            shares=c.shares,
-            matched=i in picked,
-            symbol=(app_symbol(c.symbol)
-                    if c.symbol and symbol_key(c.symbol) != symbol_key(symbol) else None),
-        )
+        CountedClass(shares=c.shares, matched=i in picked, symbol=_other_ticker(c, symbol))
         for i, c in enumerate(classes)
     ))
     gap = whole.total - listed
@@ -594,8 +597,7 @@ def _judge_old_count(
         return Verdict(None, "cover_undated")
     if not _sides_with(filed, listed, statement, _OLD_COUNT_STATEMENT_TOLERANCE):
         return Verdict(None, "statement_disagrees")
-    since = page.as_of - _OLD_COUNT_WINDOW
-    past = sorted((day, n) for day, n in earlier if since <= day < page.as_of)
+    past = _covers_before(page.as_of, earlier)
     if len(past) < _OLD_COUNT_MIN_FILINGS:
         return Verdict(None, "too_few_covers")
     if any(n <= listed for _, n in past) or filed < past[0][1] * _OLD_COUNT_RISE:
@@ -603,6 +605,49 @@ def _judge_old_count(
         return Verdict(None, "count_not_rising")
     whole = WholeCount(listed=listed, classes=(CountedClass(shares=filed, matched=False),))
     return Verdict(whole, "old_count")
+
+
+def _judge_old_classes(
+    symbol: str, listed: float, statement: float, page: CoverPage, form: str,
+    earlier: Iterable[Tuple[date, float]],
+) -> Optional[Verdict]:
+    """An old count of a company with several classes, when ``listed`` is none of them. None when
+    that is not shown: FMP's figure stands.
+
+    The case it was written for (2026-12-28): FMP on 298M shares, the newest page 411M class A and
+    19M class B, the statement on 411M. A year before, all classes together were 298M, and every
+    filing since has had more."""
+    own = [c for c in page.classes if symbol_key(c.symbol) == symbol_key(symbol)]
+    choices = [page.classes] + ([tuple(own)] if len(own) == 1 else [])
+    kept = min(choices, key=lambda picked: abs(sum(c.shares for c in picked) - statement))
+    filed = sum(c.shares for c in kept)
+    if (not _OLD_COUNT_MIN < filed / listed < _OLD_COUNT_MAX
+            or form not in _DOMESTIC_FORMS or page.as_of is None
+            or not _sides_with(filed, listed, statement, _OLD_COUNT_STATEMENT_TOLERANCE)):
+        return None
+    past = _covers_before(page.as_of, earlier)
+    if len(past) < _OLD_COUNT_MIN_FILINGS:
+        return Verdict(None, "too_few_covers")
+    total = sum(c.shares for c in page.classes)
+    if any(n <= listed for _, n in past) or total < past[0][1] * _OLD_COUNT_RISE:
+        return None
+    return Verdict(WholeCount(listed=listed, classes=tuple(
+        CountedClass(shares=c.shares, matched=False, symbol=_other_ticker(c, symbol))
+        for c in kept)), "old_count")
+
+
+def _covers_before(
+    as_of: date, earlier: Iterable[Tuple[date, float]],
+) -> List[Tuple[date, float]]:
+    """The cover counts of the year before ``as_of``, oldest first."""
+    since = as_of - OLD_COUNT_WINDOW
+    return sorted((day, n) for day, n in earlier if since <= day < as_of)
+
+
+def _other_ticker(c: CoverClass, symbol: str) -> Optional[str]:
+    """A class's own ticker (app spelling), when it is not the row's."""
+    return (app_symbol(c.symbol)
+            if c.symbol and symbol_key(c.symbol) != symbol_key(symbol) else None)
 
 
 def cover_is_recent(page: CoverPage, today: date) -> bool:

@@ -5,7 +5,11 @@
 //  Ticker/company lookup plus the user's own history. Opened from the Home, Updates, Learn,
 //  ETF, Crypto and Commodity screens' search bars.
 //
-//  TICKERS ONLY. This screen used to double as a Cay AI entry — an "Ask Cay AI" row above the
+//  From Learn (Wiser) it also finds that tab's own lessons, Money Moves, books and cores
+//  (`searchesLearn`), above the companies and without the network. Everywhere else it is
+//  TICKERS ONLY.
+//
+//  NO CHAT DOOR. This screen used to double as a Cay AI entry — an "Ask Cay AI" row above the
 //  results and a strip of starter-question chips. Both are gone: chat has its own door in the
 //  global header (`AskCayAIButton`), and leaving a second one here meant two controls a few
 //  points apart claiming the same thing.
@@ -24,10 +28,19 @@ import SwiftUI
 struct SearchView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appState) private var appState
-    @StateObject private var viewModel = SearchViewModel()
+    @StateObject private var viewModel: SearchViewModel
     /// Observed so a recorded search re-renders the history list without the ViewModel having
     /// to mirror the store's contents.
     @ObservedObject private var history = SearchHistoryStore.shared
+    /// Stable id for this screen's copy of the audio player.
+    @State private var playerToken = UUID().uuidString
+    /// Given the title of the lesson to open. Called just before this screen closes itself.
+    private let onLessonPicked: ((String) -> Void)?
+
+    init(searchesLearn: Bool = false, onLessonPicked: ((String) -> Void)? = nil) {
+        _viewModel = StateObject(wrappedValue: SearchViewModel(searchesLearn: searchesLearn))
+        self.onLessonPicked = onLessonPicked
+    }
 
     /// The current query with surrounding whitespace stripped. Chooses between the two states:
     /// empty (or spaces-only) shows the durable history, anything else shows live results.
@@ -78,11 +91,28 @@ struct SearchView: View {
                                 onItemTapped: viewModel.openTrendingItem
                             )
                         } else {
-                            SearchResultsSection(
-                                items: viewModel.results,
-                                nothingFoundFor: viewModel.nothingFoundFor,
-                                onItemTapped: viewModel.selectSearchResult
-                            )
+                            if !viewModel.learnHits.isEmpty {
+                                SearchLearnSection(
+                                    hits: viewModel.learnHits,
+                                    searchText: viewModel.searchText,
+                                    onHitTapped: handleLearnTapped
+                                )
+                            }
+                            if viewModel.showsCompanyResults {
+                                SearchResultsSection(
+                                    items: viewModel.results,
+                                    nothingFoundFor: viewModel.nothingFoundFor,
+                                    isBelowLearn: viewModel.searchesLearn,
+                                    onItemTapped: viewModel.selectSearchResult
+                                )
+                            }
+                            // Wiser's rows are already up; this says the companies are still coming.
+                            if viewModel.isLoading && viewModel.results.isEmpty && !viewModel.learnHits.isEmpty {
+                                ProgressView()
+                                    .tint(AppColors.textSecondary)
+                                    .frame(maxWidth: .infinity)
+                                    .accessibilityLabel("Searching companies, funds and coins")
+                            }
                         }
 
                         Spacer()
@@ -92,13 +122,19 @@ struct SearchView: View {
                 }
             }
 
-            if viewModel.isLoading {
+            // Never over Wiser's own rows: they are there already, and the overlay takes every tap.
+            if viewModel.isLoading && viewModel.learnHits.isEmpty {
                 LoadingOverlay()
             }
         }
         .navigationBarHidden(true)
         .backSwipe { handleBackTapped() }
+        // A cover hides the root's player, so this screen draws its own: a narration started from
+        // a result plays on when its page closes.
+        .globalAudioOverlay(token: playerToken, showBottomMiniPlayer: true)
         .task { await viewModel.prefetchTrending() }
+        .task { await viewModel.loadLearnContent() }
+        .modifier(SearchLearnCovers(viewModel: viewModel))
         .fullScreenCover(item: $viewModel.selectedSearchSelection) { selection in
             NavigationStack {
                 AssetDetailRouter(selection: selection)
@@ -145,6 +181,17 @@ struct SearchView: View {
         viewModel.performSearch()
     }
 
+    /// A lesson belongs to the Journey page, which Wiser opens once this screen is gone. Everything
+    /// else opens over the results, so closing it leads back to them.
+    private func handleLearnTapped(_ hit: LearnSearchHit) {
+        if case .lesson(let title) = hit.target {
+            onLessonPicked?(title)
+            dismiss()
+        } else {
+            viewModel.openLearnHit(hit)
+        }
+    }
+
     /// A history row reopens the ticker's detail screen.
     ///
     /// `.question` cannot occur: `SearchHistoryStore.load` filters the history to `.ticker`
@@ -159,6 +206,31 @@ struct SearchView: View {
         case .question:
             break
         }
+    }
+}
+
+/// The article, book and core opened from Wiser's own results. Item-based on purpose: this screen
+/// is a cover itself, and `fullScreenCover(isPresented:)` silently fails to present inside another
+/// cover (see `AIChatCoverModifier`).
+private struct SearchLearnCovers: ViewModifier {
+    @ObservedObject var viewModel: SearchViewModel
+    @Environment(\.appState) private var appState
+
+    func body(content: Content) -> some View {
+        content
+            .fullScreenCover(item: $viewModel.openedArticle) { article in
+                MoneyMoveArticleDetailView(article: article)
+                    .environmentObject(AudioManager.shared)
+                    .environment(appState)
+                    .environment(\.appState, appState)
+            }
+            .fullScreenCover(item: $viewModel.openedBook) { book in
+                BookDetailView(book: book)
+                    .environmentObject(AudioManager.shared)
+                    .environment(appState)
+                    .environment(\.appState, appState)
+            }
+            .narratedCoreReader(item: $viewModel.openedCore)
     }
 }
 

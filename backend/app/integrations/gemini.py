@@ -2279,7 +2279,8 @@ class GeminiClient:
 
         Gemini may call one of the declared tools. When it does, this method
         executes the matching handler, feeds the result back, and returns the
-        final text + any structured data the handler produced (``tool_results``).
+        final text + any structured data the handler produced (``tool_results``;
+        ``tools_used`` = every call that ran, with its tool's name).
 
         Args:
             prompt: User prompt.
@@ -2327,6 +2328,7 @@ class GeminiClient:
 
             tool_results: List[Dict[str, Any]] = []
             tool_errors: List[Dict[str, Any]] = []   # {name, error} per call that failed
+            tools_used: List[Dict[str, Any]] = []    # {name, result} per call that ran, failed or not
             candidate = (response.candidates or [None])[0]
 
             # Collect EVERY function_call in the model's turn — gemini-2.5 can emit several in
@@ -2380,6 +2382,8 @@ class GeminiClient:
                                             "upstream": bool(handler_result.get("upstream"))})
                     elif handler is not None:
                         tool_results.append(handler_result)
+                    if handler is not None:
+                        tools_used.append({"name": name, "result": handler_result})
                     response_parts.append(types.Part.from_function_response(
                         name=name,
                         response={"result": truncate_tool_result(handler_result)},
@@ -2509,6 +2513,7 @@ class GeminiClient:
                     "finish_reason": _response_finish(follow_up),
                     "tool_results": tool_results,
                     "tool_errors": tool_errors,
+                    "tools_used": tools_used,
                 }
 
             # No function call — return normal text response.
@@ -2523,6 +2528,7 @@ class GeminiClient:
                 "finish_reason": _response_finish(response),
                 "tool_results": tool_results,
                 "tool_errors": tool_errors,
+                "tools_used": tools_used,
             }
 
         except Exception as e:

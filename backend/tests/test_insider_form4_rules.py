@@ -416,7 +416,10 @@ def test_ordinary_share_rows_count_identically_on_every_surface():
 
     ceo_dollars = 18305 * 48.5624 + 16227 * 47.8893 + 9616 * 46.386 + 19000 * 44.7953 + 104511 * 44.0884
     buy_dollars = ceo_dollars + 100 * 42.0906
-    assert vital["buy_count"] == 6 and vital["sell_count"] == 1          # the 4/A counted once
+    # One person on one day is one trade (2026-12-28): the CEO's three price lines of one day are
+    # one purchase, so 4 purchases by 2 people. The 4/A still counts once.
+    assert vital["buy_count"] == 4 and vital["sell_count"] == 1
+    assert [t["people"] for t in data["transactions"]] == [2, 1]
     assert data["sentiment"] == "positive"
     assert summary.num_buyers == 2 and summary.num_sellers == 1
     assert chart.summary.total_buy_usd_millions == pytest.approx(buy_dollars / 1e6, rel=1e-3)
@@ -669,7 +672,7 @@ async def test_holders_counts_nyax_through_the_real_build_and_persists_it():
     # the Top 10 Insiders from those holdings (one roster with chat and the report); v9
     # (2026-12-21) the breakdown carries `insiders_unknown`; v10 (2026-12-27) the Congress total
     # and chart count the same 365 days.
-    assert svc.supabase.upserts and svc.supabase.upserts[0]["response_json"]["payload_version"] == 10
+    assert svc.supabase.upserts and svc.supabase.upserts[0]["response_json"]["payload_version"] == 11
     # a 5-minute hit reports the same (clean) status
     assert (await svc.get_holders_with_status("NYAX"))[1] == []
 

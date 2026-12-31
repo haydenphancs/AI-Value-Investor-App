@@ -1782,6 +1782,8 @@ class AxisChange:
     now_level: int = 0
     then_level: int = 0
     drivers: Tuple[Driver, ...] = ()
+    # False when the portfolio itself did most of the move (`_by_companies`).
+    by_companies: bool = True
 
     @property
     def label(self) -> str:
@@ -1839,6 +1841,22 @@ def _drivers(now: AxisRead, then: AxisRead, baseline: Baseline, read: SnapshotRe
     return tuple(d for _, _, d in pool[:DRIVERS_PER_AXIS])
 
 
+def _by_companies(now: AxisRead, then: AxisRead, direction: int) -> bool:
+    """Whether the companies' own ratings did at least half of a point's move. The rest is the
+    portfolio's: an amount added, cleared or changed (`_drivers` names a changed weight only when
+    nothing else moved, so its first driver alone does not tell)."""
+    now_mean = now.score if now.score is not None else _mean(now.ratings)
+    then_mean = then.score if then.score is not None else _mean(then.ratings)
+    before = {t: r for t, _, r in then.ratings if r}
+    rated = [(t, w, r) for t, w, r in now.ratings if r and w > 0]
+    total = math.fsum(w for _, w, _ in rated)
+    if now_mean is None or then_mean is None or total <= 0:
+        return False
+    # Today's holdings at today's weights, each from its earlier rating to today's.
+    own = math.fsum(w * (r - before.get(t, r)) for t, w, r in rated) / total
+    return own * direction > 0 and 2 * own * direction >= (now_mean - then_mean) * direction
+
+
 def snapshot_changes(read: Optional[SnapshotRead], baseline: Optional[Baseline],
                      baseline_failed: bool = False,
                      had_earlier: bool = False) -> Tuple[AxisChange, ...]:
@@ -1876,7 +1894,8 @@ def snapshot_changes(read: Optional[SnapshotRead], baseline: Optional[Baseline],
             continue
         direction = 1 if now.level > then.level else -1
         out.append(AxisChange(now.key, TREND_UP if direction > 0 else TREND_DOWN, now.level,
-                              then.level, _drivers(now, then, baseline, read, direction)))
+                              then.level, _drivers(now, then, baseline, read, direction),
+                              _by_companies(now, then, direction)))
     return tuple(out)
 
 
@@ -2088,8 +2107,8 @@ def build_facts(
     `context_failed` when that read failed (no context then, the digest kept briefly)."""
     weights = scored_weights(insights)
     held_list: List[str] = []
-    # The tickers a sentence may name: held now, and held at the last summary (a "no longer in
-    # the portfolio" driver names one of those; the advice scan refuses any other ticker).
+    # The tickers a sentence may name: held now, and held at the last summary (a "no longer has
+    # an amount" driver names one of those; the advice scan refuses any other ticker).
     earlier: List[str] = []
     if baseline is not None and not baseline_failed:
         earlier = list(baseline.held) + [t for a in baseline.axes.values() for t, _, _ in a.ratings]

@@ -28,8 +28,17 @@ final class SearchViewModel: ObservableObject {
     @Published var isLoading: Bool = false
     @Published var error: String?
 
+    /// Whether this screen also searches Wiser's own content. Only Wiser's door does.
+    let searchesLearn: Bool
+    /// Wiser's lessons, Money Moves, books and cores for the text typed NOW. Matched on the phone,
+    /// so they never wait for the company search. Empty on every other door.
+    @Published private(set) var learnHits: [LearnSearchHit] = []
+
     // MARK: - Navigation
     @Published var selectedSearchSelection: SearchSelection?
+    @Published var openedArticle: MoneyMoveArticle?
+    @Published var openedBook: LibraryBook?
+    @Published var openedCore: NarratedCoreRoute?
 
     // MARK: - Dependencies
     private let stockRepository: StockRepository
@@ -42,12 +51,18 @@ final class SearchViewModel: ObservableObject {
     private var searchTask: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
 
+    private var learnIndex = LearnSearchIndex()
+    /// Whether Wiser has rows for `answeredQuery`, the text a "Nothing found" would name.
+    private var learnFindsAnsweredQuery = false
+
     // MARK: - Initialization
     init(
+        searchesLearn: Bool = false,
         stockRepository: StockRepository? = nil,
         history: SearchHistoryStore? = nil,
         trending: SearchTrendingStore? = nil
     ) {
+        self.searchesLearn = searchesLearn
         self.stockRepository = stockRepository ?? .shared
         self.history = history ?? .shared
         self.trending = trending ?? .shared
@@ -81,6 +96,73 @@ final class SearchViewModel: ObservableObject {
                 }
             }
             .store(in: &cancellables)
+
+        if searchesLearn { matchLearnContent() }
+    }
+
+    // MARK: - Wiser content
+
+    /// Matching runs here only: on each letter, and when the content itself changed. Never from
+    /// the view, which redraws far more often.
+    private func matchLearnContent() {
+        $searchText
+            .removeDuplicates()
+            .sink { [weak self] text in
+                guard let self else { return }
+                self.learnHits = self.learnIndex.hits(for: text)
+            }
+            .store(in: &cancellables)
+
+        $answeredQuery
+            .removeDuplicates()
+            .sink { [weak self] query in
+                guard let self else { return }
+                self.learnFindsAnsweredQuery = !self.learnIndex.hits(for: query ?? "").isEmpty
+            }
+            .store(in: &cancellables)
+
+        // An article or a lesson that arrives from the server while the screen is open.
+        JourneyContentStore.shared.$revision.dropFirst()
+            .merge(with: MoneyMovesContentStore.shared.$revision.dropFirst())
+            .sink { [weak self] _ in self?.rebuildLearnIndex() }
+            .store(in: &cancellables)
+    }
+
+    /// Reads what Wiser has. Both stores are normally filled long before this screen opens.
+    func loadLearnContent() async {
+        guard searchesLearn else { return }
+        await JourneyContentStore.shared.bundledContentLoaded()
+        await MoneyMovesContentStore.shared.bundledContentLoaded()
+        rebuildLearnIndex()
+    }
+
+    private func rebuildLearnIndex() {
+        learnIndex = LearnSearchIndex(entries: LearnSearchContent.entries())
+        learnFindsAnsweredQuery = !learnIndex.hits(for: answeredQuery ?? "").isEmpty
+        learnHits = learnIndex.hits(for: searchText)
+    }
+
+    /// "Nothing found" speaks for the whole screen, so the company part is left out when Wiser has
+    /// rows for the text typed now, or had some for the text that line would name.
+    var showsCompanyResults: Bool {
+        nothingFoundFor == nil || (learnHits.isEmpty && !learnFindsAnsweredQuery)
+    }
+
+    /// Opens an article, a book or a core over the results. A lesson opens on the Journey, which
+    /// Wiser itself shows once this screen has closed.
+    ///
+    /// Nothing is recorded: Recent Searches and "Trending searches" are lists of tickers.
+    func openLearnHit(_ hit: LearnSearchHit) {
+        switch hit.target {
+        case .lesson:
+            break
+        case .moneyMove(let slug):
+            openedArticle = MoneyMovesContentStore.shared.article(forSlug: slug)
+        case .book(let order):
+            openedBook = LibraryBook.sampleData.first { $0.curriculumOrder == order }
+        case .core(let order, let number):
+            openedCore = NarratedCoreRoute(curriculumOrder: order, coreNumber: number)
+        }
     }
 
     // MARK: - Search Actions

@@ -37,9 +37,23 @@ import SwiftUI
 /// pop the screen. Under `.simultaneousGesture` it would — so the origin filter below is
 /// **load-bearing**, not tidiness. It is what replaces the priority we gave up.
 ///
+/// A simultaneous drag does not cancel the tap under it either: a swipe across a full-width row
+/// closed the page AND opened the row on release. `isSwipingBack` disables the page for the rest
+/// of the touch, which drops a press already under way.
+///
 /// Matches the system interactive-pop affordance, which `.navigationBarHidden(true)` disables
-/// and which is why these screens rolled their own at all.
+/// and which is why these screens rolled their own at all. Attach it BEFORE
+/// `.globalAudioOverlay`, on the page itself, so the player drawn over the page is not part of it.
 struct BackSwipe: ViewModifier {
+    /// How far from the leading edge a back-swipe may begin: one `HitSlop.minimumTarget`. The
+    /// system edge-pan region is ~20-30pt.
+    static let standardEdgeWidth: CGFloat = 44
+
+    /// For a screen with a row that scrolls sideways. Those rows start `AppSpacing.lg` (16 pt)
+    /// in, INSIDE the standard zone, so dragging one back to its first card would close the page.
+    static let narrowEdgeWidth: CGFloat = 24
+
+    let edgeWidth: CGFloat
     let onBack: () -> Void
 
     /// Where the screen's price chart is. A pan that STARTS on the chart belongs to the chart
@@ -48,10 +62,10 @@ struct BackSwipe: ViewModifier {
     /// alone cannot tell the two apart. nil on screens without a chart.
     @Environment(\.chartTouchRegion) private var chartTouchRegion
 
-    /// How far from the leading edge a back-swipe may begin. The system edge-pan region is
-    /// ~20-30pt; 44 is one `HitSlop.minimumTarget` and stays clear of any horizontal carousel,
-    /// all of which are inset by at least `AppSpacing.lg`.
-    private static let edgeWidth: CGFloat = 44
+    /// The finger is swiping back: from the moment the drag reads as one until it lifts. A
+    /// gesture state, because it also ends when the SYSTEM takes the touch and `onEnded` never
+    /// runs; a page left disabled would be a dead page.
+    @GestureState private var isSwipingBack = false
 
     /// Travel required to commit. Unchanged from the seven call sites this replaces.
     private static let commitDistance: CGFloat = 100
@@ -61,25 +75,50 @@ struct BackSwipe: ViewModifier {
     private static let axisRatio: CGFloat = 1.5
 
     func body(content: Content) -> some View {
-        content.simultaneousGesture(
-            // minimumDistance 20 (not the default 10) so a tap-with-a-wobble never arms it.
-            DragGesture(minimumDistance: 20, coordinateSpace: .global)
-                .onEnded { value in
-                    guard value.startLocation.x <= Self.edgeWidth else { return }
-                    if let region = chartTouchRegion?.frame, region.contains(value.startLocation) { return }
-                    guard value.translation.width > Self.commitDistance else { return }
-                    guard abs(value.translation.width)
-                            > abs(value.translation.height) * Self.axisRatio else { return }
-                    onBack()
-                }
-        )
+        content
+            .disabled(isSwipingBack)
+            .simultaneousGesture(
+                // minimumDistance 20 (not the default 10) so a tap-with-a-wobble never arms it.
+                DragGesture(minimumDistance: 20, coordinateSpace: .global)
+                    .updating($isSwipingBack) { value, swiping, _ in
+                        // Only ever set: a swipe that turns downwards must not hand the touch
+                        // back to the row it began on.
+                        if readsAsBackSwipe(value) { swiping = true }
+                    }
+                    .onEnded { value in
+                        guard !Self.playerCoversThePage else { return }
+                        guard value.startLocation.x <= edgeWidth else { return }
+                        if let region = chartTouchRegion?.frame, region.contains(value.startLocation) { return }
+                        guard value.translation.width > Self.commitDistance else { return }
+                        guard abs(value.translation.width)
+                                > abs(value.translation.height) * Self.axisRatio else { return }
+                        onBack()
+                    }
+            )
     }
+
+    /// The tests of the release above without its distance: the row under the finger has to be
+    /// let go of as soon as the drag is a back-swipe, not once it is far enough to close the page.
+    private func readsAsBackSwipe(_ value: DragGesture.Value) -> Bool {
+        guard !Self.playerCoversThePage else { return false }
+        guard value.startLocation.x <= edgeWidth else { return false }
+        if let region = chartTouchRegion?.frame, region.contains(value.startLocation) { return false }
+        return value.translation.width > abs(value.translation.height) * Self.axisRatio
+    }
+
+    /// The full-screen player is up. Six screens carry this modifier OUTSIDE their audio overlay,
+    /// so there a drag of the player's own slider reaches it too: it is the slider's.
+    private static var playerCoversThePage: Bool { AudioManager.shared.showFullScreenPlayer }
 }
 
 extension View {
     /// Edge-anchored swipe-to-go-back. Safe to combine with a `ScrollView`; see `BackSwipe`.
-    func backSwipe(perform onBack: @escaping () -> Void) -> some View {
-        modifier(BackSwipe(onBack: onBack))
+    /// A screen with a row that scrolls sideways passes `BackSwipe.narrowEdgeWidth`.
+    func backSwipe(
+        edgeWidth: CGFloat = BackSwipe.standardEdgeWidth,
+        perform onBack: @escaping () -> Void
+    ) -> some View {
+        modifier(BackSwipe(edgeWidth: edgeWidth, onBack: onBack))
     }
 }
 

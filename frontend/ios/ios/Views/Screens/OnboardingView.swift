@@ -8,8 +8,8 @@
 //  WHY TICKERS AND NOTHING ELSE
 //  ----------------------------
 //  Not a risk profile, not a questionnaire. A populated watchlist is the single input
-//  that makes the rest of the app relevant — it drives the Updates tab's pills, the
-//  personalized Home strip, the insight sweeper's scopes, and (later) push. Everything
+//  that makes the rest of the app relevant — it fills the Tracking tab, and it drives the
+//  Updates tab's pills, the insight sweeper's scopes and the alerts. Everything
 //  downstream compounds from it, and nothing else asked at first run would.
 //
 //  Before this, a cold user went splash → disclaimer → a dashboard identical for
@@ -24,6 +24,7 @@
 //  • Shown AFTER the disclaimer acknowledgement — legal first, always.
 //
 
+import Accessibility
 import SwiftUI
 
 struct OnboardingView: View {
@@ -168,7 +169,7 @@ struct OnboardingView: View {
                 .padding(.horizontal, AppSpacing.lg)
                 .padding(.top, AppSpacing.sm)
 
-            Text("Pick a few. This shapes your Home, your Updates feed, and the alerts you'll get.")
+            Text("Pick a few. You'll find them in Tracking, and they shape the news and alerts you get.")
                 .font(AppTypography.bodySmall)
                 .foregroundColor(AppColors.textSecondary)
                 .padding(.horizontal, AppSpacing.lg)
@@ -218,15 +219,17 @@ struct OnboardingView: View {
                 .padding(.horizontal, AppSpacing.lg)
                 .padding(.top, AppSpacing.sm)
 
-            Text("This only changes how answers are written for you — never what the numbers say.")
-                .font(AppTypography.bodySmall)
-                .foregroundColor(AppColors.textSecondary)
-                .padding(.horizontal, AppSpacing.lg)
-
             ScrollView(showsIndicators: false) {
                 // VStack required — a ScrollView's ViewBuilder does not stack siblings
                 // (the same trap documented on tickerPage).
                 VStack(alignment: .leading, spacing: AppSpacing.lg) {
+                    // Asked on every plan, used on two, and only after the consent these pages do
+                    // not ask for. Said here, or the answers look like they are at work already.
+                    // Inside the scroll, or the largest text sizes cut it short.
+                    Text("Used on Pro and Max, after you turn on Personalized Explanations in Settings. It changes how answers are written, never the numbers.")
+                        .font(AppTypography.bodySmall)
+                        .foregroundColor(AppColors.textSecondary)
+
                     VStack(alignment: .leading, spacing: AppSpacing.sm) {
                         Text("Where are you at?")
                             .font(AppTypography.bodySmallEmphasis)
@@ -268,13 +271,12 @@ struct OnboardingView: View {
                 .padding(.horizontal, AppSpacing.lg)
                 .padding(.top, AppSpacing.sm)
 
-            Text("Cay AI will lead with these. It's about what we cover first, not what you should own.")
-                .font(AppTypography.bodySmall)
-                .foregroundColor(AppColors.textSecondary)
-                .padding(.horizontal, AppSpacing.lg)
-
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: AppSpacing.lg) {
+                    Text("On Pro and Max, Cay AI can cover these first once Personalized Explanations is on in Settings. It's never about what you should own.")
+                        .font(AppTypography.bodySmall)
+                        .foregroundColor(AppColors.textSecondary)
+
                     FlowOptionChips(
                         options: InvestorTopic.allCases,
                         title: { $0.title },
@@ -288,6 +290,21 @@ struct OnboardingView: View {
     }
 
     private var readyPage: some View {
+        let summary = viewModel.pickSummary
+        // At the largest text sizes the line and its button only fit when they can scroll.
+        return ViewThatFits(in: .vertical) {
+            readyContent(summary)
+            ScrollView(showsIndicators: false) { readyContent(summary) }
+        }
+        // The line changes by itself while it is being read: a save ended, or a retry did. Only
+        // when this page is the one on screen (the pager builds its neighbours too).
+        .onChange(of: summary) { _, now in
+            guard page == lastPage else { return }
+            AccessibilityNotification.Announcement(now.text).post()
+        }
+    }
+
+    private func readyContent(_ summary: OnboardingPickSummary) -> some View {
         VStack(spacing: AppSpacing.lg) {
             Spacer()
             Image(systemName: AppSymbols.ai)
@@ -298,21 +315,26 @@ struct OnboardingView: View {
                 .font(AppTypography.titleLarge)
                 .foregroundColor(AppColors.textPrimary)
 
-            Text(readyBody)
+            Text(summary.text)
                 .font(AppTypography.body)
                 .foregroundColor(AppColors.textSecondary)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, AppSpacing.xl)
-            Spacer()
-            Spacer()
-        }
-    }
 
-    private var readyBody: String {
-        if viewModel.selected.isEmpty {
-            return "Add tickers any time from the star icon. Head to Research to generate your first AI analysis on any company."
+            if summary.offersRetry {
+                Button { viewModel.retryNotSaved() } label: {
+                    Text("Try Again")
+                        .font(AppTypography.bodyEmphasis)
+                        .foregroundColor(AppColors.primaryBlue)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PlainButtonStyle())
+            }
+            Spacer()
+            Spacer()
         }
-        return "\(viewModel.selected.count) added — you'll see them on Home and in Updates. Next, try generating a full AI analysis from the Research tab."
     }
 
     // MARK: - Exit
@@ -336,13 +358,15 @@ struct OnboardingView: View {
         // no justification. Asking on cold launch, before the app has done anything
         // for them, is how you get denied permanently (iOS only ever prompts once).
         //
-        // Skipped or empty → don't ask. There is nothing to notify them about yet, and
-        // a wasted prompt is a permanent one.
-        if !skipped, !viewModel.selected.isEmpty {
+        // Skipped, empty, or nothing could be saved → don't ask. There is nothing to notify
+        // them about yet, and a wasted prompt is a permanent one.
+        if !skipped, viewModel.keptCount > 0 {
             PushNotificationManager.shared.requestAuthorization()
         }
 
         hasCompletedOnboarding = true
+        // After the line above, on BOTH exits: these pages cover the toast this may raise.
+        viewModel.reportFailuresAfterLeaving()
     }
 }
 

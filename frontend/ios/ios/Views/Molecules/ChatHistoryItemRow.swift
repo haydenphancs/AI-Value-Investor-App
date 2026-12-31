@@ -17,6 +17,9 @@
 //  `item.preview` is deliberately NOT rendered — it stays on the model because the history
 //  search (AIChatScreen.filteredHistoryGroups) matches answer text as well as titles.
 //
+//  The meta line names what the chat is about ("STOCK · ORCL"): the title is only the first
+//  question, and two chats can hold the same one about two companies.
+//
 
 import SwiftUI
 
@@ -41,12 +44,17 @@ struct ChatHistoryItemRow: View {
             onTap?()
         }) {
             VStack(alignment: .leading, spacing: AppSpacing.xs) {
-                // Meta line: type badge, time ago, pinned indicator. Text-height only — the
-                // 3-dot lives in the overlay below, not here.
+                // Meta line: type badge and subject, time ago, pinned indicator. Text-height
+                // only — the 3-dot lives in the overlay below, not here.
                 HStack(alignment: .center, spacing: AppSpacing.sm) {
-                    ChatHistoryTypeBadge(type: item.type)
+                    // Above the Spacer, below the date: a long book title takes the room that is
+                    // left and is cut there, never the date.
+                    badgeAndSubject
+                        .layoutPriority(1)
 
                     TimeAgoLabel(text: item.timeAgo)
+                        .lineLimit(1)
+                        .layoutPriority(2)
 
                     // Pinned indicator (set via the 3-dot "Pin" option → persisted `is_saved`).
                     if item.isSaved {
@@ -86,6 +94,27 @@ struct ChatHistoryItemRow: View {
             }
         }
     }
+
+    /// "STOCK · ORCL", or the badge alone for a general chat.
+    private var badgeAndSubject: some View {
+        HStack(alignment: .center, spacing: AppSpacing.xs) {
+            ChatHistoryTypeBadge(type: item.type)
+                .lineLimit(1)
+                .layoutPriority(1)
+
+            if let subject = item.subject {
+                Text("·")
+                    .font(AppTypography.captionEmphasis)
+                    .foregroundColor(AppColors.textMuted)
+                    .accessibilityHidden(true)
+
+                Text(subject)
+                    .font(AppTypography.captionEmphasis)
+                    .foregroundColor(AppColors.textSecondary)
+                    .lineLimit(1)
+            }
+        }
+    }
 }
 
 #Preview {
@@ -95,6 +124,12 @@ struct ChatHistoryItemRow: View {
             Divider()
                 .overlay(AppColors.cardBackgroundLight)
         }
+        // A long title is cut before the date.
+        ChatHistoryItemRow(item: ChatHistoryItem(
+            type: .book, title: "What's the one big idea?", preview: "",
+            timestamp: Date(timeIntervalSince1970: 1_766_000_000), isSaved: true,
+            subject: "Common Stocks and Uncommon Profits and Other Writings"
+        ))
     }
     .padding(.horizontal, AppSpacing.lg)
     .background(AppColors.background)

@@ -1242,7 +1242,7 @@ MUTATIONS: list[tuple[str, str, str, Callable[[str], str]]] = [
     ("live-fetch-no-bytes", "bytes_reach_repo", "repo",
      _sub(r"apiClient\.requestReturningBody\(", "apiClient.request(")),
     ("overlay-back", "no_overlay", "view",
-     _sub(r"(CustomTabBar\(selectedTab: \$selectedTab\)\s*\})", r"\1\n            LoadingOverlay()")),
+     _sub(r"(CustomTabBar\(\s*selectedTab: \$selectedTab,[^()]*\)\s*\})", r"\1\n            LoadingOverlay()")),
     ("skeleton-sibling", "skeleton_in_content", "view",
      _sub(r"\} else if viewModel\.showsFirstLoadSkeleton \{", "}\n                if viewModel.showsFirstLoadSkeleton {")),
     ("skeleton-under-gate", "skeleton_condition", "vm", _rm("!isReconnecting && ")),

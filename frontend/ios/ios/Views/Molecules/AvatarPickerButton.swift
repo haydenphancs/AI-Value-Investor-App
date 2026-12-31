@@ -28,47 +28,71 @@ struct AvatarPickerButton: View {
     var onFailed: () -> Void
 
     @State private var pickedItem: PhotosPickerItem?
-    @State private var showRemoveConfirmation = false
+    @State private var showPicker = false
+
+    /// Also while a chosen photo still comes from iCloud: a removal in between would lose the new
+    /// picture, or be undone by it.
+    private var isBusy: Bool { isUploading || pickedItem != nil }
 
     var body: some View {
-        PhotosPicker(selection: $pickedItem, matching: .images, photoLibrary: .shared()) {
-            ProfileAvatarView(avatarUrl: avatarUrl, size: size, shape: .circle)
-                .overlay(alignment: .bottomTrailing) { cameraBadge }
-                .overlay { uploadingOverlay }
-        }
-        .buttonStyle(.plain)
-        .disabled(isUploading)
-        .accessibilityLabel(hasAvatar ? "Change profile picture" : "Add a profile picture")
-        // Long-press to remove, so the common action (change) stays a single tap and the
-        // destructive one needs deliberate intent. Only offered when there is something to
-        // remove — a Remove option over the placeholder glyph does nothing and reads as broken.
-        .onLongPressGesture {
-            guard hasAvatar, !isUploading else { return }
-            showRemoveConfirmation = true
-        }
-        .confirmationDialog(
-            "Profile picture", isPresented: $showRemoveConfirmation, titleVisibility: .visible
-        ) {
-            Button("Remove photo", role: .destructive, action: onRemove)
-            Button("Cancel", role: .cancel) { }
-        }
-        .onChange(of: pickedItem) { _, item in
-            guard let item else { return }
-            Task {
-                // Cleared FIRST so picking the SAME photo twice fires onChange again — without
-                // this, a failed upload could not be retried with the same image.
-                defer { pickedItem = nil }
-                guard let raw = try? await item.loadTransferable(type: Data.self),
-                      let jpeg = AvatarImageProcessor.jpegForUpload(raw) else {
-                    // Both failures are real and both are silent if unhandled: an iCloud photo
-                    // that never downloaded returns nil data, and a format UIImage cannot
-                    // decode returns nil from the processor.
-                    onFailed()
-                    return
+        control
+            .buttonStyle(.plain)
+            .disabled(isBusy)
+            // Attached once, outside both controls: whichever one asked, it is the same picker.
+            .photosPicker(
+                isPresented: $showPicker, selection: $pickedItem,
+                matching: .images, photoLibrary: .shared()
+            )
+            .onChange(of: pickedItem) { _, item in
+                guard let item else { return }
+                Task {
+                    // Cleared once this pick is done, so picking the SAME photo again fires
+                    // onChange again — without it, a failed upload could not be retried with the
+                    // same image.
+                    defer { pickedItem = nil }
+                    guard let raw = try? await item.loadTransferable(type: Data.self),
+                          let jpeg = AvatarImageProcessor.jpegForUpload(raw) else {
+                        // Both failures are real and both are silent if unhandled: an iCloud photo
+                        // that never downloaded returns nil data, and a format UIImage cannot
+                        // decode returns nil from the processor.
+                        onFailed()
+                        return
+                    }
+                    onPicked(jpeg)
                 }
-                onPicked(jpeg)
             }
+    }
+
+    /// With a picture, a tap offers both things that can be done to it. Removing used to be a long
+    /// press on the picker's own button: the button won the touch, so letting go opened the picker
+    /// and the question never came. Nothing on screen named it either (2026-12-27).
+    @ViewBuilder
+    private var control: some View {
+        if hasAvatar {
+            Menu {
+                Button { showPicker = true } label: {
+                    Label("Choose New Photo", systemImage: "photo")
+                }
+                // No second question: the row is a deliberate choice, and a picture can be
+                // chosen again.
+                Button(role: .destructive, action: onRemove) {
+                    Label("Remove Photo", systemImage: "trash")
+                }
+            } label: {
+                picture
+            }
+            .accessibilityLabel("Profile picture. Change or remove")
+        } else {
+            // Nothing to remove yet: a Remove row over the placeholder glyph would do nothing.
+            Button { showPicker = true } label: { picture }
+                .accessibilityLabel("Add a profile picture")
         }
+    }
+
+    private var picture: some View {
+        ProfileAvatarView(avatarUrl: avatarUrl, size: size, shape: .circle)
+            .overlay(alignment: .bottomTrailing) { cameraBadge }
+            .overlay { uploadingOverlay }
     }
 
     private var cameraBadge: some View {
@@ -85,7 +109,7 @@ struct AvatarPickerButton: View {
 
     @ViewBuilder
     private var uploadingOverlay: some View {
-        if isUploading {
+        if isBusy {
             ZStack {
                 Circle().fill(AppColors.background.opacity(0.6))
                 ProgressView().tint(AppColors.textPrimary)
@@ -97,6 +121,9 @@ struct AvatarPickerButton: View {
 #Preview {
     VStack(spacing: AppSpacing.xl) {
         AvatarPickerButton(avatarUrl: nil, hasAvatar: false,
+                           onPicked: { _ in }, onRemove: {}, onFailed: {})
+        // The menu: with a picture, a tap offers to change or remove it.
+        AvatarPickerButton(avatarUrl: nil, hasAvatar: true,
                            onPicked: { _ in }, onRemove: {}, onFailed: {})
         AvatarPickerButton(avatarUrl: nil, isUploading: true, hasAvatar: true,
                            onPicked: { _ in }, onRemove: {}, onFailed: {})

@@ -38,6 +38,33 @@ logger = logging.getLogger(__name__)
 # "ROBERTSON DONALD F. JR" read "Donald F. Jr Robertson" (2026-12-20).
 _NAME_SUFFIXES = {"jr": "Jr.", "sr": "Sr.", "ii": "II", "iii": "III", "iv": "IV"}
 
+# One of these in front opens a surname of several words ("ST JOHN FRANK A"), and an article may
+# follow it ("de la Parra"). Not "le": in "LE DUY LOAN T" it is the whole surname.
+_SURNAME_PARTICLES = frozenset(
+    "st de del della di du da dos der den van von vander el mac o' d'".split())
+_SURNAME_ARTICLES = frozenset({"la", "las", "los"})
+
+# The SEC tells two filers of one name apart with a tag: "/TX/", "/FI", "/CAN/" or a bare "/".
+_FILER_TAG_RE = re.compile(r" ?/(?:[A-Za-z]{2,3}/?)?$")
+
+
+def _surname_length(parts: List[str]) -> int:
+    """How many words of a "LAST FIRST MIDDLE" name are the surname: one, unless a particle opens
+    it and a first name is still left behind it. An initial is none: "DU JAMES X" is James Du."""
+    words = [part.strip(".").lower() for part in parts]
+    n = 1
+    while n < len(words) and (
+        words[n - 1] in _SURNAME_PARTICLES or (n > 1 and words[n - 1] in _SURNAME_ARTICLES)
+    ):
+        n += 1
+    first_name = any(len(word) > 1 and word not in _NAME_SUFFIXES for word in words[n:])
+    return n if first_name else 1
+
+
+def _without_tag(raw: str) -> str:
+    text = " ".join(raw.split())
+    return _FILER_TAG_RE.sub("", text) or text
+
 
 def normalize_insider_name(raw: Optional[str]) -> str:
     """Convert an FMP-style insider name into a natural 'First Middle Last'.
@@ -48,17 +75,18 @@ def normalize_insider_name(raw: Optional[str]) -> str:
 
     Both collapse to 'Lawrence Joseph Ellison'. Single-letter middle tokens
     get a period appended ('Sicilia Michael D' → 'Michael D. Sicilia'), and a
-    suffix goes last ('GATES WILLIAM H III' → 'William H. Gates III').
+    suffix goes last ('GATES WILLIAM H III' → 'William H. Gates III'). The
+    SEC's tag at the end ('BALL JAMES R /TX/') is dropped.
     Falls back to 'Insider' for empty/None so callers can render without a
     None-check.
 
-    Compound last names ('VAN DER BERG ALICE') are not detected — the first
-    space-delimited token is treated as the surname. Rare enough to skip the
-    extra heuristic.
+    A surname of several words is seen by the particle in front of it
+    ('VAN DER BERG ALICE' → 'Alice Van Der Berg'). Two surnames in a row are
+    not: 'GARCIA LOPEZ ANA' reads 'Lopez Ana Garcia'.
     """
     if not raw or not raw.strip():
         return "Insider"
-    s = raw.strip().rstrip(".")
+    s = _without_tag(raw).rstrip(".")
 
     def _tok(t: str) -> str:
         t = t.strip(". ,")
@@ -78,8 +106,9 @@ def normalize_insider_name(raw: Optional[str]) -> str:
         parts = s.split()
         if len(parts) < 2:
             return _tok(s) or "Insider"
-        last_part = parts[0]
-        first_middle_part = " ".join(parts[1:])
+        n = _surname_length(parts)
+        last_part = " ".join(parts[:n])
+        first_middle_part = " ".join(parts[n:])
 
     suffixes: List[str] = []
 
@@ -100,22 +129,26 @@ def normalize_insider_name(raw: Optional[str]) -> str:
 
 
 # A name that is an entity, not a person: `normalize_insider_name` reorders "LAST FIRST", which
-# turns "Magnetar Financial LLC" into "Financial Llc Magnetar". (Not "co": a surname token.)
+# turns "Magnetar Financial LLC" into "Financial Llc Magnetar". "Co" and the other short forms
+# count only as the last word ("BOEING CO"): in front they are a surname ("CO JOHN").
 _ENTITY_RE = re.compile(
     r"\b(?:llc|l\.l\.c|lp|l\.p|llp|inc|corp|corporation|company|fund|funds|trust|partners"
     r"|partnership|holdings|capital|management|ltd|limited|group|advisors|advisers|investments"
-    r"|associates|foundation|bank|plc|gmbh|n\.v|s\.a)\b",
+    r"|associates|foundation|bank|plc|gmbh|n\.v|s\.a)\b"
+    r"|\b(?:co|ag|sa|se|nv|cv|kgaa|board)\b\W*$",
     re.I,
 )
 
 
-_ENTITY_CAPS_RE = re.compile(r"\b(?:llc|lp|llp|plc|ii|iii|iv|vi|vii|viii|ix)\b", re.I)
+_ENTITY_CAPS_RE = re.compile(
+    r"\b(?:llc|lp|llp|plc|ag|sa|se|nv|cv|kgaa|ii|iii|iv|vi|vii|viii|ix)\b", re.I)
 
 
 def _display_name(raw: Any) -> str:
-    """A person's name as 'First Middle Last'; an entity's (LLC, fund, trust…) as filed."""
-    if isinstance(raw, str) and _ENTITY_RE.search(raw):
-        text = " ".join(raw.split())
+    """A person's name as 'First Middle Last'; an entity's (LLC, fund, trust…) as filed, without
+    the SEC's tag."""
+    text = _without_tag(raw) if isinstance(raw, str) else ""
+    if _ENTITY_RE.search(text):
         if not text.isupper():
             return text
         # "MAGNETAR FINANCIAL LLC" → "Magnetar Financial LLC": the legal form stays in capitals.
@@ -511,8 +544,8 @@ def classify_for_alerts(tx_type: str) -> Tuple[str, bool]:
 # each must name its own signal. A bullet like "55 sells ($1.9B) vs 1 buy ($112K)
 # in 12 months" is unreadable out of context — the reader can't tell it describes
 # INSIDER activity (vs institutions, congress, or analysts, which also have
-# buyers/sellers). The synthesis prompt asks the model to write "55 insider
-# sells…", but the model doesn't reliably comply, and a leading "Insider:" prefix
+# buyers/sellers). The synthesis prompt asks the model to write "10 insider
+# sales…", but the model doesn't reliably comply, and a leading "Insider:" prefix
 # can't survive because narrative_prompts._post_process strips leading "Word:"
 # labels. So the label is enforced deterministically, inlined before the sell word.
 
@@ -755,6 +788,12 @@ INSIDER_VALUE_NOTE = (
     "A value starting with ~ is an estimate from closing prices, not a filed figure: say "
     "\"about\" and never state it as exact. N/A means a trade's value is unknown: state no "
     "dollar total for that side."
+)
+#: Told to a model wherever an insider purchase or sale reaches it. The prompt used to ask for the
+#: motive, and Teradyne's report called 35 sales "routine estate planning" (2026-12-27). "The
+#: data", not "the filings": a Form 4 footnote can name a tax bill or a plan, and we read none.
+INSIDER_MOTIVE_NOTE = (
+    "The data does not say why an insider bought or sold: never state or suggest a reason."
 )
 
 
@@ -1050,21 +1089,87 @@ def priced_close_lookup(
     return after_splits
 
 
+_ACCESSION_RE = re.compile(r"\b(\d{10}-\d{2}-\d{6})\b")
+
+
+def _filing_id(row: Dict[str, Any]) -> str:
+    """The SEC filing a row was read from: the accession number in its ``url`` (else the url
+    itself), "" when FMP gave none."""
+    url = row.get("url")
+    if not isinstance(url, str) or not url.strip():
+        return ""
+    found = _ACCESSION_RE.search(url[:_FILING_URL_MAX])
+    return found.group(1) if found else url.strip()[:_FILING_URL_MAX]
+
+
+_FILING_URL_MAX = 300
+
+
+def drop_copied_filings(rows: Any) -> List[Dict[str, Any]]:
+    """The rows without the lines one filer repeats in ANOTHER filing of the same day.
+
+    A group of joint filers too large for one Form 4 files several, and FMP names the first
+    owner on each: Neos Partners' one sale of 43,650,000 Forgent shares came three times, from
+    three filings of 2026-07-08 (2026-12-28: 131M shares and $6.2B shown for a $2.1B sale). It is
+    one trade when everything on the line is equal INCLUDING the balance after it: same issuer,
+    filer, form, filing day, trade day, ownership, code, security, shares and price. In 28,246
+    stored lines no such pair was ever a second trade.
+
+    Lines repeated on ONE filing are separate fills and all count, so of a repeated line the
+    filing with the most copies is kept. A line with no balance or no filing address is never
+    matched. The rows returned are the very objects handed in, in their order."""
+    if not isinstance(rows, (list, tuple)):
+        return []
+    copies: Dict[Tuple[Any, ...], Dict[str, List[int]]] = {}
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict):
+            continue
+        reporter, filing = insider_reporter_key(row), _filing_id(row)
+        shares = _finite_number(row.get("securitiesTransacted"))
+        balance = _finite_number(row.get("securitiesOwned"))
+        if not reporter or not filing or not shares or balance is None:
+            continue
+        line = (
+            _normalize_cik(row.get("companyCik")) or _folded(row.get("symbol")), reporter,
+            _form_type(row), _filing_date(row), insider_row_date(row),
+            _folded(row.get("directOrIndirect")), _folded(row.get("transactionType")),
+            _folded(row.get("securityName")), shares, _finite_number(row.get("price")), balance,
+        )
+        copies.setdefault(line, {}).setdefault(filing, []).append(i)
+    dropped: set = set()
+    for filings in copies.values():
+        if len(filings) > 1:
+            kept = max(filings.values(), key=len)       # the first filing wins a tie
+            dropped.update(i for found in filings.values() if found is not kept for i in found)
+    if dropped:
+        logger.info("[insider-rows] %d line(s) repeated by the same filer in another filing "
+                    "counted once", len(dropped))
+    return [row for i, row in enumerate(rows) if isinstance(row, dict) and i not in dropped]
+
+
+def _folded(value: object) -> str:
+    return " ".join(value.split()).upper() if isinstance(value, str) else ""
+
+
 def distinct_trades(rows: Any) -> List[Dict[str, Any]]:
     """One row per transaction. Joint filers (a trust and its trustee) each report the same
     Form 4 line: same issuer, day, code, shares, price, class and post-trade balance, under two
     reporters, so summing them counted Rollins' $50M purchase as $99.9M. Only a line with a
-    reported balance can be matched, and only across different reporters. The separate rows
-    stay in the feed for each person's holdings; this is for totals and trade lists."""
-    first_reporter: Dict[Tuple[Any, ...], str] = {}
-    out: List[Dict[str, Any]] = []
-    for row in rows if isinstance(rows, (list, tuple)) else []:
-        if not isinstance(row, dict):
-            continue
+    reported balance can be matched, and only across different reporters (one reporter's copy in
+    another filing: `drop_copied_filings`, applied first). The separate rows stay in the feed for
+    each person's holdings; this is for totals and trade lists.
+
+    Two people who BOTH hold the shares directly ("D"), each on a filing of their own, own two
+    stakes, so their equal lines are two trades: Astera Labs' founders hold equal stakes and sold
+    the same number at the same average price on the same days of 2025, and merging them hid one
+    founder's sales (2026-12-28). Owners of ONE filing report one trade, whatever its line says."""
+    kept: List[Tuple[Dict[str, Any], Optional[Tuple[Any, ...]], str]] = []
+    owners: Dict[Tuple[Any, ...], Dict[str, Tuple[set, set]]] = {}
+    for row in drop_copied_filings(rows):
         shares = _finite_number(row.get("securitiesTransacted"))
         balance = _finite_number(row.get("securitiesOwned"))
         if not shares or balance is None:
-            out.append(row)
+            kept.append((row, None, ""))
             continue
         key = (
             row.get("companyCik") or row.get("symbol"), insider_row_date(row),
@@ -1072,9 +1177,108 @@ def distinct_trades(rows: Any) -> List[Dict[str, Any]]:
             row.get("securityName"), balance,
         )
         reporter = str(row.get("reportingCik") or row.get("reportingName") or "")
-        if first_reporter.setdefault(key, reporter) == reporter:
-            out.append(row)
-    return out
+        how, filings = owners.setdefault(key, {}).setdefault(reporter, (set(), set()))
+        how.add(_folded(row.get("directOrIndirect")))
+        filings.add(_filing_id(row))
+        kept.append((row, key, reporter))
+    counted = {key: _separate_owners(held) for key, held in owners.items()}
+    return [row for row, key, reporter in kept if key is None or reporter in counted[key]]
+
+
+def _separate_owners(held: Dict[str, Tuple[set, set]]) -> set:
+    """Of the reporters of one equal line ({reporter: (ownership codes, filings)}, in feed order),
+    those whose copy is a trade of its own: everyone who holds directly on a filing no other of
+    them signed. Fewer than two such owners, or a filing FMP does not name: one trade, the first
+    reporter's."""
+    own: set = set()
+    signed: set = set()
+    for reporter, (how, filings) in held.items():
+        if how == {"D"} and "" not in filings and not filings & signed:
+            own.add(reporter)
+            signed |= filings
+    return own if len(own) > 1 else {next(iter(held))}
+
+
+# ── One trade = one person, one trade day, one direction (2026-12-28) ─────────────
+#
+# A Form 4 has one line per price, so one order filled at ten prices read as ten sales: Tesla's
+# "67 insider sales" were 10 sales by 4 people. The report's count (`count_insider_trades`, raw
+# rows) and its list (`merge_same_day_trades`, the Holders rows) group by the same rule, so the
+# table, the list and the month popup show one number. Shares and dollars never change.
+
+#: What `normalize_insider_name` answers for a row without a name. Two of them may be two people,
+#: so such a row is never joined with another.
+_UNNAMED = "Insider"
+
+
+def insider_trader_name(row: Dict[str, Any]) -> str:
+    """The name the Holders list prints for a row: the filed name, else the CIK."""
+    raw = row.get("reportingName") or row.get("reportingCik") or ""
+    return _display_name(raw if isinstance(raw, str) else str(raw))
+
+
+def count_insider_trades(rows: Iterable[Dict[str, Any]]) -> Tuple[int, Optional[int]]:
+    """(trades, people) for the Form 4 lines of ONE direction. A line with no share count is not
+    a trade (the list drops it too). People is None when a line has no name: unknown, not fewer."""
+    trades: set = set()
+    people: set = set()
+    unnamed = 0
+    for row in rows:
+        if not _finite_number(row.get("securitiesTransacted")):
+            continue
+        name = insider_trader_name(row)
+        if name == _UNNAMED:
+            unnamed += 1
+            continue
+        people.add(name)
+        trades.add((name, insider_row_date(row)))
+    return len(trades) + unnamed, None if unnamed else len(people)
+
+
+def merge_same_day_trades(activities: Iterable[Any]) -> List[Any]:
+    """The Holders activity rows with one row per trade, in the order given. A joined row is a
+    copy: the rows handed in belong to the Holders answer other readers share."""
+    groups: Dict[Tuple[Any, ...], List[Any]] = {}
+    for i, row in enumerate(activities):
+        key = (i,) if row.name == _UNNAMED else (row.name, row.date, row.transaction_type)
+        groups.setdefault(key, []).append(row)
+    return [parts[0] if len(parts) == 1 else _one_trade(parts) for parts in groups.values()]
+
+
+def _one_trade(parts: List[Any]) -> Any:
+    """Several lines as one trade: the shares added up at their average price. A line without a
+    price is left out of the average, which is then marked estimated; no price at all stays 0."""
+    priced = [p for p in parts if p.price_at_transaction > 0]
+    shares = sum(abs(p.change_in_millions) for p in priced)
+    dollars = sum(abs(p.change_in_millions) * p.price_at_transaction for p in priced)
+    estimated = len(priced) < len(parts) or any(p.price_estimated for p in priced)
+    return parts[0].model_copy(update={
+        "change_in_millions": round(sum(p.change_in_millions for p in parts), 10),
+        "price_at_transaction": round(dollars / shares, 2) if shares > 0 else 0.0,
+        "price_estimated": True if shares > 0 and estimated else None,
+    })
+
+
+def insider_count_text(row: Dict[str, Any]) -> str:
+    """"Sells 10 by 4 insiders" for a prompt, from one row of the report's table. Without the
+    people when their number is unknown, or was never stored (reports before 2026-12-28)."""
+    text = f"{row.get('type', '?')} {row.get('count', '?')}"
+    people = row.get("people")
+    if not isinstance(people, int) or isinstance(people, bool) or people < 1:
+        return text
+    return f"{text} by {people} insider{'' if people == 1 else 's'}"
+
+
+def insider_prompt_notes(table: Any) -> List[str]:
+    """What a model must be told beside the report's Buys/Sells table: how to read an estimated or
+    unknown value, and that the data holds no reason. Each only when the table calls for it."""
+    rows = [t for t in table if isinstance(t, dict)] if isinstance(table, (list, tuple)) else []
+    notes: List[str] = []
+    if any(str(t.get("value", ""))[:1] == "~" or t.get("value") == "N/A" for t in rows):
+        notes.append(INSIDER_VALUE_NOTE)
+    if any((_finite_number(t.get("count")) or 0) > 0 for t in rows):
+        notes.append(INSIDER_MOTIVE_NOTE)
+    return notes
 
 
 def _form_type(row: Dict[str, Any]) -> str:
@@ -1114,7 +1318,8 @@ def supersede_form4_amendments(rows: Any) -> List[Dict[str, Any]]:
         price with any amended line — harmless on its CEO buys, wrong on a day of round-lot
         sales or $0 awards, so it is not copied: a $0 price matches nothing.)
       * the same (shares, price) line on two filing DATES counts once (the earliest);
-        identical lines on one date are separate fills and all count.
+        identical lines on one date are separate fills and all count — unless they are one
+        filer's copies in several filings, balance included (`drop_copied_filings`).
 
     Passed through untouched: non-Form-4 rows (Form 3/3A/5 — a missing ``formType`` reads
     as "4"), rows with no reporter identity, and rows with no finite share count. Input
@@ -1124,11 +1329,11 @@ def supersede_form4_amendments(rows: Any) -> List[Dict[str, Any]]:
     """
     if not isinstance(rows, list):
         return []
+    # First: one amendment must meet one original, not each of its copies.
+    rows = drop_copied_filings(rows)
     keep: set = set()
     groups: Dict[Tuple[str, ...], List[int]] = {}
     for i, row in enumerate(rows):
-        if not isinstance(row, dict):
-            continue
         reporter = insider_reporter_key(row)
         shares = _finite_number(row.get("securitiesTransacted"))
         if not _form_type(row).startswith("4") or not reporter or shares is None:
@@ -1216,7 +1421,8 @@ def clean_role_title(title: Optional[str]) -> str:
     if not isinstance(title, str) or not title.strip():
         return "Officer"
     cleaned = _OFFICER_PREFIX_RE.sub(r"\1 ", title[:_ROLE_TITLE_MAX])
-    cleaned = re.sub(r"\s+", " ", cleaned).strip().strip(",").strip()
+    # FMP writes "director, 10 percent owner:" when the form names no office after the tag.
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,").rstrip(" ,:")
     return cleaned or "Officer"
 
 

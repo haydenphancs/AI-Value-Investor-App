@@ -132,14 +132,16 @@ from app.schemas.dcf_fair_value import DcfFairValueResponse
 from app.services._insider_common import (
     INSIDER_MAX_PAGES,
     INSIDER_PAGE_SIZE,
-    INSIDER_VALUE_NOTE,
     VALUE_ESTIMATED,
     VALUE_UNPRICED,
     classify_insider_transaction,
     clean_role_title,
     close_lookup,
+    count_insider_trades,
     distinct_trades,
     ensure_insider_label,
+    insider_count_text,
+    insider_prompt_notes,
     insider_row_date,
     insider_row_shares,
     insider_row_value,
@@ -149,21 +151,26 @@ from app.services._insider_common import (
     is_ceo_role,
     is_equity_line,
     is_informative,
+    merge_same_day_trades,
     needs_close,
     _display_name,
     normalize_insider_name,
     prepare_insider_rows,
     priced_close_lookup,
     share_class_multiple,
+    _ENTITY_RE,
     _NOT_SITTING_RE,
     _normalize_cik,
 )
 from app.services.corporate_actions_service import corporate_actions_source
+from app.services.free_float import company_count, newest_float_row, short_percent_of_float
 from app.services.short_interest_basis import restate_short_interest_for_splits
 from app.services._insider_holdings import (
+    holding_value,
     insider_holdings_from_rows,
     roster_from_holdings,
     unlisted_filers,
+    without_former_insiders,
 )
 from app.services.sector_aggregates_service import (
     SectorAggregates,
@@ -2659,6 +2666,8 @@ class TickerReportDataCollector:
         # the sentiment and the score do not use these counts.
         out.insider_split_rows = split_rows
         await self._restate_short_interest(out)
+        # The float it is divided by: one reading for the report, Home and the stock page.
+        out.shares_float = newest_float_row(out.ticker, out.shares_float)
         if peers:
             out.focal_roic_ttm = _resolve_focal_roic_ttm(
                 focal_km_ttm, out.ratios_ttm,
@@ -3495,7 +3504,7 @@ class TickerReportDataCollector:
             or 0
         )
         out.key_management_partial = _build_key_management(
-            _key_management_roster(out, insider_rows, issuer_cik),
+            _key_management_roster(out, insider_rows, issuer_cik, (profile or {}).get("ceo")),
             profile,
             current_price,
             beneficial_owners=out.beneficial_owners,
@@ -3667,6 +3676,9 @@ class TickerReportDataCollector:
         # ── Insider sentiment / ownership note (AI sets sentiment too,
         #    but we trust real net dollar volume from the collector). ─
         insider_data = dict(out.insider_data_partial)
+        # The first day the table counted. A collection is reused until the next close, and a list
+        # cut by today's clock would then miss a trade that the count above it still holds.
+        insider_cutoff = insider_data.pop("_window_start", None) or insider_window_cutoff()
         insider_ai = ai.get("insider_analysis") or {}
         insider_data["ownership_note"] = (
             _stage_a_text(insider_ai.get("ownership_note"))
@@ -3709,13 +3721,16 @@ class TickerReportDataCollector:
             # first: iOS shows 3 collapsed + "Show N more", so an older-but-
             # counted buy is always reachable instead of being hidden behind a
             # wall of more-recent sells.
-            insider_cutoff = insider_window_cutoff()
             informative = [
                 a for a in recent.activities
                 if a.transaction_type in ("Informative Buy", "Informative Sell")
                 and a.date >= insider_cutoff
             ]
             informative.sort(key=lambda a: a.date, reverse=True)
+            # One row per trade, like the table's count. A collection cached before 2026-12-28
+            # still counts price lines (it has no `people`): its list then stays one row per line.
+            if any("people" in t for t in insider_data.get("transactions") or []):
+                informative = merge_same_day_trades(informative)
             if informative:
                 insider_data["recent_transactions"] = recent.model_copy(
                     update={"activities": informative}
@@ -4214,6 +4229,8 @@ class TickerReportDataCollector:
             scoring_inputs["_style_signals"]["revenue_gross_of_interest"] = True
         elif _revenue_basis_unclear(out):
             scoring_inputs["_style_signals"]["revenue_basis_unclear"] = True
+        # Not a score: what is known about owners who are not people, for the insight prompt.
+        scoring_inputs["ownership_base"] = _ownership_base(out.holders_response)
 
         # Deterministic, persona-weighted headline score — the SINGLE source
         # of truth for BOTH entry paths (the report endpoint and the research
@@ -4295,11 +4312,9 @@ class TickerReportDataCollector:
             "hidden_market_signals": _build_hidden_market_signals(
                 out.holders_response,
                 out.short_interest,
-                # % of float divisor — prefer real float shares (matches the
-                # Overview tab), fall back to outstanding / quote.
-                (out.shares_float or {}).get("floatShares")
-                or (out.shares_float or {}).get("outstandingShares")
-                or (out.quote or {}).get("sharesOutstanding"),
+                (out.shares_float or {}).get("floatShares"),
+                outstanding=(out.shares_float or {}).get("outstandingShares"),
+                company=company_count(out.profile, out.quote),
                 congress_unavailable=_congress_feed_lost(out),
                 ticker=out.ticker,
             ),
@@ -5520,18 +5535,14 @@ def _track_record_result(
 
 
 def _build_short_interest_signal(
-    si: Dict[str, Any], float_shares: Optional[float],
+    si: Dict[str, Any], float_shares: Optional[float], *,
+    outstanding: Optional[float] = None, company: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Snapshot (+ up to 12-month FINRA series) for the short-interest signal.
-    `% of float` is taken directly when present, else derived from
-    shares_short / float_shares (the real free float, matching the Overview tab)."""
+    """Snapshot (+ up to 12-month FINRA series) for the short-interest signal. `% of float` is
+    the one of Home and the stock page (`free_float.short_percent_of_float`), None without a
+    usable float: a share of all the shares is never printed under that name."""
     shares_short = si.get("shares_short")
-    pct = si.get("short_percent_of_float")
-    if pct is None and shares_short and float_shares:
-        try:
-            pct = round(float(shares_short) / float(float_shares) * 100, 2)
-        except (TypeError, ValueError, ZeroDivisionError):
-            pct = None
+    pct = short_percent_of_float(si, float_shares, outstanding=outstanding, company=company)
     history: List[Dict[str, Any]] = []
     # Up to 24 biweekly FINRA settlement points ≈ 12 months (FINRA publishes
     # twice monthly). The integration already caps the series at rows[-24:].
@@ -5558,6 +5569,8 @@ def _build_hidden_market_signals(
     short_interest: Optional[Dict[str, Any]],
     float_shares: Optional[float],
     *,
+    outstanding: Optional[float] = None,
+    company: Optional[float] = None,
     congress_unavailable: bool = False,
     ticker: str = "",
 ) -> Optional[Dict[str, Any]]:
@@ -5636,7 +5649,8 @@ def _build_hidden_market_signals(
     short: Optional[Dict[str, Any]] = None
     if short_interest:
         try:
-            short = _build_short_interest_signal(short_interest, float_shares)
+            short = _build_short_interest_signal(
+                short_interest, float_shares, outstanding=outstanding, company=company)
         except Exception as e:
             logger.warning(
                 "[report-hidden-signals] ticker=%s step=short_interest failed: %s: %s",
@@ -8722,16 +8736,22 @@ def _build_insider_sections(
     else:
         sentiment, status, net_label = "neutral", "neutral", "Balanced"
 
+    # Trades and people, not Form 4 lines: one order filled at ten prices is one sale. Shares and
+    # dollars above still add up every line.
+    buy_count, buyers = count_insider_trades(buys)
+    sell_count, sellers = count_insider_trades(sells)
     transactions = [
         {
             "type": "Buys",
-            "count": len(buys),
+            "count": buy_count,
+            "people": buyers,
             "shares": _format_shares_short(buy_shares),
             "value": _value_text(buy_value, buy_estimated, buy_unpriced),
         },
         {
             "type": "Sells",
-            "count": len(sells),
+            "count": sell_count,
+            "people": sellers,
             "shares": _format_shares_short(sell_shares),
             "value": _value_text(sell_value, sell_estimated, sell_unpriced),
         },
@@ -8742,6 +8762,7 @@ def _build_insider_sections(
         "timeframe": "Last 12 Months",
         "transactions": transactions,
         "ownership_note": None,  # AI fills
+        "_window_start": cutoff,  # read and removed in `assemble_report`
     }
 
     # Vital score — ASYMMETRIC, centered at 5 (neutral). Insider BUYING is an
@@ -8770,8 +8791,8 @@ def _build_insider_sections(
         "score": {"value": score, "status": status},
         "sentiment": sentiment,
         "net_activity": net_label,
-        "buy_count": len(buys),
-        "sell_count": len(sells),
+        "buy_count": buy_count,
+        "sell_count": sell_count,
         "estimated_value": buy_estimated or sell_estimated,
         "unpriced_rows": unpriced_rows,
         "key_insight": None,  # AI fills
@@ -8834,6 +8855,12 @@ def _role_rank(cleaned_title: str, raw_type: str, *, ceo: bool = False) -> int:
     return 99
 
 
+def _roster_rank(row: Dict[str, Any]) -> int:
+    """`_role_rank` of one roster row, which carries FMP's raw `typeOfOwner` as `title`."""
+    raw = row.get("title") or row.get("typeOfOwner")
+    return _role_rank(_clean_role_title(raw), row.get("typeOfOwner") or "", ceo=is_ceo_role(raw))
+
+
 def _filer_key(name: Any) -> str:
     """Identity key for matching a 13G filer to a Form 4 roster entry.
 
@@ -8862,7 +8889,7 @@ def _holder_key(name: Any) -> str:
 
 
 def _key_management_roster(
-    out: Any, insider_rows: List[Dict[str, Any]], issuer_cik: Any,
+    out: Any, insider_rows: List[Dict[str, Any]], issuer_cik: Any, ceo_name: Any = None,
 ) -> List[Dict[str, Any]]:
     """Key Management's officer roster — ONE source with the Holders tab's Top 10 and Ask Cay
     AI (2026-10-08): each person's direct holding after their latest Form 4
@@ -8879,14 +8906,15 @@ def _key_management_roster(
     entity — stay listed with an unknown count ("—"), and so does anyone who filed in the
     trailing window on another line (options, RSUs) or past the holdings' people cap
     (`_km_unlisted`): Key Management lists officers by ROLE, so the CEO never vanishes while
-    junior officers stay. Never raises."""
+    junior officers stay. People who have left are taken off (`_km_current`; `ceo_name` is the
+    company profile's CEO, who always stays). Never raises."""
     detail = getattr(getattr(out, "holders_response", None), "ownership_detail", None)
     holdings = getattr(detail, "insider_holdings", None) if detail is not None else None
     ticker = getattr(out, "ticker", "?")
     try:
         if holdings is not None:
             roster = roster_from_holdings(holdings, include_unknown=True, symbol=out.ticker)
-            return roster + _km_unlisted(out, roster, issuer_cik)
+            return _km_current(out, roster, issuer_cik, ceo_name)
         if getattr(out, "insider_unavailable", False):
             logger.warning(
                 "[report-key-management] %s: insider rows unavailable — no officer holdings "
@@ -8907,10 +8935,22 @@ def _key_management_roster(
                 return []
         built = insider_holdings_from_rows(insider_rows or [])
         roster = roster_from_holdings(built, include_unknown=True, symbol=out.ticker)
-        return roster + _km_unlisted(out, roster, issuer_cik)
+        return _km_current(out, roster, issuer_cik, ceo_name)
     except Exception:  # noqa: BLE001 — Key Management falls back to its CEO row, never a 500
         logger.exception("[report-key-management] %s: roster derivation FAILED", ticker)
         return []
+
+
+def _km_current(
+    out: Any, roster: List[Dict[str, Any]], issuer_cik: Any, ceo_name: Any,
+) -> List[Dict[str, Any]]:
+    """The holdings roster and this year's other filers, without the people who have left:
+    Intel's list showed Patrick Gelsinger as CEO beside Lip-Bu Tan (2026-12-27)."""
+    return without_former_insiders(
+        roster + _km_unlisted(out, roster, issuer_cik),
+        getattr(out, "insider_trades", None), issuer_cik,
+        ceo_name=ceo_name, symbol=getattr(out, "ticker", "?"),
+    )
 
 
 def _km_unlisted(
@@ -8987,6 +9027,213 @@ def _merge_name_variants(by_name: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[s
     }
 
 
+# Whose shares a 13D/13G row reports (2026-12-28). A manager and the person who controls it sign
+# ONE filing with the same count, so the shares Fidelity's funds hold for their customers read
+# "Abigail P. Johnson, $1.3B". These "type of reporting person" codes hold other people's money:
+# adviser, holding company, fund, insurer, bank, broker, benefit plan, savings association.
+_KM_MANAGER_CODES = frozenset({"IA", "HC", "IV", "IC", "BK", "BD", "EP", "SA"})
+_KM_SAME_STAKE = 0.9                 # the same shares: one count is at least 90% of the other
+_KM_SAME_COUNT = 0.99                # the same count: within 1%
+# An entity that only controls the holder is named when nothing else reports the stake.
+_KM_CONTROL_ENTITY_RE = re.compile(r"\b(?:gp|general partner|manager|trustee)\b", re.I)
+_KM_OWN_VOTE = 0.1                   # below this share of the votes, the stake is the entity's
+_KM_OWNER_BOX_RE = re.compile(r"\b10(?: percent|%) owner\b\W*", re.I)
+# A Form 4 "10 percent owner" box with no office beside it: a stake, not a role.
+_KM_OWNER_ONLY_RE = re.compile(r"10(?: percent|%) owner\W*", re.I)
+# A seat on the board, that box, or both: nobody who runs the company.
+_KM_NO_OFFICE_RE = re.compile(r"(?:(?:director|10(?: percent|%) owner)\W*)+", re.I)
+_KM_SEVERAL = "several entities"
+_KM_VOTES_SHARED = ", votes shared with others"
+# What three lines of the app's row hold on the narrowest phone, a role in capitals included
+# (`ReportKeyManagementTable.swift`).
+_KM_TITLE_CHARS = 70
+
+
+def _reporting_codes(row: Dict[str, Any]) -> Set[str]:
+    return set(re.findall(r"[A-Z]+", str(row.get("typeOfReportingPerson") or "").upper()))
+
+
+def _filed_shares(row: Dict[str, Any]) -> float:
+    """The aggregate stake when the row carries it: a founder holding through a trust has
+    little SOLE voting power."""
+    shares = _safe_float(row, "amountBeneficiallyOwned")
+    return shares if shares > 0 else _safe_float(row, "soleVotingPower")
+
+
+def _schedule_id(row: Dict[str, Any]) -> str:
+    """One 13D/13G document: its address, else the second it was accepted. A bare day names no
+    document (hundreds of 13Gs land on one day), so such a row stands alone ("")."""
+    url = row.get("url")
+    if isinstance(url, str) and url.strip():
+        return url.strip()
+    accepted = str(row.get("acceptedDate") or "").strip()
+    return f"{row.get('filingDate')} {accepted}" if ":" in accepted else ""
+
+
+def _signs_for_manager(row: Dict[str, Any], shares: float, others: List[Dict[str, Any]]) -> bool:
+    """True when the shares are a manager's customers' and the person only signs for the
+    manager: the same document reports them for the firm too, or the person has no vote on
+    any of them. All four power boxes at 0 is a form left blank (a real 5.9% holder of CRMD
+    files it so) and says nothing."""
+    if any(
+        _reporting_codes(other) & _KM_MANAGER_CODES
+        and _filed_shares(other) >= _KM_SAME_STAKE * shares
+        for other in others
+    ):
+        return True
+    votes = [holding_value(row.get(k)) for k in ("soleVotingPower", "sharedVotingPower")]
+    disposal = [
+        holding_value(row.get(k)) for k in ("soleDispositivePower", "sharedDispositivePower")
+    ]
+    return votes == [0.0, 0.0] and disposal != [0.0, 0.0]
+
+
+def _entity_name(row: Dict[str, Any]) -> str:
+    """The partnership, company or trust a 13D/13G row reports for, as filed. "" for a person, a
+    page header or a loose word (both have been served as filers)."""
+    raw = row.get("nameOfReportingPerson")
+    name = " ".join(re.sub(r"\([^)]*\)", " ", raw).split()) if isinstance(raw, str) else ""
+    return name if "IN" not in _reporting_codes(row) and _ENTITY_RE.search(name) else ""
+
+
+def _count_match(a: Optional[float], b: Optional[float]) -> float:
+    """The smaller share count over the larger one, 0 when either is missing."""
+    return min(a, b) / max(a, b) if a and b else 0.0
+
+
+def _votes_few_alone(entry: Dict[str, Any]) -> bool:
+    """True when less than a tenth of the votes are the person's own."""
+    return (entry["sole"] or 0.0) < _KM_OWN_VOTE * entry["shares"]
+
+
+def _held_through(entry: Dict[str, Any], others: List[Dict[str, Any]]) -> str:
+    """Who holds the shares a person reports, read from the other rows of the same document: the
+    partnership, company or trust with the same shares, as filed; "several entities" when smaller
+    ones add up to them; else "".
+
+    The count must be within 1% of the person's, or of the votes they share: one filing can cover
+    a dozen funds, and at AKTS another signer's fund had 95% as many shares as Luke Evnin. A
+    partnership before its "GP" entity, then the shortest name."""
+    shares = entry["shares"]
+    found = []
+    smaller: Dict[str, float] = {}
+    for other in others:
+        name, codes, held = _entity_name(other), _reporting_codes(other), _filed_shares(other)
+        if not name or codes & _KM_MANAGER_CODES or held <= 0:
+            continue
+        if held < shares:
+            smaller[other["nameOfReportingPerson"]] = held       # a row is at times served twice
+        match = _count_match(held, shares)
+        if match >= _KM_SAME_STAKE and (
+            max(match, _count_match(held, entry["shared"])) >= _KM_SAME_COUNT
+        ):
+            found.append(
+                (bool(_KM_CONTROL_ENTITY_RE.search(name)), "PN" not in codes, len(name), name)
+            )
+    if found:
+        return min(found)[-1]
+    # Never for somebody who votes a tenth alone: a company and its parent report the same shares,
+    # so the rows can add up although a third is held directly (Jorge Mas at MTZ).
+    several = len(smaller) > 1 and sum(smaller.values()) >= _KM_SAME_STAKE * shares
+    return _KM_SEVERAL if several and _votes_few_alone(entry) else ""
+
+
+def _same_block(shown: Dict[str, Any], other: Dict[str, Any]) -> bool:
+    """True when two people of ONE document report the same shares: the block they vote
+    together is (almost) all the second one has, or the counts are equal and at least one of
+    them does not vote theirs alone."""
+    if not shown["document"] or shown["document"] != other["document"]:
+        return False
+    if other["shared"] and other["shared"] == shown["shared"]:
+        return other["shared"] >= _KM_SAME_STAKE * other["shares"]
+    return shown["shares"] == other["shares"] and not (shown["sole"] and other["sole"])
+
+
+def _one_row_per_stake(
+    filings: Dict[str, Dict[str, Any]], listed: List[str],
+) -> Dict[str, str]:
+    """{filer: the filer whose row already shows the same shares}. Three trustees of one trust
+    are one stake, not three (Rocket Lab's CEO, his wife and their lawyer, 46.0M each). The
+    one on the officer list is shown (`listed`, best role first), else the largest, else the
+    first filed."""
+    rank = {key: n for n, key in enumerate(listed)}
+    ordered = sorted(
+        filings,
+        key=lambda k: (rank.get(k, len(rank)), -filings[k]["shares"], filings[k]["_seq"]),
+    )
+    shown: List[str] = []
+    folded: Dict[str, str] = {}
+    for key in ordered:
+        host = next((k for k in shown if _same_block(filings[k], filings[key])), None)
+        if host is None:
+            shown.append(key)
+        else:
+            folded[key] = host
+    return folded
+
+
+def _printed_pct(entry: Dict[str, Any]) -> float:
+    """The percent the holder's row prints: the filed one, or shares / shares outstanding when the
+    two disagree (one share class, or an old share count)."""
+    if entry["agrees"] or entry["computed"] is None:
+        return entry["pct"] or 0.0
+    return entry["computed"]
+
+
+def _stake_words(entry: Dict[str, Any], room: int) -> str:
+    """"10% Owner", "5%+ Owner through Neos Partners, LP" or, when the row prints less than 5%,
+    "shares held through Critical Minerals Trust". A name too long for `room` is cut at a word."""
+    stake, entity = _printed_pct(entry), entry["through"]
+    size = "10% Owner" if stake >= 10 else "5%+ Owner" if stake >= _KM_MIN_STAKE_PCT else ""
+    if not entity:
+        return size or "Shareholder"
+    words = f"{size or 'shares held'} through "
+    room = max(room - len(words), len(_KM_SEVERAL))
+    if len(entity) > room:
+        entity = entity[:room - 1].rsplit(" ", 1)[0].rstrip(" ,&") + "…"
+    return words + entity
+
+
+def _holder_title(
+    key: str, filings: Dict[str, Dict[str, Any]], folded: Dict[str, str],
+) -> str:
+    """The title of a holder with no role in the company: "10% Owner through Neos Partners, LP",
+    "5%+ Owner, shared with 2 others", "5%+ Owner, votes shared with others"."""
+    entry = filings[key]
+    others = sum(
+        1 for other, host in folded.items()
+        if host == key and filings[other]["shares"] >= _KM_SAME_STAKE * entry["shares"]
+    )
+    end = _KM_VOTES_SHARED if _votes_shared(entry) else ""
+    if others:
+        end = f", shared with {others} other{'s' if others != 1 else ''}"
+    return _stake_words(entry, _KM_TITLE_CHARS - len(end)) + end
+
+
+def _votes_through_entity(entry: Dict[str, Any]) -> bool:
+    """True when the shares are (almost) all somebody else's to vote: the filing names the entity
+    and the person alone votes less than a tenth of them."""
+    return bool(entry["through"]) and _votes_few_alone(entry)
+
+
+def _votes_shared(entry: Dict[str, Any]) -> bool:
+    """True when nearly every vote is shared and the filing names no entity: whose shares these
+    are is not known (one director's 503M at SpaceX, none of them his to vote alone)."""
+    return (
+        not entry["entities"] and _votes_few_alone(entry)
+        and (entry["shared"] or 0.0) >= _KM_SAME_STAKE * entry["shares"]
+    )
+
+
+def _role_and_stake(role: str, entry: Dict[str, Any]) -> str:
+    """The title of an officer or director whose listed stake an entity holds: "director, 10%
+    Owner through Public Investment Fund". Lucid's card gave one director $802M of Saudi Arabia's
+    state fund's shares under his own name (2026-12-28)."""
+    office = _KM_OWNER_BOX_RE.sub("", role).strip(" ,:;")
+    office = f"{office}, " if office else ""
+    return office + _stake_words(entry, _KM_TITLE_CHARS - len(office))
+
+
 def _beneficial_filings(
     rows: Any, shares_outstanding: float, today: date, symbol: str = "",
 ) -> Dict[str, Dict[str, Any]]:
@@ -8997,13 +9244,20 @@ def _beneficial_filings(
     Newest first, filtered after: an exit filing reports 0 shares, so dropping zero rows
     BEFORE picking the newest revived the older positive filing. An undated row never wins
     over a dated one. Each entry: ``shares``, ``pct`` (the filed percent or None),
-    ``computed`` (shares / shares outstanding, or None), ``agrees``, ``recent``, ``name``."""
+    ``computed`` (shares / shares outstanding, or None), ``agrees``, ``recent``, ``name``,
+    ``entities`` (the document names one), ``through`` (who holds the shares, `_held_through`)
+    and what `_same_block` reads.
+    Somebody whose newest filing only signs for a manager is left out: those shares belong to
+    the manager's customers."""
+    rows = [f for f in rows if isinstance(f, dict)] if isinstance(rows, list) else []
+    documents: Dict[str, List[Dict[str, Any]]] = {}
+    for f in rows:
+        documents.setdefault(_schedule_id(f), []).append(f)
     by_name: Dict[str, Dict[str, Any]] = {}
     bad_names = 0
-    for f in rows if isinstance(rows, list) else []:
-        if not isinstance(f, dict):
-            continue
-        if str(f.get("typeOfReportingPerson") or "").strip().upper() != "IN":
+    for seq, f in enumerate(rows):
+        codes = _reporting_codes(f)
+        if "IN" not in codes or codes - _KM_MANAGER_CODES != {"IN"}:
             continue
         name = f.get("nameOfReportingPerson") or f.get("reportingPersonName") or f.get("name")
         name = " ".join(name.split()) if isinstance(name, str) else ""
@@ -9015,31 +9269,40 @@ def _beneficial_filings(
         filed = _iso_day(f.get("filingDate")) or _iso_day(f.get("acceptedDate"))
         if filed is not None and filed > today + timedelta(days=7):
             filed = None             # a mistyped future date proves nothing about age
-        # The aggregate stake when the row carries it: a founder holding through a trust has
-        # little SOLE voting power.
-        shares = _safe_float(f, "amountBeneficiallyOwned")
-        if shares <= 0:
-            shares = _safe_float(f, "soleVotingPower")
+        shares = _filed_shares(f)
         pct = _safe_float(f, "percentOfClass")
+        document = _schedule_id(f)
+        others = documents[document] if document else []
         entry = {
             "name": name,
             "shares": shares,
             "pct": pct if 0 < pct <= 100 else None,
             "date": filed,
+            "document": document,
+            "entities": any(_entity_name(other) for other in others),
+            "shared": holding_value(f.get("sharedVotingPower")),
+            "sole": holding_value(f.get("soleVotingPower")),
+            "_signs": len(codes) > 1 or _signs_for_manager(f, shares, others),
+            "_seq": seq,
             "_order": (filed or date.min, str(f.get("acceptedDate") or ""), shares),
         }
+        entry["through"] = _held_through(entry, others)
         prev = by_name.get(key)
         if prev is None or entry["_order"] > prev["_order"]:
             by_name[key] = entry
 
     usable: Dict[str, Dict[str, Any]] = {}
     dropped = 0
+    signers: List[str] = []
     for key, entry in _merge_name_variants(by_name).items():
         shares = entry["shares"]
         computed = shares / shares_outstanding * 100 if shares_outstanding > 0 else None
         # 0 shares = the holder left; more shares than exist = an old share basis.
         if shares <= 0 or (computed is not None and computed > 100):
             dropped += 1
+            continue
+        if entry["_signs"]:
+            signers.append(entry["name"])
             continue
         entry["computed"] = computed
         entry["agrees"] = _km_pct_agrees(entry["pct"], computed)
@@ -9052,6 +9315,12 @@ def _beneficial_filings(
             "[report-key-management] %s: skipped %d 13D/13G row(s) with no usable name and %d "
             "filer(s) whose newest filing shows no shares or more than exist",
             symbol or "?", bad_names, dropped,
+        )
+    if signers:
+        logger.info(
+            "[report-key-management] %s: %d 13D/13G filer(s) only sign for a manager, whose "
+            "customers own the shares, and are not listed: %s",
+            symbol or "?", len(signers), ", ".join(sorted(signers)[:5]),
         )
     return usable
 
@@ -9095,6 +9364,13 @@ def _filer_display_name(raw: str) -> str:
     return normalize_insider_name(name) if "," in name or name.isupper() else name
 
 
+def _profile_person_name(raw: Any) -> str:
+    """The chief's name from FMP's company profile, "" when there is none. It is written
+    first-name first ("Mr. Daniel G. Ek"): `normalize_insider_name` made "Daniel G. Ek Mr" of it."""
+    name = " ".join(raw.split()) if isinstance(raw, str) else ""
+    return re.sub(r"^(?:mr|mrs|ms|miss|dr|prof)\.?(?: |$)", "", name, flags=re.I)
+
+
 def _build_key_management(
     insider_roster: List[Dict[str, Any]],
     profile: Dict[str, Any],
@@ -9120,7 +9396,9 @@ def _build_key_management(
 
     One person is one row: every roster row is matched to a filing by name
     (`_match_filers`), and a matched filer is never added a second time.
-    Caps: top_holders=3, officers=5.
+    One stake is one row too: people who filed the same shares together are
+    `_one_row_per_stake`; an officer whose stake another row shows keeps
+    their own Form 4 row. Caps: top_holders=3, officers=5.
 
     Names are normalized via `_insider_common.normalize_insider_name`.
     Titles are passed through `_clean_role_title` to drop the FMP
@@ -9162,6 +9440,7 @@ def _build_key_management(
     top_holders: List[Dict[str, Any]] = []
     officers: List[Dict[str, Any]] = []
     matched: Dict[int, str] = {}
+    folded = _one_row_per_stake(filings, [])
 
     if insider_roster:
         # Largest holder first, so two rows of one name give the filing to the larger.
@@ -9172,6 +9451,9 @@ def _build_key_management(
             reverse=True,
         )
         matched = _match_filers([_holder_key(r.get("owner")) for r in ranked], filings)
+        folded = _one_row_per_stake(
+            filings, [matched[i] for i in sorted(matched, key=lambda i: (_roster_rank(ranked[i]), i))],
+        )
         ignored = 0
         for i, r in enumerate(ranked):
             raw_type = (
@@ -9191,9 +9473,19 @@ def _build_key_management(
             # percent are in the priced class: Buffett's 188,290 Class A at the BRK-B price
             # read $109M and 0.0088%. A 13G names no class, so its count is left as filed.
             multiple = share_class_multiple(symbol, r.get("security"))
+            cleaned_title = _clean_role_title(
+                r.get("title") or r.get("typeOfOwner")
+            )
+            owner_only = _KM_OWNER_ONLY_RE.fullmatch(cleaned_title) is not None
             # Upgrade a Form 4 balance to the full beneficial stake ONLY for the person the
-            # filing names, and only while the filing still describes them.
+            # filing names, and only while the filing still describes them. A stake another
+            # row already shows is not shown twice (Oklo's founders filed theirs together):
+            # an officer keeps the Form 4 row, a mere owner has nothing left to show.
             filing = filings.get(matched[i]) if i in matched else None
+            if filing is not None and matched[i] in folded:
+                if owner_only:
+                    continue
+                filing = None
             if filing is not None:
                 own = shares * multiple
                 # A filing whose own percent still matches its share count is current at any
@@ -9217,6 +9509,13 @@ def _build_key_management(
                         else None
                     )
                     in_top = True
+                    if stake >= _KM_MIN_STAKE_PCT and owner_only:
+                        cleaned_title = _holder_title(matched[i], filings, folded)
+                    elif stake >= _KM_MIN_STAKE_PCT and _votes_through_entity(filing):
+                        cleaned_title = _role_and_stake(cleaned_title, filing)
+                    # Not for an officer: a founder shares the votes with his family's trusts.
+                    elif _KM_NO_OFFICE_RE.fullmatch(cleaned_title) and _votes_shared(filing):
+                        cleaned_title += _KM_VOTES_SHARED
                 elif not usable:
                     ignored += 1
             priced_shares = shares * multiple
@@ -9226,9 +9525,6 @@ def _build_key_management(
             else:
                 value_str = "—"
 
-            cleaned_title = _clean_role_title(
-                r.get("title") or r.get("typeOfOwner")
-            )
             # Direct ownership % = this person's shares / shares outstanding.
             # iOS shows it for OFFICERS ("0.43% / 1.0M"); top holders use the
             # 13G beneficial chip (percent_ownership) instead.
@@ -9257,11 +9553,7 @@ def _build_key_management(
             if in_top:
                 top_holders.append(row)
             else:
-                row["_rank"] = _role_rank(
-                    cleaned_title, r.get("typeOfOwner") or "",
-                    # Roster rows carry FMP's raw `typeOfOwner` as `title`.
-                    ceo=is_ceo_role(r.get("title") or r.get("typeOfOwner")),
-                )
+                row["_rank"] = _roster_rank(r)
                 row["_shares"] = priced_shares
                 officers.append(row)
         if ignored:
@@ -9276,7 +9568,7 @@ def _build_key_management(
     taken = set(matched.values())
     unused = 0
     for key, entry in filings.items():
-        if key in taken:
+        if key in taken or key in folded:
             continue
         computed = entry["computed"]
         stake = entry["pct"] or computed or 0.0
@@ -9290,7 +9582,7 @@ def _build_key_management(
         chip = entry["pct"] if entry["agrees"] or computed is None else None
         top_holders.append({
             "name": _filer_display_name(entry["name"]),
-            "title": "10% Owner" if stake >= 10 else "5%+ Owner",
+            "title": _holder_title(key, filings, folded),
             "ownership": _format_shares_short(f_shares),
             "ownership_value": (
                 _format_currency_short(f_shares * current_price)
@@ -9317,9 +9609,9 @@ def _build_key_management(
         o.pop("_shares", None)
 
     if not top_holders and not officers:
-        ceo = profile.get("ceo")
+        ceo = _profile_person_name(profile.get("ceo"))
         officers.append({
-            "name": normalize_insider_name(ceo) if ceo else "Data unavailable",
+            "name": ceo or "Data unavailable",
             "title": "CEO" if ceo else "Officer",
             "ownership": "—",
             "ownership_value": "—",
@@ -9331,6 +9623,27 @@ def _build_key_management(
         "top_holders": top_holders,
         "officers": officers,
         "ownership_insight": None,  # AI fills
+    }
+
+
+def _ownership_base(holders: Any) -> Dict[str, Any]:
+    """What the Holders build knows about owners who are not people; Key Management lists
+    individuals only. ``outside_float_pct``: the percent held outside the public float
+    (insiders and strategic holders together). ``largest_13f``: [name, percent] of the largest
+    13F holder. Each is None when it is not known: a placeholder 0.0, an unnamed row, or a
+    figure no company can have."""
+    breakdown = getattr(holders, "shareholder_breakdown", None)
+    if breakdown is None:
+        return {"outside_float_pct": None, "largest_13f": None}
+    outside = None if breakdown.insiders_unknown else _finite_positive(breakdown.insiders_percent)
+    sized = [(_finite_positive(h.percent_ownership) or 0.0, h.name.strip())
+             for h in breakdown.top_holders]
+    pct, name = max(sized, key=lambda pair: pair[0], default=(0.0, ""))
+    return {
+        "outside_float_pct": outside if outside is not None and outside <= 100 else None,
+        "largest_13f": (
+            [name, pct] if 0 < pct <= 100 and name.lower() not in ("", "unknown") else None
+        ),
     }
 
 
@@ -10110,13 +10423,15 @@ def _build_price_action(
     )
 
     # ── Sigma context exposed to iOS for the sub-label ────────────────
-    # The band is 2σ over the window's SESSIONS. Hidden (None — shipped apps already
-    # drop the label) when only the size floor lifted the tier: "Normal range: ±47%"
+    # The band is ONE σ over the window's SESSIONS: the line where the size word turns from
+    # Typical to Notable. At 2σ the card said "Normal range: ±21.8%" above "larger than this
+    # stock usually moves" for a 12.7% rise (TSLA, 2026-12-27). Hidden (None — shipped apps
+    # already drop the label) when only the size floor lifted the tier: "Normal range: ±47%"
     # under a "Notable" pill read as a contradiction (owner, "Hide it when floored").
     sigma_daily_pct = round(sigma_daily * 100, 2) if sigma_daily else None
     expected_band_pct = None
     if sigma_daily and floor_reason is None:
-        expected_band_pct = round(sigma_daily * (change_days ** 0.5) * 100 * 2, 2)
+        expected_band_pct = round(sigma_daily * (change_days ** 0.5) * 100, 2)
     z_out = round(z_score, 2) if z_score is not None else None
 
     floor_out: Optional[Dict[str, Any]] = None
@@ -13727,17 +14042,22 @@ def build_financial_context(out: CollectedTickerData) -> str:
             f"\nInstitutions (13F, {summ.period_description}): "
             f"{_institutions_flow_text(summ.total_net_flow)}"
         )
-        latest = next(
-            (p for p in reversed(hf.flow_data)
-             if p.buyers_count is not None and p.sellers_count is not None),
-            None,
-        )
-        if latest is not None:
+        # The newest quarter or none: after a stock split it has no counts, and an older
+        # quarter's stood here as the latest.
+        latest = hf.flow_data[-1] if hf.flow_data else None
+        if (latest is not None and latest.buyers_count is not None
+                and latest.sellers_count is not None):
             qtr = latest.month.replace("\n", " ")
             parts.append(
                 f"  Latest quarter ({qtr}): "
                 f"{latest.buyers_count} added / {latest.sellers_count} trimmed"
             )
+    # Nothing here names a holder, and the model read that as "no dominant shareholder" at
+    # companies a parent controls (2026-12-28).
+    parts.append(
+        "\nOwnership: no shareholder is named in this evidence. Never say that nobody holds a "
+        "large or controlling stake, and never call the ownership dispersed."
+    )
 
     if out.insider_data_partial:
         i = out.insider_data_partial
@@ -13750,15 +14070,14 @@ def build_financial_context(out: CollectedTickerData) -> str:
         else:
             txns = i.get("transactions", [])
             tx_strs = [
-                f"{t['type']} {t['count']} ({t['shares']} sh, {t['value']})"
+                f"{insider_count_text(t)} ({t['shares']} sh, {t['value']})"
                 for t in txns
             ]
             parts.append(
                 f"\nInsider Activity (12mo): {i.get('sentiment', 'neutral')} "
                 f"— " + ", ".join(tx_strs)
             )
-            if any(str(t.get("value", ""))[:1] == "~" or t.get("value") == "N/A" for t in txns):
-                parts.append(INSIDER_VALUE_NOTE)
+            parts.extend(insider_prompt_notes(txns))
 
     if out.revenue_engine_partial.get("segments"):
         # Pre-formatted amounts. The engine's values are MILLIONS, and this header used to

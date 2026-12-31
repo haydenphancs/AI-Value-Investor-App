@@ -78,28 +78,22 @@ def test_safe_int_passes_finite(value, expected):
     assert _safe_int(value) == expected
 
 
-# ── _estimate_buy_sell: invariants across normal + degenerate inputs ──────────
+# ── _net_sides: the net on its own side, never an invented second amount ──────
 
-@pytest.mark.parametrize("net,buyers,sellers", [
-    (100.0, 60, 40),      # net buy, buyer-skewed
-    (-50.0, 30, 70),      # net sell, seller-skewed
-    (0.0, 50, 50),        # flat
-    (200.0, 50, 50),      # 50/50 split → MAX_GROSS cap path
-    (10.0, 5, 0),         # only buyers
-    (-10.0, 0, 5),        # only sellers
-    (100.0, 0, 0),        # net but no counts (total==0 branch)
-    (0.0, 0, 0),          # nothing
+@pytest.mark.parametrize("net,sides", [
+    (100.0, (100.0, 0.0)),
+    (-50.0, (0.0, 50.0)),
+    (0.0, (0.0, 0.0)),
+    (-0.004, (0.0, 0.0)),               # below what the column stores
+    (float("nan"), (0.0, 0.0)),
+    (float("inf"), (0.0, 0.0)),
+    (float("-inf"), (0.0, 0.0)),
 ])
-def test_estimate_buy_sell_invariants(net, buyers, sellers):
-    buy, sell = HoldersService._estimate_buy_sell(net, buyers, sellers)
-    # Non-negative (hedge_fund_quarters CHECK buy_volume>=0, sell_volume>=0)
-    assert buy >= 0.0 and sell >= 0.0
-    assert math.isfinite(buy) and math.isfinite(sell)
-    # Core constraint: buy - sell == net (within rounding)
-    assert abs((buy - sell) - net) < 0.05
-    # Gross never exceeds 5× |net| (MAX_GROSS_MULTIPLIER) + rounding slack
-    if net != 0:
-        assert (buy + sell) <= abs(net) * 5.0 + 0.05
+def test_net_sides(net, sides):
+    out = HoldersService._net_sides(net)
+    assert out == sides
+    # CHECK-safe (hedge_fund_quarters buy_volume>=0, sell_volume>=0), and never "-0.0"
+    assert all(math.copysign(1.0, v) == 1.0 for v in out)
 
 
 # ── _compute_quarter_flow: NaN-laden FMP data must stay CHECK-safe & finite ────
@@ -133,7 +127,7 @@ def test_compute_quarter_flow_normal_net_sign():
     }
     buy, sell, net, buyers, sellers = HoldersService._compute_quarter_flow(data)
     assert net == pytest.approx(40.0, abs=0.01)   # millions of shares
-    assert buy > sell                              # net positive
+    assert (buy, sell) == (40.0, 0.0)              # what was sold in between is not known
     assert buyers == 5 and sellers == 2
 
 
@@ -309,28 +303,26 @@ def test_build_insider_activities_numeric_cik_does_not_crash():
     assert isinstance(acts[0].name, str) and acts[0].name
 
 
-# ── F4 gate: one-sided cache check only fires when BOTH sides participated ──────
+# ── The 24 h row: a quarter with its net on one side is the NORMAL row ─────────
+# (Until 2026-12-28 such a row was refused as stale. That check left in place would refuse
+# every row and rebuild every company on every read.)
 
-def _flow_pt(buy, sell, buyers, sellers):
-    return SmartMoneyFlowDataPointSchema(
-        month="Q1\n'25", buy_volume=buy, sell_volume=sell, has_activity=True,
-        net_flow=buy - sell, buyers_count=buyers, sellers_count=sellers,
-    )
-
-
-def test_one_sided_check_ignores_legit_accumulation_quarter():
+@pytest.mark.parametrize("counts", [
+    {"buyers_count": 8, "sellers_count": 4},
+    {"buyers_count": 8, "sellers_count": 0},
+    {},                                                  # a row without counts
+])
+def test_a_stored_answer_with_one_sided_quarters_is_served(counts):
     from app.schemas.holders import HoldersResponse, SmartMoneyDataSchema
-    # Accumulation quarter: buyers>0, sellers==0 → sell_volume legitimately 0.
-    # Must NOT be flagged stale (that would defeat the 24h cache forever).
-    hf = SmartMoneyDataSchema(tab="Institutions", flow_data=[_flow_pt(5.0, 0.0, 8, 0)])
-    resp = HoldersResponse(symbol="X", hedge_funds_data=hf)
-    assert HoldersService._has_one_sided_hedge_fund_data(resp) is False
-
-
-def test_one_sided_check_flags_legacy_both_sided_row():
-    from app.schemas.holders import HoldersResponse, SmartMoneyDataSchema
-    # Legacy pre-estimate row: BOTH sides have institutions but only buy has
-    # volume → genuinely stale, should be rejected.
-    hf = SmartMoneyDataSchema(tab="Institutions", flow_data=[_flow_pt(5.0, 0.0, 8, 4)])
-    resp = HoldersResponse(symbol="X", hedge_funds_data=hf)
-    assert HoldersService._has_one_sided_hedge_fund_data(resp) is True
+    from app.services import holders_service as hs
+    point = SmartMoneyFlowDataPointSchema(month="Q1\n'25", buy_volume=5.0, sell_volume=0.0,
+                                          net_flow=5.0, **counts)
+    row = HoldersResponse(symbol="X", hedge_funds_data=SmartMoneyDataSchema(
+        tab="Institutions", flow_data=[point])).model_dump()
+    entry = {"response_json": dict(row, payload_version=hs._HOLDERS_PAYLOAD_VERSION)}
+    svc = HoldersService.__new__(HoldersService)
+    served = svc._decode_cache_entry("X", entry, None)
+    assert served is not None and served.hedge_funds_data.flow_data[0].buy_volume == 5.0
+    # A v10 row carries the invented split: rebuilt, never served.
+    assert svc._decode_cache_entry(
+        "X", {"response_json": dict(row, payload_version=10)}, None) is None

@@ -357,6 +357,9 @@ struct ChatStockWidgetView: View {
             WidgetStatItem(label: "Avg Volume", value: widget.formattedAvgVolume)
             if let mc = widget.formattedMarketCap {
                 WidgetStatItem(label: "Market Cap", value: mc)
+            } else if let assets = widget.formattedTotalAssets {
+                // A fund: what it holds, in the same slot.
+                WidgetStatItem(label: "Total Assets", value: assets)
             }
             if let pe = widget.peRatio {
                 WidgetStatItem(label: "P/E Ratio", value: String(format: "%.1f", pe))

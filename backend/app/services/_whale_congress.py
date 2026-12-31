@@ -476,7 +476,8 @@ def build_congress_group(trades: List[Dict[str, Any]], disclosure_date: str) -> 
 
     ``net_amount_range`` is the summed range of the trades in the net direction; None for a
     filing whose buys and sells balance. The insight lines say "Bought X" / "Sold Y", each
-    the total of that side: "Net buying of X" put a one-sided total under the word "net"."""
+    the total of that side: "Net buying of X" put a one-sided total under the word "net".
+    No line names what was opened or closed (`without_name_lines` says why)."""
     bought = sum(t["amount"] for t in trades if t["action"] == "BOUGHT")
     sold = sum(t["amount"] for t in trades if t["action"] == "SOLD")
     net = bought - sold
@@ -493,11 +494,6 @@ def build_congress_group(trades: List[Dict[str, Any]], disclosure_date: str) -> 
         if ranges[action]:
             word = "Bought" if action == "BOUGHT" else "Sold"
             insights.append(f"{word} {ranges[action]} (disclosed range)")
-    for label, kind in (("New positions", "New"), ("Exited", "Closed")):
-        names = [t["ticker"] for t in trades if t["trade_type"] == kind]
-        names = list(dict.fromkeys(names))[:3]
-        if names:
-            insights.append(f"{label}: {', '.join(names)}")
 
     return {
         "date": disclosure_date,
@@ -510,7 +506,7 @@ def build_congress_group(trades: List[Dict[str, Any]], disclosure_date: str) -> 
         "summary": generate_trade_summary(
             buys, sells, "BALANCED" if abs(net) < 0.01 else net_action
         ),
-        "insights": insights[:4],
+        "insights": insights,
         "trades": trades,
     }
 

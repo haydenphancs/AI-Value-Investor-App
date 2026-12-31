@@ -148,25 +148,48 @@ struct ChatHistoryItem: Identifiable {
     let preview: String
     let timestamp: Date
     let isSaved: Bool
+    /// What the chat is about, drawn beside the badge: "ORCL", "S&P 500", a book's title
+    /// (`ChatSessionDTO.subject`). nil for a general chat.
+    let subject: String?
+    /// The company, fund or coin behind `subject` ("Oracle Corporation"). Never drawn: the search
+    /// reads it, so "Oracle" finds the ORCL chats.
+    let subjectName: String?
+    /// What people also call it ("google"). Never drawn either.
+    let subjectAliases: [String]
 
     /// Convenience init without sessionId (for sample data)
-    init(type: ChatHistoryItemType, title: String, preview: String, timestamp: Date, isSaved: Bool) {
+    init(type: ChatHistoryItemType, title: String, preview: String, timestamp: Date, isSaved: Bool,
+         subject: String? = nil) {
         self.sessionId = nil
         self.type = type
         self.title = title
         self.preview = preview
         self.timestamp = timestamp
         self.isSaved = isSaved
+        self.subject = subject
+        self.subjectName = nil
+        self.subjectAliases = []
     }
 
     /// Full init with sessionId (for real data from backend)
-    init(sessionId: String, type: ChatHistoryItemType, title: String, preview: String, timestamp: Date, isSaved: Bool) {
+    init(sessionId: String, type: ChatHistoryItemType, title: String, preview: String, timestamp: Date, isSaved: Bool,
+         subject: String? = nil, subjectName: String? = nil, subjectAliases: [String] = []) {
         self.sessionId = sessionId
         self.type = type
         self.title = title
         self.preview = preview
         self.timestamp = timestamp
         self.isSaved = isSaved
+        self.subject = subject
+        self.subjectName = subjectName
+        self.subjectAliases = subjectAliases
+    }
+
+    /// The chat as a prompt names it, its subject included: two chats can hold the same question
+    /// ("What's the market mood?" about ORCL and about ACHR).
+    var titleForPrompt: String {
+        guard let subject else { return "“\(title)”" }
+        return "“\(title)” (\(subject))"
     }
 
     var timeAgo: String {
@@ -347,7 +370,8 @@ extension ChatHistoryItem {
             title: "The Psychology of Money",
             preview: "Discussing key insights from Morgan Housel's book about wealth, greed, and...",
             timestamp: Calendar.current.date(byAdding: .hour, value: -2, to: Date())!,
-            isSaved: false
+            isSaved: false,
+            subject: "The Psychology of Money"
         ),
         ChatHistoryItem(
             type: .concept,
@@ -361,7 +385,8 @@ extension ChatHistoryItem {
             title: "AAPL Stock Analysis",
             preview: "Current price: $182.45 (+2.3%) • Market cap: $2.85T • P/E ratio: 29.4 • Analyzin...",
             timestamp: Calendar.current.date(byAdding: .hour, value: -5, to: Date())!,
-            isSaved: false
+            isSaved: false,
+            subject: "AAPL"
         )
     ]
 

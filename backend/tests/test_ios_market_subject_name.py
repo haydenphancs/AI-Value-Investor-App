@@ -50,6 +50,7 @@ _COMMODITY_VM = _IOS / "ViewModels" / "CommodityDetailViewModel.swift"
 _CHAT_MODELS = _IOS / "Models" / "ChatModels.swift"
 _UPDATES_VIEW = _IOS / "Views" / "Screens" / "UpdatesView.swift"
 _CHAT_SCREEN = _IOS / "Views" / "Screens" / "AIChatScreen.swift"
+_CONV_MODELS = _IOS / "Models" / "ChatConversationModels.swift"
 _CHAT_BAR = _IOS / "Views" / "Molecules" / "CaydexAIChatBar.swift"
 _MARQUEE = _IOS / "Views" / "Molecules" / "MarqueeChipRow.swift"
 _THEME = _IOS / "Theme" / "AppTheme.swift"
@@ -358,15 +359,32 @@ def test_the_grounding_pill_names_the_market_too():
     """The pill at the top of the chat still read "Grounded on Market · ^GSPC" after the questions
     stopped saying the code (2026-12-22). It asks the same helper now: "Grounded on Market · S&P
     500", "Grounded on Commodity · Gold", and an Updates index or commodity feed by its name. The
-    chat stays grounded on the code (`currentReferenceId`); only the label changed."""
-    label = _squash(_decl_block(_code_tight(_CHAT_SCREEN), "private var groundingReferenceLabel: String?"))
+    chat stays grounded on the code (`currentReferenceId`); only the label changed.
+
+    Since 2026-12-28 the rule is `ChatContextType.subjectLabel`, so that the history row names a chat
+    the way its pill does, and a coin reads "BTC" there, not its data pair "BTCUSD"."""
+    chip = _squash(_decl_block(_code_tight(_CHAT_SCREEN), "private var groundingReferenceLabel: String?"))
+    assert chip == "{viewModel.currentContextType?.subjectLabel(referenceId:viewModel.currentReferenceId)}"
+    models = _code_tight(_CONV_MODELS)
+    label = _squash(_decl_block(models, "func subjectLabel(referenceId: String?) -> String?"))
     assert 'letsymbol=ref.split(separator:"|",omittingEmptySubsequences:false).first.map(String.init)??""' in label
-    assert "case.tickerReport,.stock,.etf,.crypto:returnsymbol.uppercased()case.index:" in label, label[:300]
+    assert ("case.tickerReport,.stock,.etf:returnSelf.tickerSubject(symbol)"
+            "case.crypto:returnSelf.tickerSubject(CryptoSymbol.bare(symbol))case.index:") in label, label[:400]
     assert "case.index:returnMarketSubjectName.indexLabel(symbol)case.commodity:" in label
     assert "case.commodity:returnMarketSubjectName.commodityLabel(symbol)case.updatesScope:" in label
-    assert ('ifscope==UpdatesScope.market{return"Market"}'
-            "returnMarketSubjectName.feedLabel(scope)??scope.uppercased()case.book:") in label
-    assert label.count("uppercased()") == 2, "a third spelling of the reference for the pill"
+    assert "case.updatesScope:returnSelf.symbolSubject(symbol)case.book:" in label
+    assert "uppercased()" not in label, "a second spelling of the reference for the pill"
+    # A feed by its market's name, else its ticker (a coin without the pair's "USD"). A futures code
+    # nobody named has no name: "ZSUSD" cut like a coin's would read "ZS", a stock's ticker.
+    assert _squash(_decl_block(models, "static func symbolSubject(_ symbol: String) -> String?")) == (
+        '{ifsymbol==UpdatesScope.market{return"Market"}'
+        "ifletmarket=MarketSubjectName.feedLabel(symbol){returnmarket}"
+        "letcode=symbol.trimmingCharacters(in:.whitespacesAndNewlines).uppercased()"
+        "ifMarketHoursUtil.commoditySymbols.contains(code){returnnil}"
+        "returntickerSubject(CryptoSymbol.bare(code))}")
+    assert _squash(_decl_block(models, "static func tickerSubject(_ symbol: String) -> String?")) == (
+        "{letticker=symbol.trimmingCharacters(in:.whitespacesAndNewlines).uppercased()"
+        'returnticker.isEmpty||ticker.hasPrefix("^")?nil:ticker}')
 
     helper = _code_tight(_HELPER)
     # The pill names an index the way its questions do ("Dow Jones"), without their "the".

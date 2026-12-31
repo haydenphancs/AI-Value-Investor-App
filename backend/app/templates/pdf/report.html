@@ -493,7 +493,7 @@
   <table class="two-col" style="margin-top:4px">
     {% if management.top_holders %}
     <td class="col-l"{% if mgmt_one %} style="width:100%;padding-right:0"{% endif %}>
-      <div class="sub-h">Top Holders</div>
+      <div class="sub-h">Top Individual Holders</div>
       {% if management.top_holders %}<table class="kv"><thead><tr><th>Holder</th><th class="r">Shares</th></tr></thead><tbody>
       {% for h in management.top_holders[:5] %}<tr><td class="name">{{ h.name }}{% if h.chip_pct %} <span class="pill">{{ "%.0f"|format(h.chip_pct) }}% owner</span>{% endif %}{% if h.title %}<div class="muted" style="font-weight:400">{{ h.title }}</div>{% endif %}</td><td class="r">{{ h.primary_label }}{% if h.value_label %}<div class="muted">{{ h.value_label }}</div>{% endif %}</td></tr>{% endfor %}
       </tbody></table>{% if management.top_holders|length > 5 %}<div class="caption-note">+{{ management.top_holders|length - 5 }} more top holders</div>{% endif %}{% endif %}

@@ -83,14 +83,18 @@ _GOOD = {
     ],
 }
 # What the card shows for a pick: "The Profitability rating moved up from Moderate to Solid." is
-# the Profitability row itself, so what that move says takes its place (owner 2026-12-18).
-_INSIGHT_TEXT = f"{_SENTENCES['S4']} {_SENTENCES['S3']}"
+# the Profitability row itself (owner 2026-12-18), so its reason takes its place — the company whose
+# rating moved — and then what the move means (app check 2026-12-27: never the meaning alone).
+_INSIGHT_TEXT = f"{_SENTENCES['S3']} {_SENTENCES['S4']}"
 
 
 def _shown_text(ids):
-    """The picked sentences as the card shows them."""
-    return " ".join(_SENTENCES["S4" if i == "S1" else i] for i in ids
-                    if not (i == "S1" and "S4" in ids))
+    """The picked sentences as the card shows them: the move and its meaning both bring the
+    company behind them."""
+    out = []
+    for i in ids:
+        out += [x for x in (("S3", "S4") if i in ("S1", "S4") else (i,)) if x not in out]
+    return " ".join(_SENTENCES[i] for i in out)
 
 
 def _answer(**over):
@@ -702,6 +706,7 @@ def _age_the_snapshot_note(env):
 
 _OLD_MOVERS_NOTE = "Change from the Fri, Dec 4 close to the Fri, Dec 11 close. No weekly figure: GLD."
 _OLD_INSIGHT = f"{_SENTENCES['S1']} {_SENTENCES['S3']}"
+_OLD_INSIGHT_SHOWN = f"{_SENTENCES['S4']} {_SENTENCES['S3']}"     # in the order it was saved
 
 
 @pytest.mark.asyncio
@@ -720,24 +725,29 @@ async def test_a_saved_old_note_is_served_without_the_retired_sentences_on_every
     for r in reads:
         snaps, movers = _section(r, "snapshots"), _section(r, "movers")
         assert (snaps.subtitle, snaps.note) == (None, None)
-        assert snaps.text == _INSIGHT_TEXT and snaps.ai_label == f.AI_LABEL
+        assert snaps.text == _OLD_INSIGHT_SHOWN and snaps.ai_label == f.AI_LABEL
         assert (movers.subtitle, movers.note) == (None, "No weekly figure: GLD.")
         assert movers.text == _SUMMARY                 # the Insight is the Snapshot part's only
     assert env.n("model") == 1
 
 
-def test_a_saved_insight_that_only_repeats_the_rows_says_what_the_move_means():
+@pytest.mark.parametrize("saved", [_SENTENCES["S1"], _SENTENCES["S4"]])
+def test_a_saved_insight_with_no_company_behind_the_move_is_left_out_with_its_label(saved):
+    """The move alone is its own row, and what it means has no reason beside it (app check
+    2026-12-27: this used to turn "moved up" into "higher margins" on its own)."""
     rows = [sch.DigestRowResponse(label="Profitability", value="Moderate → Solid", detail="Up", trend="up")]
-    snaps = _old_section("snapshots", f.AI_LABEL).model_copy(update={"text": _SENTENCES["S1"], "rows": rows})
-    body = sch.DigestBodyResponse(headline="", holdings_count=2, generated_at="2026-12-12T15:00:00+00:00",
-                                  disclaimer=PORTFOLIO_DIGEST_DISCLAIMER, sections=[snaps])
-    (out,) = svc._with_current_copy(body).sections
-    assert out.text == _SENTENCES["S4"] and out.ai_label == f.AI_LABEL
+
+    def served(text):
+        snaps = _old_section("snapshots", f.AI_LABEL).model_copy(update={"text": text, "rows": rows})
+        body = sch.DigestBodyResponse(headline="", holdings_count=2, generated_at="2026-12-12T15:00:00+00:00",
+                                      disclaimer=PORTFOLIO_DIGEST_DISCLAIMER, sections=[snaps])
+        (out,) = svc._with_current_copy(body).sections
+        assert out.rows == rows
+        return out.text, out.ai_label
+
     # A section whose text goes away carries no label (never "Insight" over nothing).
-    import unittest.mock as mock
-    with mock.patch.object(svc.sentences_mod, "without_row_repeats", lambda text, rows: ""):
-        (bare,) = svc._with_current_copy(body).sections
-    assert bare.text == "" and bare.ai_label is None
+    assert served(saved) == ("", None)
+    assert served(f"{saved} {_SENTENCES['S3']}") == (_OLD_INSIGHT_SHOWN, f.AI_LABEL)
 
 
 def _age_the_labels(env):
@@ -941,7 +951,7 @@ async def test_a_bad_reason_pick_is_re_asked_then_left_off_never_guessed(env, re
     btc = next(x for x in _section(r, "movers").rows if x.label == "BTCUSD")
     assert btc.detail is None
     # The insight that passed on the first answer is kept.
-    assert _section(r, "snapshots").text == _SENTENCES["S4"]
+    assert _section(r, "snapshots").text == _INSIGHT_TEXT
     (_, second) = [c[0] for c in env.calls["model"]]
     assert "Your previous answer broke these rules" in second
 

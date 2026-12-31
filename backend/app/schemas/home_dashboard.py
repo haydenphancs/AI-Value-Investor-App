@@ -177,7 +177,7 @@ class SignalGroupResponse(BaseModel):
 
     # ── Tier gate (see services/entitlements.signals_unlocked) ────────────────
     # When locked, `entries` holds ONE entry whose `symbol` is masked and whose
-    # `value` is intact: iOS renders the stat ("3 members buying") and blurs the
+    # `value` is intact: iOS renders the stat ("3 members disclosed buys") and blurs the
     # mask. The real tickers are never serialised for a locked caller — the blur
     # is cosmetic on top of a server-side redaction, not the gate itself.
     #

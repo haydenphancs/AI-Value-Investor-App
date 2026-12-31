@@ -33,6 +33,7 @@ from app.services._insider_common import (
     _normalize_cik as normalize_cik,
     _share_class_token as share_class_token,
     classify_insider_transaction,
+    drop_copied_filings,
     insider_reporter_key,
     is_ceo_role,
     is_common_stock,
@@ -215,15 +216,13 @@ def extract_insider_buys(
 
     De-duplication per (symbol, reporter, trade date, ownership): a 4/A SUPERSEDES (a full
     restatement replaces the day, a partial one replaces only the lines it corrects); the same
-    (shares, price) line on two filings counts once (the earliest); identical lines on ONE
-    filing are separate fills."""
+    (shares, price) line on two filings counts once (the earliest; copies filed the same day:
+    ``drop_copied_filings``); identical lines on ONE filing are separate fills."""
     _check_args(window_start, window_end, roles)
     if not isinstance(rows, list):
         return []
     kept: List[InsiderBuy] = []
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
+    for row in drop_copied_filings(rows):
         tx = row.get("transactionType")
         if not isinstance(tx, str) or classify_insider_transaction(tx) != "Informative Buy":
             continue

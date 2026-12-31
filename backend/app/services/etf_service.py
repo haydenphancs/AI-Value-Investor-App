@@ -2162,9 +2162,11 @@ class ETFService:
         # renders "—". It used to default to `price`: the market price shown as NAV, and
         # re-struck on every 30-s `get_etf_quote` tick (2026-12-21 deep check).
         nav = _finite_or_none_num(etf_info.get("navPrice") or etf_info.get("nav"))
+        # The fund's STATED assets only; 0.0 = unknown → "—". The listing's market value used to
+        # stand in for them, printed as "Total Assets", and it is not what a fund holds (2026-12-28).
         total_assets = _finite_num(
             etf_info.get("assetsUnderManagement") or etf_info.get("totalAssets")
-            or etf_info.get("aum") or etf_info.get("netAssets") or market_cap
+            or etf_info.get("aum") or etf_info.get("netAssets")
         )
         holdings_count = int(
             etf_info.get("holdingsCount") or etf_info.get("numberOfHoldings")
@@ -2285,7 +2287,9 @@ class ETFService:
 
         # ── Step 8: Build snapshots (FMP data + Gemini for hook text) ──
         identity_rating = self._build_identity_rating(
-            total_assets=total_assets,
+            # A size BAND, never shown as a figure: when the fund states no assets, the listing's
+            # market value still picks it, so a big fund is not scored as a tiny one.
+            total_assets=total_assets or market_cap,
             beta=beta,
             expense_ratio=expense_ratio,
             inception_date=inception_date_raw,

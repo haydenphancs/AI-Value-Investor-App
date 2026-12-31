@@ -33,8 +33,9 @@ struct AIChatScreen: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var inputText: String = ""
-    /// The input was filled with the question the last screen could not send (`refusedQuestion`), so
-    /// whatever it is edited into still goes out on that screen's subject. Until the field is empty.
+    /// The input was filled with the question the last screen could not send, or with one that
+    /// failed unsaved (`refusedQuestion`), so whatever it is edited into still goes out on that
+    /// question's subject. Until the field is empty.
     @State private var inputIsRefusedQuestion = false
     /// Bumped to put the cursor in the Ask bar's field from here: a follow-up question under an
     /// answer FILLS the bar (it never sends — owner 2026-12-21), and the field takes focus so
@@ -181,7 +182,9 @@ struct AIChatScreen: View {
             // is also what lets a 402 reach the Upgrade route.
             viewModel.appState = appState
             // A question typed on the host screen while this chat's last answer was still running:
-            // it was not sent, and the host's bar is already empty. Offer it here to send next.
+            // it was not sent, and the host's bar is already empty. Offer it here to send next. Also
+            // one whose turn failed unsaved while the chat was closed. Only to the account that asked.
+            viewModel.dropQuestionOfAnotherAccount()
             if inputText.isEmpty, let draft = viewModel.refusedQuestion {
                 inputText = draft
                 inputIsRefusedQuestion = true
@@ -196,6 +199,8 @@ struct AIChatScreen: View {
         // Erased by the user, not by a send (`handleSend` clears the flag first): they do not want it.
         .onChange(of: inputText) { _, text in
             guard text.isEmpty, inputIsRefusedQuestion else { return }
+            // Emptied by the send, and refilled with its returned question in the same update.
+            guard inputText.isEmpty else { return }
             inputIsRefusedQuestion = false
             viewModel.dropRefusedSeed()
         }
@@ -206,6 +211,14 @@ struct AIChatScreen: View {
             guard question == nil, inputIsRefusedQuestion else { return }
             inputIsRefusedQuestion = false
             if inputText == dropped { inputText = "" }
+        }
+        // A turn that was proven unsaved hands its question back: `handleSend` had emptied the field,
+        // and the question was gone with the chat. Never over what was typed meanwhile, and never
+        // sent from here.
+        .onChange(of: viewModel.returnedQuestionId) { _, returned in
+            guard returned != nil, inputText.isEmpty, let question = viewModel.refusedQuestion else { return }
+            inputText = question
+            inputIsRefusedQuestion = true
         }
         // Web source pills open here, as a SHEET. This screen is itself a full-screen cover: a
         // nested cover would take it off screen, and closing the browser would re-run the
@@ -436,47 +449,10 @@ struct AIChatScreen: View {
         )
     }
 
-    /// A user-friendly reference for the grounding chip (a ticker for asset/report
-    /// contexts, a market's name for index/commodity ones; hidden for slug/order-based
-    /// contexts, which aren't readable).
+    /// What this chat is about, for the grounding chip. The rule is the model's, so the chip and
+    /// the history row name a chat the same way.
     private var groundingReferenceLabel: String? {
-        guard let ref = viewModel.currentReferenceId, !ref.isEmpty else { return nil }
-        // First segment KEEPING empty parts (like the backend's split): "|peter_lynch"
-        // has no ticker, and must not show "PETER_LYNCH" in the ticker's place.
-        let symbol = ref.split(separator: "|", omittingEmptySubsequences: false)
-            .first.map(String.init) ?? ""
-        switch viewModel.currentContextType {
-        case .tickerReport, .stock, .etf, .crypto:
-            return symbol.uppercased()
-        case .index:
-            // The market's name, never its data code: "Grounded on Market · ^GSPC" (2026-12-22).
-            // The chat stays grounded on the code (`currentReferenceId`). An index the name map
-            // does not know shows no name: "Grounded on Market".
-            return MarketSubjectName.indexLabel(symbol)
-        case .commodity:
-            return MarketSubjectName.commodityLabel(symbol)
-        case .updatesScope:
-            // The market feed's reserved key is not something to show a person, and the
-            // "|ETF" class hint is not part of the name. An index or commodity feed is named
-            // like the detail chats ("S&P 500", "Gold"); any other feed keeps its ticker.
-            let scope = ref.split(separator: "|").first.map(String.init) ?? ref
-            if scope == UpdatesScope.market { return "Market" }
-            return MarketSubjectName.feedLabel(scope) ?? scope.uppercased()
-        case .book:
-            // Resolve the curriculum order to a title. NEVER fall back to the raw order —
-            // "Grounded on 2" is noise, not a reference.
-            return LibraryBook.sampleData
-                .first(where: { String($0.curriculumOrder) == ref })?.title
-        case .journeyLesson:
-            return ref   // the lesson's title
-        case .portfolio:
-            // The reference is the portfolio's uuid: never shown, and the portfolio's NAME is
-            // never shown either (it is not sent to the AI, so the chip must not imply it was).
-            // The chip reads exactly "Grounded on Portfolio".
-            return nil
-        default:
-            return nil
-        }
+        viewModel.currentContextType?.subjectLabel(referenceId: viewModel.currentReferenceId)
     }
 
     private var typingIndicator: some View {
@@ -589,6 +565,7 @@ struct AIChatScreen: View {
         }
         .alert("Rename chat", isPresented: renameAlertPresented) {
             TextField("Name", text: $renameText)
+                .autocorrectionDisabled()
             Button("Cancel", role: .cancel) { renamingItem = nil }
             Button("Save") {
                 if let item = renamingItem, let sid = item.sessionId {
@@ -608,7 +585,7 @@ struct AIChatScreen: View {
                 }
             }
         } message: { item in
-            Text("“\(item.title)” will be permanently deleted.")
+            Text("\(item.titleForPrompt) will be permanently deleted.")
         }
     }
 
@@ -750,6 +727,9 @@ struct AIChatScreen: View {
                     .font(AppTypography.body)
                     .foregroundColor(AppColors.textPrimary)
                     .submitLabel(.search)
+                    // Tickers are not dictionary words: autocorrect turned one into another word.
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
 
                 if !historySearchText.isEmpty {
                     Button {
@@ -804,15 +784,37 @@ struct AIChatScreen: View {
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
     }
 
-    /// Search-filtered copy of the history groups (matches title or preview, case-insensitive).
-    /// Empty query returns the full list unchanged; empty groups are dropped.
+    /// The letters and digits alone, without "and": people type "coca cola", "mcdonalds",
+    /// "jp morgan" and "johnson and johnson".
+    private static func lettersAndDigits(_ key: String) -> String {
+        key.split { !$0.isLetter && !$0.isNumber }.filter { $0 != "and" }.joined()
+    }
+
+    /// Whether a history row answers the search. `query` is already a `searchKey`.
+    private static func historyItem(_ item: ChatHistoryItem, matches query: String) -> Bool {
+        let texts: [String?] = [item.title, item.subject, item.subjectName, item.preview]
+        let saysIt = texts.contains { text in
+            guard let text else { return false }
+            return searchKey(text).contains(query)
+        }
+        let typed = lettersAndDigits(query)
+        guard !saysIt, !typed.isEmpty else { return saysIt }
+        // From five letters on: with the spaces gone, "ko" is also in "Bank of America".
+        if typed.count >= 5, let name = item.subjectName,
+           lettersAndDigits(searchKey(name)).contains(typed) {
+            return true
+        }
+        return item.subjectAliases.contains { lettersAndDigits(searchKey($0)).hasPrefix(typed) }
+    }
+
+    /// Search-filtered copy of the history groups (title, preview, and what the chat is about by
+    /// ticker and by company name: "Oracle" finds an ORCL chat that never says the name;
+    /// case-insensitive). Empty query returns the full list unchanged; empty groups are dropped.
     private var filteredHistoryGroups: [ChatHistoryGroup] {
         let query = Self.searchKey(historySearchText.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !query.isEmpty else { return viewModel.historyGroups }
         return viewModel.historyGroups.compactMap { group in
-            let items = group.items.filter {
-                Self.searchKey($0.title).contains(query) || Self.searchKey($0.preview).contains(query)
-            }
+            let items = group.items.filter { Self.historyItem($0, matches: query) }
             return items.isEmpty ? nil : ChatHistoryGroup(section: group.section, items: items)
         }
     }

@@ -758,7 +758,7 @@ def test_other_long_numbers_are_left_alone(raw):
     assert np_._post_process(raw) == raw
 
 
-# ── the 2,200-character verdicts block ──────────────────────────────
+# ── the executive summary's verdicts block ──────────────────────────
 
 def test_every_module_still_fits_the_verdicts_block_at_its_longest():
     r = _fully_populated_report()

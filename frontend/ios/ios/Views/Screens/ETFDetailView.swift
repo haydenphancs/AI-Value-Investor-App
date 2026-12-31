@@ -182,7 +182,8 @@ struct ETFDetailView: View {
         )
         .navigationBarHidden(true)
         .sheet(isPresented: $showPriceAlerts) {
-            PriceAlertsSheet(ticker: etfSymbol, assetType: "etf")
+            PriceAlertsSheet(ticker: etfSymbol, assetType: "etf",
+                             currentPrice: viewModel.alertFormPrice)
                 // A sheet draws ABOVE the root's error toast, so a refused add, toggle or delete
                 // was never seen (`ErrorPresentationHost`).
                 .errorPresentationHost()

@@ -106,6 +106,7 @@ struct PortfolioPickerMenu: View {
         .task { await load() }
         .alert("New Portfolio", isPresented: $isNamingPortfolio) {
             TextField("Portfolio name", text: $newPortfolioName)
+                .autocorrectionDisabled()
             Button("Cancel", role: .cancel) {}
             Button("Create") { createPortfolio() }
         }

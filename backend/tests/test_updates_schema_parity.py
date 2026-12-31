@@ -52,6 +52,8 @@ IOS_INSIGHT_KEYS = {
     "scope", "headline", "bullets", "sentiment", "badge", "article_count",
     "generated_at", "is_stale", "refreshing", "ai_generated", "trigger_reason",
     "price_move", "sources",
+    # How many stories below came out after the card (2026-12-28); builds up to 1.05 ignore it.
+    "newer_stories",
 }
 # The nested "why it moved" block iOS decodes (PriceMoveDTO in UpdatesModels.swift).
 IOS_PRICE_MOVE_KEYS = {"tier", "change_percent", "catalyst_tag", "reason"}

@@ -267,7 +267,7 @@ struct ExclusiveSignal: Identifiable {
     /// symbol is never sent to a locked caller, so the row's blur is cosmetic on top of
     /// a server-side redaction rather than the gate itself.
     let topSymbol: String
-    /// Survives the lock: "3 members buying" names no ticker, and it is what makes the
+    /// Survives the lock: "3 members disclosed buys" names no ticker, and it is what makes the
     /// upgrade feel worth taking.
     let topStat: String
     /// Empty when `isLocked` — a locked row opens the paywall instead of expanding.

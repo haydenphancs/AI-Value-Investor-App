@@ -27,7 +27,10 @@ struct TickerHoldersContent: View {
             )
 
             // Smart Money Section
-            SmartMoneySection(holdersData: holdersData)
+            SmartMoneySection(
+                holdersData: holdersData,
+                initialTab: smartMoneyTab(for: initialActivitiesTab)
+            )
 
             // Recent Activities Section
             RecentActivitiesSection(
@@ -42,6 +45,17 @@ struct TickerHoldersContent: View {
         }
         .padding(.horizontal, AppSpacing.lg)
         .padding(.top, AppSpacing.lg)
+    }
+
+    /// A notification about institutions opens BOTH cards on institutions: with only the lower
+    /// one moved, the first thing on the screen was still the insiders' chart.
+    private func smartMoneyTab(for tab: RecentActivitiesTab?) -> SmartMoneyTab? {
+        switch tab {
+        case .insiders: return .insider
+        case .institutions: return .hedgeFunds
+        case .congress: return .congress
+        case nil: return nil
+        }
     }
 }
 

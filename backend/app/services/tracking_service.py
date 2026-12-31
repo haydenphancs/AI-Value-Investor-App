@@ -51,7 +51,9 @@ from app.schemas.tracking import (
     InsiderTransactionItemResponse,
 )
 from app.services._insider_common import (
+    _display_name,
     classify_for_alerts,
+    clean_role_title,
     is_equity_line,
     supersede_form4_amendments,
 )
@@ -564,9 +566,10 @@ def _alerts_with_memo(
     A section that ended normally is the new last good answer. One left out at the deadline
     (`budget.cut`) takes the memo's when it is younger than `_ALERT_MEMO_MAX_AGE_SECONDS` and
     from the same watchlist generation — an empty list would read as "Nothing scheduled" and
-    clear the user's alert cards for one poll. A section that RAISED keeps today's degraded
-    answer (empty) and does not touch the memo. Neither does a build older than the memo: one
-    that started before a watchlist write can still end after the build that followed it."""
+    clear the user's alert cards for one poll. A section that RAISED, or could not be read
+    (`_HeldAfterFailure`), keeps today's degraded answer (empty) and does not touch the memo.
+    Neither does a build older than the memo: one that started before a watchlist write can still
+    end after the build that followed it."""
     now = _time.monotonic()
     entry = _alert_sections_memo.get(user_id)
     held: Dict[str, Tuple[float, List[AlertResponse]]] = {}
@@ -584,7 +587,7 @@ def _alerts_with_memo(
             out[name] = kept[1] if kept is not None else value
         else:
             out[name] = value
-            if name not in failed:
+            if name not in failed and not getattr(value, "fetch_failed", False):
                 held[name] = (now, value)
     if entry is not None and entry[0] > generation:
         return out
@@ -1167,7 +1170,8 @@ _earnings_calendar_retry_after: Optional[Tuple[Any, float]] = None
 class _HeldAfterFailure(list):
     """The rows a failed or empty round served, which is all the days held, or none. They read
     as any list, but `fetch_failed`, as on `integrations.fmp.EmptyAfterFailure`, tells a reader
-    about to say a report is listed nowhere that this answer cannot know that."""
+    about to say a report is listed nowhere that this answer cannot know that. The earnings
+    cards of a feed carry it too (`TrackingFeedResponse.upcoming_known`)."""
 
     fetch_failed = True
 
@@ -1523,7 +1527,18 @@ class _Rows:
         self.data = data
 
 
-#: "Whales Bought / Sold this week": rows stored inside this window …
+#: "Insider Bought / Sold" and "Analyst Ratings": how far back the cards look, and the words that
+#: say so. Two weeks, because a Form 4 comes days after its trade; the cards used to say "this
+#: week" over a sale almost two weeks old (app check 2026-12-27).
+_ROLLUP_WINDOW_DAYS = 14
+_ROLLUP_WINDOW_LABEL = f"in the last {_ROLLUP_WINDOW_DAYS} days"
+#: The insider cards count ONE trade per company, so their figure is not all that insiders traded.
+#: Said in the window's words, because the app writes the card's sentence itself around them.
+_INSIDER_WINDOW_LABEL = f"{_ROLLUP_WINDOW_LABEL} (largest trade per company)"
+#: "Whales Bought / Sold": only the filing is new. The trades in it are weeks (Congress) or
+#: months (13F) older, so no span of days would be true of them.
+WHALE_WINDOW_LABEL = "in recent filings"
+#: "Whales Bought / Sold": rows stored inside this window …
 _WHALE_NEWS_DAYS = 7
 #: … read from further back, so a row FMP re-dated and stored again can be recognised as the
 #: one already announced.
@@ -1533,7 +1548,7 @@ _WHALE_TWIN_READ_DAYS = 21
 def _whale_rows_in_the_news(
     rows: List[Dict[str, Any]], *, now: datetime, thirteen_f_floor: str
 ) -> List[Dict[str, Any]]:
-    """The stored trades that are NEWS this week. ``created_at`` says when a row was stored,
+    """The stored trades whose FILING is news this week. ``created_at`` says when a row was stored,
     which is not when the trade was disclosed, so each way the two part is filtered here:
 
     * a re-dated copy of a trade already stored in the SAME filing (`collapse_redated_twins`).
@@ -1908,7 +1923,7 @@ class TrackingService:
             results[1] if not isinstance(results[1], BaseException) else {}
         )
         earnings_alerts: List[AlertResponse] = (
-            results[2] if not isinstance(results[2], BaseException) else []
+            results[2] if not isinstance(results[2], BaseException) else _HeldAfterFailure()
         )
         whale_alerts: List[AlertResponse] = (
             results[3] if not isinstance(results[3], BaseException) else []
@@ -2123,6 +2138,7 @@ class TrackingService:
             assets=assets, alerts=alerts, recent_earnings_alerts=recent_earnings_alerts,
             overnight_enabled=settings.OVERNIGHT_SESSION_ENABLED,
             complete=complete,
+            upcoming_known=not getattr(earnings_alerts, "fetch_failed", False),
         )
         if not complete:
             # Never cached: the app's re-ask (and the next poll) must build again, by which
@@ -2203,7 +2219,7 @@ class TrackingService:
             if listing_task is not None and not listing_task.done():
                 listing_task.cancel()
             raise
-        defaults: List[Any] = [{}, {}, [], [], [], [], None, {}, []]
+        defaults: List[Any] = [{}, {}, _HeldAfterFailure(), [], [], [], None, {}, []]
         results: List[Any] = []
         for idx, task in enumerate(tasks):
             if not task.done():
@@ -2571,7 +2587,8 @@ class TrackingService:
             today = _et_today()
             calendar = await _cached_earnings_calendar(self.fmp, today)
             if not calendar:
-                return []
+                # Nobody at all in two weeks is no answer, not a quiet fortnight.
+                return _HeldAfterFailure()
 
             ticker_set = {t.upper() for t in watchlist_tickers}
             alerts: List[AlertResponse] = []
@@ -2679,11 +2696,14 @@ class TrackingService:
                     )
                     continue
 
+            if not alerts and _held_earnings_window(self.fmp, _earnings_alert_days(today))[1]:
+                # None on the days held, but a day of the window was never read.
+                return _HeldAfterFailure()
             return alerts
 
         except Exception as exc:
-            logger.warning("Earnings alerts failed: %s", exc)
-            return []
+            logger.warning("Earnings alerts failed: %s: %s", type(exc).__name__, exc)
+            return _HeldAfterFailure()
 
     async def get_earnings_live(
         self, symbol: str, requested: Optional[date] = None, *, history: bool = True,
@@ -3073,7 +3093,7 @@ class TrackingService:
             # items (a congress bucket + a 13F bucket) in the same action group.
             desc_tickers = list(dict.fromkeys(it.ticker for it in items))
             description = (
-                f"{_join_tickers(desc_tickers)} this week"
+                f"{_join_tickers(desc_tickers)} {WHALE_WINDOW_LABEL}"
                 f" — totaling {total_label}."
             )
             alerts.append(
@@ -3083,7 +3103,7 @@ class TrackingService:
                     description=description,
                     action=action_word,
                     total_amount=total_label,
-                    time_window_label="this week",
+                    time_window_label=WHALE_WINDOW_LABEL,
                     whale_trade_items=items,
                 )
             )
@@ -3115,7 +3135,7 @@ class TrackingService:
             )
             return []
 
-        cutoff = datetime.now() - timedelta(days=14)
+        cutoff = datetime.now() - timedelta(days=_ROLLUP_WINDOW_DAYS)
 
         async def _fetch_one(ticker: str) -> List[AnalystRatingItemResponse]:
             """Return EVERY material grade change on this ticker within the
@@ -3207,14 +3227,14 @@ class TrackingService:
             "1 rating change" if len(items) == 1 else f"{len(items)} rating changes"
         )
         description = (
-            f"{count_label} on {_join_tickers(unique_tickers)} this week."
+            f"{count_label} on {_join_tickers(unique_tickers)} {_ROLLUP_WINDOW_LABEL}."
         )
         return [
             AlertResponse(
                 type="analyst_rating",
                 title="Analyst Ratings",
                 description=description,
-                time_window_label="this week",
+                time_window_label=_ROLLUP_WINDOW_LABEL,
                 analyst_rating_items=items,
             )
         ]
@@ -3240,7 +3260,7 @@ class TrackingService:
             return []
         asset_types = asset_types or {}
 
-        cutoff = datetime.now() - timedelta(days=14)
+        cutoff = datetime.now() - timedelta(days=_ROLLUP_WINDOW_DAYS)
         MIN_AMOUNT = 100_000  # $100K threshold to reduce noise
         gate = asyncio.Semaphore(_PER_TICKER_FANOUT_CONCURRENCY)
         # Inside a feed build with a time budget (`_feed_budget`): a roll-up past its TTL is
@@ -3318,7 +3338,8 @@ class TrackingService:
             including `get_insider_trading`'s own `[]`-on-rate-limit degradation, which
             surfaces here as an `EmptyAfterFailure`-style marker or a raise."""
             try:
-                trades = await self.fmp.get_insider_trading(ticker, limit=30)
+                # A busy company files thirty lines in a day; a hundred cost the same one call.
+                trades = await self.fmp.get_insider_trading(ticker, limit=100)
             except Exception as exc:
                 logger.warning("Insider trading for %s failed: %s", ticker, exc)
                 return None, False
@@ -3374,8 +3395,7 @@ class TrackingService:
                 if not math.isfinite(amount) or amount <= 0:
                     continue
 
-                insider_name = (tx.get("reportingName") or "Insider").strip()
-                insider_title = (tx.get("typeOfOwner") or "Officer").strip()
+                insider_name, insider_title = _insider_name_and_title(tx)
                 key = (insider_name, date_str, action_word)
                 bucket = buckets.setdefault(
                     key,
@@ -3439,7 +3459,7 @@ class TrackingService:
             total_label = _format_amount(action_totals[action_word])
             title = "Insider Bought" if action_word == "bought" else "Insider Sold"
             description = (
-                f"{_join_tickers([it.ticker for it in items])} this week"
+                f"{_join_tickers([it.ticker for it in items])} {_INSIDER_WINDOW_LABEL}"
                 f" — totaling {total_label}."
             )
             alerts.append(
@@ -3449,7 +3469,7 @@ class TrackingService:
                     description=description,
                     action=action_word,
                     total_amount=total_label,
-                    time_window_label="this week",
+                    time_window_label=_INSIDER_WINDOW_LABEL,
                     insider_transaction_items=items,
                 )
             )
@@ -3517,6 +3537,16 @@ def _join_tickers(tickers: List[str], max_visible: int = 4) -> str:
         return ", ".join(tickers)
     head = ", ".join(tickers[:max_visible])
     return f"{head} and {len(tickers) - max_visible} more"
+
+
+def _insider_name_and_title(tx: Dict[str, Any]) -> Tuple[str, str]:
+    """A Form 4 row's filer, worded as on the Holders tab: ("Timothy S. Teter", "EVP, General
+    Counsel and Sec"), from FMP's "Teter Timothy S." and "officer: EVP, General Counsel and Sec".
+    A row with no name or no role reads "Insider", never an invented "Officer"."""
+    name, role = tx.get("reportingName"), tx.get("typeOfOwner")
+    title = clean_role_title(role) if isinstance(role, str) and role.strip() else "Insider"
+    # A value that is not text is no name: the shared cleaner takes text only.
+    return _display_name(name if isinstance(name, str) else None), title[:1].upper() + title[1:]
 
 
 def _opt_float(value: Any) -> Optional[float]:

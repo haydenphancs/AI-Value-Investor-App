@@ -116,7 +116,7 @@ struct SmartMoneyInfoSheet: View {
                 smartMoneyTypeCard(
                     icon: "building.columns.fill",
                     title: "Institutions",
-                    description: "Mutual funds, pension funds, hedge funds, and other large investors. Disclosed quarterly in 13F filings.",
+                    description: "Mutual funds, pension funds, hedge funds, and other large investors. 13F filings show what they hold at the end of a quarter, so each bar is the net change in shares, not every purchase and sale.",
                     signal: "Large position increases by major institutions often precede gains. Watch for coordinated buying.",
                     signalType: .neutral
                 )

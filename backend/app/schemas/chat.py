@@ -150,7 +150,12 @@ class StockChartWidget(BaseModel):
     change_known: bool = True
     volume: int
     avg_volume: int
+    # None for a FUND as well as for an unknown one (2026-12-28): the listing's market value is not
+    # a fund's size, and the card printed it as one. Every shipped build hides the row on null.
     market_cap: Optional[float] = None
+    # A fund's net assets, in the card's own currency, only when the app already held them; None =
+    # unknown, or not a fund. Additive and Optional: builds before 1.06 ignore the key.
+    total_assets: Optional[float] = None
     pe_ratio: Optional[float] = None
     year_high: Optional[float] = None
     year_low: Optional[float] = None
@@ -284,7 +289,9 @@ class ChatSourcePill(BaseModel):
     parity tests validate every pill the backend builds against it; the response field itself
     stays `List[Any]` so a legacy row can never fail validation).
 
-    A grounding pill is `{label, detail}`. A web pill (report chat's web search, built by
+    A grounding pill is `{label, detail}`: the screen the chat was opened on, then one per data
+    tool that delivered ("Company financials · KO", `chat_tools.with_data_pill`), at most
+    `MAX_BASE_PILLS`. A web pill (report chat's web search, built by
     `chat_web_search_service` — never model text) adds `kind: "web"`, `title`, an https `url`
     and a date-only `published_at`; `label` stays "Web" and `detail` is the publisher (named
     from the URL's own host), so a shipped build that decodes only `{label, detail}` shows a
@@ -351,6 +358,11 @@ class ChatSessionResponse(BaseModel):
     stock_id: Optional[str] = None
     context_type: Optional[str] = None  # screen the chat is grounded on (re-grounds on history reload)
     reference_id: Optional[str] = None  # ticker / "TICKER|persona" / slug / book order
+    # The company, fund or coin behind the symbol ("Oracle Corporation"), so the history search finds
+    # a chat by it (2026-12-28). From memory only: None whenever the name is not at hand. Additive.
+    subject_name: Optional[str] = None
+    # What people also call it ("google", "youtube"), for the same search. None without any. Additive.
+    subject_aliases: Optional[List[str]] = None
     preview_message: Optional[str] = None
     message_count: int = 0
     is_saved: bool = False

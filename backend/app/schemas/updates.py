@@ -131,18 +131,23 @@ class AIInsightCardResponse(BaseModel):
     # Provenance shown in the badge — just the window, e.g. "24h". The endpoint
     # OVERWRITES this with the window `select_recent_corpus` actually chose, so the
     # live values are "24h" (at least MIN_CORPUS_ARTICLES stories in the last day),
-    # "48h" (a thin day widened to yesterday), or — only when the market was shut
-    # long enough to explain the gap — "72h"/"96h". The "· AI Summary" suffix was
-    # dropped: the ✨ Insights label and the AI-styled badge already signal AI.
+    # "48h" (a thin day widened to yesterday), or "72h"/"96h" (the market was shut
+    # long enough to explain the gap, or the card itself is that old). The "· AI
+    # Summary" suffix was dropped: the ✨ Insights label and the AI-styled badge
+    # already signal AI.
     #
-    # The default below is the value a card keeps when the endpoint CANNOT compute a
-    # window (the scope's own subject corpus has aged out). It is a fallback for an
-    # unknown window, NOT the standard case, and NOT the widest one now that the
-    # ceiling is MAX_WINDOW_HOURS=96 — it stays "48h" because under-claiming a
-    # lookback is the safe direction when we genuinely do not know it.
+    # The default below is what the endpoint also starts from when the scope's own
+    # subject corpus has aged out: an unknown window, NOT the standard case, and NOT
+    # the widest one now that the ceiling is MAX_WINDOW_HOURS=96 — it stays "48h"
+    # because under-claiming a lookback is the safe direction when we do not know it.
     badge: str = "48h"
     article_count: int = 0
     generated_at: Optional[str] = None
+    # Stories on this first page that came out after `generated_at` (news about this
+    # scope only, each headline once). From 1 on, the app's footer no longer says "up to
+    # date"; from 3 on it says "newer stories below". None on the headline list and when the card's
+    # time is unknown; builds up to 1.05 ignore it.
+    newer_stories: Optional[int] = None
     # True once past the soft-expiry window — iOS labels the card as catching up
     # rather than silently presenting old commentary as current.
     is_stale: bool = False

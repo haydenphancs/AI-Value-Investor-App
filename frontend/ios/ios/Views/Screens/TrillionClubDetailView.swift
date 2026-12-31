@@ -86,6 +86,7 @@ struct TrillionClubDetailView: View {
             .overlay(alignment: .top) { statusBarBand }
             .overlay(alignment: .top) { floatingButtons }
             .navigationBarHidden(true)
+            .backSwipe { dismiss() }
             // A cover hides the root's player, so this screen draws its own.
             .globalAudioOverlay(token: playerToken, showBottomMiniPlayer: true)
             .task { await viewModel.load() }

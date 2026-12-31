@@ -67,6 +67,13 @@ from app.utils.market_hours import (
 from app.integrations.fmp_entitlements import is_blocked_symbol
 from app.services.asset_class import profile_is_fund, uses_coingecko_price
 from app.services.company_shares_service import get_company_shares_service
+from app.services.free_float import (
+    OLD_SHARE_COUNT,
+    company_count,
+    float_row_problem,
+    newest_float_row,
+    short_percent_of_float,
+)
 from app.services.price_service import (
     get_price_service, price_source, profile_change_is_current,
 )
@@ -365,44 +372,6 @@ def profile_display_fields(raw_profile: Any) -> Dict[str, str]:
         if image.lower().startswith(("https://", "http://")) and len(image) <= _DISPLAY_IMAGE_MAX:
             out["image"] = image
     return out
-
-
-def short_percent_of_float(
-    short_interest: Any, float_shares: Any, key_metrics: Any = None,
-) -> Optional[float]:
-    """Short interest as a % of the public float — the Key Stats "Short % of Float" rule, in
-    one place so Ask Cay AI's ownership tool states the figure the screen shows. Pure.
-
-    1. ``shares_short`` (FINRA / Nasdaq) ÷ ``float_shares`` × 100, rounded to 2 dp, when both
-       are positive;
-    2. else the source's own pre-computed ``short_percent_of_float``;
-    3. else FMP key metrics' ``shortPercentOutstanding`` / ``shortPercentFloat`` (a fraction
-       below 1 is scaled to a percent) — rarely present on the stable API.
-    None when none applies. Same behaviour as the inline block it replaced (2026-10-08).
-    """
-    si = short_interest if isinstance(short_interest, dict) else {}
-    short_pct_val = None
-
-    # Primary: compute from sharesShort (FINRA/Nasdaq) / floatShares (FMP)
-    shares_short = si.get("shares_short")
-    if shares_short and shares_short > 0 and float_shares and float_shares > 0:
-        short_pct_val = round((shares_short / float_shares) * 100, 2)
-
-    # Fallback 1: a source-supplied pre-computed short_percent_of_float
-    if short_pct_val is None:
-        short_pct_val = si.get("short_percent_of_float")
-
-    # Fallback 2: try FMP key_metrics (rarely available on stable API)
-    if short_pct_val is None:
-        km = key_metrics[0] if key_metrics else {}
-        raw = km.get("shortPercentOutstanding") or km.get("shortPercentFloat")
-        if raw is not None:
-            try:
-                sp = float(raw)
-                short_pct_val = sp * 100 if sp < 1 else sp
-            except (ValueError, TypeError):
-                pass
-    return short_pct_val
 
 
 # ── Key facts for Ask Cay AI (`StockOverviewService.get_key_facts`) ──────────
@@ -2401,7 +2370,7 @@ class StockOverviewService:
         price = (_safe_float(quote, "price") or _safe_float(profile, "price")) if live_price_ok else 0.0
         _flat, groups = self._build_key_statistics(
             quote, profile, _rows_of("key_metrics"), _rows_of("analyst_est"), price,
-            shares_float_data=fund.get("shares_float") if isinstance(fund.get("shares_float"), dict) else {},
+            shares_float_data=newest_float_row(sym, fund.get("shares_float")),
             inst_ownership_data=fund.get("inst_ownership"),
             income_quarterly=_rows_of("income_quarterly"),
             short_interest=short_interest,
@@ -2861,7 +2830,7 @@ class StockOverviewService:
         # Key statistics
         key_statistics, key_statistics_groups = self._build_key_statistics(
             quote, profile, key_metrics, analyst_est, price,
-            shares_float_data=shares_float,
+            shares_float_data=newest_float_row(ticker, shares_float),
             inst_ownership_data=inst_ownership,
             income_quarterly=income_quarterly,
             short_interest=short_interest,
@@ -2973,8 +2942,14 @@ class StockOverviewService:
                         pass
         beta = _safe_float(profile, "beta") or _safe_float(quote, "beta")
         last_div = _safe_float(profile, "lastDiv") or _safe_float(profile, "lastDividend")
+        # A float row from before new shares were issued counts far fewer than the company has:
+        # neither its float nor its share count is shown then (2026-12-28, `free_float`).
+        shares_float_data = shares_float_data if isinstance(shares_float_data, dict) else {}
+        company_shares = company_count(quote, profile)
+        float_problem = float_row_problem(shares_float_data, short_interest, company_shares)
         reported_shares = (_safe_float(quote, "sharesOutstanding")
-                           or _safe_float(shares_float_data or {}, "outstandingShares"))
+                           or (0.0 if float_problem == OLD_SHARE_COUNT
+                               else _safe_float(shares_float_data, "outstandingShares")))
         # Beside a cap on every share class, the shares of every class.
         shares_out = shares_beside_cap(quote, shares_beside_cap(profile, reported_shares))
 
@@ -3098,7 +3073,6 @@ class StockOverviewService:
             eps_shown = f"{eps:.2f}" if basis == PE_BASIS_LIVE else f"{statement_ccy} {eps:.2f}"
 
         # Ownership from shares-float and institutional ownership endpoints
-        shares_float_data = shares_float_data or {}
         float_shares_val = _safe_float(shares_float_data, "floatShares")
         free_float = _safe_float(shares_float_data, "freeFloat")
         insider_pct = round(100 - free_float, 4) if free_float else None
@@ -3195,9 +3169,13 @@ class StockOverviewService:
         ])
 
         # Ownership group
-        # Short % of Float: one rule, shared with Ask Cay AI's ownership tool.
+        # Short % of Float: one rule and one float reading, shared with Home, the report and
+        # Ask Cay AI (`free_float`).
         short_interest = short_interest or {}
-        short_pct_val = short_percent_of_float(short_interest, float_shares_val, key_metrics)
+        short_pct_val = short_percent_of_float(
+            short_interest, float_shares_val, key_metrics,
+            outstanding=shares_float_data.get("outstandingShares"), company=company_shares,
+        )
 
         short_pct_str = f"{short_pct_val:.2f}%" if short_pct_val is not None else "N/A"
 
@@ -3227,7 +3205,7 @@ class StockOverviewService:
         if (not float_shares_val and reported_shares and insider_pct is not None
                 and 0 < insider_pct < 100):
             float_shares_val = reported_shares * (1 - insider_pct / 100)
-        float_str = _fmt_large(float_shares_val) if float_shares_val else "—"
+        float_str = _fmt_large(float_shares_val) if float_shares_val and not float_problem else "—"
 
         group4 = KeyStatisticsGroupResponse(statistics=[
             KeyStatisticItem(label="Short % of Float", value=short_pct_str, is_highlighted=True),

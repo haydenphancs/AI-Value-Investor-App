@@ -36,6 +36,10 @@ from app.api.error_response import (
     make_error_response,
 )
 from app.utils.supabase_errors import is_transient_supabase_error
+from app.services import price_service
+from app.services.asset_class import profile_is_fund, uses_coingecko_price
+from app.services.crypto_names import crypto_display_name
+from app.services.search_name_index import everyday_names_of
 from app.services.chat_security import (
     validate_message,
     sanitize_context,
@@ -635,8 +639,45 @@ _SESSION_LIST_COLUMNS = (
 )
 
 
+# The chats about ONE listing or coin. An index, a commodity, a book or a lesson is named by the app
+# itself, and a portfolio is never named.
+_NAMED_SUBJECT_CONTEXTS = frozenset({"TICKER_REPORT", "STOCK", "ETF", "CRYPTO", "UPDATES_SCOPE"})
+
+
+def _listed(symbol: str) -> dict:
+    """The row `symbol` has in the price list this process already holds, {} without one. Memory
+    only: never a read, however old the list is (names and fund flags do not move)."""
+    row = (price_service.peek_universe() or {}).get(symbol)
+    return row if isinstance(row, dict) else {}
+
+
+def _subject_name(row: dict) -> Optional[str]:
+    """The company, fund or coin a chat is about ("Oracle Corporation"), or None.
+
+    A history title is only the chat's first question, so a search for "Oracle" found nothing. From
+    memory only, and never an exception: the list of chats must not wait or fail for a name."""
+    try:
+        context = str(row.get("context_type") or "").strip().upper()
+        if context and context not in _NAMED_SUBJECT_CONTEXTS:
+            return None
+        # A chat that saved no screen still has the symbol it was opened on.
+        reference = (row.get("reference_id") if context else None) or row.get("stock_id")
+        symbol = str(reference or "").split("|")[0].strip().upper()
+        if not symbol:
+            return None
+        if context == "CRYPTO" or uses_coingecko_price(symbol):
+            return crypto_display_name(symbol)
+        name = _listed(symbol).get("companyName")
+        return (name.strip() or None) if isinstance(name, str) else None
+    except Exception as e:  # noqa: BLE001 — a name is optional, the chat is not
+        logger.warning("chat history: no subject name for session=%s (%s: %s)",
+                       row.get("id"), type(e).__name__, e)
+        return None
+
+
 def _row_to_session(row: dict) -> ChatSessionResponse:
     """Map a Supabase chat_sessions row to the response schema."""
+    name = _subject_name(row)
     return ChatSessionResponse(
         id=row["id"],
         title=row.get("title"),
@@ -644,6 +685,8 @@ def _row_to_session(row: dict) -> ChatSessionResponse:
         stock_id=row.get("stock_id"),
         context_type=row.get("context_type"),
         reference_id=row.get("reference_id"),
+        subject_name=name,
+        subject_aliases=everyday_names_of(name) or None,
         preview_message=row.get("preview_message"),
         message_count=row.get("message_count", 0),
         is_saved=row.get("is_saved", False),
@@ -1947,6 +1990,55 @@ def _replay_keeps_note(row: dict, question: str, *, portfolio_history: bool) -> 
     )
 
 
+def _chat_fund(session_row: Any) -> Optional[str]:
+    """The fund an ETF chat is about ("QQQM"), or None for any other chat."""
+    if not isinstance(session_row, dict):
+        return None
+    if str(session_row.get("context_type") or "").strip().upper() != "ETF":
+        return None
+    reference = session_row.get("stock_id") or session_row.get("reference_id")
+    return str(reference or "").split("|")[0].strip().upper() or None
+
+
+def _with_todays_cards(row: dict, chat_fund: Optional[str]) -> dict:
+    """A stored message with its price cards as they are sent today; the same row when they are.
+
+    Two things about a card stored before 2026-12-28, both corrected on READ, in every copy, with
+    the durable row left as written:
+
+    * A FUND's card holds the listing's market value as "market cap", and that is not what the fund
+      holds (QQQM: $75.7B beside about $114B). A fund is the ETF chat's own, or one the price list
+      in memory marks as a fund (with no list loaded, only the first).
+    * A quote without a volume was stored without the two volume keys, and the app draws no card
+      that lacks them. 0 is shown as "—"."""
+    rich = row.get("rich_content")
+    if not isinstance(rich, dict):
+        return row
+
+    def _fixed(card: Any) -> Any:
+        if not isinstance(card, dict):
+            return card
+        fixes: dict = {}
+        if card.get("widget_type") == "stock_chart":
+            fixes = {key: 0 for key in ("volume", "avg_volume") if card.get(key) is None}
+        symbol = str(card.get("ticker") or "").strip().upper()
+        if card.get("market_cap") is not None and symbol and (
+                symbol == chat_fund or profile_is_fund(_listed(symbol))):
+            fixes["market_cap"] = None
+        return {**card, **fixes} if fixes else card
+
+    changed: dict = {}
+    card = _fixed(rich.get("widget"))
+    if card is not rich.get("widget"):
+        changed["widget"] = card
+    cards = rich.get("widgets")
+    if isinstance(cards, list):
+        fixed = [_fixed(c) for c in cards]
+        if any(new is not old for new, old in zip(fixed, cards)):
+            changed["widgets"] = fixed
+    return {**row, "rich_content": {**rich, **changed}} if changed else row
+
+
 def _row_to_message(
     row: dict, *, strip_disclaimer: bool = False, drop_web_search_chips: bool = False,
 ) -> ChatMessageResponse:
@@ -2907,6 +2999,7 @@ async def stream_chat_message(
         widgets: list = []
         tokens_used = None
         sources = None
+        screen_sources = None   # the screen's own pills, before any data tool added one
         suggestions = None
         streamed_any = False
         used_fallback = False   # set when the full-generation fallback replaces the stream
@@ -3181,7 +3274,7 @@ async def stream_chat_message(
                 yield _sse("grounding", {"context_grounded": context_grounded})
             # Capture sources up-front so they survive even if streaming later fails and we
             # fall back to full generation below.
-            sources = prep.get("sources")
+            sources = screen_sources = prep.get("sources")
             if sources:
                 yield _sse("sources", {"sources": sources})
                 sent_sources = sources
@@ -3197,7 +3290,7 @@ async def stream_chat_message(
             # mid-stream. thought → reasoning card, answer → bubble, tool → progress + widget.
             from app.services.agents.chat_tools import (
                 build_chat_tool_declarations, build_chat_tool_handlers,
-                tools_for_asset_type, widget_from_tool_result, widget_key,
+                tools_for_asset_type, widget_from_tool_result, widget_key, with_data_pill,
             )
             asset_type = prep.get("asset_type") or "NORMAL"
             # Filtered to the tools that MEAN something for this asset class — not just
@@ -3498,6 +3591,19 @@ async def stream_chat_message(
                             web_start_sent = False
                     if _registered:
                         yield _sse("tool_step", _step)
+                    if not _is_web and not any(
+                        _ev is payload for _ev in stream_signals.get("unanswered_lens_tools", ())
+                    ):
+                        # A data tool that delivered is a source of this answer (unless only a
+                        # lens that never answered read it): its pill joins the list, before
+                        # the web pills, and the FULL list is re-sent. The send door builds the
+                        # same pills (`generate_response`).
+                        merged = _merge_web_pills(
+                            with_data_pill(_strip_web_pills(sources), _step_name, _res), sources)
+                        if merged != (sources or []):
+                            sources = merged
+                            yield _sse("sources", {"sources": sources})
+                            sent_sources = sources
                     if _web_delivered and web_turn is not None:
                         # The turn's web pills (built by the service from the URLs the model
                         # never saw) join the base pills, and the FULL list is re-sent — iOS
@@ -3640,6 +3746,15 @@ async def stream_chat_message(
                     tool_calls_seen, session_id,
                 )
                 stream_signals["degraded"] = "no_tools"
+            if "answer_tools" in stream_signals and not (
+                stream_signals.get("continued") or stream_signals.get("finish_reason")
+            ):
+                # The merge wrote nothing and ONE lens's answer was served: the final list keeps
+                # what that lens read. (A cut one was carried on from every lens's data.)
+                served = _strip_web_pills(screen_sources)
+                for _ev in stream_signals["answer_tools"]:
+                    served = with_data_pill(served, _ev.get("name"), _ev.get("result"))
+                sources = _merge_web_pills(served, sources) or None
             citations = prep.get("citations")
 
             # Persist a freshly-generated brief so the next tap replays it for free. Best-effort
@@ -3776,7 +3891,10 @@ async def stream_chat_message(
                 # OR, never replaced: either answer may have read a web-sourced card.
                 web_card_used = web_card_used or ai_result.get("web_assisted_card") is True
                 report_as_of = ai_result.get("report_as_of") or report_as_of
-                fb_base = _strip_web_pills(sources) if sources else _strip_web_pills(ai_result.get("sources"))
+                # …and its pills: what the aborted stream read is no source of THIS answer. Only
+                # a result that carries no list at all keeps the screen's own pill.
+                fb_base = _strip_web_pills(
+                    ai_result["sources"] if "sources" in ai_result else screen_sources)
                 sources = _merge_web_pills(
                     fb_base, ai_result.get("web_sources") if web_search_used else [],
                 ) or None
@@ -4455,7 +4573,9 @@ async def get_chat_history(
     portfolio_history = forces_portfolio_disclaimer(
         (session.data or {}).get("context_type") if isinstance(session.data, dict) else None
     )
+    chat_fund = _chat_fund(session.data)
     for row in rows:
+        row = _with_todays_cards(row, chat_fund)
         if row.get("role") == "user":
             last_question = row.get("content") or ""
             replayed.append(_row_to_message(row))

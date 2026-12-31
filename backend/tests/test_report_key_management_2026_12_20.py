@@ -173,7 +173,7 @@ def test_relatives_with_a_suffix_stay_two_holders():
     (49_000_000, 4.9, None, None),                # under 5%
     (70_000_000, None, "5%+ Owner", None),        # no filed percent: the computed one decides
     (30_000_000, None, None, None),
-    (29_500_000, 5.8, "5%+ Owner", None),         # one class of two: listed, no chip
+    (29_500_000, 5.8, "Shareholder", None),       # one class of two: listed, no chip; prints 2.95%
     (4_900_000, 8.1, None, None),                 # 0.49% of the company beside "8.1%"
     (55_200_000, 0.1, None, None),                # the "0% owner" row
 ])

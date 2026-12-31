@@ -104,6 +104,8 @@ struct TickerReportView: View {
             Task { await viewModel.reloadAfterEntitlementChange() }
         }
         .navigationBarHidden(true)
+        // Narrow: the forecast chart scrolls sideways.
+        .backSwipe(edgeWidth: BackSwipe.narrowEdgeWidth) { leaveReport() }
         // The player is the square beside "Ask Cay AI" (`ChatBarAudioControl`) while this report
         // screen is open; forceCompact stands the root's floating player down so it never lands on
         // that bar. Also supplies the full-screen player above this fullScreenCover.
@@ -317,6 +319,14 @@ struct TickerReportView: View {
         .accessibilityElement(children: .contain)
     }
 
+    /// The header's arrow and the swipe from the left edge: a report left either way was read.
+    private func leaveReport() {
+        if ReviewPromptPolicy.wasRead(openedAt: reportShownAt, closedAt: Date()) {
+            ReviewPromptStore.shared.noteMoment()
+        }
+        dismiss()
+    }
+
     // MARK: - Header Section
 
     private func headerSection(_ report: TickerReportData) -> some View {
@@ -326,12 +336,7 @@ struct TickerReportView: View {
                 ticker: report.symbol,
                 exchange: report.exchange,
                 currentPrice: report.wallStreetConsensus.currentPrice,
-                onBack: {
-                    if ReviewPromptPolicy.wasRead(openedAt: reportShownAt, closedAt: Date()) {
-                        ReviewPromptStore.shared.noteMoment()
-                    }
-                    dismiss()
-                },
+                onBack: leaveReport,
                 onShare: viewModel.shareTapped,
                 onViewDetailedAnalysis: viewModel.viewDetailedAnalysis,
                 onRunAgain: { showRunAgainConfirm = true },

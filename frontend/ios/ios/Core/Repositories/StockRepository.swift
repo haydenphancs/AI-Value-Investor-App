@@ -3839,20 +3839,34 @@ struct RecentActivitiesFlowSummaryDTO: nonisolated Codable {
     let quarterDescription: String
     let inFlowInBillions: Double
     let outFlowInBillions: Double
+    // 2026-12-28. Optional: a payload from before (an older server, a page kept on this device)
+    // carries only the two above, whose difference is the same net.
+    let netFlowInBillions: Double?
+    let institutionsAdded: Int?
+    let institutionsTrimmed: Int?
+    let listedHoldersOnly: Bool?
 
     enum CodingKeys: String, CodingKey {
         case periodDescription = "period_description"
         case quarterDescription = "quarter_description"
         case inFlowInBillions = "in_flow_in_billions"
         case outFlowInBillions = "out_flow_in_billions"
+        case netFlowInBillions = "net_flow_in_billions"
+        case institutionsAdded = "institutions_added"
+        case institutionsTrimmed = "institutions_trimmed"
+        case listedHoldersOnly = "listed_holders_only"
     }
 
     func toDisplayModel() -> RecentActivitiesFlowSummary {
+        let hasOldPair: Bool = inFlowInBillions != 0 || outFlowInBillions != 0
+        let oldNet: Double? = hasOldPair ? inFlowInBillions - outFlowInBillions : nil
         return RecentActivitiesFlowSummary(
             periodDescription: periodDescription,
             quarterDescription: quarterDescription,
-            inFlowInBillions: inFlowInBillions,
-            outFlowInBillions: outFlowInBillions
+            netFlowInBillions: netFlowInBillions ?? oldNet,
+            institutionsAdded: institutionsAdded,
+            institutionsTrimmed: institutionsTrimmed,
+            listedHoldersOnly: listedHoldersOnly ?? false
         )
     }
 }

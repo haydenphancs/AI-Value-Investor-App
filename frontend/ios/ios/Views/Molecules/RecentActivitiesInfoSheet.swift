@@ -147,21 +147,26 @@ struct RecentActivitiesInfoSheet: View {
             VStack(alignment: .leading, spacing: AppSpacing.md) {
                 flowBarExplanation(
                     color: AppColors.bullish,
-                    title: "In Flow (Green)",
-                    description: "Total value of shares purchased by institutions this quarter. Represents new money flowing into the stock."
+                    title: "Institutions that added (Green)",
+                    description: "How many institutions opened a position or held more shares at the end of the quarter than at the start."
                 )
 
                 flowBarExplanation(
                     color: AppColors.bearish,
-                    title: "Out Flow (Red)",
-                    description: "Total value of shares sold by institutions this quarter. Represents money exiting the stock."
+                    title: "Institutions that trimmed (Red)",
+                    description: "How many institutions closed their position or held fewer shares than at the start."
                 )
 
                 flowBarExplanation(
                     color: AppColors.primaryBlue,
                     title: "Net Flow",
-                    description: "The difference between In Flow and Out Flow. Positive means more buying; negative means more selling."
+                    description: "The change in the number of shares institutions held, valued at the quarter's closing price. Positive means they held more shares at the end; negative means fewer."
                 )
+
+                Text("13F filings show what an institution holds at the end of a quarter, not each purchase and sale in between. The bar is left out for a quarter with a stock split, when share counts can't be compared.")
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(AppSpacing.lg)
             .background(
@@ -219,7 +224,7 @@ struct RecentActivitiesInfoSheet: View {
                 .font(AppTypography.headingSmall)
                 .foregroundColor(AppColors.textPrimary)
 
-            Text("Not all insider trades carry the same weight. We classify trades based on their likely motivation:")
+            Text("Not all insider trades carry the same weight. We group them by the type of transaction in the filing:")
                 .font(AppTypography.body)
                 .foregroundColor(AppColors.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -234,7 +239,7 @@ struct RecentActivitiesInfoSheet: View {
                 flowBarExplanation(
                     color: AppColors.bearish,
                     title: "Informative Sell",
-                    description: "An insider voluntarily sells shares not related to scheduled plans. May indicate concerns about the stock or diversification."
+                    description: "An insider sold shares on the open market. The data does not say why, or whether the sale was planned in advance."
                 )
 
                 flowBarExplanation(
@@ -246,7 +251,7 @@ struct RecentActivitiesInfoSheet: View {
                 flowBarExplanation(
                     color: AppColors.textSecondary,
                     title: "Uninformative Sell",
-                    description: "Scheduled sales (10b5-1 plans), tax-related sales, or option exercises. These are routine and don't indicate sentiment."
+                    description: "Shares withheld for taxes, sold together with an option exercise, or returned to the company. These say little about an insider's view."
                 )
             }
             .padding(AppSpacing.lg)

@@ -360,7 +360,6 @@ def _fresh_service() -> tuple[HomeDashboardService, _FakeFMP]:
     HomeDashboardService._cache.clear()
     HomeDashboardService._inflight.clear()
     HomeDashboardService._scanner_inflight.clear()
-    HomeDashboardService._float_cache.clear()
     # Prime an empty scanner cache so get_dashboard's scanner path is satisfied
     # from cache — these are PULSE tests; the scanner path (and its real FMP/FINRA
     # network calls) is exercised in test_home_dashboard_scanners.py.

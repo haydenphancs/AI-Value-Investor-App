@@ -1097,12 +1097,16 @@ struct TrackingFeedResponse: nonisolated Codable {
     /// complete. The view model then re-asks a few seconds later (`scheduleFeedCatchUp`).
     /// Optional: an older backend does not send it, and nil means complete.
     let complete: Bool?
+    /// False when the server could not say which reports are coming, so no card does not mean
+    /// none. Optional: an older backend does not send it (`complete` stands in).
+    let upcomingKnown: Bool?
 
     enum CodingKeys: String, CodingKey {
         case assets, alerts
         case recentEarningsAlerts = "recent_earnings_alerts"
         case overnightEnabled = "overnight_enabled"
         case complete
+        case upcomingKnown = "upcoming_known"
     }
 }
 

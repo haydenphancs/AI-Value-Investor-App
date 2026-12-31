@@ -815,6 +815,140 @@ async def test_a_cut_section_with_no_memo_goes_out_empty_and_partial(monkeypatch
     await _drain_pools()
 
 
+# ── 5b. may the app say "Nothing scheduled"? (`upcoming_known`, 2026-12-30) ───
+
+class _Calendar:
+    """FMP for the REAL `_get_earnings_alerts`: one call per day, each answered by ``day``
+    (its number in the window → a list of tickers, or an exception to raise)."""
+
+    def __init__(self, day):
+        self.day = day
+
+    async def get_earnings_calendar(self, *, from_date, to_date):
+        answer = self.day((date.fromisoformat(from_date) - date(2026, 12, 21)).days)
+        if isinstance(answer, BaseException):
+            raise answer
+        return [{"symbol": t, "date": from_date, "time": "amc"} for t in answer]
+
+
+async def _feed_of(monkeypatch, day, user: str = "u-k"):
+    monkeypatch.setattr(ts, "get_supabase", lambda: _Supabase(_WATCHLIST))
+    monkeypatch.setattr(ts, "_et_today", lambda: date(2026, 12, 21))
+    monkeypatch.setattr(settings, "EARNINGS_LIVE_ENABLED", False)
+    _stub_sections(monkeypatch, _get_earnings_alerts=None)
+    svc = TrackingService()
+    svc.fmp = _Calendar(day)
+    ts._feed_cache.clear()
+    return await asyncio.wait_for(svc.get_tracking_feed(user), 3.0), svc
+
+
+_DOWN = RuntimeError("503 from upstream")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("budget", [0.8, 0.0], ids=["budget", "no-budget"])
+@pytest.mark.parametrize("day, tickers, known", [
+    (lambda n: _DOWN, [], False),
+    # A whole market with nobody in two weeks is an outage (`_cached_earnings_calendar`).
+    (lambda n: [], [], False),
+    (lambda n: ["ZZZZ"] if n == 3 else [], [], True),
+    (lambda n: ["AAPL", "ZZZZ"] if n == 3 else [], ["AAPL"], True),
+], ids=["failed", "nobody-at-all", "others-only", "one-of-mine"])
+async def test_an_unread_calendar_is_never_nothing_scheduled(monkeypatch, budget, day, tickers, known):
+    """The checker's case: the calendar failed, the feed said `complete: true` with no alert,
+    and the app read "Nothing scheduled for what you track"."""
+    _budget(monkeypatch, budget)
+    feed, _ = await _feed_of(monkeypatch, day)
+    assert [a.ticker for a in feed.alerts] == tickers
+    assert feed.upcoming_known is known
+    assert feed.complete is True, "nothing is still loading: a re-ask in 2.5 s brings nothing"
+
+
+@pytest.mark.asyncio
+async def test_days_read_earlier_still_answer_after_a_failure(monkeypatch):
+    _budget(monkeypatch, 0.8)
+    feed, svc = await _feed_of(monkeypatch, lambda n: ["ZZZZ"])
+    assert feed.upcoming_known is True
+    svc.fmp.day = lambda n: _DOWN
+    client, held = ts._earnings_calendar_memo
+    # Every day due again, and the round for them fails: the held days answer.
+    ts._earnings_calendar_memo = (client, {d: (at - 86_400, rows) for d, (at, rows) in held.items()})
+    ts._feed_cache.clear()
+    assert (await svc.get_tracking_feed("u-k")).upcoming_known is True
+    # Only today and tomorrow were ever read (the live loop's round): the later days are unknown.
+    ts._earnings_calendar_memo = (client, dict(list(held.items())[:2]))
+    ts._feed_cache.clear()
+    assert (await svc.get_tracking_feed("u-k")).upcoming_known is False
+
+
+@pytest.mark.asyncio
+async def test_a_late_line_takes_nothing_away_from_what_is_known(monkeypatch):
+    """`complete` is about every part of the feed. "Nothing scheduled" turned into a spinner
+    each time a sparkline was slow, and into a failure when it stayed slow."""
+    monkeypatch.setattr(ts, "get_supabase", lambda: _Supabase(_WATCHLIST))
+    _budget(monkeypatch, 0.05)
+    gate = asyncio.Event()
+
+    async def _spark(self, tickers, asset_types=None):
+        await gate.wait()
+        return {}
+    _stub_sections(monkeypatch, _get_all_sparklines=_spark)
+    feed = await asyncio.wait_for(TrackingService().get_tracking_feed("u-l"), 2.0)
+    assert (feed.alerts, feed.complete, feed.upcoming_known) == ([], False, True)
+    gate.set()
+    await _drain_pools()
+
+
+@pytest.mark.asyncio
+async def test_a_cut_calendar_knows_only_what_was_known_before(monkeypatch):
+    monkeypatch.setattr(ts, "get_supabase", lambda: _Supabase(_WATCHLIST))
+    _budget(monkeypatch, 0.05)
+    gate = asyncio.Event()
+    answers: List[Any] = []
+
+    async def _earn(self, tickers):
+        if answers:
+            return answers.pop(0)
+        await gate.wait()
+        return []
+    _stub_sections(monkeypatch, _get_earnings_alerts=_earn)
+
+    async def known() -> bool:
+        ts._feed_cache.clear()
+        feed = await asyncio.wait_for(TrackingService().get_tracking_feed("u-c"), 2.0)
+        assert feed.alerts == []
+        return feed.upcoming_known
+
+    assert await known() is False, "cut, and nothing known from before"
+    answers.append(ts._HeldAfterFailure())
+    assert await known() is False
+    assert await known() is False, "a failed read is no last good answer"
+    answers.append([])
+    assert await known() is True
+    assert await known() is True, "cut, but none was scheduled a moment ago"
+    answers.append(ts._HeldAfterFailure())
+    assert await known() is False
+    assert await known() is True, "a failed read does not take the last good answer's place"
+    gate.set()
+    await _drain_pools()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("budget", [0.8, 0.0])
+async def test_a_raised_calendar_and_an_empty_list(monkeypatch, budget):
+    _budget(monkeypatch, budget)
+
+    async def _earn(self, tickers):
+        raise _DOWN
+    _stub_sections(monkeypatch, _get_earnings_alerts=_earn)
+    monkeypatch.setattr(ts, "get_supabase", lambda: _Supabase(_WATCHLIST))
+    feed = await TrackingService().get_tracking_feed("u-r")
+    assert feed.alerts == [] and feed.upcoming_known is False
+    # Nothing tracked: nothing can be scheduled for it.
+    monkeypatch.setattr(ts, "get_supabase", lambda: _Supabase([]))
+    assert (await TrackingService().get_tracking_feed("u-0")).upcoming_known is True
+
+
 @pytest.mark.asyncio
 async def test_a_detached_section_that_fails_later_is_logged_with_its_stack(monkeypatch, caplog):
     monkeypatch.setattr(ts, "get_supabase", lambda: _Supabase(_WATCHLIST))

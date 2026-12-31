@@ -18,7 +18,7 @@ struct SmartMoneySection: View {
     // MARK: - State
 
     @Environment(\.appState) private var appState
-    @State private var selectedTab: SmartMoneyTab = .insider
+    @State private var selectedTab: SmartMoneyTab
     @State private var showInfoSheet: Bool = false
     @State private var showPaywall: Bool = false
 
@@ -26,10 +26,26 @@ struct SmartMoneySection: View {
     static let congressLockedMessage =
         "Congressional trades in this stock are part of a plan. Insider and institutional flow stay free."
 
+    /// `initialTab`: what a notification was about, as in `RecentActivitiesSection` below it.
+    init(holdersData: HoldersData, initialTab: SmartMoneyTab? = nil) {
+        self.holdersData = holdersData
+        self._selectedTab = State(initialValue: initialTab ?? .insider)
+    }
+
     // MARK: - Computed Properties
 
     private var currentData: SmartMoneyData {
         holdersData.smartMoneyData(for: selectedTab)
+    }
+
+    /// What a green and a red bar mean. 13F filings give an institution's holdings at the end of
+    /// a quarter, so only the net change is known, never the shares bought and the shares sold.
+    private var barLabels: (buy: String, sell: String) {
+        switch selectedTab {
+        case .insider: return ("Shares Bought", "Shares Sold")
+        case .hedgeFunds: return ("Net Buying", "Net Selling")
+        case .congress: return ("Buy Volume", "Sell Volume")
+        }
     }
 
     // MARK: - Body
@@ -107,11 +123,8 @@ struct SmartMoneySection: View {
                     .animation(.easeInOut(duration: 0.3), value: selectedTab)
 
                     // Legend — hedge-fund & insider flow are in shares, congress in $
-                    SmartMoneyFlowLegend(
-                        buyLabel: selectedTab == .congress ? "Buy Volume" : "Shares Bought",
-                        sellLabel: selectedTab == .congress ? "Sell Volume" : "Shares Sold"
-                    )
-                    .padding(.top, AppSpacing.sm)
+                    SmartMoneyFlowLegend(buyLabel: barLabels.buy, sellLabel: barLabels.sell)
+                        .padding(.top, AppSpacing.sm)
 
                     // Net flow badge
                     SmartMoneyNetFlowBadge(summary: currentData.summary)

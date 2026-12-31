@@ -83,7 +83,10 @@ class StockPriceDataPointSchema(BaseModel):
 
 
 class SmartMoneyFlowDataPointSchema(BaseModel):
-    """Buy/sell volume per period (monthly for insider/congress, quarterly for hedge funds)."""
+    """Buy/sell volume per period (monthly for insider/congress, quarterly for hedge funds).
+
+    A hedge-fund quarter carries its NET on one side and 0 on the other (2026-12-28): 13F shows
+    positions at the quarter's end, never what was bought and sold in between."""
     month: str  # "MM/YYYY" for monthly, "Q1\n'24" for quarterly
     buy_volume: float = Field(0.0)
     sell_volume: float = Field(0.0)
@@ -92,7 +95,8 @@ class SmartMoneyFlowDataPointSchema(BaseModel):
     # change and the real counts of institutions that added vs trimmed. These
     # come straight from the positions-summary (no estimation). Optional so the
     # insider/congress tabs — which don't populate them — still validate, and so
-    # legacy persisted reports decode.
+    # legacy persisted reports decode. No counts in a quarter with a stock split: every
+    # holder's share number multiplied, so nearly all of them read as "added".
     net_flow: Optional[float] = None
     buyers_count: Optional[int] = None
     sellers_count: Optional[int] = None
@@ -147,11 +151,24 @@ class SmartMoneyDataSchema(BaseModel):
 # ── Recent Activities ────────────────────────────────────────────
 
 class RecentActivitiesFlowSummarySchema(BaseModel):
-    """Summary of institutional flow for a quarter."""
+    """Summary of institutional flow for a quarter.
+
+    `in_flow` / `out_flow` are what app versions up to 1.05 draw. Over all filers only the net is
+    known, so one of the two carries it and the other is 0. The current app reads the fields
+    below them; all are Optional or defaulted (2026-12-28)."""
     period_description: str = ""
     quarter_description: str = ""
     in_flow_in_billions: float = Field(0.0)
     out_flow_in_billions: float = Field(0.0)
+    # Net change in shares held over the quarter, at the quarter-end price. None = not known.
+    net_flow_in_billions: Optional[float] = None
+    # Institutions that opened or added to a position / that trimmed or closed one. None =
+    # not known (no counts, or a stock split in the quarter made them meaningless).
+    institutions_added: Optional[int] = None
+    institutions_trimmed: Optional[int] = None
+    # The total over all filers could not be read: the figures above add up only the
+    # institutions of `institutional_activities`.
+    listed_holders_only: bool = False
 
 
 class InstitutionalActivitySchema(BaseModel):
@@ -333,6 +350,9 @@ class OwnershipDetailSchema(BaseModel):
     outstanding_shares: Optional[float] = None
     free_float_percent: Optional[float] = None
     float_as_of: Optional[str] = None
+    # The company's own share count at the build (`free_float.company_count`), which the float
+    # figures above are checked against before the chat tool states them.
+    company_shares: Optional[float] = None
 
 
 # ── Top-level response ───────────────────────────────────────────

@@ -364,6 +364,70 @@ def test_an_old_count_is_never_assumed(kwargs, reason):
     assert (verdict.whole, verdict.reason) == (None, reason)
 
 
+# NuScale (2026-12-28), every class together on the covers of the year before its newest one. FMP
+# was on 298.18M: about the total of October 2025, from before 131M class B shares became class A
+# ones (111.4M of them) and new class A shares were sold.
+_SMR = [(date(2025, 10, 31), 298_476_875), (date(2026, 2, 20), 338_016_328),
+        (date(2026, 4, 30), 365_481_156), (date(2026, 7, 30), 429_723_272)]
+
+
+def _smr(listed=298.177938, stated=410.458377, a=410.568229, b=19.332018, *, form="10-Q",
+         earlier=_SMR, as_of=date(2026, 10, 30), ticker="SMR"):
+    page = _page((a, ticker), b, symbols=("SMR",), as_of=as_of)
+    return _judge(listed, stated, page, symbol="SMR", form=form, earlier=earlier)
+
+
+def test_an_old_count_of_a_company_with_two_classes_is_put_right():
+    """The statement counts the class with a share in the earnings, so that one is the company's."""
+    verdict = _smr()
+    assert verdict.reason == "old_count" and verdict.whole.known
+    assert verdict.whole.total == 410_568_229
+    assert verdict.whole.cap(3.03, 298_177_938, _no_price) == pytest.approx(1_244_021_734, rel=1e-9)
+    # A row FMP has put right in the meantime is left as it is.
+    assert not verdict.whole.describes(410_568_229) and not verdict.whole.describes(429_900_247)
+
+
+def test_the_whole_company_when_its_statement_counts_every_class():
+    verdict = _smr(stated=429.5)
+    assert verdict.reason == "old_count" and verdict.whole.total == pytest.approx(429_900_247)
+    # A second class with a ticker of its own is valued at its own price.
+    page = _page((410.568229, "SMR"), (19.332018, "SMR.B"), symbols=("SMR", "SMR.B"),
+                 as_of=date(2026, 10, 30))
+    whole = _judge(298.177938, 429.5, page, symbol="SMR", form="10-Q", earlier=_SMR).whole
+    assert [(c.symbol, c.matched) for c in whole.classes] == [(None, False), ("SMR-B", False)]
+
+
+@pytest.mark.parametrize("kwargs, reason", [
+    ({"earlier": ()}, "too_few_covers"),
+    ({"earlier": _SMR[2:]}, "too_few_covers"),
+    # Older than the year, or the newest page itself: neither is an earlier cover.
+    ({"earlier": [(date(2024, 10, 31), 290e6), *_SMR[2:], (date(2026, 10, 30), 429.9e6)]},
+     "too_few_covers"),
+    # One cover of the year was at or below FMP's count: it can be a buyback FMP knows of.
+    ({"earlier": [(_SMR[0][0], 298.1e6), *_SMR[1:]]}, "no_class_matches"),
+    ({"earlier": [(d, 425e6) for d, _ in _SMR]}, "no_class_matches"),
+    ({"form": "20-F"}, "no_class_matches"),
+    ({"form": ""}, "no_class_matches"),
+    ({"as_of": None}, "no_class_matches"),
+    # The statement agrees with neither the class nor all of them.
+    ({"stated": 380.0}, "no_class_matches"),
+    ({"stated": 450.0}, "no_class_matches"),
+    # Half the shares or fewer: one new share for two old ones looks the same.
+    ({"listed": 205.0}, "no_class_matches"),
+    # Nobody knows which class the ticker is, and all of them do not match the statement.
+    ({"ticker": None}, "no_class_matches"),
+])
+def test_an_old_count_of_two_classes_is_never_assumed(kwargs, reason):
+    verdict = _smr(**kwargs)
+    assert (verdict.whole, verdict.reason) == (None, reason)
+
+
+def test_one_class_left_out_still_wins_over_an_old_count():
+    """FMP on exactly class A: the other rule answers, whatever the year before looked like."""
+    verdict = _smr(listed=410.568229, stated=429.5)
+    assert verdict.reason == "class_left_out" and verdict.whole.total == pytest.approx(429_900_247)
+
+
 @pytest.mark.parametrize("as_of, recent", [
     (date(2026, 11, 1), True), (date(2026, 7, 27), True), (date(2026, 7, 25), False), (None, False)])
 def test_an_old_page_does_not_speak_for_today(as_of, recent):

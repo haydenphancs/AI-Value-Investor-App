@@ -297,9 +297,13 @@ def _check_the_row_shows_paused_and_disables_its_toggle(src: Dict[str, str]) -> 
     assert "iconColor: isLive ? AppColors.caution : AppColors.textMuted" in activity
     assert "footnote: alert.pausedCaption" in activity, "the row no longer says 'Paused: delisted'"
     controls = _braced(row, r"private var trailingControls: some View \{")
-    toggle = controls[_at(controls, "Toggle("):_at(controls, "Button(action: onDelete)")]
+    # Since 2026-12-28 the trash asks first: its tap raises the question, whose "Delete" deletes.
+    trash = _at(controls, "asksBeforeDeleting = true")
+    toggle = controls[_at(controls, "Toggle("):trash]
     assert ".disabled(isPaused)" in toggle, "a paused rule's toggle is still live"
-    assert ".disabled(" not in controls[_at(controls, "Button(action: onDelete)"):], (
+    question = _braced(row, r"\.alert\(\"Delete this alert\?\", isPresented: \$asksBeforeDeleting\) \{")
+    assert 'Button("Delete", role: .destructive, action: onDelete)' in question
+    assert ".disabled(" not in controls[trash:] and ".disabled(" not in question, (
         "delete must stay available on a paused rule")
     # The dim follows the user's on/off ALONE. An ON paused row keeps its caption at full
     # strength; an OFF row dims whether or not it is paused — the server sends paused_reason for
@@ -340,7 +344,8 @@ def _check_the_bell_does_not_badge_a_paused_rule(src: Dict[str, str]) -> None:
 def _check_the_sheet_hides_the_form_when_delisted(src: Dict[str, str]) -> None:
     sheet = _braced(_code(src, "sheet"), r"struct PriceAlertsSheet: View \{")
     assert "private let isDelisted: Bool" in sheet, "the bell sheet has no isDelisted input"
-    init = _braced(sheet, r"init\(ticker: String, assetType: String = \"stock\", isDelisted: Bool = false\)")
+    init = _braced(sheet, r"init\(ticker: String, assetType: String = \"stock\", currentPrice: Double\? = nil,"
+                          r"\s*isDelisted: Bool = false\)")
     assert "self.isDelisted = isDelisted" in init, "the sheet drops the caller's isDelisted"
     body = _braced(sheet, r"var body: some View \{")
     assert "createSection" in body and "createCard" not in body, (
@@ -359,7 +364,9 @@ def _check_the_sheet_hides_the_form_when_delisted(src: Dict[str, str]) -> None:
 def _check_the_detail_screen_passes_is_delisted(src: Dict[str, str]) -> None:
     view = _code(src, "detail_view")
     call = _flat(_call(view, "PriceAlertsSheet("))
-    assert call == '(ticker: tickerSymbol, assetType: "stock", isDelisted: viewModel.delisting != nil)', (
+    assert call == ('(ticker: tickerSymbol, assetType: "stock", '
+                    'currentPrice: viewModel.tickerData?.currentPrice ?? viewModel.coreData?.currentPrice, '
+                    'isDelisted: viewModel.delisting != nil)'), (
         f"TickerDetailView does not tell the bell sheet the listing is delisted: {call!r}")
 
 
@@ -431,7 +438,7 @@ MUTATIONS: List[Tuple[str, str, str, str]] = [
     ("alert_dto", "models", "            pausedReason: pausedReason\n", "            pausedReason: nil\n"),
     ("alert_dto", "models", "        guard !isPausedForDelisting else { return nil }\n", ""),
     ("row", "row", "            .disabled(isPaused)\n", ""),
-    ("row", "row", "            footnote: alert.pausedCaption,\n", ""),
+    ("row", "row", "footnote: alert.pausedCaption ?? (alert.quietReason", "footnote: (alert.quietReason"),
     ("row", "row", "private var isLive: Bool { alert.isActive && !isPaused }",
      "private var isLive: Bool { alert.isActive }"),
     # The Phase-2 bug the review found: pausing lifted the dim from an OFF rule.

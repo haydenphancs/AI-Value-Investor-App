@@ -25,7 +25,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import (
-    Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple,
+    Any, Awaitable, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple,
 )
 
 # The 13F quarter helpers are the SINGLE source of truth for "which quarter should a
@@ -388,6 +388,64 @@ def congress_range_from_insights(insights: Any, net_action: Any) -> Optional[str
         if ("SOLD" if word in ("selling", "sold") else "BOUGHT") == want:
             return m.group(3)
     return None
+
+
+#: How many names one "New positions" / "Exited" line spells out.
+_NAMES_SHOWN = 3
+#: Label of a name line → the trade type it lists, and its label when only the largest trades
+#: of the filing are stored, so that how many it leaves out is not known.
+_NAME_LINES: Dict[str, Tuple[str, str]] = {
+    "New positions": ("New", "Largest new positions"),
+    "Exited": ("Closed", "Largest exits"),
+}
+
+
+def names_line(label: str, tickers: Iterable[str]) -> str:
+    """``"Exited: V, MA, UNH and 13 more"``, or all of them: ``"Exited: V, MA and UNH"``. The "and"
+    tells a complete line from an older one, which stopped after three names without saying so."""
+    names = list(dict.fromkeys(tickers))
+    if len(names) > _NAMES_SHOWN:
+        names[_NAMES_SHOWN:] = [f"{len(names) - _NAMES_SHOWN} more"]
+    *head, last = names or [""]
+    return f"{label}: {', '.join(head)} and {last}" if head else f"{label}: {last}"
+
+
+def _text_lines(insights: Any) -> List[str]:
+    lines = insights if isinstance(insights, (list, tuple)) else ()
+    return [line for line in lines if isinstance(line, str)]
+
+
+def complete_name_lines(insights: Any, trades: Sequence[Any], trade_count: int) -> List[str]:
+    """A stored 13F group's lines, with its name lines completed: the older ones stop after
+    three names without saying so ("Exited: V, MA, UNH" of sixteen).
+
+    ``trades`` are the stored rows. When they are the whole filing, the line is written again
+    from them. When they are only its largest trades, how many it leaves out is not known, and it
+    says "Largest exits: …" if the rows agree that these are the largest. Every other line stays
+    as it is."""
+    whole = len(trades) == trade_count
+    lines: List[str] = []
+    for line in _text_lines(insights):
+        label, _, tail = line.partition(": ")
+        names = tail.split(", ")
+        if label in _NAME_LINES and len(names) == _NAMES_SHOWN and not tail.endswith(" more"):
+            kind, largest = _NAME_LINES[label]
+            # The builder's own order (`diff_13f_quarters`), so equal amounts line up too.
+            rows = sorted(
+                (t for t in trades if t.trade_type == kind), key=lambda t: (-t.amount, t.ticker))
+            filed = list(dict.fromkeys(t.ticker for t in rows))
+            if whole and filed:
+                line = names_line(label, filed)
+            elif filed[:_NAMES_SHOWN] == names[:len(filed)]:
+                line = f"{largest}: {tail}"
+        lines.append(line)
+    return lines
+
+
+def without_name_lines(insights: Any) -> List[str]:
+    """A politician's lines without "New positions: …" and "Exited: …". A member discloses
+    trades, never what they hold, so no text says that a position was opened or closed."""
+    return [line for line in _text_lines(insights) if line.partition(": ")[0] not in _NAME_LINES]
 
 
 # ── 13F Institutional (shares × implied price) ─────────────────────

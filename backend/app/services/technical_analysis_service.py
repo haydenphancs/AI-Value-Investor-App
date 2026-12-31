@@ -11,7 +11,7 @@ import asyncio
 import logging
 import math
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -21,6 +21,7 @@ from fastapi import HTTPException
 
 from app.config import settings
 from app.utils.inflight import fail_shared_future
+from app.utils.market_hours import ET, last_completed_close, last_regular_session
 from app.integrations.fmp import FMPClient, get_fmp_client
 from app.schemas.technical_analysis import (
     FibonacciLevel,
@@ -111,6 +112,7 @@ logger = logging.getLogger(__name__)
 # ── In-memory cache ──────────────────────────────────────────────
 _cache: Dict[str, Tuple[float, Any]] = {}
 _CACHE_TTL = 43_200  # 12 hours in seconds
+_CACHE_TTL_RUNNING = 3_600  # while a session runs, its bar still grows
 _CACHE_TTL_CRYPTO = 14_400  # 4 hours — crypto is 24/7 and more volatile
 
 # Calendar days of daily history fetched for the FMP (equity / proxy) path. Sized for the
@@ -183,15 +185,62 @@ _CACHE_MAX_ENTRIES = 1024
 # pass. commodity_service has carried this guard for a while; this is the same pattern.
 _inflight: Dict[str, asyncio.Future] = {}
 
-# The 600-day OHLCV frame is shared between get_analysis and get_analysis_detail. They
-# cached their RESULTS under separate keys but each fetched its own copy of the identical
-# history, so opening the Analysis tab and then its detail sheet cost two 600-day calls.
-_OHLCV_TTL = 3600  # 1h — daily bars, so anything finer is wasted
+# The gauge and the detail sheet behind it are made from ONE price frame, and both answers end
+# with it. A frame of its own for each cost a second call, and over a day's turn the page said
+# "Sell, 8 of 18" above a sheet that listed 11 Buy. While a session runs, its frame is renewed
+# every hour (`_ttl`); `_session_key` replaces it when that session is finished.
+
+# The sheet takes the page's frame a little past its end, so a sheet opened minutes after the
+# page it lies on is made from the same prices.
+_SHEET_GRACE = 900
+
+# FMP's history carries the RUNNING session as a normal-looking row, so a day counts as
+# finished only once its official close has had time to arrive.
+_CLOSE_SETTLE = timedelta(minutes=30)
 
 
-def _cache_set(key: str, value: Any) -> None:
+def _utcnow() -> datetime:
+    """The clock this service reads, in one place so a test can set it."""
+    return datetime.now(timezone.utc)
+
+
+def _completed_session(is_crypto: bool, now: Optional[datetime] = None) -> Optional[date]:
+    """The ET date of the newest session whose daily bar is finished; None for a coin, which
+    never closes. `market_hours` knows the weekends, the holidays and the 1 PM half-days."""
+    if is_crypto:
+        return None
+    return last_completed_close((now or _utcnow()) - _CLOSE_SETTLE).astimezone(ET).date()
+
+
+def _session_key(ticker: str, completed: Optional[date]) -> str:
+    """The cache identity of an answer: the ticker AND the session its levels describe. Keyed
+    by ticker alone, an answer built at 3 PM was still served at 2 AM."""
+    return ticker if completed is None else f"{ticker}:{completed.isoformat()}"
+
+
+def _ttl(completed: Optional[date]) -> float:
+    """How long a price frame and the answers made from it stay good. A session that has begun
+    and is not ``completed`` yet has a growing bar: a frame of 9:31 kept all day said "Current
+    Volume 0.6M, -99% vs prior day" at 2:30 PM, after 38M shares."""
+    if completed is None:
+        return _CACHE_TTL_CRYPTO
+    running = last_regular_session(_utcnow()) > completed
+    return _CACHE_TTL_RUNNING if running else _CACHE_TTL
+
+
+def _frame_key(ticker: str, completed: Optional[date]) -> str:
+    return f"ta_ohlcv:{_session_key(ticker, completed)}"
+
+
+def _keep_with_frame(name: str, ticker: str, completed: Optional[date], answer: Any) -> None:
+    """Store an answer with the age of its price frame, so the two answers end together."""
+    frame = _cache.get(_frame_key(ticker, completed))
+    _cache_set(f"{name}:{_session_key(ticker, completed)}", answer, frame and frame[0])
+
+
+def _cache_set(key: str, value: Any, at: Optional[float] = None) -> None:
     _cache.pop(key, None)
-    _cache[key] = (time.time(), value)
+    _cache[key] = (time.time() if at is None else at, value)
     if len(_cache) > _CACHE_MAX_ENTRIES:
         for _old in list(_cache.keys())[: len(_cache) - _CACHE_MAX_ENTRIES]:
             _cache.pop(_old, None)
@@ -335,20 +384,22 @@ class TechnicalAnalysisService:
         # exact trap; this copy of the heuristic simply never got the fix.
         is_crypto = detect_asset_class(ticker) == "crypto"
 
-        ttl = _CACHE_TTL_CRYPTO if is_crypto else _CACHE_TTL
-        cached = _cache_get(f"ta:{ticker}", ttl)
+        # Read once, so the cache key and the bars used can never name two different days.
+        completed = _completed_session(is_crypto)
+        key = _session_key(ticker, completed)
+        cached = _cache_get(f"ta:{key}", _ttl(completed))
         if cached is not None:
             return cached
 
         return await _deduped(
-            f"ta:build:{ticker}", lambda: self._build_analysis(ticker, is_crypto)
+            f"ta:build:{key}", lambda: self._build_analysis(ticker, is_crypto, completed)
         )
 
     async def _build_analysis(
-        self, ticker: str, is_crypto: bool
+        self, ticker: str, is_crypto: bool, completed: Optional[date] = None
     ) -> TechnicalAnalysisResponse:
 
-        df_daily = await self._fetch_daily_ohlcv(ticker)
+        df_daily = await self._fetch_daily_ohlcv(ticker, completed)
         df_weekly = self._daily_to_weekly(df_daily, is_crypto=is_crypto)
 
         daily_result, daily_gauge, _, _ = self._compute_timeframe_signal(df_daily)
@@ -366,7 +417,7 @@ class TechnicalAnalysisService:
             gauge_value=round(overall_gauge, 4),
         )
 
-        _cache_set(f"ta:{ticker}", response)
+        _keep_with_frame("ta", ticker, completed, response)
         return response
 
     async def get_analysis_detail(
@@ -382,20 +433,23 @@ class TechnicalAnalysisService:
         # exact trap; this copy of the heuristic simply never got the fix.
         is_crypto = detect_asset_class(ticker) == "crypto"
 
-        ttl = _CACHE_TTL_CRYPTO if is_crypto else _CACHE_TTL
-        cached = _cache_get(f"ta_detail:{ticker}", ttl)
+        # Read once, as in `get_analysis`.
+        completed = _completed_session(is_crypto)
+        key = _session_key(ticker, completed)
+        cached = _cache_get(f"ta_detail:{key}", _ttl(completed) + _SHEET_GRACE)
         if cached is not None:
             return cached
 
         # Same shield as `get_analysis`: N sheets opened at once build ONE response.
         return await _deduped(
-            f"ta_detail:build:{ticker}", lambda: self._build_analysis_detail(ticker, is_crypto)
+            f"ta_detail:build:{key}",
+            lambda: self._build_analysis_detail(ticker, is_crypto, completed),
         )
 
     async def _build_analysis_detail(
-        self, ticker: str, is_crypto: bool
+        self, ticker: str, is_crypto: bool, completed: Optional[date] = None
     ) -> TechnicalAnalysisDetailResponse:
-        df_daily = await self._fetch_daily_ohlcv(ticker)
+        df_daily = await self._fetch_daily_ohlcv(ticker, completed, _SHEET_GRACE)
         df_weekly = self._daily_to_weekly(df_daily, is_crypto=is_crypto)
 
         _, _, ma_list, osc_list = self._compute_timeframe_signal(df_daily)
@@ -414,32 +468,34 @@ class TechnicalAnalysisService:
             weekly_oscillators=weekly_osc_list,
             weekly_oscillators_summary=_count_summary(weekly_osc_list),
             # Extras
-            pivot_points=self._compute_pivot_points(df_daily),
+            pivot_points=self._compute_pivot_points(df_daily, completed),
             volume_analysis=self._compute_volume_analysis(df_daily),
             fibonacci_retracement=self._compute_fibonacci(df_daily),
-            support_resistance=self._compute_support_resistance(df_daily),
+            support_resistance=self._compute_support_resistance(df_daily, completed),
         )
 
-        _cache_set(f"ta_detail:{ticker}", response)
+        _keep_with_frame("ta_detail", ticker, completed, response)
         return response
 
     # ── Data Fetching ──────────────────────────────────────────
 
-    async def _fetch_daily_ohlcv(self, ticker: str) -> pd.DataFrame:
-        """~600 calendar days of daily OHLCV, cached and shared across both endpoints.
+    async def _fetch_daily_ohlcv(
+        self, ticker: str, completed: Optional[date] = None, grace: float = 0
+    ) -> pd.DataFrame:
+        """`_HISTORY_DAYS` calendar days of daily OHLCV, one frame for both endpoints.
 
-        `get_analysis` and `get_analysis_detail` cache their RESULTS separately but were
-        each fetching their own copy of this identical frame, so a user who opened the
-        Analysis tab and then tapped through to the detail sheet paid for two 600-day
-        histories. One key, one fetch, 1h TTL (they are daily bars).
+        ``completed`` is part of the key: a frame fetched at 3:50 PM holds the day's
+        unfinished bar, and at 4:35 PM it would pass for the finished one.
         """
-        ohlcv_key = f"ta_ohlcv:{ticker}"
-        cached = _cache_get(ohlcv_key, _OHLCV_TTL)
+        ohlcv_key = _frame_key(ticker, completed)
+        cached = _cache_get(ohlcv_key, _ttl(completed) + grace)
         if cached is not None:
             return cached
         df = await _deduped(ohlcv_key, lambda: self._fetch_daily_ohlcv_uncached(ticker))
         if df is not None and not df.empty:
             _cache_set(ohlcv_key, df)
+            for name in ("ta", "ta_detail"):         # made from the frame this one replaces
+                _cache.pop(f"{name}:{_session_key(ticker, completed)}", None)
         return df
 
     async def _fetch_daily_ohlcv_uncached(self, ticker: str) -> pd.DataFrame:
@@ -983,9 +1039,23 @@ class TechnicalAnalysisService:
     # ── Detail computations ───────────────────────────────────
 
     @staticmethod
-    def _compute_pivot_points(df: pd.DataFrame) -> PivotPointsData:
-        """Classic pivot points from the prior day's H/L/C."""
-        prev = df.iloc[-2] if len(df) >= 2 else df.iloc[-1]
+    def _compute_pivot_points(
+        df: pd.DataFrame, completed: Optional[date] = None
+    ) -> PivotPointsData:
+        """Classic pivot points from the H/L/C of the newest FINISHED daily bar.
+
+        ``completed`` is the newest finished session (`_completed_session`). The second-newest
+        row is that bar only while today's is still forming: from the close until the next
+        open the newest row is the finished one, and Apple's "resistance" sat below its own
+        price (2026-12-27). A coin (None) never closes, so its newest row always forms.
+        """
+        if completed is not None:
+            finished = df[df.index < pd.Timestamp(completed) + pd.Timedelta(days=1)]
+        else:
+            finished = df.iloc[:-1] if len(df) >= 2 else df
+        if finished.empty:
+            return PivotPointsData(method="Classic Method", levels=[])
+        prev = finished.iloc[-1]
         # The df is dropna'd on `close` only (see _fetch_daily_ohlcv), so a bar can
         # carry a NaN high/low (pd.to_numeric coerced a missing/non-numeric field).
         # A raw float(NaN) here would poison every REQUIRED PivotPointLevel.value (and
@@ -994,7 +1064,8 @@ class TechnicalAnalysisService:
         h = _safe_float(prev["high"])
         l_ = _safe_float(prev["low"])
         c = _safe_float(prev["close"])
-        if h is None or l_ is None or c is None:
+        # At one price all day (a thinly traded listing) all seven levels are that price.
+        if h is None or l_ is None or c is None or h <= l_:
             return PivotPointsData(method="Classic Method", levels=[])
 
         pivot = (h + l_ + c) / 3
@@ -1014,7 +1085,9 @@ class TechnicalAnalysisService:
             PivotPointLevel(name="S2", value=_round_price(s2), level_type=PivotLevelType.SUPPORT),
             PivotPointLevel(name="S3", value=_round_price(s3), level_type=PivotLevelType.SUPPORT),
         ]
-        return PivotPointsData(method="Classic Method", levels=levels)
+        # After a very wide day the outer supports fall below zero, where no price can be.
+        return PivotPointsData(
+            method="Classic Method", levels=[level for level in levels if level.value > 0])
 
     @staticmethod
     def _compute_volume_analysis(df: pd.DataFrame) -> VolumeAnalysisData:
@@ -1150,11 +1223,15 @@ class TechnicalAnalysisService:
         return FibonacciRetracementData(timeframe=basis, levels=levels)
 
     def _compute_support_resistance(
-        self, df: pd.DataFrame
+        self, df: pd.DataFrame, completed: Optional[date] = None
     ) -> SupportResistanceData:
-        """Derive S/R levels from pivot points."""
-        current_price = float(df["close"].iloc[-1])
-        pivot_data = self._compute_pivot_points(df)
+        """Derive S/R levels from pivot points, on the side of the price they belong to.
+
+        A level the price has already passed is left out: a "resistance" below the price is
+        not one. The Pivot Points card still lists all seven."""
+        # Rounded like the levels, so a price sitting exactly on one still counts.
+        current_price = _round_price(float(df["close"].iloc[-1]))
+        pivot_data = self._compute_pivot_points(df, completed)
 
         strength_map = {
             "R1": LevelStrength.WEAK,
@@ -1170,13 +1247,13 @@ class TechnicalAnalysisService:
 
         for level in pivot_data.levels:
             strength = strength_map.get(level.name, LevelStrength.MODERATE)
-            if level.level_type == PivotLevelType.RESISTANCE:
+            if level.level_type == PivotLevelType.RESISTANCE and level.value >= current_price:
                 resistance.append(
                     SupportResistanceLevel(
                         name=level.name, value=level.value, strength=strength
                     )
                 )
-            elif level.level_type == PivotLevelType.SUPPORT:
+            elif level.level_type == PivotLevelType.SUPPORT and level.value <= current_price:
                 support.append(
                     SupportResistanceLevel(
                         name=level.name, value=level.value, strength=strength
@@ -1184,7 +1261,7 @@ class TechnicalAnalysisService:
                 )
 
         return SupportResistanceData(
-            current_price=_round_price(current_price),
+            current_price=current_price,
             resistance_levels=resistance,
             support_levels=support,
         )

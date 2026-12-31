@@ -32,6 +32,7 @@ FILES = {
     "vm": "ViewModels/InvestorPathViewModel.swift",
     "chat": "ViewModels/ChatViewModel.swift",
     "screen": "Views/Screens/AIChatScreen.swift",
+    "subject": "Models/ChatConversationModels.swift",
 }
 
 
@@ -280,7 +281,9 @@ def the_same_question_is_not_paid_twice(s):
            "startNewConversation(")
     fn = _block(s["chat"], "func isAnswering(")
     assert "messages.contains { $0.role == .assistant }" in fn, "a question that failed must be askable again"
-    assert "case .journeyLesson: return ref" in s["screen"]
+    # The lesson's title names the chat on its chip, by the rule the history row uses too.
+    assert "case .journeyLesson: return ref" in _block(s["subject"], "func subjectLabel(")
+    assert "subjectLabel(referenceId: viewModel.currentReferenceId)" in s["screen"]
 
 
 CHECKS = [v for k, v in list(globals().items())
@@ -332,6 +335,7 @@ MUTANTS = [
     (a_held_question_ends_with_its_chat, "chat", "dropRefusedSeed() dropHeldSend() if", "dropRefusedSeed() if"),
     (every_question_is_counted_once, "chat", "Analytics.shared.track(.chatSent", "Analytics.shared.track(.other"),
     (the_same_question_is_not_paid_twice, "chat", "messages.contains { $0.role == .assistant }", "!messages.isEmpty"),
+    (the_same_question_is_not_paid_twice, "subject", "case .journeyLesson: return ref", "case .journeyLesson: return nil"),
 ]
 
 

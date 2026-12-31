@@ -633,7 +633,7 @@ def test_legacy_managers_split_by_the_ten_percent_rule():
     assert [o["name"] for o in officers] == ["B", "C", "D", "E", "F"]
     html = render_html(build_context({"key_management": km}))
     sec = _section(html, "Key Management", "<!-- ═══")
-    assert "Top Holders" in sec and "Officers" in sec and ">G" in sec and ">D" in sec
+    assert "Top Individual Holders" in sec and "Officers" in sec and ">G" in sec and ">D" in sec
 
 
 @pytest.mark.parametrize("km, holders, officers", [
@@ -651,7 +651,7 @@ def test_one_list_takes_the_full_width_and_no_dash_column():
     html = render_html(build_context({"key_management": {"officers": [{"name": "CEO Person",
                                                                        "title": "CEO"}]}}))
     sec = _section(html, "Key Management", "<!-- ═══")
-    assert "Top Holders" not in sec and "Officers" in sec
+    assert "Top Individual Holders" not in sec and "Officers" in sec
     assert '<td class="col-l" style="width:100%;padding-right:0">' in sec
     assert '<div class="no-data">—</div>' not in sec
     html = render_html(build_context({"key_management": {"top_holders": [], "officers": []}}))

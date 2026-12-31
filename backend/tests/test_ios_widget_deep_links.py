@@ -977,8 +977,10 @@ _PRESENTATIONS = ("sheet", "fullScreenCover", "popover", "alert", "confirmationD
                   "narratedCoreReader", "holdingRemovalQuestion")
 # Modifiers that take a `$binding` and present nothing: a focus binding, and the Alerts inbox's
 # row builder (`NotificationInboxSection.rows`), whose bindings are the selection that
-# `AlertsTabContent` presents and resets itself. `gesture`: a drag's `.updating($isDragActive)`.
-_NOT_PRESENTATIONS: frozenset[str] = frozenset({"focused", "rows", "gesture", "updating"})
+# `AlertsTabContent` presents and resets itself. `gesture`: a drag's `.updating($isDragActive)`;
+# `simultaneousGesture`: the back swipe's `.updating($isSwipingBack)`.
+_NOT_PRESENTATIONS: frozenset[str] = frozenset(
+    {"focused", "rows", "gesture", "simultaneousGesture", "updating"})
 
 
 def _call_args(src: str, open_paren: int) -> str:

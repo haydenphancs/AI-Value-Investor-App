@@ -90,7 +90,7 @@ struct SignalHolder: Identifiable {
     let whaleId: String?             // non-nil → tappable → WhaleProfileView
     let name: String
     let subtitle: String
-    let dateText: String             // "Q2 2026 13F" / "Traded Jun 1 · Disclosed Jun 30"
+    let dateText: String             // "Q2 2026 13F" / "Traded Jun 1, 2026 · Disclosed Jun 30, 2026"
     let primaryText: String          // right headline (allocation move / range)
     let secondaryText: String        // right secondary (~$ est / owner)
     var isTappable: Bool { whaleId != nil }
@@ -105,12 +105,13 @@ struct SignalTickerDetail {
     let holders: [SignalHolder]
 
     var isEmpty: Bool { holders.isEmpty }
-    /// Header sub-line under the ticker.
+    /// Header sub-line under the ticker. Congress is listed by the day a trade was DISCLOSED,
+    /// which can be years after it was made, so nothing here says the members are buying now.
     var subtitleLine: String {
         switch kind {
         case "whale": return "Funds accumulating"
         case "ceo": return "CEO open-market buys"
-        default: return "Members buying"
+        default: return "Members who disclosed buys"
         }
     }
     /// Honest empty-state copy.
@@ -118,7 +119,7 @@ struct SignalTickerDetail {
         switch kind {
         case "whale": return "No tracked funds are currently adding \(symbol)."
         case "ceo": return "No CEO open-market purchases of \(symbol) in the last 30 days."
-        default: return "No congress members bought \(symbol) in the last 30 days."
+        default: return "No member of Congress disclosed buying \(symbol) in the last 30 days."
         }
     }
 }
@@ -241,7 +242,7 @@ enum SignalDetailFormat {
         return "Q\(quarter) \(year) 13F"
     }
 
-    /// "Traded Sep 18 · Filed Sep 20" — a Form 4 is FILED, not "disclosed" like a PTR.
+    /// "Traded Sep 18, 2026 · Filed Sep 20, 2026" — a Form 4 is FILED, not "disclosed" like a PTR.
     static func insiderDate(traded: String?, filed: String?) -> String {
         var parts: [String] = []
         if let t = shortDate(traded) { parts.append("Traded \(t)") }
@@ -256,7 +257,9 @@ enum SignalDetailFormat {
         return parts.joined(separator: " · ")
     }
 
-    // "yyyy-MM-dd" → "MMM d" in a fixed zone (calendar date never shifts with device TZ).
+    // "yyyy-MM-dd" → "MMM d, yyyy" in a fixed zone (calendar date never shifts with device TZ).
+    // Carries the YEAR: members disclose trades years late, and "Traded Mar 5" for a trade of
+    // 2020 read as this March. Its spaces do not break, so a line that wraps keeps a date whole.
     private static let isoParser: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -268,7 +271,7 @@ enum SignalDetailFormat {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = TimeZone(identifier: "UTC")
-        f.dateFormat = "MMM d"
+        f.dateFormat = "MMM\u{00A0}d,\u{00A0}yyyy"
         return f
     }()
     private static func shortDate(_ iso: String?) -> String? {

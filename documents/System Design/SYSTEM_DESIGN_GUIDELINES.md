@@ -217,8 +217,9 @@ after a restart, `get_filing_document`) for the company's PREVIOUS release, whos
 one's as raised or lowered.
 Since 2026-12-25 it also serves the share-class check behind the market cap
 (`app/services/company_shares_service.py`, §7.1): the submissions record and the cover page (`R1.htm`)
-of the newest 10-Q, 10-K, 20-F or 40-F and, for a company with one class whose count looks old, the
-cover counts of its earlier filings (`get_company_concept`, taxonomy `dei`).
+of the newest 10-Q, 10-K, 20-F or 40-F and, when FMP's count looks old, the cover counts of the
+company's earlier filings: `get_company_concept` (taxonomy `dei`) with one class, their own cover
+pages (at most five) with several, for which SEC keeps no such history.
 
 And `apple_id` (Sign in with Apple's REST API, 2026-11-26, SOC-04): `/auth/token` to exchange the
 single-use authorization code an app ≥ 1.04 sends with `/auth/oauth`, and `/auth/revoke` at account
@@ -404,6 +405,11 @@ The redesigned Home tab (`HomeDashboardView`) is fed by ONE aggregation endpoint
    New/Increased) in each current fund's latest 13F, never a portfolio-weight change, and
    earnings shockers reads the calendar one ET day per call (FMP truncates a multi-day
    answer at 4,000 rows, newest dates kept), skipping digit-shifted EPS and non-common lines.
+   Since 2026-12-28 the list behind Congressional Buys shows, for each member, the newest trade of
+   their newest filing, and its subtitle names the year when the trade is more than a year older
+   than its disclosure ("Representative (GA-07) · 2020 trade"): a filing can report trades from
+   years ago. A trade date that cannot be right (before 1990, or after its own disclosure) is left
+   out.
 4. **Emerging Frontiers themes** — megatrend cards from the `trending_themes`
    Supabase table (server-editable → no app release), with a per-theme drill-down at
    `GET /home/themes/{slug}` → `ThemeDetailResponse`. Since migration 174 (2026-09-23)
@@ -1378,7 +1384,8 @@ and no `userMessage` property. Its 24 cases group by what the user can DO about 
 
 Properties: `title`, `message`, `suggestedAction` (**non-optional** — every error names an action,
 even if that action is "dismiss"), plus the predicates `isRetryable`, `isCancellation`,
-`isExpectedOffline`, `isAuthError`.
+`isExpectedOffline`, `isAuthError`. `actionTitle` holds the words on the notice's button: the action's
+own title, except "Add Credits" for missing credits, because `.upgrade` opens the credit packs.
 
 Two rules that have each been violated in production and are now pinned by tests:
 
@@ -1641,7 +1648,11 @@ last good answer (`_alerts_with_memo`, same watchlist generation, 15 min). Any o
 answer `complete: false`: never cached, and the app re-asks after 2.5, 2.5, 5 and 10 s, at most four
 times in a row (a re-ask that failed counts and is followed by the next), and again on a pull or when
 the user comes back to the tab (`TrackingViewModel.scheduleFeedCatchUp`); the 30-second
-poll still builds the feed only while a price can move. A build cancelled before its deadline cancels
+poll still builds the feed only while a price can move. `complete` speaks for the whole answer, so a
+second field says what the Alerts tab needs: `upcoming_known` is false when the earnings calendar could
+not be read, or a day of its window never was and no report was found (`_HeldAfterFailure`), or that
+section was cut off with no earlier answer to stand in. "Nothing scheduled" is shown only when it is
+true (2026-12-30). A build cancelled before its deadline cancels
 its sections, as the gather did, and logs one that had already failed. The log names the rows held
 back (`[Tracking] feed for user … answered at its … budget`) and any shared read that took 3 s or more
 (`[shared_reads:…] read for <ticker> took …`). The pools and detached sections are cancelled at
@@ -2233,9 +2244,12 @@ filing to the next, so nothing keeps a list of companies. The rule is pure
   quarterly statement has over 2% more shares (about one company in nine), the counts per class are
   read from the filing's own cover page on SEC, once per company and quarter.
 - **When it repairs.** Only when the filing explains the gap: FMP's count is one of the page's
-  classes and the statement sides with all of them together; or the company has one class, FMP's
-  count is below every count it filed in the last 400 days while that count was rising, and the
-  newest page and statement agree. The statement alone never overrules FMP: it is a quarter's
+  classes and the statement sides with all of them together; or FMP's count is OLD: below every
+  count the company filed in the last 400 days while that count was rising, with the newest page and
+  statement agreeing. With several classes (2026-12-28) the counts compared over the year are all
+  classes together, because one can grow by taking over another, and the cap then counts the listed
+  class or every class, whichever the statement sides with (NuScale: FMP on 298M shares, the filings
+  on 411M). The statement alone never overrules FMP: it is a quarter's
   average, higher than today's count after a buyback, and a second class with votes but no share in
   the earnings (an "Up-C") is in neither. A class of 5% or more that is missing and that nobody can
   place leaves the cap OUT; it is never guessed. A class with its own ticker counts at its own price.
@@ -2262,6 +2276,50 @@ filing to the next, so nothing keeps a list of companies. The rule is pure
 It costs no FMP call, except one shared price lookup when a second class's own ticker is not in the
 price table. Pinned by `tests/test_share_classes.py` (the rule, on SEC's own pages),
 `tests/test_share_class_cap_wiring.py` (every reader of a cap) and the service's own test file.
+Raise `RULE_VERSION` with any change that can answer differently, and name in `_ASKED_AGAIN` the reasons
+of older rows the new rule may answer another way: those rows are not read and SEC is asked again. The
+others stay, or every list would show FMP's count until somebody opens the company's page.
+
+**One free float, one short-interest percentage (2026-12-28, `app/services/free_float.py`).** Home and
+the stock page divided the same FINRA count by FMP's float, each by its own copy of it, from
+different days: 97.3% on one, 85.60% on the other. `newest_float_row` now remembers FMP's newest
+shares-float row per ticker (process memory, no I/O) and hands it to Home, the page and its fallback
+(`GET /stocks/{ticker}`), the Holders build, the report and Ask Cay AI, whoever read it first. Newest by the row's OWN date, never by when
+it was read: a day-old bundle can be opened a minute after Home read today's row. The percentage is
+refused above 100%, on a float larger than the company's own share count, and, from 40% up, on a row
+that counts less than two thirds of the shares behind the market cap (it is from before new shares
+were issued): the page then says "N/A", Home leaves the stock out and the chat states no figure.
+Pinned by `tests/test_app_check_2026_12_28_short_interest.py`.
+
+**Institutions: the net, never what was bought and sold (2026-12-28).** A 13F shows positions at the
+quarter's end, so over all filers only the NET change in shares is known, and how many filers added
+and trimmed. A split into shares bought and shares sold was estimated from those two counts until
+then, and came out near 3:2 for almost every company. A quarter now carries its net on one side
+(`HoldersService._net_sides`); stored rows are read by their `net_flow`. No counts for a quarter with
+a stock split, where nearly every holder reads as "added" (KLAC's 10:1: 3,012 of 3,139), nor with a
+share adjustment nobody could name (a 5% stock dividend does the same), and none at all when that
+could not be checked (`_quarters_without_counts`, answered from the split look-up's cache). Pinned by
+`tests/test_app_check_2026_12_28_institutions.py` and `tests/test_ios_app_check_2026_12_28_institutions.py`.
+
+**Support and resistance describe the newest finished session (2026-12-28,
+`technical_analysis_service.py`).** FMP's daily history carries the running session as a normal row,
+so the levels were read from the second-newest row at every hour. From the close until the next open
+they were one trading day behind, and an answer built at 3 PM was served for 12 hours. The newest
+session that ended at least 30 minutes ago (`_completed_session`, from `market_hours`: half days,
+holidays, weekends) now picks the bar, and its date is part of the cache keys of the gauge, the
+detail and the price history, so no answer outlives a close. Within a session the gauge and the sheet
+behind it are made from ONE price history and end with it (`_keep_with_frame`), so the page can no
+longer say "Sell" above a sheet with more Buy than Sell. The history holds the running session's
+growing bar, so while the market is open it is read again after an hour (`_CACHE_TTL_RUNNING`): at
+most one FMP call per ticker and hour in which somebody looks at it. The sheet takes a history 15
+minutes longer (`_SHEET_GRACE`), so a tap on the gauge does not swap the numbers under it. After the
+close one history serves 12 hours. A coin never closes and keeps the day before the forming one (4
+hours). Key Support & Resistance leaves out a level the price has
+already passed; Pivot Points lists all of them. A day at one price gives no levels, and a level
+below zero is left out. The app
+judges the card once more by the price on its own screen (`SupportResistanceData.at(livePrice:)`),
+because the answer can be an hour old while the market is open. Pinned by
+`tests/test_app_check_2026_12_28_numbers.py` and `tests/test_ios_app_check_2026_12_28_levels.py`.
 
 **A partial build is served, never stored (Financials tab, 2026-09-30).** Each of the six
 Financials services (earnings, growth, profit power, health check, revenue breakdown,
@@ -2375,7 +2433,10 @@ summary already fetched, else the profile) → `is_equity_line` (the same `is_co
 as the Home CEO Buys card: common AND ordinary shares; a "common stock" substring test had
 hidden every "Ordinary Shares" filer and kept warrants; ADS lines stay out of the share-counting
 surfaces) → `supersede_form4_amendments` (a Form 4/A replaces the lines it restates instead of
-adding to them) → one date-string 365-day cutoff. The window is fetched through the fail-closed
+adding to them) → one date-string 365-day cutoff. The report then counts trades, not lines: one
+person, one trade day, one direction (`count_insider_trades` for the table, `merge_same_day_trades`
+for its list); shares and dollars still add up every line, and the Holders tab keeps one row per
+line. The window is fetched through the fail-closed
 `get_insider_trades_since(symbol=…)`: a failure or a lost page is DEGRADED, never "no insider
 activity" — holders serves it for 5 minutes without pinning it and flags its insider list and
 chart `unavailable` (iOS: "couldn't be loaded"; the Overview card shows "—"), and the report
@@ -2413,6 +2474,19 @@ float figure chat states (`ownership_detail.float_*`: the shares-float row the b
 reads, which `insiders_percent` = 100 − free float is computed from too) and each congressional
 disclosure's filing date (`disclosure_date`, additive on the wire). Every Holders row rebuilds
 from FMP on its first read after the deploy.
+People who have left are off it (2026-12-28, payload_version 11).
+`_insider_holdings.without_former_insiders` takes a person off the Top 10 Insiders sheet and Key
+Management when somebody else now files under a title only one person can hold (CEO, CFO, COO, the
+same Chief ... Officer, the same particular president), or when a regular filer has been silent for
+more than 400 days while at least eight others filed within a year. Never the CEO the company
+profile names, never a 10 percent owner, never everybody. Each removal is logged with its reason.
+The rule also takes off chiefs who only moved to another post, until their next Form 4. Measured
+(monthly replay of 101 companies since 2017): of 151 people removed because of their post, 34 filed
+for the company again (12 of the 29 whose last role also said director), mostly after one to four
+months; of 497 removed for their silence, 16 did. The omission is accepted: the title on file is no
+longer true, "former CEO" would be untrue for a co-CEO, and 17 of those 29 never filed again. The
+holdings Ask Cay AI reads still name them. Pinned by
+`tests/test_app_check_2026_12_28_report_people.py`.
 
 Three tables added by the 2026-09 FMP-entitlement rebuild follow the same rule.
 `market_close_snapshot` holds two SETTLED sessions per symbol — the official
@@ -3078,6 +3152,25 @@ grounding, §2 "No Google Search grounding"; a stored `tam_scope='global'` row r
 - **Key Management.** A 13D/13G filing is identified by the filer's NAME (FMP's `cik` is the issuer's),
   newest per person, and is used only while it still describes the holder: within 24 months, or still
   agreeing with shares outstanding for someone on the Form 4 roster; 5%+ for anyone else.
+  Somebody who only signs for a manager is not listed (the same document reports the shares under a
+  manager code IA HC IV IC BK BD EP SA, or the person has no vote on any of them): they belong to
+  the manager's customers. One stake is one row ("shared with 2 others"), and the company,
+  partnership or trust that reports the same shares is named ("10% Owner through Neos Partners,
+  LP"). The same shares are at least 90% of the person's count, and within 1% of that count or of
+  the votes the person shares: one filing can cover a dozen funds, and a near count can be another
+  signer's. Smaller entities that add up to 90% read "through several entities", but never for
+  somebody who votes a tenth of the stake alone (a company and its parent report the same shares, so
+  the sum proves nothing there). When the filing names no entity and 90% of the votes are shared,
+  the title ends in ", votes shared with others"; never for an officer, who shares them with his
+  family's trusts. The list holds people only, so no prompt may say that there is no dominant holder;
+  the insight gets the percent held outside the float (from 20%) and the largest 13F holder (from 5%)
+  when they are known (`_ownership_base`). An officer or director whose listed stake an entity holds
+  keeps the office and names the entity ("director, 10% Owner through Public Investment Fund", when
+  the person alone votes less than a tenth of it). The size in a title follows the percent the row
+  prints, not the filed one it disagrees with; under 5% the title gives no size ("director, shares
+  held through Critical Minerals Trust"). A title fits three lines of the app's row
+  (`_KM_TITLE_CHARS`): a longer entity name is cut at a word. The table is called "Top Individual
+  Holders".
 - **Price movement.** An event anchors the card only when its own move is at least the window's tier and
   the shares did not react the other way. Code, not the model, decides whether a headline or a report
   can be the cause; the prompt only carries the answer.
@@ -5288,7 +5381,11 @@ replay).
 build that decodes only `{label, detail}` shows a plain "Web · Reuters" pill. The service builds at
 most five, one per host; `app/api/v1/endpoints/chat.py::_merge_web_pills` places them after the
 base pills, safe URLs only, one per host (`www.` folded) and per publisher name (shipped builds key
-a pill on `label|detail`). The stream door forwards a `tool_start {name: "web_search"}` frame (the
+a pill on `label|detail`). The base pills are the screen's own, "Price data" when the prompt itself
+holds the live quote, and one per data tool that delivered ("Company financials · KO",
+`chat_tools.with_data_pill`): at most `MAX_BASE_PILLS` (11), so that with
+the five web pills the list never passes the 16 the app draws (`ChatSource.maxPills`). The stream
+door forwards a `tool_start {name: "web_search"}` frame (the
 live "Searching the web…" status; a replayed call, a deferred automatic call and every other
 tool's start are not forwarded), marks a `tool_step` with `skipped: true` when no search
 the user can be told about ran (capped, disabled, unavailable, refused, deferred or timed out — a
@@ -5701,6 +5798,24 @@ hid every card over an empty window. Now:
   ("Why Joby, Archer…") is left to the prompt's ATTRIBUTION rule; a ~6 h FMP refresh outage can turn an
   article card into a web-only one (the feed shows no articles either).
 
+**A card that is days old says so (2026-12-28).** Nothing rewrites a card while the market is
+closed, and no AI call is spent to do it. `GET /updates/feed` badges an ordinary AI card with the
+widest of three windows: its corpus window (48 h when none of its own stories is left on the page),
+its cited sources, and its own AGE (`window_for_age`: 24, 48, 72 or 96 h). It also sends
+`newer_stories`, the news about the scope on the first page that came out after `generated_at`
+(`count_newer_stories`; null on the headline list and when the card's time is unknown). From three
+on, builds from 1.06 say "newer stories below" where they said "up to date". Move cards and web-only
+cards keep their own badge rules. The Market card may not give a stock index's percentage move over
+more than one session. Its writer is told so (`_INDEX_MOVE_RULE`, no `PROMPT_VERSION` bump: that
+would rewrite every ticker's card), and code checks the answer (`insight_index_moves.
+index_period_moves`): the sentence is dropped when the card is written, inside the same two model
+calls, and when a stored card is read. A stretch of time belongs to a figure only when nothing but
+small words stand between the two; one farther away counts only for a figure of 5% or more, and
+never beside a named day; a mark that was passed or was not ("its third drop of more than 1%") is no
+move. The sentences that decide it, good and bad, are in `tests/data/index_move_sentences.txt`: a
+new wording goes there first. Ticker cards keep the price rule. Pinned by `tests/test_app_check_2026_12_28_numbers.py` and
+`tests/test_ios_app_check_2026_12_28_numbers.py`.
+
 ### 9b.11 Chat data tools — Caydex's figures first
 
 *(Added 2026-10-08/09: the "Caydex data first" audit.)* TestFlight 1.0 (11): in an Updates chat on
@@ -5878,7 +5993,7 @@ activity list; 12 months from its own summary); the institutional change per lar
 quarter's other large changes and its flow; the float, shares outstanding and free float from the
 build's ONE shares-float read, with the insiders' percentage derived from that same figure (§7.1
 "One insider roster"); short interest by the Key Stats rule
-(`stock_overview_service.short_percent_of_float`), waited on briefly and otherwise omitted with a
+(`free_float.short_percent_of_float`, §7.1), waited on briefly and otherwise omitted with a
 note; the 13D/13G gap, named as "not in this answer", never "none"; and a foreign-issuer note when no
 Form 4 filer was found and the cached profile says non-US or ADR (such insiders may be exempt from
 Form 4). Trades are worded from one code table (`_insider_common.plain_transaction_phrase`): an F
@@ -6100,6 +6215,17 @@ carry; and the "filings context" wording appears only while chat RAG is on.
 **Measured, not yet enforced.** `CHAT_GROUNDING` (§9.3 LLM09) logs, per answer, how many of its
 numbers this data grounds. Its two-week baseline starts with the deploy; an enforced note waits on
 that baseline and an 80% precision check on hand-labelled turns.
+
+**A fund's card, and what a chat is about (2026-12-28).** A fund's price card states no market cap:
+the quote's figure is what its listed shares trade for, not what the fund holds (QQQM: $75.7B beside
+about $114B). `total_assets` is sent only from fund data the app already holds, in the card's own
+currency, and never by a new data call (`ChatService._cached_fund_assets`). Cards stored before that
+day are corrected when the chat is read (`app/api/v1/endpoints/chat.py::_with_todays_cards`): a fund's loses
+that figure, and one stored without a trading volume gets it back as 0, because the app draws no card
+without it. The row itself is left as written. The list of chats carries `subject_name` ("Oracle Corporation"), read from
+the price list in memory only, so the history search finds a chat by its company, and
+`subject_aliases`, what people also call it ("google", from `search_name_index.EVERYDAY_COMPANIES`). The
+names outlive a price list that cannot be rebuilt (`price_service.peek_universe`); a price never does.
 
 ### 9b.11a Answer first: Cay AI answers the question asked (2026-12-10)
 
@@ -7485,9 +7611,12 @@ content outcome is a 200 whose `status` string says what happened: `ready`,
   so, in a code-owned `subtitle` ("Since the week of Nov 16") drawn instead of the week.
   `_with_current_copy` gives a saved summary the same words on read, so no summary is
   rebuilt for them. The app drops the two retired lines as well (`PortfolioDigestRetiredNote`, the
-  same two sentences), so an older server cannot bring them back. The Insight drops a sentence its own rows already show
-  (`sentences.without_row_repeats`: "The Growth rating moved up from …" becomes that move's
-  meaning line); the prompt and the picks are unchanged.
+  same two sentences), so an older server cannot bring them back. The Insight never repeats its rows and
+  never gives a meaning without its cause (2026-12-28, `sentences.with_reasons`): a picked move
+  ("The Growth rating moved up from …") or meaning becomes that point's largest driver, then the
+  meaning when there is room. `sentences.current_text` applies the same rule to a saved summary on
+  read, so none is rebuilt; with no cause saved beside it the sentence is left out. The prompt and
+  the picks are unchanged.
 - **Two cards, one title each** (owner-approved drawing 2026-12-18, split the same day: "move the
   Snapshot rating to the Snapshot card", "use one title only"). The summary's card is "Weekly Top
   Movers": the Insight, then one row per mover with no logo and no bar, its ticker and % in the fonts of
@@ -7565,10 +7694,12 @@ content outcome is a 200 whose `status` string says what happened: `ready`,
 - **The AI Insight** ("Code writes, AI picks"): `services/portfolio_digest_sentences.py` writes
   every sentence from the same comparison — each moved point ("The Profitability rating moved up
   from Soft to Moderate."), the points that stayed, at most two drivers per moved point (a
-  holding's own rating move, one added, one no longer held, one that now counts or no longer
-  counts, or the LARGEST weight shift only when nothing else explains it; only drivers pushing the
-  SAME way), one fixed meaning per point and direction (the ten lines counsel reads; Price adds
-  "not a fair-value estimate"), and the first-summary / no-points / unknown / unread lines. The
+  holding's own rating move, one that had no amount before, one that no longer has an amount (never
+  "added" or "no longer in the portfolio": a cleared holding is still listed), one that now counts or
+  no longer counts, or the LARGEST weight shift only when nothing else explains it; only drivers
+  pushing the SAME way), one fixed meaning per point and direction (the ten lines counsel reads; Price adds
+  "not a fair-value estimate"), offered only when the companies' own ratings did at least half of the
+  move (`AxisChange.by_companies`) and shown only after the company that moved, and the first-summary / no-points / unknown / unread lines. The
   first-summary, no-points and not-compared lines always lead the insight (`with_required`,
   still at most 3), and code's own choice leads with a point that MOVED. Each passes the advice scan
   (`portfolio_ai_compliance.scan_digest_fields`) or is dropped and logged `SENTENCE_REFUSED`. For
@@ -8078,6 +8209,9 @@ such rules stay stored, silent and deletable. The limits (20 active, 3 per ticke
 a rule BECOMES active. The list returns every active rule first, then the newest 40 that are off.
 `format_alert_price` and iOS `PriceAlertDTO.priceLabel` print the same text: up to six significant
 digits under $1. The bell sheet says when "My Price Alerts" is off, and offers to turn it on.
+An above or below alert whose line the price has already passed is accepted, and fires only after the
+price has gone back over it. From build 1.06 the form and the alert's row say so
+(`PriceAlertDTO.alreadyPassed`, the same edges as `evaluate_alert`).
 
 **Price alerts across a stock split (2026-12-19, owner: "Convert and tell them").** A split used to
 read as a crossing: a "below $150" rule on a $300 stock fired on a 3-for-1 split, and a one-shot
@@ -8222,6 +8356,20 @@ stored rows writes no trade group. `congressional_raw_hash` carries
 stored before, under its own date or as a copy a day beside it, and disclosed within 14 days. Readers that treat
 "recently stored" as news use `_whale_row_rules` (a row stored days after its group is a
 backfill; a re-dated repeat is not a new trade).
+What a member HOLDS is not disclosed, so nothing guesses it (2026-12-28):
+`_assemble_group_response` sends a politician's trades with both weights 0.0 (never null: installed
+apps then hide the line) and without the "New positions" and "Exited" lines
+(`_whale_common.without_name_lines`), stored filings included. Each trade goes out with the type
+"Increased" for a purchase and "Decreased" for a sale, whatever is stored: versions 1.0-1.05 fill
+their New and Closed tabs from the type, and these stay empty. The app's trade page offers All,
+Bought and Sold for a politician (`TradeFilterTab.disclosedTrades`), never New or Closed.
+
+**Name lines of a 13F filing (2026-12-28).** "Exited: V, MA, UNH and 13 more"
+(`_whale_common.names_line`) says how many names it leaves out, and a complete list ends in "and" ("Exited: V, MA and UNH").
+Three bare names ("Exited: V, MA, UNH") are an older stored line that was cut without saying so: it is
+completed on read from the filing's own rows, or reads "Largest exits: …" where only the fifty largest
+trades are stored (`complete_name_lines`). Nothing is derived again (`THIRTEEN_F_DIFF_VERSION` and
+`CONGRESS_DERIVATION_VERSION` unchanged); `WHALE_PROFILE_SHAPE` 3 retires the saved profiles.
 
 **The sweep's writes run off the event loop** (`_persist` → `_persist_sync` in a thread), one
 writer per whale at a time (`whale_service.whale_write_lock`, shared with the live profile
@@ -8302,8 +8450,9 @@ always wins, off included. Four rules come with it (`PushDispatchService.decide`
   against the row, and the row goes out in its landing's words (recorded residual).
 - **A row read in the app before its wake ends unbuzzed** (`push_state='failed'`, `last_error`
   "suppressed on flush: read in the app before its wake", no `sent_at`, nothing charged to the
-  cap). A mark-all, which the app sends when the Alerts screen comes on screen, leaves a held row
-  unread (`NotificationInboxService.mark_read`); only a row opened by its id or key is stamped.
+  cap). A mark-all, which the app sends once the Activity list on Alerts has been on the screen
+  (up to 1.05: when Alerts opens), leaves a held row unread (`NotificationInboxService.mark_read`);
+  only a row opened by its id or key is stamped.
 
 The inbox response carries `sent_at`, when the buzz went out, which is the time the phone
 showed; the inbox stays ordered by the claim (`created_at`), so a build that reads only
@@ -12283,6 +12432,13 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-25 | The market cap counts every share class (§7.1 "The market cap counts every share class"; migration 226 `share_class_cache`): when FMP's current share count is below the newest statement's, the counts per class are read from the filing's own cover page on SEC. The cap is repaired only when that page explains the gap, left out when a missing class cannot be placed, and otherwise left as FMP sent it. P/S, P/FCF, the EV multiples, the Altman Z and the payout card's buyback yield follow. Payload versions: Price card 15, Financial Health card 15, Health Check 14, Signal of Confidence 26 | Recorded FMP rows of 322 companies: FMP's current cap counts only the listed class for 14 of them (UPS $86.6B for $98.1B; HOOD, APP, NET, ROKU, ROOT, PLTR, …) and an old count for one with a single class (LCID). Read on the filings' cover pages; FMP's own market-cap history counts every class of all 15. The other 306 do not move (the last of the 322 is a fund, with no company profile) | A list of two-class companies (FMP changes its mind from one filing to the next); the statement's average count for everybody (too high after a buyback, wrong for a class with votes only); FMP's market-cap history (wrong for Berkshire, Meta and Tesla); FMP's `shares-float` (class A only for Meta, whose cap is right); SEC's cover-count facts (published as one total only for companies with one class) |
 | 2026-12-25 | The Trillion Club's market values rest on the company's own share count (§3 item 5; §2, the SEC client's readers): a close of FMP's market-cap history that counts other shares is recounted from the daily price and what the company filed before membership is decided, and a count nothing can vouch for keeps the stored row. About 2 more FMP calls a day. | FMP's cap history was trusted as it came: the club showed Berkshire at $2.17T (right: $1.25T, on its own 2,126M shares), Meta at $2.17T ($1.88T) and Tesla at $1.28T ($1.56T), and the same closes order the cards and decide who is a member | Taking the app's current cap as the truth (it was the wrong one in at least 8 of the 20 companies of 321 where the two differ by over 10%); believing a statement that agrees with the history (FMP builds the history from it); reading every company's prices on every run (over 4 more calls a day); correcting a list of named companies |
 | 2026-12-26 | Two live prices no longer read as a dividend payment (§7.1, the passage on the payout card's yields; `corporate_actions_service._hold_newest_factor`): the newest session's dividend factor is never above 1, and it is 1 where the session before stands there already. A payment made that day is still found. The ETF dividend history reads the same steps | Owner: "Fix the dates", after six payout cards gave 24 December 2026 as the ex-dividend date of a stock that paid nothing that day. While the market is open each price series has its own live price for the session: at 10:35 in New York the two differed for 169 of 318 symbols; for the day before only for Philip Morris, whose dividend came off overnight. Replayed over 9,200 past card days, 94 dates were wrong before and none after. Rejected: ignoring steps of two cents or less (it drops small payments, Itaú's date would have gone back to June, and Trane's false 52 cents would have stayed), and a ceiling of 1 for every session (a split that FMP has restated in one series only would have hidden all the payments before it) |
+| 2026-12-28 | Institutions show their net change only (§7.1 "Institutions: the net, never what was bought and sold"; Holders payload 11, `HoldersService._net_sides`). A quarter carries the whole net on one side and 0 on the other, on the chart and on the Recent Activities card, which draws how many institutions added and trimmed. No counts for a quarter with a stock split or a share adjustment nobody could name. Stored quarters are read by their `net_flow`; nothing was fetched again | App check: "Shares Bought" and "Shares Sold" stood near 3:2 for almost every company because they were estimated from the head counts. A 13F shows a position at the quarter's end, never a trade | Adding up every holder's own change to get a real gross figure (FMP returns 66 to 103% of the filers, and the sum changes sign); keeping the estimate for older app versions; guessing a split quarter from the counts themselves; a column that marks old rows |
+| 2026-12-28 | One free float and one short-interest percentage on every screen (§7.1 "One free float, one short-interest percentage"; `app/services/free_float.py`), and an old share count is proven for companies with several classes too (§7.1 "When it repairs"; `share_classes._judge_old_classes`, `RULE_VERSION` 2) | App check: Wolfspeed read 97.3% on Home and 85.60% on its own page, from two days of the same float; NuScale's market cap and float stood on 298M shares while its filings count 411M | Choosing the newer row by when it was read; checking the float against cap ÷ price (a share quoted in pence would be refused); refusing on the share count alone, without the 40% gate; leaving NuScale's cap out as unclear; comparing the listed class alone over the year (it grew by taking over the other class) |
+| 2026-12-28 | Tracking says only what the data shows. Portfolio Insights gives a meaning only beside the company that moved the point (§9c.1c, `sentences.with_reasons`, `AxisChange.by_companies`); a filing's name lines count what they leave out, and a politician's weights and "New positions" / "Exited" lines are gone (§11.4); the alert cards name their real window ("in the last 14 days", from the constant beside the cutoff; the insider cards add "(largest trade per company)", because their figure counts one trade per company; "in recent filings" for investors), and insider names and titles are cleaned as on the Holders tab (a surname of several words stays in one piece, a company keeps the order it was filed in, the SEC's state tag is dropped) | App check: "the rated stocks now show higher margins" stood on a week in which Intel had only lost its amount; "Exited: V, MA, UNH" hid 13 of 16 names; "0.10% → 0.00%" for a member of Congress was the middle of a disclosed range over a guessed portfolio; "this week" held a sale from 14 December | Rebuilding saved summaries or deriving filings again (both are corrected on read); null instead of 0.0 for the weights (installed apps decode a number); a count for a filing whose trades are stored only in part |
+| 2026-12-28 | The report's insider and price texts say only what the data holds. Insiders: no prompt asks for or allows a reason (`_insider_common.INSIDER_MOTIVE_NOTE`); `guard_key_management_insight` and `guard_insider_headline` remove one that still comes, looked for in the clause that holds the trade: the same words stay when they speak of the company (a routine dividend, shares issued to raise cash), of what nobody knows, or of a sign that is missing because the table shows no such trade. Outside that section a word such as "suggests", "confidence" or "profit-taking" counts only in the clause that tells the trade or one that hangs on it: `_gate_thesis_readings` (bull and bear points), `_gate_factor_readings` (critical factors: title, text and watch) and `_finish_summary` (the executive summary) cut the reading off and keep the fact in front of it, else the table's counts in words take its place. All of this is a second net behind the prompt, not a proof: a freely worded motive can still pass. The first guard also removes a percentage its prompt did not hold; after "more than", "nearly" or "about" it may be one printed unit off, on the side the words allow. The table counts trades, one person, one trade day, one direction (`count_insider_trades`, `merge_same_day_trades`), with an optional number of people. Price card: `expected_band_pct` is ONE sigma, the line between Typical and Notable; older stored reports are halved on read (`report_display_patches`), PDF render version 5; a text that denies any news or event (also "news flow was quiet" or "no filing explains it") is replaced unless the feed was read and empty; one that names what there was ("beyond the recall") or says "in the news that was read" stays | App check of 2026-12-27: Teradyne's sales were called routine estate planning, Tesla's 12.7% move was "larger than usual" beside a normal range of 21.8%, and 67 price lines read as 67 sales | Asking for the motive with a warning; a second news request; a new cache version |
+| 2026-12-28 | The report's owners are the people who own (§7.1 "One insider roster", §7.3 "Key Management"). A person who only signs a big-stake filing for a manager is not listed, one stake is one row, the fund or trust behind a stake is named, people who left are off the list, and no prompt says there is no big holder: the list holds people only | App check: Fidelity's shares stood under Abigail Johnson's name at Nextpower and Sterling, Saudi Arabia's state fund's $802M under one director of Lucid; the text said "no dominant block" where only people had been looked at; Intel still listed its former CEO | Company announcements as a source for departures (none licensed); removing everybody who is silent (at Berkshire a quiet year means nothing); listing funds in the same table (another table, another request) |
+| 2026-12-28 | Three numbers that were no longer true (§7.1 "Support and resistance describe the newest finished session"; §9b.10a "A card that is days old says so"; §3 item 3). Levels use the newest finished session and their caches carry its date; an Insights card's badge covers its own age, `newer_stories` counts what came out after it, and the Market card gives no index move over more than one session; an old Congress trade names its year | App check: Apple's "resistance" stood below its own price from the close until the next open; a card from Thursday said "up to date" above fifty newer stories and "up nearly 7% in the past week" (that week: +1.8%); a trade of March 2020 read "Traded Mar 5" | Rewriting cards while the market is closed (paid calls); hiding an old card (its points are still true); ONLY asking the model to leave index moves out (does not reach stored cards; it is told as well since 2026-12-30); marking the card stale (nothing is coming to replace it); dropping old Congress trades (the disclosure is the news) |
+| 2026-12-28 | A chat says what it is about and what it read (§9b.10 "Pills and the wire", §9b.11 "A fund's card, and what a chat is about", §6.3 `actionTitle`). One pill per data tool that delivered, the same on both doors; one subject rule for the chip and the history rows; no market cap on a fund's card; one notice for a failed question, which returns to the input only when it is proven unsaved | App check: the answer about Coca-Cola's revenue named only "Money Moves article" as its source; two chats called "What's the market mood?" named no company; QQQM showed 75.66B beside $114B; out of credits drew two notices and lost the question | One pill per tool call, delivered or not (an empty read is no source); fetching a fund's assets for the card (a paid call for one row); returning an unconfirmed question to the input (it may have been answered and charged) |
 
 ---
 

@@ -1013,7 +1013,7 @@ def test_the_drill_down_cap_fits_every_fund_a_whale_card_can_count():
 @pytest.mark.parametrize("kind", ["whale", "congress", "ceo"])
 async def test_every_drill_down_windows_on_the_cards_build_time(monkeypatch, kind):
     """A card is up to ~12 h old (24 h while held). Re-windowing its drill-down at the tap let
-    "2 members buying" open onto members aged out of the 30 days in between (the review
+    "2 members disclosed buys" open onto members aged out of the 30 days in between (the review
     reproduced it: a card built at 23:50 UTC, a tap at 00:10 → 0 rows). Every list is now
     windowed on the moment the cards in memory were built."""
     s = _svc()

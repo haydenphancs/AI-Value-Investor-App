@@ -30,6 +30,10 @@ struct PriceAlertRuleRow: View {
     let onToggle: () -> Void
     let onDelete: () -> Void
 
+    /// Nothing brings a deleted rule back, and the trash sits right beside the toggle, so the
+    /// trash asks first.
+    @State private var asksBeforeDeleting = false
+
     /// The server cannot watch this rule: its ticker is delisted, or has no live price.
     private var isPaused: Bool { alert.isPausedForDelisting || alert.hasNoLivePrice }
 
@@ -57,18 +61,29 @@ struct PriceAlertRuleRow: View {
             iconColor: isLive ? AppColors.caution : AppColors.textMuted,
             title: showsTicker ? "\(alert.ticker) · \(alert.summary)" : alert.summary,
             subtitle: alert.quietReason ?? alert.repeatRule.label,
-            footnote: alert.pausedCaption,
+            subtitleLineLimit: nil,
+            // A reason takes the place of "Once" or "Once a day", which then goes down here.
+            footnote: alert.pausedCaption ?? (alert.quietReason == nil ? nil : alert.repeatRule.label),
             trailing: { trailingControls }
         )
         // An inactive rule dims as a WHOLE — text, glyph and controls together. Dimming
         // only the label (the previous behaviour) left a full-strength toggle beside
         // greyed text, which reads as a broken control rather than a paused rule.
         .opacity(rowOpacity)
+        .alert("Delete this alert?", isPresented: $asksBeforeDeleting) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive, action: onDelete)
+        } message: {
+            Text("\(alert.ticker) · \(alert.summary)")
+        }
+        // A tap on a push or widget opens behind a question that stays up.
+        .onPresentationReset { asksBeforeDeleting = false }
     }
 
     @ViewBuilder
     private var trailingControls: some View {
-        HStack(spacing: AppSpacing.md) {
+        // No gap: the trash brings its own room, so its touch area ends where the toggle's starts.
+        HStack(spacing: 0) {
             Toggle("", isOn: Binding(
                 get: { alert.isActive },
                 set: { _ in onToggle() }
@@ -80,10 +95,14 @@ struct PriceAlertRuleRow: View {
             .disabled(isPaused)
             .accessibilityHint(toggleHint)
 
-            Button(action: onDelete) {
+            Button {
+                asksBeforeDeleting = true
+            } label: {
                 Image(systemName: "trash")
                     .font(AppTypography.caption)
                     .foregroundColor(AppColors.loss)
+                    .frame(width: HitSlop.minimumTarget, height: HitSlop.minimumTarget)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Delete alert \(alert.summary)")

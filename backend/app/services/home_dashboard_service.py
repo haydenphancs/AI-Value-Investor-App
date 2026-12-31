@@ -58,6 +58,13 @@ from app.integrations.fmp import get_fmp_client, FMPClient
 from app.integrations.finra_short_interest import get_short_interest
 from app.services.asset_class import trades_extended_hours, resolve_asset_class
 from app.services.crypto_names import display_name_for_row
+from app.services.free_float import (
+    company_count,
+    float_problem,
+    newest_float_row,
+    remembered_float_row,
+    short_percent_of_float,
+)
 from app.services.chart_helper import (
     FULL_SPAN,
     fetch_chart_data,
@@ -283,10 +290,6 @@ _MOVERS_MIN_ABS_CHANGE_PCT = 0.05
 # Bound the shared profile fan-out. Sized to fit the WHOLE in-play universe
 # (≈ filtered gainers + losers + most-actives, ~65–90), so most-actives — the
 # source of "real down names" that backfill Top Losers — aren't truncated.
-# Short % of float above this is treated as bad data and dropped — a stale FMP
-# float vs a post-reverse-split FINRA shares_short can yield absurd ratios
-# (e.g. WOLF computing 435%). Genuine values essentially never exceed 100%.
-_SHORT_PCT_SANITY_MAX = 100.0
 # The card computes % of float as FINRA shares_short / CURRENT FMP float. A stale
 # settlement date against a current float yields a misleading ratio, so a FINRA/
 # Nasdaq print whose settlement is older than this is dropped. FINRA publishes
@@ -298,7 +301,9 @@ _SHORT_MAX_SETTLEMENT_AGE_DAYS = 60
 # before applying the market-cap floor — covers the 10 floor-passers in realistic
 # cases while bounding the per-build quote burst (rate hygiene under the pre-warm).
 _SHORT_QUOTE_CANDIDATES = 25
-_FLOAT_TTL_SECONDS = 86_400                 # 24h in-mem float cache (float moves slowly)
+# How long a remembered float row is used without asking FMP (it moves slowly; the memory is
+# `free_float`'s, shared with the stock page, so the two show one percentage).
+_FLOAT_TTL_SECONDS = 86_400
 
 
 # ── Emerging Frontiers (server-driven Trending Themes) config ─────────
@@ -842,27 +847,12 @@ def _rvol(volume: Any, avg_volume: Any) -> Optional[float]:
 
 
 def _short_pct(shares_short: Any, float_shares: Any, precomputed_pct: Any) -> Optional[float]:
-    """Short interest as % of float. Mirrors ``stock_overview_service``: PRIMARY =
-    ``shares_short`` (FINRA) / ``floatShares`` (FMP) × 100; FALLBACK = the
-    integration's already-percent ``short_percent_of_float``.
-    Implausible results (> 100%, from a float/shares-short unit or split mismatch)
-    are rejected. ``None`` when neither path yields a sane positive number."""
-    try:
-        ss = float(shares_short)
-        fl = float(float_shares)
-        if ss > 0 and fl > 0:
-            computed = round(ss / fl * 100, 2)
-            if 0 < computed <= _SHORT_PCT_SANITY_MAX:
-                return computed
-    except (TypeError, ValueError):
-        pass
-    try:
-        p = float(precomputed_pct)
-        if 0 < p <= _SHORT_PCT_SANITY_MAX:
-            return round(p, 2)
-    except (TypeError, ValueError):
-        pass
-    return None
+    """Short interest as % of float for one row of the card: the stock page's own rule
+    (`free_float.short_percent_of_float`: worked out on the float, else the source's own
+    percentage, never above 100%). ``None`` when neither gives a positive number."""
+    return short_percent_of_float(
+        {"shares_short": shares_short, "short_percent_of_float": precomputed_pct}, float_shares,
+    ) or None
 
 
 def _short_data_is_fresh(
@@ -1269,7 +1259,6 @@ class HomeDashboardService:
     # slowly and the shorts scan is expensive) + their own dedup future.
     _scanner_cache: Dict[str, Tuple[float, ScannerGroupsResponse]] = {}
     _scanner_inflight: Dict[str, asyncio.Future] = {}
-    _float_cache: Dict[str, Tuple[float, Optional[float]]] = {}
     # Emerging Frontiers themes: own 10-min cache + dedup future (editorial rows
     # from Supabase + one batch-quote fan-out; cheap but cached to avoid
     # re-reading + re-quoting on every dashboard request).
@@ -2052,7 +2041,7 @@ class HomeDashboardService:
         raise — the old unconditional write meant a transient FMP blip pinned a
         partial or empty strip for the whole window, in a CLASS-level cache shared
         by every user. Every sibling builder in this file (get_scanners,
-        get_themes, _cached_float) already refuses to pin a degraded result.
+        get_themes, _float_row) already refuses to pin a degraded result.
 
         ``force`` (the warmers) skips ONLY the freshness check: a build already in
         flight is still joined, so a forced call never starts a second one.
@@ -2607,15 +2596,16 @@ class HomeDashboardService:
             # None OR <= 0 (an upstream glitch is falsy-but-present, and must not
             # suppress the FINRA/float compute path) — but we do have shares_short.
             precomputed_usable = isinstance(precomputed, (int, float)) and precomputed > 0
-            float_shares = None
+            float_row: Dict[str, Any] = {}
             if shares_short and not precomputed_usable:
-                float_shares = await self._cached_float(ticker)
-            pct = _short_pct(shares_short, float_shares, precomputed)
+                float_row = await self._float_row(ticker)
+            pct = _short_pct(shares_short, float_row.get("floatShares"), precomputed)
             if pct is None:
                 return None
             return {
                 "symbol": ticker.upper(),
                 "short_percent_of_float": pct,
+                "float_row": float_row,
                 # Carried through so the card can show "As of {settlement}" — the
                 # FINRA print is bi-monthly, not a live daily figure. None for the
                 # Precomputed-percent path (no settlement date).
@@ -2671,6 +2661,17 @@ class HomeDashboardService:
                 # on the wire, so an unknown had nowhere to go but a fabricated flat day,
                 # printed in the gain colour beside a real price. Heavily-shorted names
                 # are exactly the ones that move.
+                continue
+            # The stock page's other half of the rule, which needs the company's own share
+            # count: a percentage worked out on a float row from before new shares were issued
+            # is "N/A" there and no row here; the next stock moves up (2026-12-28).
+            problem = float_problem(
+                it["float_row"].get("floatShares"), it["float_row"].get("outstandingShares"),
+                company=company_count(q), percent=it["short_percent_of_float"],
+            )
+            if problem is not None:
+                logger.info("Skeptical Money: %s left out, its float cannot be right (%s)",
+                            it["symbol"], problem)
                 continue
             enriched.append({
                 "symbol": it["symbol"],
@@ -3501,25 +3502,19 @@ class HomeDashboardService:
         data = res.data or []
         return data[0] if data else None
 
-    async def _cached_float(self, ticker: str) -> Optional[float]:
-        """Float-shares count for a ticker, 24h in-memory cached (float moves
-        slowly; only fetched when a short% must be computed)."""
-        key = ticker.upper()
-        cached = self._float_cache.get(key)
-        if cached is not None and (time.time() - cached[0]) < _FLOAT_TTL_SECONDS:
-            return cached[1]
-        fl_f: Optional[float] = None
+    async def _float_row(self, ticker: str) -> Dict[str, Any]:
+        """FMP's shares-float row for a ticker, the one the stock page shows: from the shared
+        memory for up to 24 hours (float moves slowly; only fetched when a short % must be
+        computed), else read. A failed read is never remembered, so one blip cannot drop the
+        ticker from the card for a day."""
+        row = remembered_float_row(ticker, _FLOAT_TTL_SECONDS)
+        if row is not None:
+            return row
         try:
-            data = await self.fmp.get_shares_float(ticker)
-            fl = data.get("floatShares") if isinstance(data, dict) else None
-            fl_f = _finite_float(fl)
+            row = await self.fmp.get_shares_float(ticker)
         except Exception as exc:
-            logger.warning("Shares float for %s failed: %s", ticker, exc)
-        # Cache ONLY a real value — never pin a None (transient FMP failure) for
-        # 24h, or one blip silently drops the ticker from shorts for a day.
-        if fl_f is not None and fl_f > 0:
-            self._float_cache[key] = (time.time(), fl_f)
-        return fl_f
+            logger.warning("Shares float for %s failed: %s: %s", ticker, type(exc).__name__, exc)
+        return newest_float_row(ticker, row)
 
     async def _fetch_pulse_item(
         self,

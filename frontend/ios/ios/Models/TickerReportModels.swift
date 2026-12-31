@@ -1242,7 +1242,7 @@ struct PriceActionData {
     let tier: String?            // "Typical" | "Notable" | "Unusual" | "Extreme"
     let zScore: Double?          // |move| / (σ_daily × √N)
     let sigmaDailyPct: Double?   // daily return σ, in percent (e.g. 1.52)
-    let expectedBandPct: Double? // ±2σ band for the chosen window, in percent
+    let expectedBandPct: Double? // ±1σ band for the chosen window, in percent
 }
 
 // MARK: - Price Movement (Legacy)
@@ -2392,7 +2392,7 @@ extension TickerReportData {
             tier: "Unusual",
             zScore: 2.3,
             sigmaDailyPct: 1.52,
-            expectedBandPct: 10.2
+            expectedBandPct: 4.5
         ),
         revenueEngine: ReportRevenueEngineData.sampleOracle,
         moatCompetition: ReportMoatCompetitionData(

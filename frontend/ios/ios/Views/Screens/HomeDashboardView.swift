@@ -77,7 +77,10 @@ struct HomeDashboardView: View {
 
                 content
 
-                CustomTabBar(selectedTab: $selectedTab)
+                CustomTabBar(
+                    selectedTab: $selectedTab,
+                    unreadNotifications: appState.unreadNotificationCount
+                )
             }
 
             // NO full-screen overlay here, deliberately. A `LoadingOverlay` used to sit on top
@@ -317,8 +320,8 @@ struct HomeDashboardView: View {
                 } else if viewModel.requiresSignIn {
                     AccountGateEmptyState(
                         headline: "Sign in to see your dashboard",
-                        subtitle: "Your watchlist, your markets and your signals are saved to "
-                            + "your account, so they follow you across devices.",
+                        subtitle: "Your watchlist, reports and settings are saved to your "
+                            + "account, so they follow you across devices.",
                         mode: .signedOut(onSignIn: {
                             appState.requestSignIn(for: "see your dashboard")
                         })

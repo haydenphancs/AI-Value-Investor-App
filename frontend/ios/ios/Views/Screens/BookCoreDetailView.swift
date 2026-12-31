@@ -49,9 +49,9 @@ struct BookCoreDetailView: View {
     /// switch) let the EARLIER one's clear unset the flag mid-flight of the LATER one.
     @State private var autoScrollGeneration: Int = 0
 
-    /// Set while a core switch settles. The scroll view is already back at the top, but the offset
-    /// PreferenceKey keeps reporting the OLD mid-page value for a frame or two while the new core
-    /// lays out. Believing it drives `headerOpacity` 0 → 1 → 0 and flashes the sticky mini header in
+    /// Set while a core switch settles. The scroll view is on its way back to the top, but it can
+    /// still report the OLD mid-page offset for a frame or two while the new core lays out.
+    /// Believing it drives `headerOpacity` 0 → 1 → 0 and flashes the sticky mini header in
     /// and straight back out, so we pin the reported offset to 0 across that window.
     @State private var isPinnedToTop: Bool = false
 
@@ -364,19 +364,14 @@ struct BookCoreDetailView: View {
                     // Bottom padding for global audio player + AI bar
                     Color.clear.frame(height: 180)
                 }
-                .background(
-                    GeometryReader { proxy in
-                        Color.clear
-                            .preference(
-                                key: CoreDetailScrollOffsetKey.self,
-                                value: -proxy.frame(in: .named("coreDetailScroll")).origin.y
-                            )
-                    }
-                )
             }
-            .coordinateSpace(name: "coreDetailScroll")
-            .onPreferenceChange(CoreDetailScrollOffsetKey.self) { value in
-                handleScrollChange(newOffset: value)
+            // The scroll view's own offset, as on the book page. NOT kept to the header's fade as
+            // it is there: `isPinnedToTop` drops reports, and a value held at the fade's end would
+            // not be reported again after the pin.
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentOffset.y + geometry.contentInsets.top
+            } action: { _, offset in
+                handleScrollChange(newOffset: offset)
             }
             .onAppear {
                 // Opened while the narration is mid-core (the player's "Read", a core row tapped
@@ -458,7 +453,7 @@ struct BookCoreDetailView: View {
                 UIAccessibility.post(notification: .screenChanged, argument: currentContent.chapterTitle)
 
                 // Re-baseline the scroll-derived UI here rather than in the three navigate functions:
-                // there, the next preference tick (still reporting the OLD offset, because the scroll
+                // there, the next offset report (still the OLD offset, because the scroll
                 // view hasn't physically moved yet) overwrote these immediately and flashed the
                 // sticky mini header in and back out. `isPinnedToTop` is what makes the reset stick.
                 // Not on the follow path: it does not pin, and a page heading mid-core would flash.
@@ -503,6 +498,9 @@ struct BookCoreDetailView: View {
                 )
             }
         }
+        // Closes the reader, like its X. The bar's back arrow goes to the previous core instead.
+        // Below the finale: that card's button is the only way out of it.
+        .backSwipe { handleCloseTapped() }
         // Attached to the outer ZStack, so everything INSIDE it — including the Ask Cay AI bar and
         // its audio square — sits under the scrim, while the full-screen player added below stays
         // above it: that one is only up if the learner opened it deliberately.
@@ -721,8 +719,8 @@ struct BookCoreDetailView: View {
     }
 
     private func handleScrollChange(newOffset: CGFloat) {
-        // During a core switch we DISBELIEVE the reported offset: the scroll view is already at the
-        // top, but the PreferenceKey still reports the old mid-page value for a frame or two, which
+        // During a core switch we DISBELIEVE the reported offset: the scroll view is on its way to
+        // the top, but it can still report the old mid-page value for a frame or two, which
         // would drive headerOpacity 0 → 1 → 0 and flash the sticky mini header. The read-along path
         // deliberately does NOT pin — its offset reports are real, and freezing headerOpacity for
         // 0.6s there would strand the mini header.
@@ -906,14 +904,6 @@ private extension ReadAlongBlock {
     var joinedText: String { sentences.map(\.text).joined(separator: " ") }
 }
 
-// MARK: - Scroll Offset Preference Key
-private struct CoreDetailScrollOffsetKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
-    }
-}
-
 // MARK: - Header Section
 private struct CoreDetailHeaderSection: View {
     @ObservedObject private var entitlement = LearnAudioEntitlement.shared
@@ -985,7 +975,7 @@ private struct CoreDetailHeaderSection: View {
                 // Direct Play button
                 Button(action: handleDirectPlay) {
                     HStack(spacing: AppSpacing.xs) {
-                        Image(systemName: entitlement.isLocked(bookEpisode)
+                        Image(systemName: entitlement.offersPlan(for: bookEpisode)
                               ? "lock.circle.fill"
                               : (isPreparingAudio ? "circle.dotted"
                                  : (isThisCoreAudioPlaying ? "pause.circle.fill" : "play.circle.fill")))
@@ -1017,7 +1007,7 @@ private struct CoreDetailHeaderSection: View {
     /// What the play button says: the same state its glyph draws (lock, loading, pause, play). It
     /// said "Play this core" over the lock every Free account sees, and over the loading ring.
     private var playButtonLabel: String {
-        if entitlement.isLocked(bookEpisode) { return "Play this core, needs a plan upgrade" }
+        if entitlement.offersPlan(for: bookEpisode) { return "Play this core, needs a plan upgrade" }
         if isPreparingAudio { return "Loading narration" }
         return isThisCoreAudioPlaying ? "Pause narration" : "Play this core"
     }

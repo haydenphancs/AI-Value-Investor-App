@@ -100,6 +100,8 @@ struct MoneyMovesDetailView: View {
             }
         }
         .navigationBarHidden(true)
+        // Narrow: the three card rows scroll sideways.
+        .backSwipe(edgeWidth: BackSwipe.narrowEdgeWidth) { dismiss() }
         // NO `.globalAudioOverlay` here. This screen is a PUSH inside the Wiser tab's
         // NavigationStack (LearnView), not a cover, so RootContainerView already draws the player
         // over it. The overlay's cover-only `showBottomMiniPlayer` drew a SECOND capsule a couple

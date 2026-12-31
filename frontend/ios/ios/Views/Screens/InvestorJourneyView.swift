@@ -10,7 +10,7 @@ import SwiftUI
 struct InvestorJourneyView: View {
     @StateObject private var viewModel = InvestorJourneyViewModel()
     @Environment(\.dismiss) private var dismiss
-    var scrollToNextLesson: Bool = false
+    private let scrollToNextLesson: Bool
     @Namespace private var lessonNamespace
 
     // Its OWN ChatViewModel, like every other .aiChatCover host: sharing the Wiser tab's
@@ -23,6 +23,14 @@ struct InvestorJourneyView: View {
     /// Chosen on a lesson's last card, opened once that lesson's cover is gone. Never swapped under
     /// the open cover: both lessons share one narrator, and the old one stops it as it leaves.
     @State private var nextLessonTitle: String?
+    /// The lesson this page was opened for (picked in Wiser's search). Cleared as it opens, so
+    /// that closing it leaves the learner here instead of opening it again.
+    @State private var requestedLesson: String?
+
+    init(scrollToNextLesson: Bool = false, openLesson: String? = nil) {
+        self.scrollToNextLesson = scrollToNextLesson
+        _requestedLesson = State(initialValue: openLesson)
+    }
 
     var body: some View {
         ZStack {
@@ -159,10 +167,14 @@ struct InvestorJourneyView: View {
             }
         }
         .navigationBarHidden(true)
+        // Narrow: the lesson rows scroll sideways.
+        .backSwipe(edgeWidth: BackSwipe.narrowEdgeWidth) { dismiss() }
         .aiChatCover(isPresented: $showChat, viewModel: chatViewModel)
+        .task { await openRequestedLesson() }
         // A PUSH that Learn keeps on a widget or push tap, so Learn's reset never reaches these
         // two covers: without its own, the tap would land underneath the lesson or the chat.
         .onPresentationReset {
+            requestedLesson = nil
             showChat = false
             nextLessonTitle = nil   // the tap asked for another screen, not for a lesson
             viewModel.showLessonStory = false
@@ -211,6 +223,18 @@ struct InvestorJourneyView: View {
             }
         }
         .reviewPrompt(after: reviewTrigger)
+    }
+
+    /// Opens the lesson this page was opened for, once the page has slid in. A title the server has
+    /// dropped since opens nothing: the page itself is still the right place to look for it.
+    private func openRequestedLesson() async {
+        guard requestedLesson != nil else { return }
+        try? await Task.sleep(for: .seconds(0.6))
+        // Left already, or a tap in the meantime asked for something else.
+        guard !Task.isCancelled, let title = requestedLesson else { return }
+        requestedLesson = nil
+        guard !viewModel.showLessonStory, !showChat else { return }
+        viewModel.selectLesson(titled: title)
     }
 
     /// The level holding the first unfinished lesson — where "Resume Lessons" lands.

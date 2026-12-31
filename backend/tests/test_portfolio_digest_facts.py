@@ -948,7 +948,7 @@ def test_added_removed_and_counting_drivers():
                           moves=[], reasons={}, snapshot=now, baseline=then)
     assert "INTC" in facts.held
     texts = [x.text for x in sent.build_catalogue(facts)]
-    assert "INTC, no longer in the portfolio, was rated Low on Price." in texts
+    assert "INTC no longer has an amount in this portfolio; it was rated Low on Price." in texts
     assert "AAPL now counts on Price, rated Solid." in texts
 
 

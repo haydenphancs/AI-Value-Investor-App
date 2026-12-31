@@ -20,6 +20,10 @@ struct AlertsEventsSection: View {
     var emptyMessage: String = "Nothing scheduled for what you track."
     var emptyIcon: String = "calendar"
     let alerts: [AppAlert]
+    /// An answer is on its way, so an empty list says nothing yet.
+    var isLoading: Bool = false
+    /// In place of `emptyMessage` when there is no answer: empty is then not known to be none.
+    var problem: InlineRetryNotice?
     var onAlertTapped: ((AppAlert) -> Void)?
 
     var body: some View {
@@ -27,7 +31,14 @@ struct AlertsEventsSection: View {
             SectionHeader(title: title)
                 .padding(.horizontal, AppSpacing.lg)
 
-            if alerts.isEmpty {
+            if alerts.isEmpty && isLoading {
+                ProgressView()
+                    .tint(AppColors.textSecondary)
+                    .frame(maxWidth: .infinity)
+            } else if alerts.isEmpty, let problem {
+                problem
+                    .padding(.horizontal, AppSpacing.lg)
+            } else if alerts.isEmpty {
                 // This section used to render its header unconditionally over nothing, which
                 // reads as a broken screen rather than a quiet week.
                 InlineRetryNotice(
@@ -55,6 +66,8 @@ struct AlertsEventsSection: View {
         VStack(spacing: AppSpacing.lg) {
             AlertsEventsSection(alerts: AppAlert.sampleData)
             AlertsEventsSection(alerts: [])
+            AlertsEventsSection(alerts: [], isLoading: true)
+            AlertsEventsSection(alerts: [], problem: InlineRetryNotice(message: "No connection.", onRetry: {}))
         }
         .padding(.top, AppSpacing.lg)
     }

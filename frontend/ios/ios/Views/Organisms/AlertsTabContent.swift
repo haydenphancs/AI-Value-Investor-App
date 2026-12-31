@@ -16,9 +16,9 @@
 //  That copy is gone: it showed the identical list through the identical view model, while the
 //  tab-bar badge pointed HERE, so it was the one surface the badge could not lead you to.
 //
-//  The three sections are titled: Upcoming / Activity / Price Alerts.
+//  The three sections are titled: Upcoming / Price Alerts / Activity.
 //
-//  ⚠️ The third section was called "Price Rules" on the reasoning that nothing inside a tab
+//  ⚠️ Price Alerts was called "Price Rules" on the reasoning that nothing inside a tab
 //  called "Alerts" should also be called "Alerts". A TestFlight tester read the two surfaces
 //  as unrelated features because of it, and the name was the outlier rather than the rule:
 //  the backend router is tagged "Price Alerts", Settings says "My Price Alerts", and this
@@ -34,6 +34,10 @@
 //  button: a badge the user cannot clear by looking at the thing it counts is the bug, not the
 //  fix. `showsUnreadDot` keeps the dots visible for the current viewing, so the screen you
 //  opened to see what was new still tells you.
+//
+//  On sight of ACTIVITY, not of the tab: Price Alerts stands above it and can fill the first
+//  screen, and what was new was then marked read before anyone had seen it. See
+//  `activityIsInFront`.
 //
 //  ⚠️ ONE LAZY STACK, and it is the ScrollView's direct child. Nested `LazyVStack`s render
 //  eagerly, and a child `View` struct is an opaque boundary that re-eager-renders — so every
@@ -57,8 +61,7 @@
 //  That rule is why the badge fix hoisted the view model to a SINGLETON instead of adding a
 //  small refresher object beside it: `refreshUnreadCount()` is a fifth path through the same
 //  writer, not a second writer. The Alerts segment in `TrackingHeader` now carries the same
-//  count as the tab bar, and it is only ever visible from Assets/Whales — because arriving here
-//  marks everything read.
+//  count as the tab bar, and keeps it on this screen too until Activity has been seen.
 //
 //  ACTIVITY IS FILTERABLE. A tester: *"Activity is a very long list. Should add tags on the top
 //  (same row as Activity), just like in the Report tab."* The chips key off
@@ -117,6 +120,26 @@ struct AlertsTabContent: View {
     // staleness window. See PriceAlertStore.
     @ObservedObject private var priceAlerts = PriceAlertStore.shared
 
+    /// The chips in the places they were first shown in (`ActivityFilter.keepingPlaces`).
+    @State private var activityChipOrder: [ActivityFilter] = []
+
+    /// Price Alerts stands above Activity, so a long list of them opens on demand.
+    @State private var showsAllPriceAlerts = false
+    private static let closedPriceAlertCount = 3
+
+    /// Set when the open list is folded. Its end, where the reader tapped, is by then somewhere
+    /// in Activity, so `body` brings them back to the section.
+    @State private var didFoldPriceAlerts = false
+    private static let priceAlertsAnchor = "price-alerts"
+
+    /// Activity's header is on the screen. The header, not a row: it is there in every state.
+    @State private var activityIsOnScreen = false
+    /// The rows above it have taken their places, so they no longer push it down.
+    @State private var rowsAboveAreInPlace = false
+    /// Set when the newest page came while Activity was out of sight: what the badge said then.
+    /// The page is marked read once Activity comes up (`readWaitingPage`).
+    @State private var waitingPageUnread: Int?
+
     /// Set when a notification row is tapped. Carries the whole collapsed group, because the
     /// detail screen lists every member and works out the destinations itself.
     @State private var selectedNotification: NotificationInboxSection.CollapsedGroup?
@@ -130,17 +153,27 @@ struct AlertsTabContent: View {
     @State private var openedDestination: AlertDestination?
 
     var body: some View {
-        ScrollView(showsIndicators: false) {
-            // THE one lazy stack. Do not add another inside any section below.
-            LazyVStack(spacing: AppSpacing.lg) {
-                upcomingSection()
-                activitySection()
-                priceAlertsSection()
+        ScrollViewReader { proxy in
+            ScrollView(showsIndicators: false) {
+                // THE one lazy stack. Do not add another inside any section below.
+                LazyVStack(spacing: AppSpacing.lg) {
+                    upcomingSection()
+                    priceAlertsSection()
+                        .id(Self.priceAlertsAnchor)
+                    // LAST: it loads more rows each time its end comes near, so a section below it
+                    // was out of reach until the whole history had been scrolled through.
+                    activitySection()
+                }
+                .padding(.top, AppSpacing.sm)
+                .padding(.bottom, AppSpacing.xxxl)
             }
-            .padding(.top, AppSpacing.sm)
-            .padding(.bottom, AppSpacing.xxxl)
+            .refreshable { await refreshAll() }
+            .onChange(of: didFoldPriceAlerts) { _, didFold in
+                guard didFold else { return }
+                withAnimation { proxy.scrollTo(Self.priceAlertsAnchor, anchor: .top) }
+                didFoldPriceAlerts = false
+            }
         }
-        .refreshable { await refreshAll() }
         // The DETAIL first, then the user picks where to go.
         //
         // A tap used to drop the user straight onto the ticker screen with the alert's own text
@@ -186,6 +219,9 @@ struct AlertsTabContent: View {
         // view models. Without this the next account to sign in on the phone inherits the
         // previous user's notifications and price rules.
         .reloadOnIdentityChange { isActive in
+            showsAllPriceAlerts = false
+            activityChipOrder = []
+            waitingPageUnread = nil
             notifications.reset()
             priceAlerts.reset()
             guard isActive else { return }
@@ -198,6 +234,17 @@ struct AlertsTabContent: View {
         .task(id: isActiveTab) {
             guard isActiveTab else { return }
             await loadAll()
+        }
+        // The rows above Activity push it down as they land, often at the moment the inbox lands
+        // too. A header that stays on the screen all the same reports nothing, so it is looked at
+        // once more when they have taken their places.
+        .task(id: rowsAboveHaveLanded) {
+            rowsAboveAreInPlace = false
+            guard rowsAboveHaveLanded else { return }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            rowsAboveAreInPlace = true
+            readWaitingPage()
         }
         // The "new" dots last for one visit. The view model is shared, so nothing else ends it:
         // leaving Tracking, then leaving the Alerts segment (which tears this view down).
@@ -234,8 +281,9 @@ struct AlertsTabContent: View {
         // the user is looking at, was never reloaded and never re-marked read. That is a badge
         // the user cannot clear by doing the one thing that is supposed to clear it.
         //
-        // `loadAll()` ends in `markAllReadOnView()`, so arriving here re-reads and re-marks in
-        // one step. It costs one request per foreground, and only while Alerts is on screen.
+        // `loadAll()` marks what it brings read while Activity is on the screen, so coming back
+        // re-reads and re-marks in one step. It costs one request per foreground, and only while
+        // Alerts is on screen.
         .onReceive(
             NotificationCenter.default.publisher(
                 for: UIApplication.didBecomeActiveNotification
@@ -259,24 +307,74 @@ struct AlertsTabContent: View {
 
     private func loadAll() async {
         Analytics.shared.track(.notificationInboxOpened)
+        waitingPageUnread = nil
+        // At the same time as the inbox, not after it: the price alerts stand above Activity, so
+        // rows that came in late would push down the ones being read.
+        async let priceAlertsLoad: Void = priceAlerts.loadIfStale()
         // Await the first page BEFORE marking read — that is what clears the badge, and there
         // is nothing to mark until the page lands. And only if it DID land: a mark-all after a
-        // failed load reads alerts the user never saw.
+        // failed load reads alerts the user never saw. So does one while Activity is out of
+        // sight, and that page waits (`readWaitingPage`).
         if await notifications.loadAndWait() {
-            await notifications.markAllReadOnView()
+            if activityIsInFront {
+                await notifications.markAllReadOnView()
+            } else {
+                waitingPageUnread = appState.unreadNotificationCount
+            }
         }
-        await priceAlerts.loadIfStale()
+        await priceAlertsLoad
     }
 
     /// Pull-to-refresh. AWAITED, unlike the fire-and-forget `load()` this replaced — an
     /// un-awaited refresh dismisses the spinner before the data lands, which reads as
     /// "refreshing did nothing".
     private func refreshAll() async {
+        waitingPageUnread = nil
+        // Beside the inbox, as above.
+        async let priceAlertsLoad: Void = priceAlerts.load()
+        async let digestLoad: Void = trackingViewModel.refresh()
         if await notifications.loadAndWait() {
-            await notifications.markAllReadOnView()
+            if activityIsInFront {
+                await notifications.markAllReadOnView()
+            } else {
+                waitingPageUnread = appState.unreadNotificationCount
+            }
         }
-        await priceAlerts.load()
-        await trackingViewModel.refresh()
+        await priceAlertsLoad
+        await digestLoad
+    }
+
+    // MARK: - What counts as seen
+
+    /// The first answer for the digest is on its way. Its cards stand above Activity, and at the
+    /// top of it.
+    private var digestIsLoading: Bool {
+        !trackingViewModel.hasLiveHoldings
+            && (trackingViewModel.isLoading || !trackingViewModel.hasAttemptedLoad)
+    }
+
+    /// Never behind another tab: this view stays there, and shows nobody anything.
+    private var rowsAboveHaveLanded: Bool {
+        isActiveTab && priceAlerts.state != .loading && !digestIsLoading
+    }
+
+    /// Not while the rows above Activity still load: they are about to push it down, so it is on
+    /// the screen for a moment only.
+    private var activityIsInFront: Bool {
+        activityIsOnScreen && rowsAboveAreInPlace
+    }
+
+    /// Activity came on the screen, or is still there after the rows above it landed.
+    private func readWaitingPage() {
+        guard let unread = waitingPageUnread, activityIsInFront else { return }
+        waitingPageUnread = nil
+        // A push that came in since is in the badge but not in these rows, and marking read marks
+        // everything the server has. So the list is read again first.
+        guard appState.unreadNotificationCount == unread else {
+            Task { await loadAll() }
+            return
+        }
+        Task { await notifications.markAllReadOnView() }
     }
 
     // MARK: - Section 1 — Upcoming
@@ -286,10 +384,8 @@ struct AlertsTabContent: View {
     /// ⚠️ This used to read "`GET /tracking/assets` is guest-allowed, so this is the one
     /// section with content for a signed-out user." That stopped being true with the
     /// account-only wall on 2026-09-07 — the route is `.signInRequired`
-    /// (`APIEndpoint.swift`), so an unarmed session gets nothing here either. The section
-    /// still shows only its `emptyMessage` in that window, which is the weakest of the three;
-    /// the other two carry the typed `.signedOut` / `.reconnecting` states below, and
-    /// `TrackingViewModel` now carries the same flags for the Assets sub-tab this reads from.
+    /// (`APIEndpoint.swift`), so an unarmed session gets nothing here either, and the section
+    /// says so like the other two (`digestProblem`). `emptyMessage` is for an answer that knows.
     @ViewBuilder
     private func upcomingSection() -> some View {
         AlertsEventsSection(
@@ -298,11 +394,36 @@ struct AlertsTabContent: View {
                 + "appear here as they're confirmed.",
             emptyIcon: "calendar",
             alerts: trackingViewModel.filteredAlerts.filter(\.isUpcoming),
+            isLoading: digestIsLoading || trackingViewModel.isAskingForUpcoming,
+            problem: digestProblem,
             onAlertTapped: { trackingViewModel.viewAlertDetail($0) }
         )
     }
 
-    // MARK: - Section 2 — Activity
+    /// What stands there when no answer came, in the words of the two lists below it.
+    private var digestProblem: InlineRetryNotice? {
+        if trackingViewModel.assetsIsReconnecting {
+            return InlineRetryNotice(
+                message: "Reconnecting your account…",
+                systemImage: "arrow.clockwise",
+                iconColor: AppColors.textMuted
+            )
+        }
+        if trackingViewModel.assetsRequiresSignIn {
+            return InlineRetryNotice(
+                message: "Sign in to see what's coming up for the stocks you track.",
+                systemImage: "person.crop.circle.badge.checkmark",
+                iconColor: AppColors.textMuted,
+                retryTitle: "Sign In",
+                onRetry: { appState.requestSignIn(for: "see what's coming up") }
+            )
+        }
+        return trackingViewModel.digestProblem.map { message in
+            InlineRetryNotice(message: message) { Task { await trackingViewModel.refresh() } }
+        }
+    }
+
+    // MARK: - Section 3 — Activity
 
     /// Everything that already HAPPENED, in one grammar: the digest's roll-ups first,
     /// then the delivered notifications, newest first.
@@ -331,6 +452,7 @@ struct AlertsTabContent: View {
                 && !duplicatesLiveResultCard($0, resultCardReports: resultCardReports)
         }
         let available = availableFilters(rollups: rollups, items: candidates)
+        let chips = ActivityFilter.keepingPlaces(activityChipOrder, available: available)
         // Intersect on EVERY read rather than trusting the stored set. A pull-to-refresh can
         // empty the bucket a chip was filtering on; without this the list would go blank with
         // no chip left on screen to explain why, and no way to undo it.
@@ -342,10 +464,19 @@ struct AlertsTabContent: View {
 
         ActivityFilterBar(
             title: "Activity",
-            available: available,
+            available: chips,
             selection: activityFilters
         )
         .padding(.horizontal, AppSpacing.lg)
+        .onAppear { keepPlaces(of: chips) }
+        .onChange(of: chips) { _, shown in keepPlaces(of: shown) }
+        // Not `.onAppear`: a lazy stack also builds rows that are not on the screen yet.
+        .onScrollVisibilityChange(threshold: 0.5) { visible in
+            activityIsOnScreen = visible
+            readWaitingPage()
+        }
+        // "See all" can push it out of the lazy stack without a last "not visible".
+        .onDisappear { activityIsOnScreen = false }
 
         ForEach(visibleRollups) { alert in
             AlertCardView(alert: alert) { trackingViewModel.viewAlertDetail(alert) }
@@ -357,6 +488,11 @@ struct AlertsTabContent: View {
             hasRollups: !visibleRollups.isEmpty,
             isFiltered: !selection.isEmpty
         )
+    }
+
+    /// Fewer than two chips are not drawn (`ActivityFilterBar`), so they hold no place yet.
+    private func keepPlaces(of chips: [ActivityFilter]) {
+        if chips.count >= 2 { activityChipOrder = chips }
     }
 
     /// The ticker an Upcoming card is about, or nil when it carries none.
@@ -552,7 +688,34 @@ struct AlertsTabContent: View {
         }
     }
 
-    // MARK: - Section 3 — Price Alerts
+    // MARK: - Section 2 — Price Alerts
+
+    /// The server sends the active ones first, so those are the rows a closed list keeps.
+    private var shownPriceAlerts: [PriceAlertDTO] {
+        guard !showsAllPriceAlerts else { return priceAlerts.alerts }
+        return Array(priceAlerts.alerts.prefix(Self.closedPriceAlertCount))
+    }
+
+    /// Opens the rest of a long list, and folds it back once open.
+    private var priceAlertsFoldButton: some View {
+        Button {
+            if showsAllPriceAlerts { didFoldPriceAlerts = true }
+            showsAllPriceAlerts.toggle()
+        } label: {
+            HStack {
+                Text(showsAllPriceAlerts ? "Show less" : "See all \(priceAlerts.alerts.count) price alerts")
+                    .font(AppTypography.labelEmphasis)
+                Spacer(minLength: AppSpacing.sm)
+                Image(systemName: showsAllPriceAlerts ? "chevron.up" : "chevron.down")
+                    .font(AppTypography.iconXS)
+                    .accessibilityHidden(true)
+            }
+            .foregroundColor(AppColors.primaryBlue)
+            .frame(maxWidth: .infinity, minHeight: HitSlop.minimumTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
 
     @ViewBuilder
     private func priceAlertsSection() -> some View {
@@ -610,7 +773,7 @@ struct AlertsTabContent: View {
                 // card is the nested-card trap: in dark the inner fill measures 1.00:1
                 // against the outer one and the rows vanish.
                 VStack(spacing: AppSpacing.md) {
-                    ForEach(priceAlerts.alerts) { rule in
+                    ForEach(shownPriceAlerts) { rule in
                         PriceAlertRuleRow(
                             alert: rule,
                             // The only place in the app that lists rules across tickers, so
@@ -623,10 +786,16 @@ struct AlertsTabContent: View {
                 }
                 .padding(.horizontal, AppSpacing.lg)
 
+                if priceAlerts.alerts.count > Self.closedPriceAlertCount {
+                    priceAlertsFoldButton
+                        .padding(.horizontal, AppSpacing.lg)
+                }
+
                 // ACTIVE only, matching `price_alert_service._count_for_user`, which filters
                 // `is_active = True`. Counting every row showed "20 of 20" while a 21st
-                // was still creatable.
-                Text("\(priceAlerts.activeCount()) of \(priceAlerts.maxPerUser) alerts")
+                // was still creatable. It says "active" because under three rows of a longer
+                // list, "3 of 20 alerts" read as how many are shown.
+                Text("\(priceAlerts.activeCount()) active. You can have up to \(priceAlerts.maxPerUser).")
                     .font(AppTypography.caption)
                     .foregroundColor(AppColors.textMuted)
                     .padding(.horizontal, AppSpacing.lg)

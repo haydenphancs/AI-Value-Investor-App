@@ -46,12 +46,20 @@ struct BookDetailView: View {
     // padding) clears at ~52px, so the mini-header fades in over 12→50px and is fully solid right as
     // the hero nav leaves — no header-less gap. Its icons are pixel-aligned with the hero nav, so any
     // brief overlap during the fade is invisible (the two bars draw identically).
+    private static let headerFadeStart: CGFloat = 12
+    private static let headerFadeEnd: CGFloat = 50
+
     private var headerOpacity: Double {
-        let fadeStart: CGFloat = 12
-        let fadeEnd: CGFloat = 50
-        if scrollOffset < fadeStart { return 0 }
-        if scrollOffset > fadeEnd { return 1 }
-        return Double((scrollOffset - fadeStart) / (fadeEnd - fadeStart))
+        if scrollOffset < Self.headerFadeStart { return 0 }
+        if scrollOffset >= Self.headerFadeEnd { return 1 }
+        return Double((scrollOffset - Self.headerFadeStart) / (Self.headerFadeEnd - Self.headerFadeStart))
+    }
+
+    /// How far the page is scrolled, kept to what the header's fade reads: past its end the value
+    /// stops changing, so the page is not drawn again for every frame of a long scroll.
+    private static func headerOffset(_ geometry: ScrollGeometry) -> CGFloat {
+        let scrolled = geometry.contentOffset.y + geometry.contentInsets.top
+        return min(max(scrolled, 0), headerFadeEnd)
     }
 
     var body: some View {
@@ -94,19 +102,14 @@ struct BookDetailView: View {
                     // Bottom padding for Ask AI bar
                     Color.clear.frame(height: 100)
                 }
-                .background(
-                    GeometryReader { proxy in
-                        Color.clear
-                            .preference(
-                                key: BookDetailScrollOffsetKey.self,
-                                value: -proxy.frame(in: .named("bookDetailScroll")).origin.y
-                            )
-                    }
-                )
             }
-            .coordinateSpace(name: "bookDetailScroll")
-            .onPreferenceChange(BookDetailScrollOffsetKey.self) { value in
-                scrollOffset = value
+            // The scroll view's own offset. It came from a GeometryReader and a PreferenceKey, which
+            // stopped arriving here: the hero's buttons scrolled away, the bar below never drew, and
+            // the page had no Back at all (seen 2026-12-27; the article screen had it before).
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                Self.headerOffset(geometry)
+            } action: { _, offset in
+                scrollOffset = offset
             }
 
             // Sticky mini header — always present, fading in as the hero scrolls away so a header is
@@ -153,6 +156,7 @@ struct BookDetailView: View {
                 )
             }
         }
+        .backSwipe { dismiss() }
         // The full-screen player (this screen is a fullScreenCover above RootContainerView, whose
         // own layer it hides). "Read" opens the reading view at the core the narration is
         // currently in — for THIS book; another book's narration opens that book's reader via the
@@ -201,15 +205,6 @@ struct BookDetailView: View {
         .learnAudioPaywall()
         // A failed play or bookmark raised from inside this cover is drawn behind it otherwise.
         .errorPresentationHost()
-    }
-}
-
-// MARK: - Scroll Offset Preference Key
-private struct BookDetailScrollOffsetKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
     }
 }
 
@@ -460,7 +455,11 @@ private struct BookDetailListenRow: View {
 
     // Button label based on state
     private var buttonLabel: String {
-        if showsPause {
+        // First, as on an article: the tap opens the plan sheet, whatever was read before. It said
+        // "Continue Core 2" beside a lock. Not before the plan has been read: it may be Pro.
+        if entitlement.offersPlan(for: bookAudioEpisode) {
+            return "Listen with Pro"
+        } else if showsPause {
             return "Now Playing"
         } else if canResumeInPlace {
             return "Resume"
@@ -495,11 +494,12 @@ private struct BookDetailListenRow: View {
                                 .progressViewStyle(.circular)
                                 .tint(AppColors.background)
                         } else {
-                            Image(systemName: entitlement.isLocked(bookAudioEpisode)
+                            Image(systemName: entitlement.offersPlan(for: bookAudioEpisode)
                                   ? "lock.fill" : (showsPause ? "pause.fill" : "play.fill"))
                                 .font(AppTypography.iconMedium).fontWeight(.bold)
                                 .foregroundColor(AppColors.background)
-                                .offset(x: showsPause ? 0 : 2)
+                                // The nudge centers the play triangle. A lock is already centered.
+                                .offset(x: showsPause || entitlement.offersPlan(for: bookAudioEpisode) ? 0 : 2)
                         }
                     }
 

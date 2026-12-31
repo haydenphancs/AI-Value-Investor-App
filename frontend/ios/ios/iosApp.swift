@@ -275,7 +275,7 @@ struct iosApp: App {
                     // ONE request, one row (`limit=1`), signed-in only — and deliberate, not the
                     // duplicate-fan-out pattern `test_ios_launch_cost_guards.py` exists to stop.
                     // Without it the badge is only as fresh as the last push tap or the last
-                    // visit to the Alerts tab, and the Alerts tab clears it on sight. Returning
+                    // visit to the Alerts tab, whose Activity list clears it. Returning
                     // to the app after a few hours is precisely when "you have something to
                     // check" needs to be true.
                     Task { await NotificationInboxViewModel.shared.refreshUnreadCount() }
@@ -610,7 +610,7 @@ struct RootView: View {
             // against showing over the splash while auth resolves.
             //
             // Its only job is capturing a few tickers: a populated watchlist is what
-            // makes Updates, the personalized Home strip, and push relevant at all.
+            // makes Tracking, Updates and push relevant at all.
             // Skippable on every page.
             // ⚠️ `isAuthenticated` is load-bearing, not tidiness. Onboarding PUTs the investor
             // profile (`OnboardingViewModel.putProfile` → `updateMyInvestorProfile`), which is
@@ -699,7 +699,7 @@ struct ErrorToastView: View {
                             onDismiss()
                         }
                     } label: {
-                        Text(error.suggestedAction.buttonTitle)
+                        Text(error.actionTitle)
                             .font(AppTypography.bodyEmphasis)
                             .foregroundColor(AppColors.primaryBlue)
                     }

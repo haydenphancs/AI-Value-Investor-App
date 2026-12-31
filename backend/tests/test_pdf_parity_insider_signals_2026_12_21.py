@@ -239,7 +239,7 @@ def test_the_pdf_prints_the_apps_recent_columns_and_counts_the_rest():
     assert "Insider 0 Director 02/01/2026 Informative Buy +1K shares $10.00" in text
     assert "Insider 19" in text and "Insider 20" not in text
     assert "+3 more insider transactions in the last 12 months" in text
-    assert "Value" not in text.split("Recent Transactions")[1].split("Top Holders")[0]
+    assert "Value" not in text.split("Recent Transactions")[1].split("Top Individual Holders")[0]
 
 
 # ── #31 key management ───────────────────────────────────────────────────────

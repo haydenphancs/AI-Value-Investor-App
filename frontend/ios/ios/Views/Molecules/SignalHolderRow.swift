@@ -39,10 +39,11 @@ struct SignalHolderRow: View {
                         .lineLimit(1)
                 }
                 if !holder.dateText.isEmpty {
+                    // No line limit: two dates with their years are wider than this column on
+                    // most phones, and a cut date would lose the year it is there for.
                     Text(holder.dateText)
                         .font(AppTypography.caption)
                         .foregroundColor(AppColors.textMuted)
-                        .lineLimit(1)
                 }
             }
 

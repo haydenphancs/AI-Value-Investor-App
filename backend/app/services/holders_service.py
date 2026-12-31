@@ -18,7 +18,7 @@ import math
 import re
 import time
 from datetime import date, datetime, timezone, timedelta
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from app.services._stale_while_revalidate import (
     KIND_HOLDERS,
@@ -65,7 +65,10 @@ from app.services._insider_common import (
     split_days_of,
     split_lookup_needed,
 )
-from app.services._insider_holdings import insider_holdings_from_rows, roster_from_holdings
+from app.services._insider_holdings import (
+    insider_holdings_from_rows, roster_from_holdings, without_former_insiders,
+)
+from app.services.free_float import company_count, newest_float_row
 from app.services.corporate_actions_service import (
     effective_window_for_quarter,
     corporate_actions_source,
@@ -458,7 +461,11 @@ _SUPABASE_CACHE_TTL_HOURS = 24
 #: 10 → (2026-12-27) the Congress totals and chart count the trailing 365 days, like the insider
 #:     card beside them, and the totals say from which day (`window_start`). A v9 row counted
 #:     whole calendar months: Apple's card left out a $5M-$25M sale listed right under it.
-_HOLDERS_PAYLOAD_VERSION = 10
+#: 11 → (2026-12-28) institutions: a quarter carries its real net on one side. The bought/sold
+#:     split of a v10 row was estimated and came out near 3:2 for almost every company. A sale
+#:     filed several times under several owners counts once, and people who have left the
+#:     company are off the insider list.
+_HOLDERS_PAYLOAD_VERSION = 11
 _VERSION_KEY = "payload_version"
 
 #: Degraded reasons of the Institutions 2-year flow (`_build_hedge_fund_smart_money`): a quarter
@@ -948,15 +955,7 @@ class HoldersService:
                 return None
             response_json["as_of"] = iso_utc(cached_at) if cached_at is not None else None
             response_json["degraded"] = []
-            result = HoldersResponse(**response_json)
-            # Validate hedge fund flow data — reject one-sided cached data
-            if self._has_one_sided_hedge_fund_data(result):
-                logger.info(
-                    f"Holders Supabase cache STALE for {ticker} "
-                    f"(one-sided hedge fund flow data detected)"
-                )
-                return None
-            return result
+            return HoldersResponse(**response_json)
         return None
 
     def _read_cache_row(
@@ -971,36 +970,6 @@ class HoldersService:
             decode=lambda entry, cached_at: self._decode_cache_entry(ticker, entry, cached_at),
             probe=probe,
         )
-
-    @staticmethod
-    def _has_one_sided_hedge_fund_data(result: HoldersResponse) -> bool:
-        """Detect stale cache where hedge fund quarters have only buy OR sell.
-
-        A one-sided split is only WRONG when BOTH sides actually have
-        institutions (buyers_count > 0 AND sellers_count > 0) yet only one side
-        carries volume — that's the legacy pre-estimate row. A quarter with
-        genuinely one-sided participation (e.g. an accumulation quarter:
-        buyers > 0, sellers == 0) legitimately produces sell_volume == 0 via
-        _estimate_buy_sell and must NOT be treated as stale — otherwise the 24h
-        Supabase cache is rejected on every read for such tickers, forcing a full
-        12-call FMP rebuild each time the in-memory tier expires. Gate on both
-        counts, mirroring the sibling check in _load_existing_quarters.
-        """
-        try:
-            hf = result.hedge_funds_data
-            if not hf or not hf.flow_data:
-                return False
-            for pt in hf.flow_data:
-                if not pt.has_activity:
-                    continue
-                buyers = pt.buyers_count or 0
-                sellers = pt.sellers_count or 0
-                # Both sides participated but only one has volume → legacy stale.
-                if buyers > 0 and sellers > 0 and (pt.buy_volume > 0) != (pt.sell_volume > 0):
-                    return True
-            return False
-        except Exception:
-            return False
 
     def _upsert_supabase_cache_safe(self, ticker: str, result: HoldersResponse):
         try:
@@ -1165,6 +1134,8 @@ class HoldersService:
         )
 
         current_price = _safe_float(quote_data, "price", 0.0)
+        # One float reading for every screen (`free_float`).
+        shares_float = newest_float_row(ticker, shares_float)
         company_profile = shares_float
 
         # Extract monthly price data from historical prices
@@ -1195,7 +1166,7 @@ class HoldersService:
             self._ownership_detail,
             ticker, insider_trading, degraded, data_year, data_quarter, issuer_cik=issuer_cik,
             built_at=now.isoformat(timespec="seconds"), raw_rows=raw_insider_rows,
-            float_row=shares_float,
+            float_row=shares_float, company_shares=company_count(quote_data),
         )
         # The list is "Last 12 Months" too, like the chart and the summary card: a 1000-row
         # page reaches back years, and the old 100-row pager's ~99-row overshoot became up to
@@ -1246,8 +1217,14 @@ class HoldersService:
         # after their latest Form 4 (`roster_from_holdings`), never the first raw roster row
         # (an RSU line read 984,380 for CRWV's Venturo beside chat's 302,526). No holdings (the
         # issuer CIK unknown, the rows unattributable, the fetch failed) → an EMPTY sheet: the
-        # raw roster is not a fallback, it is the bug.
-        top_insiders = self._top_insider_roster(ticker, ownership_detail)
+        # raw roster is not a fallback, it is the bug. Without the people who have left, whom the
+        # report's Key Management leaves out too: a former CEO's last balance stayed on the sheet
+        # for years. Every row of the feed counts here, an option grant shows somebody is still
+        # there; pure CPU over all of them, so off the event loop.
+        top_insiders = await asyncio.to_thread(
+            without_former_insiders, self._top_insider_roster(ticker, ownership_detail),
+            raw_insider_rows, issuer_cik, symbol=ticker,
+        )
         breakdown = self._build_shareholder_breakdown(
             company_profile, institutional_holders, top_insiders, current_price,
             inst_ownership_summary, prior_summary=prior_summary, ticker=ticker,
@@ -1384,6 +1361,7 @@ class HoldersService:
         built_at: Optional[str] = None,
         raw_rows: Optional[List[Dict[str, Any]]] = None,
         float_row: Any = None,
+        company_shares: Optional[float] = None,
     ) -> OwnershipDetailSchema:
         """Ownership detail (`HoldersResponse.ownership_detail`, never on the wire itself): Ask
         Cay AI's ownership figures AND, through `_top_insider_roster`, the Top 10 Insiders sheet
@@ -1400,7 +1378,8 @@ class HoldersService:
         Every outcome is stamped with `built_at` (when the filings were read) and the feed
         marker of `raw_rows` (`_insider_feed_marker`), which the chat's freshness probe
         compares against (`newer_insider_filing`), and with the float figures of `float_row`
-        (the build's shares-float row, `_float_stamps`).
+        (the build's shares-float row, `_float_stamps`) and the ``company_shares`` they are
+        checked against.
 
         Never raises: a defect here must not cost the Holders tab its build.
         """
@@ -1414,7 +1393,7 @@ class HoldersService:
         stamps = dict(
             institutions_quarter=f"Q{data_quarter} {data_year}", built_at=built_at,
             newest_filed=newest_filed, newest_filed_ids=newest_ids,
-            **_float_stamps(float_row),
+            company_shares=company_shares, **_float_stamps(float_row),
         )
         if "Issuer CIK" in degraded:
             logger.warning(
@@ -1917,6 +1896,7 @@ class HoldersService:
             aggregate_data=inst_quarter_aggregate,
             daily_prices=daily_prices,
             split_ratio=split_ratio,
+            unclassified_action=unclassified_action,
         )
         # Sort by absolute value for the display list (return ALL for frontend pagination)
         inst_activities = sorted(
@@ -2128,14 +2108,18 @@ class HoldersService:
         aggregate_data: Optional[Dict[str, Any]] = None,
         daily_prices: Optional[List[DailyPricePointSchema]] = None,
         split_ratio: float = 1.0,
+        unclassified_action: bool = False,
     ) -> RecentActivitiesFlowSummarySchema:
-        """Aggregate institutional activities into a flow summary.
+        """The newest filed quarter over ALL 13F filers: the net change in shares held, at the
+        quarter-end price, and how many institutions added and trimmed.
 
-        When ``aggregate_data`` is available (from symbol-positions-summary),
-        uses ALL-institution buyer/seller counts + net share change to
-        compute realistic gross buy/sell via ``_estimate_buy_sell()``.
-        Falls back to summing the (now price-appreciation-stripped)
-        per-holder activities when aggregate data is unavailable.
+        Only the net is known (``_net_sides``): in / out carry it on one side, for the apps
+        that draw those two. Without a usable total, the listed holders' own changes are
+        summed instead and the summary says so (``listed_holders_only``).
+
+        No counts in a quarter with a split (or an adjustment nobody could name): FMP compares
+        the share numbers from before and after it, so nearly every holder reads as "added"
+        (KLAC's 10:1: 3,012 of 3,139).
         """
         # Newest FULLY-FILED 13F quarter — must match the quarter `_build_holders`
         # actually fetched `aggregate_data` for, and the one
@@ -2154,19 +2138,21 @@ class HoldersService:
                     outflow_m += abs(val)
             return inflow_m / 1000, outflow_m / 1000
 
+        added: Optional[int] = None
+        trimmed: Optional[int] = None
+        listed_only = aggregate_data is None
         if aggregate_data is not None:
             # ── Primary path: use ALL-institution aggregate data ──
             # _safe_int / _safe_float reject NaN/Inf tokens FMP can inject: int()
             # on a NaN raises ValueError (→ 502) and a NaN share change flows
             # into a required response float (→ 500 at allow_nan=False render).
-            buyers = (
-                _safe_int(aggregate_data.get("newPositions"))
-                + _safe_int(aggregate_data.get("increasedPositions"))
-            )
-            sellers = (
-                _safe_int(aggregate_data.get("closedPositions"))
-                + _safe_int(aggregate_data.get("reducedPositions"))
-            )
+            if split_ratio == 1.0 and not unclassified_action:
+                added = max(0, _safe_int(aggregate_data.get("newPositions"))
+                            + _safe_int(aggregate_data.get("increasedPositions")))
+                trimmed = max(0, _safe_int(aggregate_data.get("closedPositions"))
+                              + _safe_int(aggregate_data.get("reducedPositions")))
+                if added + trimmed == 0:
+                    added = trimmed = None      # no counts on the row, not "nobody traded"
             shares_change = _safe_float(aggregate_data, "numberOf13FsharesChange", 0.0)
 
             # RESTATE across a split, and suppress an implausible magnitude — the two
@@ -2208,19 +2194,15 @@ class HoldersService:
                     "(top-15 bounded, understates) instead of an implied price",
                     data_year, data_quarter,
                 )
-                inflow, outflow = _sum_activities()
+                listed_only = True
             elif shares_change == 0.0:
                 # Suppressed above (or genuinely flat): the top-15 per-holder sum is the
                 # honest answer rather than a $0 headline.
-                inflow, outflow = _sum_activities()
+                listed_only = True
             else:
-                net_millions = (shares_change * price) / 1_000_000
-                buy_vol, sell_vol = self._estimate_buy_sell(
-                    net_millions, buyers, sellers
-                )
-                inflow = buy_vol / 1000   # millions → billions
-                outflow = sell_vol / 1000
-        else:
+                net_billions = shares_change * price / 1e9
+                inflow, outflow = max(net_billions, 0.0), max(-net_billions, 0.0)
+        if listed_only:
             inflow, outflow = _sum_activities()
 
         quarter_start_month = (data_quarter - 1) * 3 + 1
@@ -2234,14 +2216,19 @@ class HoldersService:
         return RecentActivitiesFlowSummarySchema(
             period_description=f"{period_start} - {period_end} {data_year}",
             quarter_description=f"Q{data_quarter}",
-            # 4 dp ($100K resolution), NOT 1. These are BILLIONS, and iOS derives
-            # BOTH the "Net Flow" headline (`(in - out) * 1000` millions) and the
+            # 4 dp ($100K resolution), NOT 1. These are BILLIONS, and app versions up to
+            # 1.05 derive BOTH the "Net Flow" headline (`(in - out) * 1000` millions) and the
             # green/red bar split from them. At 1 dp a small-cap quarter with
             # $40M in / $10M out serialized as 0.0 / 0.0 → the badge read
             # "Net Flow: +$0M" and the bar fell into its `total == 0` guard,
             # drawing a fabricated even 50/50 green/red split.
             in_flow_in_billions=round(inflow, 4),
             out_flow_in_billions=round(outflow, 4),
+            # None = nothing to state (no total and no listed change), never "+ $0".
+            net_flow_in_billions=round(inflow - outflow, 6) if inflow or outflow else None,
+            institutions_added=added,
+            institutions_trimmed=trimmed,
+            listed_holders_only=listed_only,
         )
 
     def _build_insider_activities(
@@ -2905,52 +2892,16 @@ class HoldersService:
         return f"Q{quarter}\n'{year % 100:02d}"
 
     @staticmethod
-    def _estimate_buy_sell(
-        net_millions: float, buyers: int, sellers: int
-    ) -> Tuple[float, float]:
-        """Estimate gross buy/sell volumes from net change + buyer/seller counts.
+    def _net_sides(net: float) -> Tuple[float, float]:
+        """A net change as (buy side, sell side): all of it on one side, 0 on the other.
 
-        13F filings only provide the NET dollar change across all
-        institutional filers.  We use the ratio of buyers to sellers
-        to estimate the gross buy and sell volumes so that each quarter
-        shows both a green (buy) and red (sell) bar.
-
-        The constraint ``buy - sell = net_millions`` always holds.
-        A safety cap prevents extreme inflation when the
-        buyer/seller ratio is close to 50/50.
-        """
-        total = buyers + sellers
-        if total == 0 or net_millions == 0:
-            if net_millions >= 0:
-                return round(net_millions, 2), 0.0
-            return 0.0, round(abs(net_millions), 2)
-
-        buyer_ratio = buyers / total
-        ratio_diff = buyer_ratio - (1.0 - buyer_ratio)  # buyer_ratio - seller_ratio
-        abs_net = abs(net_millions)
-
-        MAX_GROSS_MULTIPLIER = 5.0
-
-        if abs(ratio_diff) < 1e-6:
-            gross = abs_net * MAX_GROSS_MULTIPLIER
-        else:
-            gross = abs_net / abs(ratio_diff)
-            gross = min(gross, abs_net * MAX_GROSS_MULTIPLIER)
-
-        # Derive buy/sell from gross while preserving net constraint:
-        # buy - sell = net_millions, buy + sell = gross
-        buy_vol = (gross + net_millions) / 2.0
-        sell_vol = (gross - net_millions) / 2.0
-
-        # Clamp to non-negative (shouldn't happen with valid cap)
-        if buy_vol < 0:
-            buy_vol = 0.0
-            sell_vol = abs_net
-        if sell_vol < 0:
-            sell_vol = 0.0
-            buy_vol = abs_net
-
-        return round(buy_vol, 2), round(sell_vol, 2)
+        13F filings show positions at the quarter's end, never the purchases and sales between
+        them, so the NET is all that is known. Until 2026-12-28 a gross split was estimated from
+        the number of buyers and sellers and drawn as shares bought and sold; it came out near
+        3:2 for almost every company."""
+        if not math.isfinite(net):
+            return 0.0, 0.0
+        return round(max(0.0, net), 2), round(max(0.0, -net), 2)
 
     @staticmethod
     def _compute_quarter_flow(
@@ -2975,8 +2926,8 @@ class HoldersService:
         = identical to the raw change. (See ``_quarter_split_ratios``.)
 
         Only the net is measured — 13F discloses end-of-quarter positions, not
-        transactions — so the gross buy/sell SPLIT is estimated from the net +
-        buyer/seller counts via ``_estimate_buy_sell`` (the green/red bars).
+        transactions — so buy or sell carries the whole net and the other side is 0
+        (``_net_sides``).
         """
         # _safe_int / _safe_float reject NaN/Inf/None: int(NaN) raises, and a
         # non-finite net share change both 500s the response (allow_nan=False)
@@ -3042,10 +2993,9 @@ class HoldersService:
         total_m = _safe_float(data, "numberOf13Fshares", 0.0) / 1_000_000
         if total_m > 0 and abs(net_shares_m) >= 0.5 * total_m:
             return 0.0, 0.0, 0.0, buyers, sellers
-        buy_m, sell_m = HoldersService._estimate_buy_sell(
-            net_shares_m, buyers, sellers
-        )
-        return buy_m, sell_m, round(net_shares_m, 2), buyers, sellers
+        net_m = round(net_shares_m, 2)
+        buy_m, sell_m = HoldersService._net_sides(net_m)
+        return buy_m, sell_m, net_m, buyers, sellers
 
     @staticmethod
     def _quarter_split_ratios(
@@ -3113,7 +3063,8 @@ class HoldersService:
                 #    A magnitude-suppressed quarter (see _compute_quarter_flow)
                 #    has zero flow but REAL buyer/seller counts; KEEP it so it
                 #    isn't refetched forever — the chart just renders no bar.
-                # 2) Old logic: one side is zero while both buyers & sellers exist
+                # (A row with one side 0 is the normal row, and the estimated split of rows
+                # stored before 2026-12-28 needs no refetch: the builder reads `net_flow`.)
                 bv = r.get("buy_volume", 0) or 0
                 sv = r.get("sell_volume", 0) or 0
                 nf = r.get("net_flow", 0) or 0
@@ -3121,9 +3072,7 @@ class HoldersService:
                 sc = r.get("sellers_count", 0) or 0
                 if bv == 0 and sv == 0 and nf == 0 and bc == 0 and sc == 0:
                     continue
-                if nf != 0 and bc > 0 and sc > 0 and (bv == 0 or sv == 0):
-                    continue
-                # 3) Legacy DOLLAR rows (computed before the shares switch):
+                # 2) Legacy DOLLAR rows (computed before the shares switch):
                 #    flow is now stored in millions of SHARES, so the old dollar
                 #    values are the wrong unit — recompute.
                 ca = r.get("computed_at")
@@ -3243,9 +3192,9 @@ class HoldersService:
         Flow is expressed in MILLIONS OF SHARES (not dollars): the net is
         ``numberOf13FsharesChange`` straight from the positions-summary — the
         real net 13F share change, comparable across quarters (dollar values
-        would be distorted by price drift). Gross buy/sell are estimated from
-        the net + buyer/seller counts (only the net is measured; 13F reports
-        positions, not transactions).
+        would be distorted by price drift). A quarter's buy OR sell side carries
+        that net (``_net_sides``): 13F reports positions, not transactions, so
+        what was bought and sold in between is not known.
 
         1. Determine the 8 target quarters (last 2 years).
         2. Load already-computed rows from ``hedge_fund_quarters``.
@@ -3287,17 +3236,20 @@ class HoldersService:
 
         # 3. Fetch missing from FMP in parallel
         new_rows: List[Dict[str, Any]] = []
+        split_ratios: Dict[Tuple[int, int], float] = {}
+        no_counts: Set[Tuple[int, int]] = set()
         if missing:
             # Split ratios for the quarters we're (re)computing, so a split
             # quarter's raw 13F change isn't mistaken for buying (see
             # _compute_quarter_flow).
             #
             # Derived from entitled price series (`/splits` is 402). ONE merged window
-            # across every missing quarter rather than one fetch each — the data is a
+            # over all eight quarters rather than one fetch each — the data is a
             # single contiguous series, and `window_for_quarters` also backs the start off
             # the quarter boundary so a split on a quarter's first trading day is not
-            # missed when that boundary falls on a weekend.
-            _win = window_for_quarters(missing)
+            # missed when that boundary falls on a weekend. The stored quarters are in it
+            # because their buyer / seller counts cannot be used across a split (below).
+            _win = window_for_quarters(target_pairs)
             split_rows = (
                 await corporate_actions_source(self).get_split_rows(ticker, *_win)
                 if _win else []
@@ -3346,7 +3298,9 @@ class HoldersService:
                 if degraded is not None and INST_FLOW_SPLITS_FAILED not in degraded:
                     degraded.append(INST_FLOW_SPLITS_FAILED)
                 missing = []
-            split_ratios = HoldersService._quarter_split_ratios(split_rows or [], missing)
+            split_ratios = HoldersService._quarter_split_ratios(split_rows or [], target_pairs)
+            no_counts = await self._quarters_without_counts(
+                ticker, _win, split_rows, split_ratios, target_pairs)
             # STRICT reads: a 429 / 5xx RAISES (instead of reading as "FMP has no row"), so a
             # lost quarter is told apart from a quarter with no 13F data at all.
             fmp_results = await asyncio.gather(
@@ -3442,15 +3396,19 @@ class HoldersService:
             label = self._quarter_label(y, q)
             row = existing.get((y, q))
             if row:
-                bv = float(row.get("buy_volume", 0))
-                sv = float(row.get("sell_volume", 0))
-                # Real signals straight from the positions-summary (no estimate).
+                # Everything drawn comes from the net: rows stored before 2026-12-28 still
+                # carry the estimated split in buy_volume / sell_volume (their difference is
+                # the net, for a row older than the net_flow column).
                 nf_raw = row.get("net_flow")
-                nf = float(nf_raw) if nf_raw is not None else round(bv - sv, 2)
+                nf = float(nf_raw) if nf_raw is not None else round(
+                    float(row.get("buy_volume") or 0) - float(row.get("sell_volume") or 0), 2)
+                bv, sv = self._net_sides(nf)
                 bc_raw = row.get("buyers_count")
                 sc_raw = row.get("sellers_count")
                 bc = int(bc_raw) if bc_raw is not None else None
                 sc = int(sc_raw) if sc_raw is not None else None
+                if (y, q) in no_counts:
+                    bc = sc = None
             else:
                 bv, sv, nf, bc, sc = 0.0, 0.0, 0.0, None, None
             total_buy += bv
@@ -3484,6 +3442,41 @@ class HoldersService:
             flow_data=flow_data,
             summary=summary,
         )
+
+    async def _quarters_without_counts(
+        self,
+        ticker: str,
+        window: Optional[Tuple[str, str]],
+        split_rows: Optional[List[Dict[str, Any]]],
+        split_ratios: Dict[Tuple[int, int], float],
+        pairs: List[Tuple[int, int]],
+    ) -> Set[Tuple[int, int]]:
+        """The quarters whose "added" / "trimmed" counts say nothing, by the activity card's rule.
+
+        FMP counts who holds more shares than a quarter earlier: across a split that is nearly
+        everybody (KLAC 10:1: 3,012 added / 127 trimmed), and so it is across a 5% stock dividend
+        or another adjustment nobody could name. A look-up that failed vouches for no quarter."""
+        if split_rows is None:
+            return set(pairs)
+        without = {pair for pair in pairs if split_ratios.get(pair, 1.0) != 1.0}
+        if window is None:
+            return without
+        try:
+            # The split look-up's own window, so it is answered from its cache.
+            unnamed = await corporate_actions_source(
+                self).unclassified_adjustment_dates_or_none(ticker, *window)
+        except Exception as exc:  # noqa: BLE001 — "could not check" is never "nothing happened"
+            logger.warning("hedge_fund_quarters: %s: unnamed share adjustments could not be read "
+                           "(%s: %s)", ticker, type(exc).__name__, exc)
+            unnamed = None
+        if unnamed is None:
+            logger.warning("hedge_fund_quarters: %s: no counts for any quarter", ticker)
+            return set(pairs)
+        for y, q in pairs:
+            start, end = effective_window_for_quarter(y, q)
+            if any(start < day <= end for day in unnamed):
+                without.add((y, q))
+        return without
 
     @staticmethod
     def _build_quarterly_price_data(

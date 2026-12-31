@@ -653,7 +653,12 @@ def test_the_footer_is_a_retry_row_a_spinner_or_the_sentinel():
     spinner = body[order[1]: order[2]]
     assert "ProgressView()" in spinner and ".frame(height: Self.footerRowHeight)" in spinner
     sentinel = _bound(body[order[2]:], "} else if hasMoreNews {")
-    assert ".id(loadMoreToken)" in sentinel and "onLoadMore?()" in sentinel
+    # Re-armed by the token while it is really on screen (2026-12-28). A new `.id` per token hoped
+    # for a second `onAppear`, which a fast flick did not always bring: the list stopped at 20 or
+    # 30 of 50 (test_ios_app_check_2026_12_28_alerts_ios.py holds the rules of that ask).
+    assert ".onScrollVisibilityChange(threshold: 0.01) { visible in" in sentinel
+    assert "if visible { onLoadMore?() }" in sentinel
+    assert ".onChange(of: loadMoreToken)" in body[order[2]:]
     assert body.startswith("{") and "LazyVStack" in _bound(
         _code("Views/Organisms/TickerNewsContent.swift"), "var body: some View {")
 

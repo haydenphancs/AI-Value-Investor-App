@@ -745,7 +745,7 @@ _BURRY_CONFIG = PersonaConfig(
         "an out-of-favor, ignored, or hated name the crowd has abandoned",
         "a fortress balance sheet — net cash, low debt, real tangible assets",
         "real free cash flow, not a story",
-        "insider buying that signals conviction",
+        "meaningful insider buying on the open market",
     ],
     bear_priority=[
         "a rich valuation priced for perfection",

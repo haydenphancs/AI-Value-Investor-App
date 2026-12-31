@@ -7,7 +7,8 @@ question to it, reads the answer out of the company's own filing, and remembers 
   2. Supabase ``public.share_class_cache`` (migration 226), one row per symbol. COUNTS only, never
      a price or a cap. Without the table everything works from memory.
   3. SEC EDGAR: the newest 10-Q / 10-K / 20-F / 40-F and its cover page (``R1.htm``), two small
-     reads; a third, the earlier cover counts, only for a one-class company whose count looks old.
+     reads. Only when FMP's count looks old, the earlier cover counts: one more read for a company
+     with one class, the covers of the year before (three or four) for one with several.
 
 SEC is asked only when the newest statement has more shares than FMP's count (`count_looks_short`,
 about one company in nine), once per company and quarter. FMP is never asked for a count: each one
@@ -31,7 +32,9 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
+from typing import (
+    Any, Callable, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple,
+)
 
 from app.database import get_supabase
 from app.integrations.sec_edgar import (
@@ -44,7 +47,9 @@ from app.integrations.sec_edgar import (
     user_agent_configured,
 )
 from app.utils.share_classes import (
+    OLD_COUNT_WINDOW,
     CountedClass,
+    CoverPage,
     Verdict,
     WholeCount,
     as_sent,
@@ -66,8 +71,12 @@ __all__ = ["CompanyRows", "CompanySharesService", "get_company_shares_service"]
 
 _TABLE = "share_class_cache"
 _PAGE_ROWS = 1000  # PostgREST's own cap on one answer
-#: Raise it whenever `share_classes.judge` can answer differently: older rows are then ignored.
-RULE_VERSION = 1
+#: Raise it whenever `share_classes.judge` can answer differently, and name in `_ASKED_AGAIN` the
+#: reasons of older rows that it may now answer another way. Those rows are ignored; the others
+#: stay, or every list shows FMP's count again until somebody opens the company's page.
+#: 2 (2026-12-28): an old count is also shown for a company with several classes.
+RULE_VERSION = 2
+_ASKED_AGAIN: Dict[int, FrozenSet[str]] = {1: frozenset({"no_class_matches"})}
 
 #: A verdict is asked again after this long, or as soon as a newer statement is in hand...
 FRESH_FOR = timedelta(days=30)
@@ -89,7 +98,16 @@ _MAX_RECORDS = 20_000
 _COVER_DOCUMENT = "R1.htm"
 _COVER_MAX_BYTES = 1_000_000  # they are ~60 KB
 _COVER_FORMS = frozenset({"10-Q", "10-K", "10-QT", "10-KT", "20-F", "40-F"})
+#: Covers read to see how a company's count moved over the year: one per quarter, and one spare.
+_MAX_EARLIER_COVERS = 5
 _COUNT_TAG = "EntityCommonStockSharesOutstanding"
+
+
+def _still_answers(row: Mapping[str, Any]) -> bool:
+    """Whether today's rules give the stored row's answer."""
+    version = row.get("rule_version")
+    return version == RULE_VERSION or (
+        version in _ASKED_AGAIN and row.get("reason") not in _ASKED_AGAIN[version])
 
 
 class CompanyRows(NamedTuple):
@@ -466,12 +484,7 @@ class CompanySharesService:
         # The page of a filing made minutes ago may not be out yet: the one before has the same
         # classes.
         for filing in filings[:2]:
-            try:
-                html = await sec.get_filing_document(
-                    cik, filing.accession, _COVER_DOCUMENT, max_bytes=_COVER_MAX_BYTES)
-            except SECEdgarDocumentTooLargeException:
-                html = None
-            page = await asyncio.to_thread(parse_cover_page, html)
+            page = await self._cover(cik, filing)
             if page is not None:
                 break
 
@@ -480,9 +493,40 @@ class CompanySharesService:
             return verdict, filing
         if not cover_is_recent(page, _utcnow().date()):
             return Verdict(None, "cover_too_old"), filing
-        history = _earlier_counts(await sec.get_company_concept(cik, _COUNT_TAG, taxonomy="dei"))
+        if len(page.classes) == 1:
+            history = _earlier_counts(
+                await sec.get_company_concept(cik, _COUNT_TAG, taxonomy="dei"))
+        else:
+            history = await self._earlier_totals(cik, page, filings[filings.index(filing) + 1:])
         return judge(sym, listed=listed, statement=statement, page=page, form=filing.form,
                      earlier=history), filing
+
+    async def _cover(self, cik: str, filing: _Filing) -> Optional[CoverPage]:
+        """A filing's cover page, or None when it has none that can be read."""
+        try:
+            html = await self._sec().get_filing_document(
+                cik, filing.accession, _COVER_DOCUMENT, max_bytes=_COVER_MAX_BYTES)
+        except SECEdgarDocumentTooLargeException:
+            return None
+        return await asyncio.to_thread(parse_cover_page, html)
+
+    async def _earlier_totals(
+        self, cik: str, page: CoverPage, older: Sequence[_Filing],
+    ) -> List[Tuple[date, float]]:
+        """Every class together on each cover of the year before ``page``, as (date, count);
+        ``older`` newest first. SEC keeps no history of a company with several classes, so the
+        pages themselves are read. One that lists fewer or more classes (none, when its counts
+        cannot be read) is not compared."""
+        since = page.as_of - OLD_COUNT_WINDOW if page.as_of is not None else date.max
+        totals: List[Tuple[date, float]] = []
+        for filing in older[:_MAX_EARLIER_COVERS]:
+            if filing.filed < since:
+                break
+            cover = await self._cover(cik, filing)
+            if (cover is not None and cover.as_of is not None
+                    and len(cover.classes) == len(page.classes)):
+                totals.append((cover.as_of, sum(c.shares for c in cover.classes)))
+        return totals
 
     # ── memory and table ──
 
@@ -538,13 +582,12 @@ class CompanySharesService:
         rows: List[Dict[str, Any]] = []
         while True:
             page = (
-                self._db().table(_TABLE).select("*")
-                .eq("rule_version", RULE_VERSION).gte("checked_at", since)
+                self._db().table(_TABLE).select("*").gte("checked_at", since)
                 .order("symbol").range(len(rows), len(rows) + _PAGE_ROWS - 1).execute()
             ).data or []
             rows.extend(page)
             if len(page) < _PAGE_ROWS or len(rows) >= _MAX_RECORDS:
-                return rows
+                return [row for row in rows if _still_answers(row)]
 
 
 _service: Optional[CompanySharesService] = None

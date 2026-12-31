@@ -144,6 +144,11 @@ final class AppState {
     /// Main actor and synchronous, so nothing else runs while it is set.
     @ObservationIgnored private var endingDeletedAccount = false
 
+    /// The account signed in here was just deleted: the sign-in page says so, where it used to say
+    /// "Welcome back". Until somebody signs in, or another session ends. In memory only: saved, it
+    /// would greet whoever opens this phone next.
+    private(set) var showsAccountDeleted = false
+
     /// Whose push this is, judged against the account signed in NOW (`PushRecipientVerdict`,
     /// auth.md §7). Only an `.authenticated` profile names that account: a sign-in never resets
     /// the profile (only a session end does), so in `.restoring` it can still be an earlier
@@ -1001,6 +1006,8 @@ final class AppState {
     /// paywall highlighting, and `canGenerateResearch`.
     func applyProfile(_ profile: UserProfile) {
         user.profile = profile
+        // Somebody is signed in here again.
+        showsAccountDeleted = false
 
         let previousTier = user.tier
         let incomingTier = UserTier(rawValue: profile.tier) ?? .free
@@ -2090,7 +2097,8 @@ final class AppState {
     /// deletes the account; Google's grant lives in GoogleSignIn on the device, so the device
     /// revokes it. Disconnect FIRST: it reads the token to revoke synchronously, and the sign-out
     /// that follows signs GoogleSignIn out (`AuthService.finishSignOut`). Both callers — Settings
-    /// and the Profile view model — go through here.
+    /// and the Profile view model — go through here. It ends the session of whoever is signed in
+    /// NOW, so ask `hasMovedOn(from:)` first.
     func signOutAfterAccountDeletion() {
         // Whose account this was, read BEFORE `signOut()` clears it. Only THAT entry goes; another
         // account's offline completions on this phone are not the deleted account's to erase
@@ -2105,6 +2113,32 @@ final class AppState {
         signOut()
         endingDeletedAccount = false
         EndedLearnProgress.drop(for: deletedUserId)   // an entry an earlier end of this session kept
+        // After the sign-out, whose session-end funnel clears it.
+        showsAccountDeleted = true
+    }
+
+    /// Whether this phone has moved on from `accountId`: another account is signed in, is signing in,
+    /// or was the last one to sign out. For the answer to a deletion, which can take a minute. The
+    /// person may have left that account since, and `signOutAfterAccountDeletion()` signs out WHOEVER
+    /// is here, drops THEIR kept lessons and tells THEM their account is deleted (2026-12-28).
+    func hasMovedOn(from accountId: String?) -> Bool {
+        guard let accountId else { return false }
+        // A sign-out now would end a sign-in that has not finished. Not asked while
+        // `.authenticated`: this account's own sign-in is still counted during its fan-out.
+        if auth.status != .authenticated, !signInsInFlight.isEmpty { return true }
+        let owner: String?
+        switch auth.status {
+        case .authenticated:
+            owner = user.profile?.id
+        case .unauthenticated:
+            owner = endedSessionUserId ?? accountId
+        case .unknown, .loading, .restoring:
+            // The profile can still be an earlier session's here (see `pushRecipient`).
+            owner = adoptedSessionOwner ?? user.profile?.id
+        }
+        // A session nobody can name is not known to be this account's.
+        guard let here = owner else { return true }
+        return here.caseInsensitiveCompare(accountId) != .orderedSame
     }
 
     /// "Sign out of all devices" (migration 214): the server ends EVERY session of the account —
@@ -2293,6 +2327,8 @@ final class AppState {
         pendingResearchTicker = nil
         pendingResearchRerun = nil
         pendingUpdatesFocus = nil
+        // The note about a deleted account is that account's, never the next session's.
+        showsAccountDeleted = false
         // `presentationResetToken` is deliberately NOT reset here — see its declaration.
         PortfolioStore.shared.reset()
         // Same reason: the price alerts in this store are the signed-out user's own

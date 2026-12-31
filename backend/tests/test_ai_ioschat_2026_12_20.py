@@ -129,9 +129,15 @@ def test_search_folds_both_sides_the_same_way():
         assert f"\\u{{{code}}}" in key
     assert "locale: nil" in key, "Turkish case rules would stop 'info' matching 'Info'"
     assert ".caseInsensitive" in key and ".diacriticInsensitive" in key
+    # The typed text is folded once, and every text of a row by the same rule (2026-12-28: the
+    # chat's subject and its company name are searched beside the title and the preview).
     groups = _block(screen, "private var filteredHistoryGroups")
-    assert "lowercased()" not in groups
-    assert groups.count("Self.searchKey(") == 3
+    row = _block(screen, "private static func historyItem(_ item: ChatHistoryItem, matches query: String) -> Bool")
+    assert "lowercased()" not in groups + row
+    assert groups.count("Self.searchKey(") == 1
+    assert "group.items.filter { Self.historyItem($0, matches: query) }" in groups
+    assert "[item.title, item.subject, item.subjectName, item.preview]" in row
+    assert "return searchKey(text).contains(query)" in row
 
 
 @pytest.mark.parametrize("typed,title", [

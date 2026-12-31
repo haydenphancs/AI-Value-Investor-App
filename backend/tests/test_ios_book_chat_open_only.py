@@ -23,6 +23,7 @@ _IOS = _REPO / "frontend/ios/ios"
 
 _CHAT_VM = _IOS / "ViewModels/ChatViewModel.swift"
 _CHAT_SCREEN = _IOS / "Views/Screens/AIChatScreen.swift"
+_CONV_MODELS = _IOS / "Models/ChatConversationModels.swift"
 _LEARN = _IOS / "Views/Screens/LearnView.swift"
 _LIBRARY = _IOS / "Views/Screens/BookLibraryView.swift"
 _JOURNEY = _IOS / "Views/Screens/InvestorJourneyView.swift"
@@ -159,7 +160,10 @@ def test_the_chip_is_rendered_exactly_once():
 
 
 def test_a_book_reference_resolves_to_a_title_not_a_raw_order():
-    body = _body(_src(_CHAT_SCREEN), "private var groundingReferenceLabel")
+    # The chip asks the chat's own rule, which the history row asks too (2026-12-28).
+    chip = _body(_src(_CHAT_SCREEN), "private var groundingReferenceLabel")
+    assert "subjectLabel(referenceId: viewModel.currentReferenceId)" in chip
+    body = _body(_src(_CONV_MODELS), "func subjectLabel(")
     assert "case .book:" in body
     assert "curriculumOrder" in body
 

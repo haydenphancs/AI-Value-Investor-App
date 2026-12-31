@@ -1,7 +1,7 @@
 """App-Exclusive Signals tier gate — the Pro/Max lock on the Home signal cards.
 
 The card stays on screen for everyone (icon, title, description, and the aggregate stat
-"3 members buying"); what is withheld from a Free/guest caller is the TICKER and the
+"3 members disclosed buys"); what is withheld from a Free/guest caller is the TICKER and the
 drill-down leaders behind it. The client blurs the masked symbol, but the blur is
 cosmetic — the gate is this server-side redaction, and these tests are what pin that.
 
@@ -133,7 +133,7 @@ def test_only_the_headline_entry_survives():
 
 
 def test_the_stat_value_survives_verbatim():
-    """The card still reads "3 members buying" / "+200%+ surprise" — that number is the
+    """The card still reads "3 members disclosed buys" / "+200%+ surprise" — that number is the
     tease, and it names no ticker. Losing it would gut the upsell."""
     groups = _groups()
     original_value = groups.congress.entries[0].value

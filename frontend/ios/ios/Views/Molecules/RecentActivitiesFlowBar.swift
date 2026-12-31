@@ -2,51 +2,61 @@
 //  RecentActivitiesFlowBar.swift
 //  ios
 //
-//  Molecule: Horizontal bar showing In Flow vs Out Flow
-//  Green portion represents buying, red portion represents selling
+//  Molecule: how many institutions added (green) and trimmed (red) in a quarter.
+//  Both are counts from the 13F filings; no filing gives the amounts bought and sold.
 //
 
 import SwiftUI
 
 struct RecentActivitiesFlowBar: View {
-    let inFlowPercent: Double  // 0.0 to 1.0
-    let formattedInFlow: String
-    let formattedOutFlow: String
+    let added: Int
+    let trimmed: Int
 
     private let barHeight: CGFloat = 36
     private let cornerRadius: CGFloat = 8
+    /// Room for "12,345", so the smaller side always keeps its figure.
+    private let minSideWidth: CGFloat = 72
+
+    private func addedWidth(in width: CGFloat) -> CGFloat {
+        guard added > 0 else { return 0 }
+        guard trimmed > 0 else { return width }
+        let share: CGFloat = CGFloat(added) / CGFloat(added + trimmed)
+        let low: CGFloat = min(minSideWidth, width / 2)
+        return min(max(width * share, low), width - low)
+    }
 
     var body: some View {
         GeometryReader { geometry in
+            let leading: CGFloat = addedWidth(in: geometry.size.width)
             HStack(spacing: 0) {
-                // In Flow (Green)
-                ZStack(alignment: .leading) {
-                    Rectangle()
-                        .fill(AppColors.gainFill)
-
-                    Text(formattedInFlow)
-                        .font(AppTypography.bodySmallEmphasis)
-                        .foregroundColor(AppColors.textOnFill)
-                        .padding(.leading, AppSpacing.md)
+                if added > 0 {
+                    side(count: added, fill: AppColors.gainFill, alignment: .leading)
+                        .frame(width: leading)
                 }
-                .frame(width: geometry.size.width * inFlowPercent)
-
-                // Out Flow (Red)
-                ZStack(alignment: .trailing) {
-                    Rectangle()
-                        .fill(AppColors.lossFill)
-
-                    Text(formattedOutFlow)
-                        .font(AppTypography.bodySmallEmphasis)
-                        .foregroundColor(AppColors.textOnFill)
-                        .padding(.trailing, AppSpacing.md)
+                if trimmed > 0 {
+                    side(count: trimmed, fill: AppColors.lossFill, alignment: .trailing)
+                        .frame(width: max(geometry.size.width - leading, 0))
                 }
-                .frame(width: geometry.size.width * (1 - inFlowPercent))
             }
             .frame(height: barHeight)
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         }
         .frame(height: barHeight)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(added) institutions added, \(trimmed) trimmed")
+    }
+
+    private func side(count: Int, fill: Color, alignment: Alignment) -> some View {
+        ZStack(alignment: alignment) {
+            Rectangle()
+                .fill(fill)
+
+            Text(count.formatted())
+                .font(AppTypography.bodySmallEmphasis)
+                .foregroundColor(AppColors.textOnFill)
+                .lineLimit(1)
+                .padding(.horizontal, AppSpacing.md)
+        }
     }
 }
 
@@ -56,23 +66,9 @@ struct RecentActivitiesFlowBar: View {
             .ignoresSafeArea()
 
         VStack(spacing: AppSpacing.xl) {
-            RecentActivitiesFlowBar(
-                inFlowPercent: 0.54,
-                formattedInFlow: "$2.1B",
-                formattedOutFlow: "$1.8B"
-            )
-
-            RecentActivitiesFlowBar(
-                inFlowPercent: 0.7,
-                formattedInFlow: "$3.5B",
-                formattedOutFlow: "$1.5B"
-            )
-
-            RecentActivitiesFlowBar(
-                inFlowPercent: 0.3,
-                formattedInFlow: "$0.8B",
-                formattedOutFlow: "$1.9B"
-            )
+            RecentActivitiesFlowBar(added: 2789, trimmed: 3396)
+            RecentActivitiesFlowBar(added: 12345, trimmed: 3)
+            RecentActivitiesFlowBar(added: 0, trimmed: 14)
         }
         .padding()
     }

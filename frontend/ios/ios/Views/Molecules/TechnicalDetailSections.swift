@@ -81,7 +81,7 @@ struct OscillatorsSection: View {
 /// crypto price source has no intraday high/low, so classic pivots — and the support /
 /// resistance derived from them — cannot be computed honestly. Say so.
 struct TechnicalLevelsUnavailableNote: View {
-    var reason: String = "Needs intraday high/low, which this asset\u{2019}s price source doesn\u{2019}t provide."
+    var reason: String = "Needs a finished day\u{2019}s high and low price, which we don\u{2019}t have for this asset."
 
     var body: some View {
         Text(reason)

@@ -306,6 +306,8 @@ struct MoneyMoveArticleDetailView: View {
                 )
             }
         }
+        // Narrow: Related Articles scrolls sideways.
+        .backSwipe(edgeWidth: BackSwipe.narrowEdgeWidth) { handleBackTapped() }
         // The full-screen player (this screen is a fullScreenCover above RootContainerView, whose
         // own layer it hides).
         .globalAudioOverlay(token: compactToken)

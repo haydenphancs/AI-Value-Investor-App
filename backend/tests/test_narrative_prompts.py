@@ -826,7 +826,7 @@ def _fully_populated_report() -> dict:
 def test_a_fully_populated_digest_keeps_its_later_lines_within_the_verdicts_cap():
     """The longer market-structure line (owner wording, ~150 chars instead of ~40) must not
     push MACRO / WALL STREET / HIDDEN SIGNALS — the last three modules — out of the
-    executive summary's 2,200-character verdicts block. Real formatters, no stubs."""
+    executive summary's verdicts block. Real formatters, no stubs."""
     report = _fully_populated_report()
     digest = np_.build_module_digest(report)
     # Anti-vacuity: every module produced its line(s).

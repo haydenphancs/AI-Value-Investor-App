@@ -551,6 +551,19 @@ struct PriceAlertDTO: nonisolated Decodable, Identifiable, Hashable, Sendable {
 
     var summary: String { "\(alertKind.label) \(thresholdLabel)" }
 
+    /// The price is already where an above or below rule waits for it. The server fires only when
+    /// the price CROSSES the line (`evaluate_alert`), so such a rule is silent until the price has
+    /// gone back over it. Same edges as the server: a price at the line counts as past it. A
+    /// percent rule compares the size of the move, so it never waits this way.
+    static func alreadyPassed(kind: PriceAlertKind, threshold: Double, price: Double?) -> Bool {
+        guard let price, price.isFinite, price > 0 else { return false }
+        switch kind {
+        case .above: return price >= threshold
+        case .below: return price <= threshold
+        case .percentMove: return false
+        }
+    }
+
     /// A one-line explanation of why a live rule might be silent right now, or nil when
     /// there is nothing to explain. Without this, "armed = false" is invisible state and
     /// the user concludes the feature is broken.
@@ -561,7 +574,14 @@ struct PriceAlertDTO: nonisolated Decodable, Identifiable, Hashable, Sendable {
         guard !isPausedForDelisting else { return nil }
         guard !hasNoLivePrice else { return nil }
         guard armed else { return "Already triggered — re-arms when the price moves back" }
-        return nil
+        // `lastPrice` is the server's own last look, the one its next check starts from. Read from
+        // the raw kind: a kind this build does not know must not be described as "above".
+        guard let knownKind = PriceAlertKind(rawValue: kind),
+              Self.alreadyPassed(kind: knownKind, threshold: threshold, price: lastPrice)
+        else { return nil }
+        return knownKind == .above
+            ? "Already at or above. Waits for a drop below, then a rise."
+            : "Already at or below. Waits for a rise above, then a drop."
     }
 
     /// A copy with `isActive` flipped, for `PriceAlertStore`'s optimistic toggle.
@@ -720,6 +740,15 @@ enum ActivityFilter: String, CaseIterable, Identifiable, Hashable, Sendable {
     /// "not selected", never to a crash or to a filter nobody can clear.
     static func decode(_ raw: String) -> Set<ActivityFilter> {
         Set(raw.split(separator: ",").compactMap { ActivityFilter(rawValue: String($0)) })
+    }
+
+    /// The chips in the places they already have on screen: one whose rows are gone leaves, a new
+    /// one joins at the END. In the fixed order above, a chip that arrived with a later page slid
+    /// in between the others, under the finger of whoever was about to tap one.
+    static func keepingPlaces(
+        _ shown: [ActivityFilter], available: [ActivityFilter]
+    ) -> [ActivityFilter] {
+        shown.filter { available.contains($0) } + available.filter { !shown.contains($0) }
     }
 
     /// Does `selection` admit a notification in `category`? Empty selection admits everything.

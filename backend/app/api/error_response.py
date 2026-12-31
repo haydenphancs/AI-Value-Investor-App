@@ -664,7 +664,7 @@ _USER_MESSAGES: Dict[ErrorCode, str] = {
         "This report has already finished. Open it instead of retrying."
     ),
     ErrorCode.INSUFFICIENT_CREDITS: (
-        "You don't have enough credits. Upgrade your tier or wait for the monthly reset."
+        "You don't have enough credits. Add credits or wait for the monthly reset."
     ),
     # Number-free on purpose: the limit differs per plan, and hardcoding one here is how a
     # marketing string drifts from the table that actually enforces it. The endpoint sends

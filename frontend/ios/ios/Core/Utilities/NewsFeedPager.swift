@@ -52,8 +52,8 @@ struct NewsFeedPager {
     private(set) var loadMoreFailure: String?
     /// Bumped by every first page: a deeper page that answers after a refresh is dropped.
     private(set) var generation = 0
-    /// The load-more sentinel's identity. Bumped after a reveal settles, so a sentinel still on
-    /// screen (a short list) appears again and asks for the next rows instead of stalling.
+    /// Bumped when the 300 ms lock after a reveal opens. A sentinel still on screen (a short
+    /// list, a flick that outran the lock) then repeats its ask (`TickerNewsContent`).
     private(set) var sentinelToken = 0
     /// Rows the server answered for WITHOUT a summary while it summarised others in the same
     /// answer, in `enrichStrikesToDecline` separate runs: what the model cannot summarise (the
@@ -233,7 +233,7 @@ struct NewsFeedPager {
         return true
     }
 
-    /// Lets the sentinel fire again (see `sentinelToken`).
+    /// Says the next ask will be taken (see `sentinelToken`).
     mutating func rearmSentinel() {
         sentinelToken &+= 1
     }

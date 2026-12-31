@@ -47,7 +47,19 @@ struct PriceAlertsSheet: View {
     /// Only the stock detail screen knows this today; every other caller keeps the default.
     private let isDelisted: Bool
 
-    init(ticker: String, assetType: String = "stock", isDelisted: Bool = false) {
+    /// The price on the screen that opened this sheet. nil when it is not known: the form then
+    /// leaves it out, and never says a rule is already past its line.
+    private let currentPrice: Double?
+
+    @FocusState private var isThresholdFocused: Bool
+
+    /// The number once no key has come for a moment, nil while it is being typed. On the way to
+    /// 350 the field holds 3 and 35, and what is true of those must not come up below it.
+    @State private var restedThreshold: String?
+
+    init(ticker: String, assetType: String = "stock", currentPrice: Double? = nil,
+         isDelisted: Bool = false) {
+        self.currentPrice = currentPrice
         self.isDelisted = isDelisted
         _viewModel = StateObject(
             wrappedValue: PriceAlertsViewModel(ticker: ticker, assetType: assetType)
@@ -82,6 +94,7 @@ struct PriceAlertsSheet: View {
                     .padding(.top, AppSpacing.md)
                     .padding(.bottom, AppSpacing.xxxl)
                 }
+                .scrollDismissesKeyboard(.interactively)
             }
             .navigationTitle("\(viewModel.ticker) Alerts")
             .navigationBarTitleDisplayMode(.inline)
@@ -92,6 +105,17 @@ struct PriceAlertsSheet: View {
                     Button("Done") { dismiss() }
                         .font(AppTypography.bodyEmphasis)
                         .foregroundColor(AppColors.primaryBlue)
+                }
+                // The number pad has no key that closes it, and it covers the alerts below.
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button {
+                        isThresholdFocused = false
+                    } label: {
+                        Image(systemName: "keyboard.chevron.compact.down")
+                            .foregroundColor(AppColors.primaryBlue)
+                    }
+                    .accessibilityLabel("Hide keyboard")
                 }
             }
             .task {
@@ -176,6 +200,74 @@ struct PriceAlertsSheet: View {
         )
     }
 
+    /// A price the form may show and compare against, else nil.
+    private var shownPrice: Double? {
+        guard let currentPrice, currentPrice.isFinite, currentPrice > 0 else { return nil }
+        return currentPrice
+    }
+
+    /// The price of a stock or a fund is the regular session's. Once that is over it is the last
+    /// close, and the page behind can show a newer after-hours price. A coin trades all the time.
+    private var priceIsLive: Bool {
+        viewModel.assetType.lowercased() == "crypto" || MarketHoursUtil.isRegularSessionOpen()
+    }
+
+    private var thresholdPlaceholder: String {
+        if viewModel.draftKind.isPercent { return "5" }
+        guard let shownPrice else { return "0.00" }
+        return PriceAlertDTO.priceLabel(shownPrice).replacingOccurrences(of: "$", with: "")
+    }
+
+    /// The server fires only when the price CROSSES the line. A line the price has already passed
+    /// is allowed, but it says up front what the alert will wait for: it looked broken instead.
+    private var waitingExplanation: String? {
+        guard restedThreshold == viewModel.draftThreshold else { return nil }
+        guard let threshold = viewModel.parsedThreshold,
+              PriceAlertDTO.alreadyPassed(kind: viewModel.draftKind, threshold: threshold, price: shownPrice)
+        else { return nil }
+        let line = PriceAlertDTO.priceLabel(threshold)
+        let subject = priceIsLive ? viewModel.ticker : "The last close"
+        if viewModel.draftKind == .above {
+            return "\(subject) is already at or above \(line). "
+                + "This alert waits until the price drops below that, then rises to it again."
+        }
+        return "\(subject) is already at or below \(line). "
+            + "This alert waits until the price rises above that, then falls to it again."
+    }
+
+    /// A percent rule is a level, not a crossing, so it can fire at the server's next check. For a
+    /// stock or a fund there is none at night or on a weekend, and by the next morning the move is
+    /// yesterday's. A coin has no daily close: its change covers the last 24 hours.
+    private var percentExplanation: String {
+        if viewModel.assetType.lowercased() == "crypto" {
+            return "Measured over the last 24 hours. "
+                + "If the price has already moved this much, the alert can come right away."
+        }
+        return "Measured from the previous close. Between 4 AM and 8 PM ET on a trading day, "
+            + "if today's move is already this big, the alert can come right away."
+    }
+
+    /// Under the field: the price it is held against, and what the rule being typed will do.
+    @ViewBuilder
+    private var thresholdHints: some View {
+        if viewModel.draftKind.isPercent {
+            Text(percentExplanation)
+                .font(AppTypography.caption)
+                .foregroundColor(AppColors.textMuted)
+        } else {
+            if let shownPrice {
+                Text("\(priceIsLive ? "Current price" : "Last close"): \(PriceAlertDTO.priceLabel(shownPrice))")
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.textMuted)
+            }
+            if let waitingExplanation {
+                Text(waitingExplanation)
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.caution)
+            }
+        }
+    }
+
     private var createCard: some View {
         VStack(alignment: .leading, spacing: AppSpacing.md) {
             Text("Alert me when")
@@ -194,13 +286,13 @@ struct PriceAlertsSheet: View {
                     .font(AppTypography.bodyEmphasis)
                     .foregroundColor(AppColors.textSecondary)
 
-                TextField(
-                    viewModel.draftKind.isPercent ? "5" : "250.00",
-                    text: $viewModel.draftThreshold
-                )
-                .keyboardType(.decimalPad)
-                .font(AppTypography.body)
-                .foregroundColor(AppColors.textPrimary)
+                TextField(thresholdPlaceholder, text: $viewModel.draftThreshold)
+                    .keyboardType(.decimalPad)
+                    .focused($isThresholdFocused)
+                    .font(AppTypography.body)
+                    .foregroundColor(AppColors.textPrimary)
+                    // The placeholder is a number, so it cannot name the field for VoiceOver.
+                    .accessibilityLabel(viewModel.draftKind.isPercent ? "Percent" : "Price")
             }
             .padding(AppSpacing.md)
             .background(
@@ -209,6 +301,15 @@ struct PriceAlertsSheet: View {
                     // fill measures 1.00:1 against it in dark mode and the control vanishes.
                     .fill(AppColors.cardBackgroundNested)
             )
+            .task(id: viewModel.draftThreshold) {
+                let typed = viewModel.draftThreshold
+                restedThreshold = nil
+                try? await Task.sleep(for: .milliseconds(600))
+                guard !Task.isCancelled else { return }     // the next key came
+                restedThreshold = typed
+            }
+
+            thresholdHints
 
             Picker("Repeat", selection: $viewModel.draftRepeat) {
                 ForEach(PriceAlertRepeat.allCases, id: \.self) { mode in
@@ -222,6 +323,8 @@ struct PriceAlertsSheet: View {
                 .foregroundColor(AppColors.textMuted)
 
             Button {
+                // Closed on Add, so the new alert is not created behind the number pad.
+                isThresholdFocused = false
                 Task {
                     // Ask ONLY after a rule exists. The prompt is one-shot, so spending it on
                     // a failed create — or before the user has committed to anything — is how
@@ -332,7 +435,7 @@ struct PriceAlertsSheet: View {
 }
 
 #Preview {
-    PriceAlertsSheet(ticker: "AAPL")
+    PriceAlertsSheet(ticker: "AAPL", currentPrice: 345.67)
 }
 
 #Preview("Index") {

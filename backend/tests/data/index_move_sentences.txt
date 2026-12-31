@@ -1,0 +1,906 @@
+# Sentences for tests/test_app_check_2026_12_28_numbers.py and app/services/insight_index_moves.py.
+# All of them are invented. The first character of a line says what the rule has to do with it:
+#   +  gives a stock index's percentage move over more than one session: found
+#   -  anything else: left alone
+#   ?  a period's move that is let through on purpose: with an ordinary figure it is built like
+#      one session's ("fell 2.3% on Fed worries last week", "fell 0.6% on Nvidia's results last
+#      week"), and nothing in the sentence tells the two apart
+
+## A move over more than one session
++ The S&P 500 has gained 7% in six trading days as of Dec. 23.
++ Since Dec. 16, the S&P 500 has rallied with a 7% gain in the past six trading days.
++ The S&P 500 increased by 1.8% this week.
++ Year-to-date, the S&P 500 is up 8.6%.
++ The S&P 500 rose 1.8% (up 8.6% y-t-d), and the Dow gained 1.9% (up 5.2%).
++ The S&P 500 gained 1.8% last week, but remains 5% below its record.
++ The S&P 500 recovered from a 6.1% drop in just four days.
++ The S&P 500 is up 21% this year.
++ The Nasdaq Composite has climbed 9.4% over the past month.
++ The Dow Jones Industrial Average fell 2.3% for the week.
++ The Dow ended the week 1.9% higher.
++ The Russell 2000 lost 4% in November.
++ The S&P 500 returned 26% in 2025.
++ The S&P 500 posted a weekly gain of 1.8%.
++ The S&P 500's 7% gain in the past week has lifted sentiment.
++ Major indexes rose last week, with the S&P 500 up 1.8% and the Nasdaq up 2.2%.
++ The S&P 500, Dow and Nasdaq rose 1.8%, 1.9% and 2.2% last week.
++ The S&P 500 slipped 0.1% on Friday, leaving it up 1.8% for the week.
++ The S&P 500 rose 0.3% on Wednesday and is up nearly 7% in the past week.
++ The S&P 500 closed at a record high on Wednesday, up 7% in the past week.
++ The S&P 500 is up 35% from its April low.
++ Up nearly 7% in the past week, the S&P 500 sits at a record.
++ A 7% rally in the S&P 500 over the past week has lifted sentiment.
++ In the past week, the S&P 500 rose 1.8%.
++ The S&P 500 notched its best week since May, rising 3.1%.
++ The S&P 500 rose 1.8%, its fourth straight weekly gain.
++ The S&P 500 rose 1.8% for a fourth straight week.
++ A tech rally pushed the S&P 500 up 7% in the past week.
++ The U.S. stock market has gained 7% over six sessions.
++ US stocks have climbed 7% in the past week.
++ The S&P 500 hit a record on Wednesday. The index is up 7% in the past week.
++ S&P 500 Rallies 7% in Six Days
++ Nasdaq Falls 3% This Week as AI Stocks Slide
++ The S&P 500, led by Nvidia, is up 7% this week.
++ The S&P 500 is up between 5% and 7% in the past week.
++ The S&P 500 has risen seven percent in the past week.
++ Despite a 1% dip on Friday, the Nasdaq rose 2.2% for the week.
++ Wall Street's main indexes gained about 2% last week.
++ The S&P 500 is 7% higher than a week ago.
++ The S&P 500, which has gained 7% this week, sits near 7,000.
++ Gains of about 2% for the S&P 500 last week came on light volume.
++ US stocks closed out November with the S&P 500 up 3.2% for the month.
++ The S&P 500 jumped 7% between Dec. 16 and Dec. 23, over six trading days.
++ The S&P 500 (up 7% this week) looks stretched.
++ Europe's Stoxx 600 rose 1.4% last week.
++ S&P 500 gains 21% in 2026, its third straight year of double-digit returns
++ The rally may have ended with the S&P 500 up 7% in the past week.
++ The S&P 500 rose to record highs with gains of 7% this week.
++ Holiday-week gains of 1.8% for the S&P 500 and 1.9% for the Dow signal optimism.
++ The S&P 500 broke above 6,900 after it climbed 1.8% last week.
++ The S&P 500 fell in three of the past five sessions, losing 1.2% over that week.
++ s&amp;p 500 up 7 percent this week
+# One index beside another, before the figure.
++ The Dow Jones Industrial Average outperformed the S&P 500, gaining 1.2% for the week.
++ The Dow Jones Industrial Average led the S&P 500 and Nasdaq, rising 1.2% this week.
++ The Nasdaq Composite trailed the Dow Jones Industrial Average, which gained 2% for the week.
+# The time further on, where nothing else can own it.
++ The S&P 500 is up 21% so far this year.
++ The S&P 500 has gained 18% on strong earnings this year.
++ For the holiday-shortened week, the S&P 500 rose 1.4%.
++ Stocks ended a volatile week lower, with the S&P 500 losing 2% and the Nasdaq 3%.
+# A reason between the figure and its time.
++ The S&P 500 is up nearly 7% on easing trade tensions in the past week.
++ The S&P 500 surged 7% on trade truce hopes in the past week.
++ The S&P 500 gained 7% led by technology stocks over the past six trading days.
++ The S&P 500 rose nearly 7% on trade truce optimism in just six trading days.
++ The S&P 500 rose 7% on trade optimism this week.
+? The S&P 500 fell 2.3% on Fed worries last week.
++ The S&P 500 is up 21% on AI enthusiasm this year.
++ The S&P 500 gained 7% on truce hopes over six sessions.
++ The S&P 500 over the past week gained 7% on Tuesday's truce news.
++ The S&P 500 is up 7% in this week's rally.
++ The S&P 500 gained 7% in a six-day rally.
++ S&P 500 Up 7% on Truce Hopes in Past Week
+? Dow Falls 2.3% on Fed Worries This Week
+# Since the start of a month or a year.
++ The S&P 500 is up 3.4% to start the year.
++ The Nasdaq fell 4.9% to start the month, its worst opening stretch since 2018.
++ The S&P 500 is off to a strong start to the year, up 3.4%.
++ The S&P 500 is up 18% from the start of the year.
++ S&P 500 Starts Year Up 3.4%
++ S&P 500 Ends Week Up 1.8%
++ The S&P 500 is up 1.8% WTD.
++ The S&P 500 is up 7% compared with a week ago.
+# Two indexes in the present tense, as a headline has them.
++ Dow Outperforms S&P 500, Gaining 1.2% This Week
++ Nasdaq Leads S&P 500, Up 21% This Year
++ The Dow is trailing the S&P 500, up 8% this year.
++ The Dow has been beating the S&P 500, gaining 14% this year.
++ The Dow narrowly edged out the S&P 500, gaining 1.2% this week.
+# An opening that names a move, or a time of the figure's own after it.
++ After falling 3% last week, the S&P 500 is up 7% this week.
++ After rallying all this week, the S&P 500 is up nearly 7%.
+
+## The same, as newspapers write it
++ For the week, the S&P 500 rose 1.4% and the Nasdaq composite gained 2.1%.
++ The S&P 500 finished the week with a gain of 1.4%.
++ The S&P 500 is up 17.6% for the year so far.
++ The S&P 500 ended the day 0.3% higher and is up 17.6% for the year.
++ All told, the S&P 500 rose 22.26 points to 6,932.05, bringing its gain for the year to 17.9%.
++ Wall Street closed out a losing week, with the S&P 500 down 1.6%.
++ The Nasdaq composite is still down 3.1% for December after a sell-off in AI stocks.
++ The S&P 500 has jumped 38% since hitting a low in April.
++ The S&P 500 is on pace for a 1.9% gain this week.
++ The S&P 500 is headed for a weekly loss of 1.2%.
++ The S&P 500 is heading for its fourth straight annual gain, up 17%.
++ The Dow Jones Industrial Average has added 5,800 points, or 13.6%, this year.
++ The S&P 500 slipped 0.1% Friday but still rose 1.4% for the week.
++ For the week, the Dow rose 1.2%, the S&P 500 added 1.4%, and the Nasdaq climbed 1.2%.
++ The S&P 500 has gained about 18% year to date, powered by enthusiasm over artificial intelligence.
++ The S&P 500 closed at a record. The benchmark index is up roughly 17% in 2026.
++ The S&P 500 gained 2.6% in the fourth quarter, its slowest quarterly advance since early 2025.
++ The Nasdaq is on track for a quarterly rise of 5.1%.
++ The S&P 500 was set for a weekly gain of about 1%.
++ The blue-chip Dow has added 14% so far in 2026, lagging the S&P 500's 17% advance.
++ The S&P 500 has climbed nearly 40% from its April closing low.
++ The S&P 500 rose 10.4% in the second half of the year.
++ The Russell 2000 small-cap index is up 12% in 2026, trailing the S&P 500.
++ The S&P 500 large-cap index is up 12% this year.
++ The Russell 2000 dropped 1.9% on the week.
++ The S&P 500 fell 2.4% in its worst week since April.
++ The S&P 500 is up about 17% so far this year, but the rally has narrowed in recent weeks.
++ On a weekly basis, the S&P 500 gained 1.4% and the Dow added 1.2%.
++ All three indexes posted weekly gains, with the Nasdaq up 1.2%.
++ With just two trading days left in 2026, the S&P 500 is up 17%.
++ With two sessions left in the year, the S&P 500 is up more than 17%.
++ With only three trading days left this year, the S&P 500 has gained 17%.
++ The S&P 500 is up more than 2% month to date.
++ The Dow is up 14% in 2026, while the S&P 500 and Nasdaq have advanced 17% and 21%, respectively.
++ The 30-stock Dow added 0.7% for the week, while the Nasdaq advanced 1.2%.
++ The Nasdaq is off 1.7% week to date.
++ The S&P 500 posted a 1.4% advance for the week.
++ The S&P 500 notched a 1.9% weekly gain.
++ The S&P 500 capped its best month since May with a 4.2% gain.
++ The three major averages are all higher this week, with the S&P 500 gaining 1.1%.
++ Week to date, the S&P 500 is 1.1% higher.
++ The S&P 500 closed out the year with a 17% gain.
++ The S&P 500 is sitting on a 17% year-to-date gain.
+? Stocks are coming off a strong week in which the S&P 500 rose 1.9%.
++ The S&P 500 is now up 1.8% on the week and 17.4% for 2026.
++ The Dow is on pace for a 0.9% weekly advance.
++ The S&P 500 capped a five-day advance of 2.5%.
++ The S&P 500's 17% surge in 2026 has left valuations stretched.
++ With a gain of 17% this year, the S&P 500 is heading for a fourth straight annual advance.
++ The S&P 500 is trading near its all-time high after gaining 3% in the past month.
++ The S&P 500 added 0.3%, extending its gain for the week to 1.5%.
++ The S&P 500 rose 0.6%, lifting its gain this month to more than 2%.
++ The S&P 500 climbed 0.4%, taking its advance this year to 17%.
++ The S&P 500 rose 0.4%, pushing its year-to-date gain to 17%.
++ The S&P 500 rose 0.4% on Monday, bringing its 2026 gain to 17%.
++ The S&P 500 notched a fourth straight weekly advance, adding 1.3%.
++ US stocks have rallied 7% in six days as trade tensions eased.
++ The S&P 500 has now surged nearly 7% in just six sessions, its fastest such run since May.
++ S&P 500 Climbs 1.4% This Week on Fed Cut Hopes
++ Nasdaq Posts 2.2% Weekly Gain as Tech Rebounds
++ S&P 500 Up 17% in 2026: What Comes Next?
++ Dow Set for 1.5% Weekly Drop
++ S&P 500 Ends 2026 With 17% Gain
+? Stocks Close Out Strong Week, S&P 500 Gains 1.9%
++ Nasdaq Tumbles 5% in Worst Week Since April
++ S&P 500 Rises 17% YTD, Led by Chips
++ S&P 500 Heads for 17% Annual Gain as Year-End Rally Holds
++ S&P 500's 17% Rally in 2026 Faces a Test
++ Santa Rally: S&P 500 Gains 2% in Five Days
++ S&P 500 gained 1.8% this week amid trade truce optimism.
++ The S&P 500 has surged nearly 7% over the last six trading days, fueled by the trade truce.
++ Major indexes posted weekly gains, with the S&P 500 up 1.8%.
++ The S&P 500 is up nearly 7% over the past week, but rising yields could cap further gains.
++ Stocks are headed for a strong finish to 2026, with the S&P 500 up about 17%.
++ The market is up 17% for the year, led by AI and semiconductor stocks.
++ The S&P 500 is near record highs after a 17% gain in 2026.
++ The S&P 500 rebounded 7% in six sessions after the truce was extended.
+# points, then the percentage
++ For the week, the Dow gained 612 points, or 1.3%.
++ The Dow Jones Industrial Average gained 612 points, or 1.3%, this week.
++ The Dow is up 5,800 points, or 13.6%, this year.
++ For the year, the S&P 500 is up 1,050.43 points, or 17.9%.
++ The Nasdaq is up 4,206.92 points, or 21.8%, for the year.
++ The Dow lost 1,100 points, or 2.3%, last week.
++ Year to date, the Nasdaq has added 4,200 points, or 21.8%.
+# a gain that is brought to a figure
++ The S&P 500 rose 0.3%, bringing its gain for the year to 17.9%.
++ The S&P 500 rose 0.3%, bringing its year-to-date gain to 17.9%.
++ The S&P 500 added 0.3%, extending its weekly gain to 1.4%.
++ The Nasdaq rose 0.4%, taking its gain this year to nearly 22%.
++ The S&P 500 rose 0.3%, lifting its 2026 gain to 17.9%.
+# weekly gains named first
++ All three major indexes posted weekly gains, with the S&P 500 up 1.4%.
++ The major averages notched weekly gains, with the Dow up 1.2% and the Nasdaq up 1.2%.
++ Stocks notched a winning week, with the S&P 500 up 1.4%.
++ Wall Street closed out a strong week, with the S&P 500 up 1.4%.
++ Wall Street posted its fourth weekly gain in five, with the S&P 500 up 1.4%.
++ The S&P 500 finished the week up 1.4%.
++ The S&P 500 ended the week with a gain of 1.4%.
++ The S&P 500 is on track for a 1.4% weekly gain.
++ The S&P 500 is on pace to end the year up about 17%.
+# an opening with a time, then a figure that covers it
++ With two trading days left in 2026, the S&P 500 is up 17%.
++ With just one session left this year, the S&P 500 has gained 17%.
++ With three trading days left in the year, the S&P 500 is up about 17%.
++ With only days left in the quarter, the S&P 500 is up 5%.
+? With one trading day left in December, the S&P 500 is up 1.2%.
++ With a week left in the year, the Nasdaq is up 21%.
++ With just three sessions left in 2026, the S&P 500 has returned 17%.
++ Heading into the final week of 2026, the S&P 500 is up 17%.
++ Heading into the last trading week of the year, the S&P 500 is up roughly 17%.
++ Heading into the new year, the S&P 500 is up 17% from a year ago.
++ Going into the final trading day of the year, the S&P 500 is up 17%.
++ Going into Friday's session, the S&P 500 was up 1.4% for the week.
++ Heading into Friday, the S&P 500 is up 1.4% on the week.
++ Heading into the holiday, the S&P 500 is up 1.8% this week.
++ After three straight weeks of gains, the S&P 500 is up 4%.
++ After a strong start to the year, the S&P 500 is up 3.4%.
++ After a volatile year, the S&P 500 is up 17%.
+? After a choppy December, the S&P 500 is up 1.1%.
++ After six sessions, the S&P 500 is up nearly 7%.
++ After six straight days of gains, the S&P 500 is up nearly 7%.
++ Before Wednesday's half-day session, the S&P 500 had gained 1.8% this week.
++ Ahead of the final session of 2026, the S&P 500 is up 17%.
+# a reason between the figure and its own period
+? The S&P 500 gained 1.8% on Fed rate-cut optimism this week.
+? The S&P 500 rose 1.8% on softer inflation data this week.
+? The S&P 500 climbed 1.8% on data showing cooler inflation this week.
+? The S&P 500 gained 1.8% on signs of progress in trade talks this week.
+? The S&P 500 gained 1.8% on hopes for a trade truce this week.
+? The S&P 500 gained 1.8% on expectations of Fed rate cuts this week.
++ The S&P 500 rose nearly 7% on hopes of a trade truce over the past week.
++ The S&P 500 has climbed 17% on hopes for AI-driven growth this year.
++ The S&P 500 rose 7% on reports of a trade truce in the past week.
+? The S&P 500 is up 1.8% despite Fed worries this week.
++ The S&P 500 is up 17% despite tariff turmoil this year.
++ The S&P 500 is up nearly 7% on bets the Fed will cut rates over the past week.
+
+## The same, at the end of a year
++ The S&P 500 is up nearly 7% since the truce.
++ The S&P 500 has rallied nearly 7% from its December low.
++ The S&P 500 has rallied nearly 7% from its Dec. 16 low.
++ The S&P 500 has gained nearly 7% over the past six sessions, and the Nasdaq nearly 9%.
++ The S&P 500 ended December up 1.1%.
++ The S&P 500 is up 1.1% in December and 17% in 2026.
++ Santa Claus rally lifts S&P 500 nearly 7% in a week
++ The Nasdaq is up 21% this year, its best showing since 2023.
++ US stocks have risen 1.8% this week.
++ A six-day, 7% rally has carried the S&P 500 back near its record.
++ The S&P 500 finished the holiday-shortened week up 1.8%.
++ The S&P 500 climbed 1.8% in the holiday-shortened week.
++ The S&P 500 (+1.8% this week) is near a record.
++ The S&P 500's year-to-date gain stands at 8.6%.
++ The S&P 500's gain this year now stands at 8.6%.
++ The S&P 500's weekly gain was 1.8%.
++ The Dow, S&P 500 and Nasdaq are up 12%, 8.6% and 11% this year.
++ Stocks have rallied, with the S&P 500 up nearly 7% since Dec. 16.
++ The rally has lifted the S&P 500 nearly 7% in six sessions.
++ The S&P 500 gained 1.8% from last week's close.
++ The Nasdaq fell 4.9% in December's first 10 trading days, its worst start to the month since 2018.
++ After a choppy December, the S&P 500 is up 17%.
++ Harbor Foods rose 17% in 2026 through Dec. 24, nearly twice the S&P 500's 8.6% gain.
++ The S&P 500 beat gold in 2026, gaining 6.9% through Dec. 22.
++ The S&P 500 had its best three-day run since April, finishing up 3.3% from last Friday.
++ With the S&P 500 returning 8% to 10% this year, earnings grew faster than prices.
++ The S&P 500 closed Monday up 17% for the year.
+
+## Something else
+# One session's move stays true.
+- The S&P 500 fell 1.2% on Tuesday.
+- The S&P 500 fell 1.2% on Tuesday, its worst day this month.
+- The S&P 500's 1.2% one-day drop was its worst this month.
+- The S&P 500 on Tuesday fell 1.2%, its worst loss this month.
+- The S&P 500 rose 1.2% on Friday to cap its best week since May.
+- The S&P 500 rose 1.2%, snapping a two-week slide.
+- The S&P 500 rose 0.4% on Monday, a fifth straight daily gain.
+- The S&P 500 rose 0.4% Thursday, its biggest gain since March.
+- The S&P 500 rose 1.8%.
+- S&P 500 Falls 1.2% Tuesday as Yields Climb
+- Nikkei Declines 0.3% as Investors Weigh U.S. Chip-Export Legislation
+- Stocks rose on Tuesday, with the S&P 500 up 1.2% and the Nasdaq up 1.5%.
+- The S&P 500 slipped 0.2% in the latest session after a strong year.
+- The S&P 500 fell 2% on Monday, erasing last week's gains.
+- The S&P 500 added 0.5% on Christmas Eve, extending a five-day winning streak.
+- In Wednesday's shortened session, the S&P 500 added 0.3%, while Treasury yields eased this month.
+- The S&P 500 rose 0.3% on Wednesday, leaving it at a record heading into the final week of the year.
+# A percentage that is not a move.
+- The S&P 500 remains 5% below its record.
+- The S&P 500 is within 1% of a record this week.
+- The S&P 500 trades at 22 times expected earnings, a 15% premium to its ten-year average.
+- 41% of S&P 500 Stocks Couldn't Beat Treasury Bills This Year
+- The top 10 stocks make up 40% of the S&P 500 this year.
+# A forecast.
+- The S&P 500 could rise 10% this year, strategists say.
+- Goldman expects the S&P 500 to gain 10% next year.
+- Strategists see the S&P 500 up 10% next year.
+- The S&P 500 is forecast to fall 18% to 6,100 points in 2027.
+- The S&P 500 would need to fall 15% to reach its March lows.
+- 2027 Market Outlook: Fed, SpaceX, Anthropic Could Take S&P 500 Down 18%
+- If the stock market goes up just a little more before Dec. 31, the S&P 500 could deliver a “normal” annual return of 9.98% for 2026.
+# Something else moved.
+- CPI rose 3% in the past year.
+- S&P 500 earnings grew 12% this quarter.
+- S&P 500 companies' profits rose 12% last quarter.
+- The S&P 500's technology sector rose 25% this year.
+- Nvidia is up 40% this year, lifting the S&P 500 to a record.
+- Gold is up 60% this year while the S&P 500 is near a record.
+- The S&P 500 hit a record as inflation rose 3% in the past year.
+- The S&P 500 hit a record as Nvidia rose 5% this week.
+- The S&P 500 slipped as a 7% jump in oil prices this week stoked inflation fears.
+- Nvidia beat the S&P 500 and is up 40% this year.
+- Nasdaq Inc. revenue rose 8% last quarter.
+- S&P Global's revenue rose 10% last quarter.
+- Dow Inc.'s sales fell 8% this year.
+- The dollar index fell 9% this year.
+- The S&P 500 outpaced Nvidia's 5% gain this week.
+- Bank stocks in the S&P 500 are up 30% this year.
+- Nvidia, the largest company in the S&P 500, is up 40% this year.
+- The S&P 500 was little changed this week, but Tesla jumped 12%.
+- Trading volume on the Nasdaq fell 30% this week.
+- The average S&P 500 stock is up 10% this year.
+- The VIX Just Fell 59% in Five Weeks, the Biggest Five-Week Drop Since 1990
+- Consumer prices rose 2.7% in November from a year earlier; the S&P 500 rose 0.2% on the news.
+- The S&P 500 climbed even as volume fell 40% this week.
+- Treasury yields rose this week even as the S&P 500 added 0.4% on Friday.
+# One session's move; the later week, month or year is something else's.
+- On Monday, the S&P 500 rose 0.9% on bets the Fed will cut rates in January.
+- The S&P 500 rose 0.9% on bets the Fed will cut rates in January.
+- The Nasdaq fell 1.1% ahead of this week's inflation report.
+- The S&P 500 climbed 0.7% on hopes for a rate cut this month.
+- The S&P 500 fell 0.6% amid this week's tech selloff.
+- The Dow slipped 0.2% despite a strong week for banks.
+- The S&P 500 gained 0.3% to close out a volatile week.
+- The S&P 500 closed up 0.4% at its 38th record of the year.
+- The Russell 2000 jumped 1.6% on expectations of lower rates in 2027.
+- The S&P 500 fell 1.4% on fears that the Fed will hold rates through the quarter.
+- The S&P 500 fell 0.8% on the last trading day of the month.
+# The first session of a week is one session.
+- The S&P 500 rose 0.6% to start the week.
+- Stocks kicked off the holiday-shortened week higher, with the S&P 500 up 0.6%.
+- Stocks opened the week higher, with the S&P 500 up 0.5% and the Nasdaq up 0.8%.
+- The Dow added 0.5% in a quiet start to the holiday-shortened week.
+# An index, a long period, then another subject.
+- The S&P 500 over the holiday-shortened week saw chip stocks climb 9%.
+- The Dow Jones Industrial Average outpaced the Nasdaq this week as banks gained 3%.
+# The opening's own time.
+- Ahead of this week's Fed meeting, the S&P 500 rose 0.4%.
+- Heading into the last week of the year, the S&P 500 fell 0.4%.
+- With three sessions left this year, the S&P 500 rose 0.4%.
+- After a strong week, the S&P 500 fell 0.4%.
+# Something else has risen for a while, or has a time that is over.
+- Chip stocks have rallied, and the S&P 500 rose 0.5% on bets the Fed will cut rates this month.
+- The S&P 500 has added 0.4% on hopes the Fed will cut rates this month.
+- The S&P 500 rose 0.5% on signs inflation cooled last month.
+- The S&P 500 rose 0.5% on data showing hiring slowed last month.
+- The S&P 500 rose 0.5% on bets the Fed will cut rates in two weeks.
+- The Dow slipped 0.2% on worries about a government shutdown this week.
+- The S&P 500 rose 0.4% heading into the last week of the year.
+- The S&P 500 fell 0.4% giving back part of last week's gain.
+- With oil up 5% this week, the S&P 500 slipped 0.4%.
+- The S&P 500 fell 0.4% yet finished the week higher.
+- The S&P 500 rose 0.4% in a quiet end to the week.
+- The S&P 500 rose 0.5% to its 38th record close of the year.
+- The S&P 500 opened the year up 0.4%.
+- S&P 500 Starts Week Up 0.4%
+- S&P 500 Rises 0.4% in Year-End Trading
+
+## One session, as newspapers write it
+- The S&P 500 rose 22.26 points, or 0.3%, to a record 6,932.05.
+- The S&P 500 slipped 0.1% Friday, edging back from the all-time high it set earlier in the week.
+- The S&P 500 fell 0.4% in its first trading since Christmas.
+- The S&P 500 rose 0.5% in the first session since the Christmas holiday.
+- The S&P 500 was up 0.2% in midday trading, on track for its 40th record close this year.
+- The Dow fell 94 points, or 0.2%, as of 11:45 a.m. Eastern time, and the Nasdaq composite was down 0.4%.
+- The S&P 500 rose 0.6% for its fifth gain in six days.
+- The S&P 500 fell 0.7%, its third drop in the past four days.
+- The S&P 500 added 0.4%, finishing at a record for the fourth time this month.
+- The S&P 500 gained 0.5%, recovering most of its loss from the previous week.
+- The S&P 500 climbed 0.9% for its best day in two weeks.
+- The S&P 500 dropped 1.1% in its worst session in a month.
+- The S&P 500 lost 0.9% a day after closing at its highest level of the year.
+- The S&P 500 gained 0.3% and closed above 6,900 for the first time in two weeks.
+- The S&P 500 slipped 0.2% from its all-time high set last week.
+- The S&P 500 slipped 0.2% from its record close last week.
+- The S&P 500 fell 0.3% from the all-time high it set last week.
+- The S&P 500 edged up 0.1% in thin trading between the Christmas and New Year holidays.
+- The S&P 500 fell 0.5% in the final session of 2026.
+- The S&P 500 fell 0.5% on Wednesday, the last trading day of the year, but ended 2026 with double-digit gains.
+- The Dow gained 0.4% in the year's final session.
+- The S&P 500 rose 0.3% in the last trading session of the year.
+- The S&P 500 rose 0.6% on the first trading day of 2027.
+- Wall Street kicked off 2027 with gains, with the S&P 500 up 0.6%.
+- The S&P 500 rose 0.6% as Wall Street returned from the New Year's holiday.
+- The Nasdaq rose 0.8% as investors looked ahead to this week's jobs report.
+- The Dow rose 300 points, or 0.6%, to close at its 20th record of 2026.
+- The S&P 500 fell 1.2% in its biggest decline since Nov. 20.
+- The S&P 500 jumped 1.5% on the Fed's third rate cut of the year.
+- The S&P 500 jumped 1.5% after the Fed cut rates for the third time this year.
+- The S&P 500 fell 0.9% on the heaviest volume of the month.
+- The S&P 500 rose 0.7% in the wake of last week's Fed meeting.
+- The S&P 500 slid 1.3% on tariff threats made over the weekend.
+- The S&P 500 fell 1.1% to its lowest in more than three weeks.
+- The S&P 500 rose 0.6% to its highest since Oct. 29.
+- The Nasdaq rose 1% to the highest since October.
+- The S&P 500 sank 2% in the biggest rout since April.
+- The S&P 500 dropped 1.6%, the most since October.
+- The S&P 500 rose 0.6% to its highest close in three weeks.
+- The S&P 500 rose 0.6% to close at a two-week high.
+- The S&P 500 fell 1.1%, hitting its lowest level in more than three weeks.
+- The S&P 500 was up 0.3% by midday, putting it on course for a third straight weekly gain.
+- The S&P 500 rose 0.3%, on course for a weekly gain.
+- The S&P 500 rose 0.9% on a softer inflation reading for November.
+- The S&P 500 rose 0.7% on strong retail sales in November.
+- The S&P 500 rose 0.9% on cooler-than-expected inflation data for November.
+- The S&P 500 climbed 0.9% on cooler-than-expected November inflation.
+- The S&P 500 slipped 0.2% on caution ahead of jobs data due later this week.
+- The S&P 500 fell 0.6% amid a flurry of economic data due this week.
+- The Dow rose 0.4% on upbeat bank earnings for the quarter.
+- The S&P 500 rose 0.5% on a drop in weekly jobless claims.
+- The Nasdaq fell 1.3% on Nvidia's worst day in two months.
+- The Nasdaq fell 0.9%, dragged down by a 12% weekly slide in Micron.
+- The S&P 500 edged up 0.1% in a quiet session during a holiday-shortened week.
+- The S&P 500 climbed 0.8% in light trading in a holiday-shortened week.
+- U.S. stocks rose in light trading at the start of a holiday-shortened week, with the S&P 500 up 0.4%.
+- The S&P 500 rose 0.4% Monday to open the final week of 2026.
+- The S&P 500 rose 0.4% to kick off the final trading week of 2026.
+- The S&P 500 rose 0.3% to kick off the first full trading week of 2027.
+- The S&P 500 rose 0.3% at the open as Wall Street began the last week of 2026.
+- The S&P 500 gained 0.7%, while the Nasdaq rose 1.1%, its best day of the month.
+- The S&P 500 traded 0.4% higher, building on last week's gains.
+- The S&P 500 traded 0.4% higher following a winning week on Wall Street.
+- The S&P 500 rose 0.4% following its third straight weekly gain.
+- The S&P 500 slipped 0.3% to start the last trading week of the year.
+- The Dow slid 0.5% to snap a five-day winning streak.
+- S&P 500 futures rose 0.2% ahead of the final trading week of the year.
+- The S&P 500 was up 0.3% with two trading days left in 2026.
+- The S&P 500 gained 0.6% in the first session of a four-day trading week.
+- The S&P 500 rose 0.4% to 6,955.10, within striking distance of 7,000.
+- The S&P 500 fell 0.4% as of 4 p.m. New York time.
+- The S&P 500 rose 0.6%, its first advance in four sessions.
+- The S&P 500 erased losses to rise 0.2%, notching its 41st record this year.
+- The S&P 500 fell 0.5% as a selloff in the year's biggest winners deepened.
+- The S&P 500 slid 1.4% on the back of the worst month for chipmakers since 2022.
+- The S&P 500 gained 0.5% as traders bet on two Fed cuts in 2027.
+- The Nasdaq 100 dropped 1.2%, led by losses in this year's highest-flying stocks.
+- The Nasdaq 100 dropped 1.2% on losses in this year's biggest winners.
+- The S&P 500 rose 0.3% amid optimism the Fed will cut rates twice next year.
+- The S&P 500 rose 0.3% on optimism that the Fed will ease policy this year.
+- The S&P 500 rose 0.3% on renewed optimism about rate cuts this year.
+- The S&P 500 fell 0.6% on concern the Fed won't cut rates this quarter.
+- The S&P 500 fell 0.6% on doubts over a Fed cut this month.
+- The S&P 500 fell 0.6% on fears of a government shutdown this week.
+- The S&P 500 fell 0.6% on worries over heavy AI spending this year.
+- The S&P 500 gained 0.4% on Nvidia's $20 billion deal last week.
+- S&P 500 Falls 1.2% in Biggest Drop Since October
+- Dow Rises 300 Points, or 0.6%, in First Session of 2027
+- Nasdaq Slides 1.4% to Lowest in Three Weeks
+- S&P 500 Rises 0.4% to Highest Since October
+- Dow Falls 0.5% as Fed Decision Looms This Week
+- S&P 500 Gains 0.4% as Traders Eye Week's Jobs Data
+- S&P 500 Up 0.4% as Final Week of 2026 Begins
+- Stocks Open Final Week of 2026 Higher; S&P 500 Up 0.4%
+# points, then the percentage, one session
+- The Dow Jones Industrial Average gained 288.75 points, or 0.6%.
+- The Dow rose 288.75 points, or 0.6%, to close at 48,731.16 on Wednesday.
+- The S&P 500 added 22.26 points, or 0.3%, to 6,932.05.
+- On Monday, the Dow fell 249 points, or 0.5%, to 48,461.93.
+# one session, the opening has its own time
+- With two trading days left in 2026, the S&P 500 slipped 0.3% on Monday.
+- Heading into the final week of 2026, the S&P 500 rose 0.4% on Monday.
+- After its best week since May, the S&P 500 slipped 0.3%.
+- Ahead of this week's jobs report, the Nasdaq fell 0.8%.
+- After a holiday-shortened week, the S&P 500 opened 0.2% lower.
+- After a five-day winning streak, the S&P 500 slipped 0.3%.
+- Following a winning week, the S&P 500 slipped 0.3%.
+- Following last week's rally, the S&P 500 slipped 0.3%.
+- Coming off a winning week, the S&P 500 slipped 0.3%.
+- Coming off its best week since May, the S&P 500 fell 0.3%.
+- Fresh off a record-setting week, the S&P 500 fell 0.3%.
+# an extreme since / in a period
+- The S&P 500 fell 1.1% to its lowest level in more than three weeks.
+- The S&P 500 dropped 1.4% to the lowest since late November.
+- The Nasdaq 100 rose 1% to the highest since October.
+- The Dow climbed 0.8% to its highest in two months.
+- Japan's Nikkei fell 1.2% to its lowest in two weeks.
+- The Russell 2000 rose 1.6% to its strongest since January.
+- The Stoxx 600 rose 0.7% to its highest in a week.
+- Hong Kong's Hang Seng dropped 1.8% to its weakest since April.
+- The S&P 500 fell 1.6% in the steepest rout since April.
+- The S&P 500 sank 2% in its worst one-day rout since April.
+- The S&P 500 fell 1.6% in its worst selloff since April.
+- The S&P 500 rose 1.1%, the most since November.
+- The S&P 500 rose 1.1% for its best showing in a month.
+- The Nasdaq fell 1.6% for its worst performance in six weeks.
+- S&P 500 Falls 1.1% to Lowest in Three Weeks
+- Nikkei Rises 1.5% to Highest Since 1990
+- The S&P 500 fell 0.9% to close below 6,800 for the first time in a month.
+- The S&P 500 slipped 0.4% from its record close last week.
+- The S&P 500 fell 0.3% from its all-time high set last week.
+# what was feared, hoped or reported for a period
+- The S&P 500 fell 0.6% on fears the government will shut down this week.
+- The S&P 500 fell 0.6% on worries over AI spending this year.
+- The Nasdaq fell 1.1% on caution before Nvidia's results this week.
+- The S&P 500 rose 0.4% on optimism over a trade deal this week.
+- The S&P 500 rose 0.4% on renewed optimism about rate cuts this year.
+- The S&P 500 rose 0.4% on strong retail sales in November.
+- The S&P 500 rose 0.4% on softer inflation in November.
+- The S&P 500 rose 0.4% on Nvidia's $20 billion deal last week.
+- The Dow fell 0.7% on UnitedHealth's weak outlook for the year.
+- The Nasdaq rose 0.9% on Micron's strong forecast for the quarter.
+- The S&P 500 rose 0.5% on the first rate cut in nine months.
+- The S&P 500 rose 0.2% in the final hours of a holiday-shortened week.
+- The S&P 500 rose 0.4% despite a dismal month for software stocks.
+- The S&P 500 fell 0.4% in its first session since the Christmas break.
+- The S&P 500 fell 0.4% in the first day of trading since Christmas.
+# the day is named
+- On Monday, the S&P 500 rose 0.6% to its highest since Oct. 29.
+- On Monday, the S&P 500 fell 0.6% to its lowest in three weeks.
+- On Tuesday, the Nasdaq fell 1.1% on fears of a government shutdown this week.
+- On Tuesday, the Nasdaq rose 0.9% on Micron's blowout results last week.
+- On Monday, the S&P 500 slipped 0.2% from the record high it set last week.
+- On Monday, the S&P 500 slipped 0.2% in its first trading since Christmas.
+- On Monday, the S&P 500 slipped 0.2% following its third straight weekly gain.
+- Stocks slipped Monday, with the S&P 500 down 0.2% from its all-time high set last week.
+- US stocks rose Monday, with the S&P 500 up 0.4% to its highest since October.
+- US stocks fell on Monday, with the S&P 500 down 0.6% on concern the Fed won't cut rates this quarter.
+- Wall Street rose Tuesday, with the Nasdaq up 0.9% to its highest in three weeks.
+- Monday's session saw the S&P 500 fall 0.6% to its lowest in three weeks.
+- Stocks closed lower Monday as the S&P 500 fell 0.6% to its lowest in three weeks.
+- The S&P 500 fell 0.6% on Monday to its lowest in three weeks.
+- The S&P 500 fell 0.6% Monday to its lowest in three weeks.
+
+## Statistics, forecasts and one session, at the end of a year
+- The Nasdaq sank 5.5% on fears of a shutdown this week, its worst day since April.
+- In a volatile week, the S&P 500 fell 1.2%, its worst day since May.
+- The S&P 500 has gained 20% in the year after the low of each of its bear markets since 1950.
+- The S&P 500 has returned 10% a year on average.
+- When the S&P 500 drops 20% in a month, investors panic.
+- Strategists see the S&P 500 up 10% this year.
+- Strategists see the S&P 500 ending the year higher, up 10%.
+- The truce is expected to push the S&P 500 up 7% this week.
+- Goldman predicts the S&P 500 gaining 10% this year.
+- The S&P 500 has historically gained 1.3% in December.
+- The S&P 500 typically rises 1.3% in the last five sessions of the year.
+- On average, the S&P 500 has gained 1.3% over the last five trading days of December and the first two of January.
+- Since 1950, the S&P 500 has gained an average of 1.3% during the seven-day Santa Claus rally window.
+- The S&P 500 has gained 1.3% on average in the last five trading days of December.
+- The S&P 500 slipped as chip stocks, up 40% this year, paused.
+- The S&P 500 slipped 0.3% as chip stocks, up 40% this year, paused.
+- Nvidia rose to 8% of the S&P 500 this year.
+- The seven largest stocks have climbed to 35% of the S&P 500 this year.
+- Santa Claus Rally: S&P 500 Has Averaged 1.3% Gains in the Last Five Sessions of December
+- The S&P 500 rose 0.3% on Wednesday as the Santa Claus rally window opened.
+- Nasdaq 100 jumps 3.1% and S&P 500 rises 2.3% as Nvidia leads chip rebound
+- The S&P 500 rose 0.4% on Monday as the final week of the year began.
+- The S&P 500 slid 0.4%, trimming its gain for December.
+- The S&P 500 slid 0.4%, paring its advance this year.
+- S&P 500 futures were down 0.2% before the last trading week of 2026.
+- The S&P 500 rose 0.9% to its first record in two months.
+- The S&P 500 gained 1.2%, snapping a three-day losing streak.
+- The S&P 500 gained 1.2% after three straight losses.
+- The S&P 500 gained 1.2%, its first gain in four days.
+- The S&P 500 lost 0.9% for its third straight loss.
+- The S&P 500 lost 0.9% for a third straight day.
+- The S&P 500 lost 0.9%, a third straight daily loss.
+- The S&P 500 lost 0.9%, and Treasury yields hit their highest in a year.
+- The Dow lost 0.9%, or 440 points, a day after its best close of the year.
+- S&P 500 Up 10% in the Next 12 Months, Goldman Says
+- Goldman expects the S&P 500 to climb 12% by the end of next year.
+- The S&P 500's 1.2% loss was its worst this month.
+- The S&P 500 fell 0.4% earlier this week.
+- The S&P 500 rose 0.5%, erasing its losses from earlier this week.
+- The S&P 500 slipped 0.4% in the first two hours of trading.
+- The S&P 500 fell 5.5% on Nov. 5, its worst day of the year.
+- The Nasdaq sank 5.5% to its lowest since May.
+- S&P 500 Sinks 6% in Biggest Drop Since 2020
+- S&P 500 Plunges 6% as Tariffs Rattle Markets
+- The S&P 500 ended Friday down 0.4%.
+- The S&P 500 finished Wednesday's shortened session up 0.3%.
+- Stocks ended the week mixed, with the S&P 500 up 0.4% on Friday.
+- The Nasdaq jumped 4.2%, while the S&P 500 and the Dow gained 3.2% and 2.2%.
+
+## "The market" is the stock market here
++ The market is up nearly 7% in the past week.
++ The broader market has gained 1.8% this week.
++ The market's 7% rally in the past week faces a test.
+- The market rose 0.4% on Monday.
+- The market fell 0.6% to its lowest in three weeks.
+- The market expects a 60% chance of a cut this month.
+- Traders say the market could rise 10% next year.
+- Bitcoin led the market, up 5% this week.
+- Nvidia outpaced the market, gaining 40% this year.
+- Shares that trailed the market fell 9% this year.
+- Nvidia's market cap rose 40% this year.
+- The S&P 500's market cap rose 17% this year.
+- The housing market fell 3% this year.
+- The bond market lost 2% this year.
+- Volatility in the market rose 20% this month.
+- Oil fell 5% this week, lifting the market.
+
+## A move over more than one session, found by a blind check (2026-12-30)
+# Two figures behind one verb: the day's and the week's.
++ The Dow was up 0.4% on the day and 2.1% for the week.
++ A late rally left the S&P 500 up 0.4% on Friday and 2.3% on the week.
++ The S&P 500 rose 0.3% on Friday and 1.4% for the week.
++ The S&P 500 rose 0.3% Friday and 1.4% for the week.
++ The S&P 500 gained 0.3% on Friday and 1.4% on the week.
++ The Dow fell 0.2% on Friday and 1.1% for the week, its second straight weekly loss.
++ The S&P 500 closed up 0.3% on the day and 1.4% for the week.
++ The Nasdaq rose 0.5% Friday, 2.2% for the week and 21% for the year.
++ The S&P 500 was up 0.3% for the day, 1.4% for the week and 17% for the year.
++ The Nasdaq Composite lost 0.4% on Friday and 1.9% this week as chip stocks slid.
++ The Russell 2000 added 0.6% on Friday and 2.5% over the week.
++ S&P 500 gains 0.3% Friday and 1.4% for the week
++ The S&P 500 rose 0.3% to 6,932.05 on Friday and 1.4% for the week.
++ The S&P 500 rose 0.3% to a record 6,932 on Friday and 1.4% for the week.
++ Dow Slips 0.3% Friday but Gains 1.1% on Week
+# The end of a period as the result: "to end the week up 1.4%".
++ This week, the S&P 500 is on track to gain 1.4%.
++ The S&P 500 is on track to gain 1.4% this week.
++ The S&P 500 is on pace to finish the week up 1.4%.
++ The Nasdaq is on pace to lose 3% this week.
++ The S&P 500 is set to end the week 1.4% higher.
++ The S&P 500 is on track to end the week 1.4% higher.
++ The S&P 500 rose 0.3% on Friday to end the week up 1.4%.
++ The S&P 500 rose 0.3% to finish the week 1.4% higher.
++ The S&P 500 rebounded on Friday to end the week up 1.4%.
++ The S&P 500 rallied to close the year up 17%.
++ The Nasdaq slid on Friday to end the month down 3.1%.
++ The S&P 500 erased early losses to finish the week up 1.4%.
++ The S&P 500 has managed to gain 9% this year.
++ The S&P 500 is on pace to end the year up 17%.
++ The S&P 500 is on pace to end the year 17% higher.
++ The Dow is on track to end the week down 2.3%.
++ The S&P 500 was on course to end the week 1.4% higher.
++ The S&P 500 looked set to end the week up 1.4%.
++ S&P 500 Rises 0.3% to End Week Up 1.4%
++ Dow Slips Friday, Set to End Week Down 2.3%
++ The S&P 500 rose 0.3% to 6,932 on Friday to end the week up 1.4%.
++ The S&P 500 slipped 0.1% on Friday but finished the week 1.4% higher.
++ Stocks ended the week higher, with the S&P 500 up 1.4% and the Nasdaq up 1.9%.
++ The S&P 500 finished the week up 1.4%, and the Dow gained 1.1%.
++ The S&P 500 is on pace for a yearly gain of about 8%.
++ The S&P 500 is on track to end 2026 up about 8%.
++ The S&P 500 is set to finish 2026 with a gain of about 8%.
++ The major averages gained 1% to 2% this week.
++ The S&P 500 is poised to end the week up 1.4%.
++ The Dow is poised to finish the year up 5%.
++ The S&P 500 is set to finish the week up 1.4%.
++ The S&P 500 was on course to finish the week up 1.4%.
++ The S&P 500 managed to gain 8% this year.
++ Stocks rallied to end December up 1.1%, with the S&P 500 at a record.
++ The S&P 500 rallied to end December up 1.1%.
++ The S&P 500 climbed to a record, up 1.4% for the week.
++ S&P 500 Edges Up 0.1% Friday, Set to End Week 1.4% Higher
++ S&P 500 Rises 0.3% to End Month Up 1.1%
+# From a high or a low.
++ The small-cap Russell 2000 has tumbled 12% from its record high, meeting the common definition of a correction.
++ The S&P 500 has rallied nearly 20% off its April low.
++ The Nasdaq is now up 30% from its spring low.
++ The Nasdaq Composite has slumped 11% from its peak, confirming a correction.
++ The Nasdaq Composite has fallen 11% from its peak.
++ The S&P 500 has dropped 10% from its record high.
++ The Nasdaq has fallen 12% from its record, putting it in a correction.
++ The S&P 500 has rallied 35% off its April low.
++ The S&P 500 is up 35% off its April lows.
++ The S&P 500 has bounced 8% from its recent low.
++ The S&P 500 has rebounded 8% off its lows.
++ The Russell 2000 has tumbled 20% from its all-time high, entering a bear market.
++ The S&P 500 is down 6% from its record.
++ The S&P 500 has recovered from an 11.8% drop from its October record.
++ The S&P 500 fell 11.8% from its October record before rebounding.
++ Stocks fell 11.8% from their October record before rebounding.
++ The S&P 500 has rallied 8% from its December low.
++ The S&P 500 has gained 4% off its December low.
++ The Nasdaq is up 4% from December lows.
++ Stocks have climbed 3% off their mid-December low.
++ Nasdaq Up 28% From April Low as Chip Stocks Rebound
+# Other names of an index.
++ Wall Street's benchmark index is headed for its best month since 2023, having risen 7.3% so far in November.
++ The benchmark index is up 17% this year, even after the October sell-off.
++ The Russell 2000 index of smaller companies is up 2.2% for the week and is outperforming the S&P 500.
++ Wall Street wrapped up a losing week in which the Dow fell 2.2%, the S&P 500 1.8% and the Nasdaq 1.2%.
++ The benchmark index has gained 1.8% this week.
++ The tech-heavy index is up 21% this year.
++ The blue-chip index gained 1.9% last week.
++ The tech-heavy index has fallen 3% this week.
++ Both indexes are up more than 15% this year.
++ Stocks are up 17% this year.
++ Stocks have rallied 7% in the past week.
++ Wall Street gained 1.8% this week.
++ Equities are up 17% this year.
++ The Russell 2000 index of smaller companies is up 2.2% for the week.
++ The Russell 2000 index of small-company stocks has gained 12% this year.
++ The Russell 2000 of smaller companies gained 1.8% this week.
++ Stocks fell for a second week, with the S&P 500 losing 1.3%.
++ U.S. stocks are up about 8% this year despite rate hikes.
++ The benchmark index has risen nearly 10% this year.
++ A 17% gain in the tech-heavy Nasdaq this year has stretched valuations.
++ A 9% drop in the broader S&P 500 this month has tested investors.
++ Both indexes have gained more than 8% this year.
++ Wall Street gained 1.4% this week.
++ Stocks Climb 5% in Six Sessions as Truce Holds
+# "respectively".
++ The S&P 500 and the Nasdaq are up 10% and 15%, respectively, since the start of the year.
++ The S&P 500 and Nasdaq are up 17% and 21%, respectively, this year.
++ The Dow and the S&P 500 rose 1.2% and 1.4%, respectively, for the week.
++ The Dow, S&P 500 and Nasdaq gained 1.2%, 1.4% and 1.9%, respectively, last week.
++ The Nasdaq and S&P 500 fell 3.1% and 2.2% respectively this week.
++ Dow, S&P 500 and Nasdaq gained 5.2%, 8.6% and 8.6% this year, respectively.
+# Small moves and other verbs.
++ Since the truce was announced two weeks ago, the Nasdaq has put on 7% and the Dow 3%.
++ Since Thanksgiving the S&P 500 has edged up just 0.6%.
++ For the week, the S&P 500 edged up 0.6%.
++ For the week, the Dow ticked up 0.2%.
++ For the week, the Dow eked out a 0.1% gain.
++ For the week, the S&P 500 inched up 0.2%.
++ So far this week, the S&P 500 has edged down 0.4%.
++ The S&P 500 hit a record as tensions eased, up 7% in the past week.
++ The S&P 500 has popped 7% in the past week.
++ The S&P 500 tacked on 1.4% for the week.
++ The Nasdaq has pulled back 4% this month.
++ The Nasdaq gave back 3% this week.
++ The Dow eased 0.8% this week.
++ The S&P 500 has put on 7% this week.
++ For the week, the Dow edged up 0.2%, and the Nasdaq crept up 0.1%.
++ The Dow eked out a 0.1% gain for the week.
++ For the month, the S&P 500 ticked up 0.4%.
+# A gain in the index, a rally of several days.
++ The Dow has fallen six days in a row and is down 3% over the period.
++ This year's 17% gain in the S&P 500 has been driven by AI stocks.
++ AI stocks have driven a 17% gain in the S&P 500 this year.
++ AI enthusiasm has fueled a 17% rise in the S&P 500 this year.
++ A six-day rally has taken the S&P 500 up nearly 7%.
++ A rally of nearly 7% in six days has taken the S&P 500 to a record.
++ The S&P 500 is at a record after rallying 7% in six days.
++ A five-day rally has pushed the Nasdaq up nearly 9%.
++ A rally of 7% in six sessions has taken the S&P 500 to a record.
++ This year's 8% gain in the S&P 500 came almost entirely from energy stocks.
+# An aside between the figure and its time.
++ The S&P 500 hit a record as inflation cooled, up 1.8% for the week.
++ The S&P 500 climbed as yields fell, up 1.8% this week.
++ The S&P 500 hit a record as inflation cooled, up 1.4% for the week.
++ The Dow slid as oil prices jumped, down 2% for the week.
+# Anything else.
++ The S&P 500 is 3% lower than a month ago, and breadth has narrowed.
++ The Nasdaq Composite's losses for the month now stand at 5.2%.
++ The S&P 500 is now up for the year, by 0.8%, after having been down as much as 15% in April.
++ The S&P 500 is 2% higher than a week ago.
++ The Dow is 3% lower than a month ago.
++ The S&P 500 is 1.8% higher than last Friday.
++ The S&P 500 gained 2.6% in Q4.
++ The S&P 500 rose 10.4% in H2.
++ The Nasdaq climbed 5.1% in Q4 as AI stocks rallied.
++ The Dow gained 0.4% and the Nasdaq 0.5% on Friday; for the week they rose 1.2% and 1.9%.
++ The S&P 500 heads into the final sessions of 2026 up about 8% for the year.
++ The S&P 500 is up roughly 8% in 2026 despite the Iran war.
++ The Nasdaq is up 8.6% year to date, trailing the energy sector.
++ The Nasdaq has added 9% since mid-December.
++ The S&P 500 lost 0.5% over two sessions after the strikes.
++ The S&P 500 declined about 0.5% in the two trading days following the strikes.
++ The S&P 500, Dow and Nasdaq are up 8.6%, 5.2% and 8.6% for the year.
++ The S&P 500 has climbed 7% in the seven sessions since its Dec. 16 low.
++ The Dow lost 1.1% over the period.
++ S&P 500 Caps Year With 8% Gain
++ The S&P 500 closed 1.8% higher than last Friday.
++ The Nasdaq Composite's losses for the month stand at 5.2%.
++ The Dow's gains this month stand at 3%.
++ It was a rough week in which the Nasdaq lost 3.1%.
++ S&P 500 Up 1.4% on Week as Inflation Cools
+
+## Something else, left alone since the same check
+# A threshold that was passed or was not.
+- The S&P 500 dropped 1.2%, its second decline of more than 1% this month.
+- The S&P 500 hasn't had a daily move of more than 1% in six weeks.
+- The S&P 500 fell 1.1%, its third decline of more than 1% this month.
+- The Nasdaq fell 2.1%, its fifth loss of more than 2% this year.
+- The S&P 500 has not had a 2% decline since April.
+- The S&P 500 has posted 12 gains of more than 1% this year.
+- The S&P 500 rose 1.3%, its first gain of more than 1% in three weeks.
+- The Dow has not suffered a pullback of 5% or more since April.
+- The S&P 500 has not had a correction of 10% since April.
+- The S&P 500 has not fallen 10% from a high since April.
+- The S&P 500 has avoided a 10% correction this year.
+- A 10% correction in the S&P 500 is normal in any given year.
+- The S&P 500 suffers a 10% correction about once every two years.
+- The S&P 500 has never fallen 10% in a week without a rebound.
+- The S&P 500 slid 1.4%, its eighth drop of 1% or more this quarter.
+- The S&P 500 has had just three daily moves of more than 1% this quarter.
+- The S&P 500 hasn't had a 2% drop this month.
+- The Nasdaq hadn't gained 7% in a week since April.
+- The Nasdaq has logged 14 drops of at least 2% this year.
+- The S&P 500 saw four one-day drops of more than 2% this quarter.
+- The S&P 500 avoided a 5% pullback this quarter.
+- A correction in the S&P 500 is a drop of 10% or more from a recent high.
+# A day, or half of one.
+- The S&P 500 rose 0.3% in the half-day session.
+- The S&P 500 rose 0.3% in a half-day session before Christmas.
+- The S&P 500 added 0.3% in a half day of trading.
+- The Nasdaq gained 0.5% in the holiday-shortened half-day session.
+- The S&P 500 slipped 0.2% in the half hour before the close.
+- The S&P 500 lost 0.8% in the second half of the session.
+- The S&P 500 gained 0.4% in a year-end rally.
+- The Nasdaq fell 1.4% in a quarter-end selloff on Thursday.
+- The S&P 500 rose 0.3% in a shortened half-day session on Christmas Eve.
+- The S&P 500 fell 0.6% in the first half of the trading day.
+- The S&P 500 was little changed in the holiday-shortened half-day session.
+- The S&P 500 rose 0.4% in month-end buying on Wednesday.
+# Another index, another benchmark.
+- The S&P 500 slipped on Friday as the benchmark U.S. crude contract jumped 5% this week.
+- The S&P 500 was flat as Brent, the global oil benchmark, rose 6% this week.
+- The S&P 500 slipped 0.4% as the benchmark 10-year Treasury rose to 4.5% this week.
+- The S&P 500 fell on Friday. The benchmark U.S. oil price has climbed 9% this week.
+- The S&P 500 rose 0.6% after the consumer price index cooled. The index rose 2.7% over the past year.
+- The S&P 500 slipped as Brent, the global oil benchmark, rose 6% this week.
+- The benchmark 10-year yield rose to 5.1% this week, its highest since 2007.
+- The S&P 500 slipped 0.3% as the benchmark 10-year yield topped 5% for the first time this year.
+- The S&P 500 fell 0.3% after the consumer price index rose 3.7% over the past year.
+- The Fed's preferred gauge rose 2.9% over the past year, and the S&P 500 fell 0.3%.
+- The S&P 500 rose 0.3%. The dollar index fell. The index is down 9% this year.
+- The S&P 500 slipped after the consumer price index rose 0.3%; the index is up 3.7% over the past year.
+# One member of it, or one sector.
+- The S&P 500 fell 1.2% as Nvidia, up 40% this year, dropped 5%.
+- The Dow rose 0.4%, helped by Goldman Sachs, now up 45% in 2026.
+- The S&P 500 rose 0.2%, though it was held back by Tesla, down 5% this week.
+- The Dow rose 0.4%, and Nike, its worst stock in 2026, gained 5% this week.
+- The Nasdaq slipped 0.3%, but Nvidia, the market's bellwether, gained 5% this week.
+- The S&P 500 ended at a record even though Apple, its second-largest stock, has slipped 3% this month.
+- The S&P 500 slipped as Oracle, a leader of this year's AI rally, lost 13% this week.
+- The Nasdaq gained 0.5%, lifted by Tesla, up 20% since Thanksgiving.
+- The S&P 500 climbed 0.5%, powered by Alphabet, now up 65% this year.
+- The S&P 500 rose 0.5% on strength in Micron, up 230% this year.
+- The S&P 500 rose 0.5% on Monday, led by gold miner Newmont, up 180% this year.
+- S&P 500 Rises 0.5%, Led by Micron, Up 230% This Year
+- The Dow slipped 0.2%, hurt by Nike, down 12% this week after weak results.
+- The S&P 500 fell 0.4% as investors took profits after a 17% gain this year in tech stocks.
+- The S&P 500 rose 0.4% after Nvidia, up 40% this year, beat estimates.
+- The S&P 500 rose 0.4% thanks to Nvidia, up 40% this year.
+- The S&P 500 fell 0.6%, weighed down by Apple, down 7% this month.
+- The S&P 500 rose 0.4%, led by chip stocks, up 3% this week.
+- The S&P 500 slipped as Nvidia, its largest member, fell 4% this week.
+- The Nasdaq fell 1.4%, with Tesla, its worst performer, down 9% this week.
+- The S&P 500 was little changed while gold, a haven in rough markets, gained 5% this week.
+- The Nasdaq rose 1.1%, boosted by Micron, up 12% this week.
+- The S&P 500 hit a record, and Micron, the top performer, is up 140% this year.
+- The Dow rose 0.6% as UnitedHealth, a laggard for most of 2026, gained 8% this week.
+- Stocks are in the red after a 5% jump in oil this week.
+- Stocks have been choppy, with Nvidia up 12% this month and Tesla down 9%.
+- Energy led the S&P 500 this year with a gain of nearly 40%.
+- Energy stocks led the S&P 500, up nearly 40% this year.
+- Nvidia is down more than 20% this year while the S&P 500 closed at a record.
+- New members of the S&P 500 are down 6% on average this year.
+- Bank stocks, up 25% this year, lifted the Dow 0.4% on Tuesday.
+- The S&P 500 gained 0.7%, led by a 9% weekly rally in energy shares.
+- The S&P 500 rose 0.3% on Friday; for the week, energy was the best sector.
+- The S&P 500 climbed 0.8% as Micron, up 230% in 2026, reported record sales.
+- The Nasdaq gained 0.9%, helped by chip makers, up 4% for the week.
+- The Nasdaq gained 0.9% after Micron, its best performer this year, rose 6%.
+- The Dow rose 0.5% as Goldman Sachs, which has gained 45% this year, hit a record.
+- The S&P 500's laggards, down 30% this year, led Tuesday's rebound.
+- The market's bellwether, Nvidia, is down 20% this year.
+- The Nasdaq fell 1% after a 40% gain this year in chip stocks.
+- The S&P 500 rose on strength in Micron, up 230% this year.
+- The Dow was held back by Nike, now down 25% this year.
+- Chip stocks, up 40% this year, dragged the Nasdaq down 1.2% on Tuesday.
+- Nasdaq Climbs 0.6%, Led by Micron, Up 230% This Year
+# A forecast.
+- S&P 500 to End 2027 Up 10%, Morgan Stanley Says
+- The S&P 500 is seen rising 10% this year, a poll of strategists showed.
+- Wall Street expects earnings growth of 13% next year.
+- Wall Street strategists see the S&P 500 rising 10% in 2027.
+- The S&P 500 is likely to end the year up 10%, strategists say.
+- The S&P 500 is expected to rally to end the year up 10%.
+- Strategists see the S&P 500 rallying to end 2027 up 10%.
+- The S&P 500 has room to rise 10% this year if rates fall.
+- The S&P 500 needs to rise 2% this week to set a record.
+- The S&P 500 is seen gaining 10% this year in a poll of strategists.
+- S&P 500 to End 2027 Up 10%, Strategists Say
+# One session, with a time near it.
+- Stocks fell 0.6% on Tuesday, a second straight decline this week.
+- Stocks were up 0.4% on Wednesday as investors weighed the week's jobs report.
+- Wall Street rose 0.5% on Monday to start the final week of the year.
+- The S&P 500 rose 0.3% to 6,932 on Tuesday, a week after its last record.
+- The S&P 500 rose 0.3% to a record 6,932, its 40th record this year.
+- The S&P 500 slipped 0.2% to 6,890 as traders looked ahead to this week's inflation data.
+- The S&P 500 climbed 0.4% to 7,012, topping 7,000 for the first time this year.
+- The Dow rose 0.2% to end Wednesday at a record.
+- The Dow slipped 0.2% to end a four-day winning streak.
+- The Nasdaq fell 0.8% to start the week.
+- The S&P 500 fell 0.4% to begin the final trading week of the year.
+- The S&P 500 reversed an early 0.5% gain to end the day lower.
+- The Nasdaq fell 0.61% to 24,936.23 on Tuesday, while the S&P 500 declined 0.34%.
+- Nasdaq 100 futures were up 0.3% early Wednesday, two sessions before the year ends.
+- The S&P 500 fell 0.4% on Monday, 0.2% on Tuesday and 0.6% on Wednesday.
+- The S&P 500 rose 1.1% on Thursday, more than erasing Wednesday's 0.8% loss.
+- The S&P 500 eased 0.1% on light volume between the holidays.
+- The Dow gave back 0.3% on Monday after last week's rally.
+- The S&P 500 put on 0.5% on Monday, its first gain since the Fed raised rates last week.
+- Small caps edged up 0.2% on Monday, and the Russell 2000 closed at its best level this month.
+- The S&P 500 slipped 0.4% off its record high.
+- The S&P 500 has fallen 6% below its 200-day moving average.
+- The Nasdaq is close to its 50-day moving average after dropping 6%.

@@ -34,14 +34,16 @@ from typing import List, Optional, Tuple
 
 from app.schemas.tracking import AlertResponse, TrackingFeedResponse, WhaleTradeItemResponse
 from app.services.entitlements import congress_holders_unlocked
-from app.services.tracking_service import _format_amount_or_range, _join_tickers
+from app.services.tracking_service import (
+    WHALE_WINDOW_LABEL,
+    _format_amount_or_range,
+    _join_tickers,
+)
 
 logger = logging.getLogger(__name__)
 
 # The only alert type whose sentence this module knows how to rewrite (`_get_whale_trade_alerts`).
 _WHALE_TRADE_TYPE = "whale_trade"
-# The builder's window wording, used only when an alert carries no label of its own.
-_DEFAULT_WINDOW = "this week"
 
 
 def gate_congress_trades(
@@ -121,7 +123,7 @@ def _restated(alert: AlertResponse, kept: List[WhaleTradeItemResponse]) -> Alert
     )
     # Deduped like the builder's sentence (one ticker can hold two items).
     tickers = list(dict.fromkeys(it.ticker for it in kept))
-    window = alert.time_window_label or _DEFAULT_WINDOW
+    window = alert.time_window_label or WHALE_WINDOW_LABEL      # the builder's own words
     return alert.model_copy(update={
         "whale_trade_items": kept,
         "total_amount": total_label,

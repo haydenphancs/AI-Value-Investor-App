@@ -30,9 +30,13 @@ struct TickerNewsContent: View {
     /// place of the sentinel, so a failed page never reads as the end of the feed.
     var loadMoreFailureMessage: String? = nil
     var onRetryLoadMore: (() -> Void)? = nil
-    /// The sentinel's identity (`NewsFeedPager.sentinelToken`). A new value re-creates it, so
-    /// a sentinel still on screen (a short list) fires `onLoadMore` again.
+    /// `NewsFeedPager.sentinelToken`: a new value says the list can take the next ask, so a
+    /// sentinel still on screen (a short list, a fast flick) repeats its own.
     var loadMoreToken: Int = 0
+
+    /// The sentinel is on screen. Checked before EVERY ask: each reveal sends its stories to
+    /// be summarised, so none may happen while the reader is somewhere else in the list.
+    @State private var endIsVisible = false
 
     /// One height for the spinner row and the retry row's floor, so swapping one for the
     /// other (or for the sentinel) never shifts the cards above it.
@@ -89,10 +93,13 @@ struct TickerNewsContent: View {
                 } else if hasMoreNews {
                     Color.clear
                         .frame(height: 1)
-                        .id(loadMoreToken)
-                        .onAppear {
-                            onLoadMore?()
+                        .onScrollVisibilityChange(threshold: 0.01) { visible in
+                            endIsVisible = visible
+                            if visible { onLoadMore?() }
                         }
+                        // New rows push it out of the lazy stack at once, which may come
+                        // without a last "not visible".
+                        .onDisappear { endIsVisible = false }
                 }
 
                 // Bottom spacing for AI bar
@@ -102,6 +109,19 @@ struct TickerNewsContent: View {
         }
         .padding(.horizontal, AppSpacing.lg)
         .padding(.top, AppSpacing.lg)
+        // On the stack, which stays; the sentinel leaves it with every page.
+        .onChange(of: loadMoreToken) { askAgainAtTheEnd() }
+        .onChange(of: isLoading) { _, loading in
+            if !loading { askAgainAtTheEnd() }
+        }
+    }
+
+    /// Repeats an ask that was refused: the view models take one per 300 ms, and the index one
+    /// none while its first page reloads. A sentinel that stays on screen reports nothing new,
+    /// so after a fast flick the list looked finished at 20 or 30 stories out of 50.
+    private func askAgainAtTheEnd() {
+        guard endIsVisible else { return }
+        onLoadMore?()
     }
 
     /// The own symbol in the chip row's spelling.

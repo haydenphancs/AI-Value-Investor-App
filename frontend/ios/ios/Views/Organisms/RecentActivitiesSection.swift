@@ -157,26 +157,24 @@ struct RecentActivitiesSection: View {
             ? allActivities
             : Array(allActivities.prefix(initialDisplayCount))
         let hasMore = allActivities.count > initialDisplayCount
+        let flow = data.institutionalFlowSummary
 
         return VStack(alignment: .leading, spacing: AppSpacing.lg) {
             // Period label
-            Text("Latest 13F filings · \(data.institutionalFlowSummary.quarterYearDescription)")
+            Text("Latest 13F filings · \(flow.quarterYearDescription)")
                 .font(AppTypography.labelSmall)
                 .foregroundColor(AppColors.textMuted)
                 .padding(.top, AppSpacing.xs)
 
-            // Flow bar
-            RecentActivitiesFlowBar(
-                inFlowPercent: data.institutionalFlowSummary.inFlowPercent,
-                formattedInFlow: data.institutionalFlowSummary.formattedInFlow,
-                formattedOutFlow: data.institutionalFlowSummary.formattedOutFlow
-            )
-
-            // Legend
-            RecentActivitiesFlowLegend()
+            // How many institutions added and trimmed: left out when the filings don't tell.
+            if let added = flow.institutionsAdded, let trimmed = flow.institutionsTrimmed,
+               added + trimmed > 0 {
+                RecentActivitiesFlowBar(added: added, trimmed: trimmed)
+                RecentActivitiesFlowLegend()
+            }
 
             // Net flow badge
-            RecentActivitiesNetFlowBadge(summary: data.institutionalFlowSummary)
+            RecentActivitiesNetFlowBadge(summary: flow)
 
             // Sort selector
             RecentActivitiesSortSelector(selectedSort: RecentActivitiesSortOption.binding($institutionsSortID))

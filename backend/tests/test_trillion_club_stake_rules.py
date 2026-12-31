@@ -167,8 +167,8 @@ def _members(companies: List[Dict[str, Any]], configs=B.CONFIGS):
 
 def test_gate_2_the_real_registry_searches_every_listed_published_member():
     members, missing = _members(B.seed_companies())
-    assert [m.slug for m in members] == sorted(B.CONFIGS)
-    assert missing == [], "Berkshire is whale_link; JPMorgan, Walmart and SK hynix are unpublished"
+    assert [m.slug for m in members] == sorted(set(B.CONFIGS) - {"tsmc"}), "TSMC: owner took it out, 2026-12-30"
+    assert missing == [], "Berkshire is whale_link; JPMorgan, Walmart, SK hynix and TSMC are unpublished"
 
 
 @pytest.mark.parametrize("change, why", [

@@ -89,7 +89,7 @@ FALLBACK_COMPANIES: Tuple[Tuple[Any, ...], ...] = (
     ("alphabet", "Alphabet", "0001652044", "thirteen_f", True, "fmp_us", "GOOGL", ("GOOG",), "US", "auto"),
     ("microsoft", "Microsoft", "0000789019", "no_thirteen_f", False, "fmp_us", "MSFT", (), "US", "auto"),
     ("amazon", "Amazon", "0001018724", "thirteen_f", True, "fmp_us", "AMZN", (), "US", "auto"),
-    ("tsmc", "TSMC", "0001046179", "non_us", False, "fmp_adr", "TSM", (), "TW", "auto"),
+    ("tsmc", "TSMC", "0001046179", "non_us", False, "fmp_adr", "TSM", (), "TW", "force_out"),
     ("spacex", "SpaceX", "0001181412", "no_thirteen_f", False, "fmp_us", "SPCX", (), "US", "auto"),
     ("meta", "Meta", "0001326801", "no_thirteen_f", False, "fmp_us", "META", (), "US", "auto"),
     ("broadcom", "Broadcom", "0001730168", "no_thirteen_f", False, "fmp_us", "AVGO", (), "US", "auto"),

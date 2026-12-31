@@ -141,9 +141,9 @@
       "manual_cap_source_url": null,
       "manual_fx_rate": null,
       "manual_fx_source": null,
-      "membership_mode": "auto",
+      "membership_mode": "force_out",
       "link_whale": false,
-      "published": true,
+      "published": false,
       "reviewed_on": "2026-09-24"
     },
     {

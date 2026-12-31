@@ -391,13 +391,15 @@ def test_ciks_are_ten_digit_and_match_edgar(seed):
     assert aramco["ciks"] == []  # no SEC filings at all
 
 
-def test_the_roster_is_the_seventeen_members_plus_an_unpublished_watch_list(seed):
+def test_the_roster_is_the_sixteen_members_plus_an_unpublished_watch_list(seed):
     published = {c["slug"] for c in seed["companies"] if c["published"]}
     assert published == {
-        "nvidia", "apple", "alphabet", "microsoft", "amazon", "tsmc", "spacex", "meta",
+        "nvidia", "apple", "alphabet", "microsoft", "amazon", "spacex", "meta",
         "broadcom", "saudi-aramco", "tesla", "samsung", "micron", "berkshire", "eli-lilly", "amd", "ant"}
     assert {c["slug"] for c in seed["companies"] if not c["published"]} == {
-        "sk-hynix", "jpmorgan", "walmart"}
+        "sk-hynix", "jpmorgan", "walmart", "tsmc"}
+    # Owner 2026-12-30: "only USA", "Remove TSMC". force_out, so the daily job never brings it back.
+    assert next(c for c in seed["companies"] if c["slug"] == "tsmc")["membership_mode"] == "force_out"
     kinds = {c["slug"]: c["card_kind"] for c in seed["companies"]}
     assert kinds["tsmc"] == "non_us" and kinds["berkshire"] == "whale_link"
     assert {s for s, k in kinds.items() if k == "non_us"} == {"tsmc", "saudi-aramco", "samsung", "sk-hynix"}

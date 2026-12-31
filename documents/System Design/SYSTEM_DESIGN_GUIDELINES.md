@@ -3224,7 +3224,7 @@ whether any of it runs:
 | whale profile pre-warm | once, after the first politician sweep | `WHALE_PREWARM_ENABLED` (on) |
 | research reconciliation (refunds) | every 5 min | — |
 | subscription expiry sweep | hourly | — |
-| Updates insight sweeper (since 2026-11-27 its pass ends with the WidgetKit push wakes for the cards it stored, §11.9 — a step inside this loop, not a loop of its own) | 5 min in the market day; crypto-only every 30 min when closed | — (the wake step: `WIDGET_PUSH_ENABLED` and `WIDGET_HOLDINGS_GRANTS_ENABLED`, both **off**) |
+| Updates insight sweeper (since 2026-11-27 its pass ends with the WidgetKit push wakes for the cards it stored, §11.9 — a step inside this loop, not a loop of its own) | 5 min in the market day; crypto-only every 30 min when closed (from the close of an early-close day to 20:00 ET the Market card rides along, §9b.10a) | — (the wake step: `WIDGET_PUSH_ENABLED` and `WIDGET_HOLDINGS_GRANTS_ENABLED`, both **off**) |
 | chat starter warm | 15 min while the market is active | `CHAT_STARTER_WARM_ENABLED` (on) |
 | news-sentiment backfill (90 days per watched ticker, then a nightly 21:00 ET top-up) | every ~3 min, or at once when a ticker is added | `SENTIMENT_BACKFILL_ENABLED` (**off**) |
 | theme rotation / theme insights | 1st trading day 18:30 ET / trading days 18:15 ET | `THEME_ROTATION_ENABLED`, `THEME_INSIGHTS_ENABLED` (**off**) |
@@ -5804,9 +5804,10 @@ hid every card over an empty window. Now:
   ("Why Joby, Archer…") is left to the prompt's ATTRIBUTION rule; a ~6 h FMP refresh outage can turn an
   article card into a web-only one (the feed shows no articles either).
 
-**A card that is days old says so (2026-12-28).** Nothing rewrites a card while the market is
-closed, and no AI call is spent to do it. `GET /updates/feed` badges an ordinary AI card with the
-widest of three windows: its corpus window (48 h when none of its own stories is left on the page),
+**A card that is days old says so (2026-12-28).** Nothing rewrites a company's card or the Market card
+over a night, a weekend or a holiday, and no AI call is spent to do it. `GET /updates/feed` badges an
+ordinary AI card with the widest of three windows: its corpus window (48 h when none of its own
+stories is left on the page),
 its cited sources, and its own AGE (`window_for_age`: 24, 48, 72 or 96 h). It also sends
 `newer_stories`, the news about the scope on the first page that came out after `generated_at`
 (`count_newer_stories`; null on the headline list and when the card's time is unknown). From three
@@ -5821,6 +5822,36 @@ never beside a named day; a mark that was passed or was not ("its third drop of 
 move. The sentences that decide it, good and bad, are in `tests/data/index_move_sentences.txt`: a
 new wording goes there first. Ticker cards keep the price rule. Pinned by `tests/test_app_check_2026_12_28_numbers.py` and
 `tests/test_ios_app_check_2026_12_28_numbers.py`.
+
+**The Market card's sixteen rewrites last the whole day (2026-12-30).** `__MARKET__` may be written 16
+times per ET day (`PER_SCOPE_DAILY_CAP_MARKET`, 20 attempts), at most 5 of them before the bell. The
+general wire never goes quiet, so every sweep had evidence for a rewrite, and with only the 15-minute
+cooldown between them the last one was gone at 12:45, 12:45 and 12:59 ET on 12-28, 12-29 and 12-30:
+the card stood still through the afternoon, the close and the evening. The 16 are the same; the gate
+now shares them out (`updates_materiality.market_hold_reason`, asked for the market scope only):
+
+- **The pace.** With `left` rewrites still allowed (successes or attempts, whichever runs out first)
+  the next one waits for an even share of the time from the last one to 20:00 ET, where the sweeps
+  end: `(20:00 − last) / (left + 1)`. A busy day has one about every hour, from 04:00 to 19:05.
+  Nothing is scheduled: the share is worked out again at every look, so a restart, an outage or a
+  quiet morning leaves more for later and loses nothing.
+- **The reserve.** The last two (`AFTER_CLOSE_MARKET_RESERVE`) are kept until the session is over.
+- **A big move does not wait for its share.** When SPY's class of move rises, or falls by two or more,
+  the card is rewritten at once: after the cooldown, and never out of the reserve. One class down is
+  drift. If every change of class counted, an index on the edge of one would spend the session's
+  share by 12:10.
+- **An early close.** The full sweeps end with the session at 13:00 ET. From then to 20:00 ET the card
+  rides on the 30-minute off-hours pass beside the coins (`updates_insight_sweeper._market_rides_along`),
+  judged on SPY's own quote with closed-market timing. The ride neither refreshes nor enriches the
+  market's news, because both cost model calls; the news pre-warmer does it every two hours, day and
+  night. Nights, weekends and holidays stay coins-only.
+
+Both reasons (`market_paced`, `after_close_reserved`) stamp the card as checked, as a cap does, so a
+held card never says "checking for updates". The gate counts with `daily_cap_for(True)` and
+`attempt_cap_for(True)`, the two numbers the claim RPC is given, and may only be stricter than the
+RPC. Company and coin cards keep every minute they had; no prompt version, no migration. Pinned by
+`tests/test_updates_market_card_pace.py`, which plays whole days, on the gate and through the real
+sweep.
 
 ### 9b.11 Chat data tools — Caydex's figures first
 
@@ -12446,6 +12477,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-28 | The report's owners are the people who own (§7.1 "One insider roster", §7.3 "Key Management"). A person who only signs a big-stake filing for a manager is not listed, one stake is one row, the fund or trust behind a stake is named, people who left are off the list, and no prompt says there is no big holder: the list holds people only | App check: Fidelity's shares stood under Abigail Johnson's name at Nextpower and Sterling, Saudi Arabia's state fund's $802M under one director of Lucid; the text said "no dominant block" where only people had been looked at; Intel still listed its former CEO | Company announcements as a source for departures (none licensed); removing everybody who is silent (at Berkshire a quiet year means nothing); listing funds in the same table (another table, another request) |
 | 2026-12-28 | Three numbers that were no longer true (§7.1 "Support and resistance describe the newest finished session"; §9b.10a "A card that is days old says so"; §3 item 3). Levels use the newest finished session and their caches carry its date; an Insights card's badge covers its own age, `newer_stories` counts what came out after it, and the Market card gives no index move over more than one session; an old Congress trade names its year | App check: Apple's "resistance" stood below its own price from the close until the next open; a card from Thursday said "up to date" above fifty newer stories and "up nearly 7% in the past week" (that week: +1.8%); a trade of March 2020 read "Traded Mar 5" | Rewriting cards while the market is closed (paid calls); hiding an old card (its points are still true); ONLY asking the model to leave index moves out (does not reach stored cards; it is told as well since 2026-12-30); marking the card stale (nothing is coming to replace it); dropping old Congress trades (the disclosure is the news) |
 | 2026-12-28 | A chat says what it is about and what it read (§9b.10 "Pills and the wire", §9b.11 "A fund's card, and what a chat is about", §6.3 `actionTitle`). One pill per data tool that delivered, the same on both doors; one subject rule for the chip and the history rows; no market cap on a fund's card; one notice for a failed question, which returns to the input only when it is proven unsaved | App check: the answer about Coca-Cola's revenue named only "Money Moves article" as its source; two chats called "What's the market mood?" named no company; QQQM showed 75.66B beside $114B; out of credits drew two notices and lost the question | One pill per tool call, delivered or not (an empty read is no source); fetching a fund's assets for the card (a paid call for one row); returning an unconfirmed question to the input (it may have been answered and charged) |
+| 2026-12-30 | The Updates tab's Market card is rewritten all day long (§9b.10a "The Market card's sixteen rewrites last the whole day"; `updates_materiality.market_hold_reason`, `updates_insight_sweeper._market_rides_along`). The same 16 a day and at most 5 before the bell, now about an hour apart until 20:00 ET, the last two kept until the close; a big index move is written at once; on an early-close day the card rides on the off-hours pass until 20:00 ET. Company and coin cards are unchanged | On 12-28, 12-29 and 12-30 the sixteen were gone by 12:45 to 12:59 ET, and on 12-30 the evening's card still awaited Fed minutes that had come out at 14:00 | A higher cap (paid calls); a fixed 35-minute cooldown in the session (its share ends at 14:10, the last two at 16:15); a rewrite at every change of class; refreshing the market's news on the early-close afternoon (model calls) |
 
 ---
 

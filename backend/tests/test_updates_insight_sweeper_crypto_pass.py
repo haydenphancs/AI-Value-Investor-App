@@ -11,6 +11,7 @@ never touches the equity cadence.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 
 import pytest
 
@@ -24,10 +25,19 @@ from app.services.updates_insight_sweeper import (
     _run_one_tick,
 )
 from app.services.updates_materiality import ACTION_SKIP, Decision
+from _pinned_clock import pin_clock
 from _price_fakes import PriceFromFMPFake
 
 UNIVERSE = [MARKET_SCOPE, "AAPL", "BTCUSD", "GCUSD", "USD", "ETHUSDT", "MSFT"]
 COINS = {"BTCUSD", "ETHUSDT"}
+
+
+@pytest.fixture(autouse=True)
+def _an_ordinary_weekend(monkeypatch):
+    # Saturday 2026-12-26. The pass reads the date: from the close of an EARLY-CLOSE day to
+    # 20:00 ET the market card rides along (tests/test_updates_market_card_pace.py), and on
+    # such an afternoon the real clock would fail "coins only" here.
+    pin_clock(monkeypatch, datetime(2026, 12, 26, 19, 0, tzinfo=timezone.utc), mod)
 
 
 @pytest.fixture(autouse=True)

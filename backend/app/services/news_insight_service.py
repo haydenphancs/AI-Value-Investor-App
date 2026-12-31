@@ -2659,8 +2659,9 @@ class NewsInsightService:
         path never re-stamped anything.
 
         The sweeper also sends scopes it evaluated and CAPPED for the day
-        (`daily_cap` / `attempt_cap`) or reserved until the bell
-        (`premarket_reserved`) — `_VERIFIED_CURRENT_REASONS`. Those were checked
+        (`daily_cap` / `attempt_cap`), reserved until the bell
+        (`premarket_reserved`) or, for the market card, paced or reserved until
+        the close — `_VERIFIED_CURRENT_REASONS`. Those were checked
         too; the decision not to regenerate is policy, and no later cycle will
         reverse it before a known boundary. Leaving them un-stamped is what
         made a busy ticker read "checking for updates" all afternoon (TestFlight,

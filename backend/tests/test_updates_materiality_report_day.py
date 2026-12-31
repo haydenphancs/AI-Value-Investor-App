@@ -27,6 +27,7 @@ from app.services.updates_materiality import (
     ACTION_SKIP,
     ACTION_TOUCH,
     AFTER_CLOSE_EARNINGS_RESERVE,
+    AFTER_CLOSE_MARKET_RESERVE,
     COOLDOWN_SESSION_SECONDS,
     PER_SCOPE_DAILY_CAP,
     PER_SCOPE_DAILY_CAP_MARKET,
@@ -232,8 +233,12 @@ def test_the_attempt_cap_outranks_the_earnings_reserve():
 
 
 def test_the_market_scope_is_never_earnings_reserved():
+    # Past the point where a report day's reserve would hold it, and short of the market
+    # card's OWN after-close reserve (2026-12-30, tests/test_updates_market_card_pace.py).
+    spent = PER_SCOPE_DAILY_CAP_MARKET - AFTER_CLOSE_MARKET_RESERVE - 1
+    assert spent >= PER_SCOPE_DAILY_CAP_MARKET - AFTER_CLOSE_EARNINGS_RESERVE
     d = _decide(
-        REGULAR, SESSION_REGULAR, _spent(15), scope="__MARKET__",
+        REGULAR, SESSION_REGULAR, _spent(spent), scope="__MARKET__",
         is_market_scope=True, **_report_day(),
     )
     assert d.action == ACTION_GENERATE

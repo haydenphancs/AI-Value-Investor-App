@@ -25,6 +25,7 @@ import app.services.updates_insight_sweeper as mod
 from app.services.news_cache_service import MARKET_SCOPE
 from app.services.updates_insight_sweeper import InsightSweeper, _VERIFIED_CURRENT_REASONS
 from app.services.updates_materiality import ACTION_GENERATE, ACTION_SKIP, Decision
+from _pinned_clock import pin_clock
 from _price_fakes import PriceFromFMPFake
 
 
@@ -227,10 +228,11 @@ async def test_the_stub_corpus_reaches_the_real_gate_non_empty(monkeypatch):
 
 def test_the_verified_current_reason_set_is_pinned():
     # `move_card_held` joined on 2026-11-27 (a held company / market move card, or a no-cause
-    # card whose search is over); `no_cause_waiting` is deliberately absent.
+    # card whose search is over); `no_cause_waiting` is deliberately absent. The market card's
+    # pace and after-close reserve joined on 2026-12-30.
     assert _VERIFIED_CURRENT_REASONS == {
         "fingerprint_unchanged", "daily_cap", "attempt_cap", "premarket_reserved",
-        "earnings_reserved", "move_card_held",
+        "earnings_reserved", "move_card_held", "market_paced", "after_close_reserved",
     }
 
 
@@ -240,7 +242,7 @@ async def test_capped_scopes_are_stamped_current_and_pending_ones_are_not(monkey
         "FP": "fingerprint_unchanged", "DC": "daily_cap", "AC": "attempt_cap",
         "CD": "cooldown", "PR": "premarket_reserved", "NC": "no_corpus",
         "MW": "mwcb_market_only", "GE": "gate_error", "ER": "earnings_reserved",
-        "FC": "failure_cooldown",
+        "FC": "failure_cooldown", "MP": "market_paced", "AR": "after_close_reserved",
     }
 
     def _decide(**kwargs):
@@ -257,7 +259,7 @@ async def test_capped_scopes_are_stamped_current_and_pending_ones_are_not(monkey
     await stub.run_sweep(refresh_news=False)
 
     scopes, market_active = stub.verified
-    assert sorted(scopes) == ["AC", "DC", "ER", "FP", "PR"]
+    assert sorted(scopes) == ["AC", "AR", "DC", "ER", "FP", "MP", "PR"]
     assert market_active is True
     # Every skip is still recorded on the state row, stamped or not.
     assert sorted(s for s, _ in stub.skips_recorded) == sorted([MARKET_SCOPE, *reasons])
@@ -269,6 +271,8 @@ async def test_the_stamp_carries_the_sweeps_market_active_flag(monkeypatch):
     gates `is_stale` on market activity, so a coin card can never flicker."""
     monkeypatch.setattr(mod, "decide", lambda **kw: Decision(action=ACTION_SKIP, reason="daily_cap"))
     monkeypatch.setattr(mod, "is_market_active", lambda: False)
+    # A Saturday: on an early-close afternoon the market card rides on this pass (2026-12-30).
+    pin_clock(monkeypatch, datetime(2026, 12, 26, 19, 0, tzinfo=timezone.utc), mod)
     stub = _Stub(universe=(MARKET_SCOPE, "BTCUSD", "AAPL"))
     await stub.run_sweep(refresh_news=False, crypto_only=True)
     assert stub.verified == (["BTCUSD"], False)

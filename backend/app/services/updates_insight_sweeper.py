@@ -14,7 +14,9 @@ Runs inside the FastAPI lifespan (registered in ``app/main.py``). Three passes:
     and make news around the clock; before this pass a coin's card was frozen
     from Friday 20:00 ET to Monday 04:00 ET while its timeline stayed fresh
     (TestFlight, ETH, 2026-09-02). Runs with closed-market semantics (1h
-    cooldown, 4h soft TTL) so it can never trip ``is_stale``.
+    cooldown, 4h soft TTL) so it can never trip ``is_stale``. On an early-close
+    day it takes the MARKET card along from the close to 20:00 ET
+    (``_market_rides_along``): the two passes above stop at 13:00 there.
 
 WHY A BACKGROUND SWEEPER RATHER THAN A REQUEST-TIME GATE
 --------------------------------------------------------
@@ -43,6 +45,10 @@ SPEND CEILINGS (defence in depth)
                       of the allowance for the rest of the trading day, 09:30-
                       20:00 ET; also holds in the small hours before a session,
                       where the crypto pass runs)
+  market pace         (updates_materiality.market_hold_reason — the market card's
+                      sixteen are shared out evenly up to 20:00 ET, and two of
+                      them are kept until the close. In the gate only: the claim
+                      RPC keeps the full 16 / 20)
   report-day allowance (updates_materiality.AFTER_CLOSE_EARNINGS_RESERVE — +6 on
                       a ticker's earnings date, held back through the regular
                       session while the results are pending, 30-minute cooldown
@@ -129,6 +135,9 @@ from app.services.updates_materiality import (
     JUMP_FLOOR,
     JUMP_FLOOR_SESSION_PCT,
     JUMP_TIERS,
+    MARKET_DAY_END_HOUR_ET,
+    REASON_AFTER_CLOSE_RESERVED,
+    REASON_MARKET_PACED,
     REASON_MOVE_HELD,
     REASON_NO_CAUSE_WAITING,
     UNJUDGED_FAILURE_PREFIX,
@@ -148,6 +157,7 @@ from app.services.updates_materiality import (
 from app.utils.market_hours import (
     ET,
     SESSION_AFTERHOURS,
+    SESSION_CLOSED,
     SESSION_PREMARKET,
     is_market_active,
     session_phase,
@@ -226,6 +236,9 @@ _CATALYST_TIERS = JUMP_TIERS
 # the results landing). `failure_cooldown` is ABSENT like `cooldown`: that scope
 # WILL retry within one cooldown.
 #
+# The market card's own two (2026-12-30), `market_paced` and `after_close_reserved`, join
+# them: its next rewrite is up to about an hour away, or not before the close.
+#
 # Move cards (2026-11-27): `move_card_held` joins them — a held company or market cause
 # card (or a no-cause card whose search is over) is the card policy keeps until a breaker.
 # `no_cause_waiting` is deliberately ABSENT: the search for a cause is still running, so
@@ -235,10 +248,13 @@ _CATALYST_TIERS = JUMP_TIERS
 # contradicts is stamped like any other: the gate will not rewrite it on such a skip.
 _VERIFIED_CURRENT_REASONS = frozenset({
     "fingerprint_unchanged", "daily_cap", "attempt_cap", "premarket_reserved",
-    "earnings_reserved", REASON_MOVE_HELD,
+    "earnings_reserved", REASON_MARKET_PACED, REASON_AFTER_CLOSE_RESERVED, REASON_MOVE_HELD,
 })
-# The verified reasons that are a cap or a reserve, not a check of the card's content.
-_CAP_REASONS = frozenset({"daily_cap", "attempt_cap", "premarket_reserved", "earnings_reserved"})
+# The verified reasons that are a cap, a reserve or a pace, not a check of the card's content.
+_CAP_REASONS = frozenset({
+    "daily_cap", "attempt_cap", "premarket_reserved", "earnings_reserved",
+    REASON_MARKET_PACED, REASON_AFTER_CLOSE_RESERVED,
+})
 
 # ── Proactive per-article enrichment (news pass) ──────────────────────
 # After building each scope's windowed corpus for the card, the news pass also
@@ -1841,26 +1857,38 @@ class InsightSweeper:
         earnings lookup. Everything else — closed cooldown and TTLs, CoinGecko
         quotes, crypto-routed news refresh, claims, budgets — is the
         ordinary machinery reading ``is_market_active() == False``.
+
+        One exception: from the close of an EARLY-CLOSE day to 20:00 ET the MARKET
+        card rides along (`_market_rides_along`), judged on SPY's own row. The coins
+        beside it are judged as on any night: ``market_change`` stays None.
         """
         now = datetime.now(timezone.utc)
         market_active = is_market_active()
         # Read ONCE per sweep so every scope in this pass is judged against the
         # same session, even if the pass straddles the 09:30 bell.
         phase = session_phase(now)
+        market_rides = crypto_only and _market_rides_along(now, phase)
         scopes = await self._universe()
         if crypto_only:
             # BEFORE the coin filter (and before the empty-universe return): the equities'
             # names are recorded here once per process, or an off-hours restart leaves the
             # Updates badge without them until the next session opens (review F2).
             await self._seed_equity_subject_names(scopes)
-            scopes = [s for s in scopes if is_crypto_scope(s)]
+            scopes = [
+                s for s in scopes
+                if is_crypto_scope(s) or (market_rides and s == MARKET_SCOPE)
+            ]
         if not scopes:
             return {}
+        # The scopes whose NEWS this sweep refreshes and enriches. A market card that rides
+        # along reads the rows it finds: refreshing them asks a model about every new story,
+        # and `main._run_news_pre_warmer` already does both every 2 hours, day and night.
+        news_scopes = [s for s in scopes if not (market_rides and s == MARKET_SCOPE)]
 
         # 1. Quotes — ONE batch-quote call for the whole universe (plus the index,
         #    which the crypto pass has no use for: SPY does not print at 02:00).
         symbols = [s for s in scopes if s != MARKET_SCOPE]
-        if not crypto_only:
+        if not crypto_only or market_rides:
             symbols.append(MARKET_INDEX_SYMBOL)
         quotes_by_symbol: Dict[str, Dict[str, Any]] = {}
         prior_session = 0
@@ -1888,7 +1916,9 @@ class InsightSweeper:
                 "news-only signals", type(e).__name__, e,
             )
         market_quote = quotes_by_symbol.get(MARKET_INDEX_SYMBOL, {})
-        market_change = market_quote.get("changePercentage")
+        # What the OTHER scopes are judged against. None in every off-hours pass, whether or
+        # not the market card rides along (it reads `market_quote`).
+        market_change = None if crypto_only else market_quote.get("changePercentage")
 
         # 1b. σ (daily-return volatility) for the volatility-relative move tier —
         #     read from the daily-precomputed cache (keyed on SPY for the market
@@ -1963,7 +1993,7 @@ class InsightSweeper:
         # 2. News — force-refresh so a story that broke minutes ago is visible.
         #    The 6h read TTL on ticker_news_cache would otherwise hide it.
         if refresh_news:
-            await self._refresh_news(scopes)
+            await self._refresh_news(news_scopes)
         elif not crypto_only and jumpers:
             # 2b. A JUMPER's news is pulled on every 5-minute tick, not every third: on
             #     2026-10-28 ORCL's press release sat in FMP for up to a news interval
@@ -2522,7 +2552,7 @@ class InsightSweeper:
         enriched_rows = enrich_deferred = 0
         if refresh_news:
             enriched_rows, enrich_deferred = await self._enrich_windows(
-                corpora, scopes, now
+                corpora, news_scopes, now
             )
 
         # 8. WidgetKit push wakes (iOS 26+) for the cards stored above — LAST, after the jump
@@ -2565,7 +2595,8 @@ class InsightSweeper:
             "extra_news=%d web=%s web_only=%d mwcb=%s market=%s active=%s phase=%s "
             "widget_push=%s held=%d move_mode=%d reversals=%d market_confirmed=%d "
             "move_attempts=%d kept=%d untagged=%d unjudged=%d reasons=%s",
-            ("crypto " if crypto_only else "") + ("news+price" if refresh_news else "price"),
+            ("crypto+market " if market_rides else "crypto " if crypto_only else "")
+            + ("news+price" if refresh_news else "price"),
             len(scopes), generated, len(touches), dropped,
             enriched_rows, enrich_deferred, prior_session, boosted,
             len(statuses), sum(1 for v in hot.values() if v),
@@ -2678,6 +2709,24 @@ NEWS_EVERY_N_CYCLES = 3           # => news refresh every 15 min
 # 30 min, not 5: coins get the CLOSED cooldown (1h) anyway, so a faster tick
 # would spend FMP calls on corpora that cannot regenerate yet.
 CRYPTO_OFF_HOURS_INTERVAL_SECONDS = 1800
+
+
+def _market_rides_along(now: datetime, phase: str) -> bool:
+    """Does the off-hours pass take the MARKET card along? From the close of an EARLY-CLOSE
+    day until 20:00 ET, and never otherwise.
+
+    The phase reads ``closed`` from 13:00 ET on such a day, so the full sweeps stop there and
+    the card could never be written after the close (2026-12-24: last one at 12:24 ET, while
+    the closing reports came in from 14:34). ``session_trading_date`` is today only once
+    today's session has happened, so nights, weekends and holidays stay coins-only; on an
+    ordinary day the phase reads ``afterhours`` until 20:00. ``now`` is aware.
+    """
+    local = now.astimezone(ET)
+    return (
+        phase == SESSION_CLOSED
+        and session_trading_date(now) == local.date()
+        and local.hour < MARKET_DAY_END_HOUR_ET
+    )
 
 
 @dataclass

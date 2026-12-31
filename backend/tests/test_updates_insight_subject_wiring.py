@@ -44,6 +44,7 @@ from app.services.news_insight_service import (
 )
 from app.services.news_cache_service import MARKET_SCOPE
 from app.services.updates_insight_sweeper import InsightSweeper
+from _pinned_clock import pin_clock
 from _price_fakes import PriceFromFMPFake
 
 NOW = datetime(2026, 8, 24, 18, 0, tzinfo=timezone.utc)
@@ -995,6 +996,8 @@ def test_the_seed_runs_even_when_the_universe_holds_no_coin(monkeypatch, _fresh_
 
     nis = _fresh_name_memo
     monkeypatch.setattr(sweeper_mod, "is_market_active", lambda: False)
+    # A Saturday: on an early-close afternoon the market card rides on this pass (2026-12-30).
+    pin_clock(monkeypatch, datetime(2026, 12, 26, 19, 0, tzinfo=timezone.utc), sweeper_mod)
     stub = _OffHoursStub(universe=[MARKET_SCOPE, "ORCL"])
     assert asyncio.run(stub.run_sweep(refresh_news=False, crypto_only=True)) == {}
     assert nis.subject_name_for("ORCL") == "Oracle Corporation"

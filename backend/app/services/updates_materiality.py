@@ -35,6 +35,10 @@ Anti-stampede: on a market-wide dislocation (|S&P| ≥ MWCB Level-1 = 7%) every
 per-ticker scope is suspended and only the market card regenerates — otherwise
 one macro event would fan out into hundreds of near-identical LLM calls.
 
+The MARKET card is paced as well: its wire never goes quiet, so there is evidence for a
+rewrite at every sweep, and evidence alone had the day's allowance gone by lunch.
+`market_hold_reason` shares it out over the day and keeps two rewrites for after the close.
+
 Every branch returns a REASON STRING that the caller persists on the state row,
 so "why didn't AAPL refresh at 14:32?" is answerable with one SELECT rather than
 log archaeology (a CLAUDE.md debuggability requirement).
@@ -261,6 +265,39 @@ AFTER_CLOSE_EARNINGS_RESERVE = 6
 # cooldown the six extra slots would be gone by ~17:20 ET, before the call and
 # the first analyst notes; 30 minutes spreads them over ~16:05-18:35.
 REPORT_DAY_AFTERHOURS_COOLDOWN_SECONDS = 1800
+
+# ── The market card's pace (2026-12-30) ──
+# The general wire brings new stories on every news pass, so the market card was rewritten
+# every 15 minutes and its sixteen were gone by lunch: five before the bell, the other eleven
+# by 12:45-12:59 ET (production, 12-28, 12-29 and 12-30). From then on it stood still through
+# the afternoon, the close and the evening: on 12-30 the market still "awaited Fed clues"
+# hours after the minutes had come out at 14:00. The same sixteen, spread over the day
+# (`market_hold_reason`, the market scope only):
+#
+#   * THE PACE. A rewrite waits until the rest of the day, up to 20:00 ET, is shared evenly by
+#     the rewrites left: last + (20:00 - last) / (left + 1). On a busy day that is about one an
+#     hour from 04:00 to 19:05. Nothing is scheduled: every sweep derives it again from the
+#     state row, so rewrites the pre-market did not use, or a sweeper that was down all
+#     morning, only make the rest of the day denser. It is never denser than the cooldown.
+#   * THE RESERVE. This many successes AND attempts are kept until the regular close (16:00,
+#     13:00 on an early-close day). The pace alone leaves about four for after the close; the
+#     reserve is what still holds when big moves or failures spent more than their share. Two:
+#     the first then goes out at the close, and the pace puts the second halfway to 20:00,
+#     after the closing reports (they reached `ticker_news_cache` 38-52 minutes after the close).
+#   * A BIG MOVE skips the pace, never the reserve or the cooldown (`_market_move_outranks`).
+#     Not just any change of class: a market hovering on the edge between two of them crosses
+#     it every few sweeps, and would have the budget gone by noon again.
+#
+# In the gate ONLY. The claim RPC keeps getting `daily_cap_for` / `attempt_cap_for` (16 / 20):
+# a gate stricter than the RPC only claims less often, while a looser one re-trips the scope on
+# every sweep with nothing logged (see `daily_cap_for`).
+AFTER_CLOSE_MARKET_RESERVE = 2
+REASON_MARKET_PACED = "market_paced"
+REASON_AFTER_CLOSE_RESERVED = "after_close_reserved"
+# The hour the market card's day ends: the last full sweep of a trading day
+# (`market_hours.is_market_active`), and of the off-hours passes that take the card along on an
+# early-close day (`updates_insight_sweeper._market_rides_along`).
+MARKET_DAY_END_HOUR_ET = 20
 
 # Extra successes a ticker gets while it is JUMPING (see `jump_band`): an
 # Unusual/Extreme move in the current session. TestFlight (ORCL, Wed 2026-10-28):
@@ -513,6 +550,69 @@ def earnings_reserve_applies(
         now = now.replace(tzinfo=timezone.utc)
     local = now.astimezone(ET)
     return (local.year, local.month, local.day) not in US_MARKET_EARLY_CLOSES
+
+
+# The canonical move classes (`canonical_band`) by size; "unknown" has no rank.
+_MOVE_CLASS_RANK = {"flat": 0, "notable": 1, "unusual": 2, "extreme": 3}
+
+
+def _market_move_outranks(band: Any, written_band: Any) -> bool:
+    """Is the market's move in another league than the one its card was written for?
+
+    A higher class (a calm market turns Notable, a Notable one Unusual), or a move of at least
+    two classes more that has since faded. One class down is ordinary drift and waits for the
+    pace: counted as well, a market hovering on a class edge would never have to wait. An
+    unknown class, on either side, is no news (the gate repeats the last class when the quote
+    is unusable).
+    """
+    now_rank = _MOVE_CLASS_RANK.get(canonical_band(band))
+    written_rank = _MOVE_CLASS_RANK.get(canonical_band(written_band))
+    if now_rank is None or written_rank is None:
+        return False
+    return now_rank > written_rank or now_rank <= written_rank - 2
+
+
+def market_hold_reason(
+    now: datetime,
+    session_phase: str,
+    *,
+    successes: int,
+    attempts: int,
+    last_gen: Optional[datetime],
+    band: Any,
+    written_band: Any,
+) -> Optional[str]:
+    """Why the MARKET card waits right now, or None when it may be rewritten.
+
+    The reserve and the pace described at `AFTER_CLOSE_MARKET_RESERVE`:
+
+    * `REASON_AFTER_CLOSE_RESERVED` — the regular session is not over and only the after-close
+      reserve is left. ``session_phase`` is the authority for "not over", early closes included.
+    * `REASON_MARKET_PACED` — the next rewrite is not due yet.
+
+    ``successes`` / ``attempts`` are today's counts; ``band`` is the move's class now and
+    ``written_band`` the one the card on screen was written for. Trading days only: the sweeper
+    does not evaluate the market on a weekend or a holiday. A naive ``now`` is read as UTC.
+    """
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    today = now.astimezone(ET).date()
+    if not is_trading_day(today):
+        return None
+    # What BOTH ceilings still allow: after a run of failures the attempts are the shorter one.
+    left = max(0, min(daily_cap_for(True) - successes, attempt_cap_for(True) - attempts))
+    if (
+        session_phase in (SESSION_PREMARKET, SESSION_REGULAR)
+        and left <= AFTER_CLOSE_MARKET_RESERVE
+    ):
+        return REASON_AFTER_CLOSE_RESERVED
+    if last_gen is None or _market_move_outranks(band, written_band):
+        return None
+    day_end = datetime(
+        today.year, today.month, today.day, MARKET_DAY_END_HOUR_ET, tzinfo=ET,
+    )
+    share = (day_end - last_gen).total_seconds() / (left + 1)
+    return REASON_MARKET_PACED if (now - last_gen).total_seconds() < share else None
 
 
 # ── Decision ──────────────────────────────────────────────────────────
@@ -1032,6 +1132,10 @@ def decide(
     raises: any unexpected input degrades to ``skip("gate_error")`` so a single
     malformed FMP row cannot break the whole sweep or 500 the Updates screen.
 
+    The MARKET scope is also held by `market_hold_reason`, which spreads its rewrites over the
+    day and keeps two for after the close. It needs no input of its own: ``now``,
+    ``session_phase`` and the counts on the state row are enough.
+
     The three earnings inputs come from `earnings_window_service` via the
     sweeper and are all no-ops at their defaults:
 
@@ -1459,6 +1563,21 @@ def _decide_inner(
                 inputset_id=inputset_id, price_band=band,
             )
 
+    # ── 3b. The market card's pace, and its after-close reserve ──
+    # BEFORE the cooldown: "cooldown" tells the sweeper that a rewrite is minutes away, so the
+    # card is left un-stamped and reads "checking for updates". A paced card's next rewrite may
+    # be an hour away, and these two reasons are stamped (`_VERIFIED_CURRENT_REASONS`).
+    if is_market_scope:
+        hold = market_hold_reason(
+            now, session_phase, successes=successes, attempts=attempts, last_gen=last_gen,
+            band=band, written_band=state.get("last_price_band"),
+        )
+        if hold is not None:
+            return Decision(
+                action=ACTION_SKIP, reason=hold,
+                inputset_id=inputset_id, price_band=band,
+            )
+
     # ── 4. Cooldown ──
     cooldown = _cooldown_seconds(
         market_active, report_day=report_day, session_phase=session_phase,
@@ -1548,6 +1667,11 @@ __all__ = [
     "PER_SCOPE_FAILURE_ALLOWANCE",
     "AFTER_CLOSE_EARNINGS_RESERVE",
     "REPORT_DAY_AFTERHOURS_COOLDOWN_SECONDS",
+    "AFTER_CLOSE_MARKET_RESERVE",
+    "REASON_MARKET_PACED",
+    "REASON_AFTER_CLOSE_RESERVED",
+    "MARKET_DAY_END_HOUR_ET",
+    "market_hold_reason",
     "JUMP_RESERVE",
     "JUMP_TIERS",
     "JUMP_FLOOR",

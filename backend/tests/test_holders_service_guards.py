@@ -84,7 +84,8 @@ def test_safe_int_passes_finite(value, expected):
     (100.0, (100.0, 0.0)),
     (-50.0, (0.0, 50.0)),
     (0.0, (0.0, 0.0)),
-    (-0.004, (0.0, 0.0)),               # below what the column stores
+    (-0.0045, (0.0, 0.0045)),           # 4,500 shares, after a reverse split
+    (-0.00004, (0.0, 0.0)),             # below 100 shares
     (float("nan"), (0.0, 0.0)),
     (float("inf"), (0.0, 0.0)),
     (float("-inf"), (0.0, 0.0)),

@@ -384,7 +384,6 @@ class CryptoDetailViewModel: ObservableObject {
             self.isLoading = false
 
             // Refresh news + analysis data (includes TA gauge)
-            self.technicalAnalysisDetailData = nil  // reset so detail refetches
             // BOTH, together. Clearing only the message left every branch of the Analysis
             // tab false (no data, loaded, no message) for the whole news+analysis refresh:
             // the Technical card vanished with no shimmer instead of showing one.
@@ -922,8 +921,10 @@ class CryptoDetailViewModel: ObservableObject {
         print("Technical analysis detail for \(cryptoSymbol)")
     }
 
-    func fetchTechnicalAnalysisDetail() {
-        guard technicalAnalysisDetailData == nil, !isTechnicalDetailLoading else { return }
+    /// `again` when a new gauge landed: the sheet moves with it. It kept the answer of the first look,
+    /// so after a pull or a close it told older levels and counts behind a gauge that had moved on.
+    func fetchTechnicalAnalysisDetail(again: Bool = false) {
+        guard again || technicalAnalysisDetailData == nil, !isTechnicalDetailLoading else { return }
         isTechnicalDetailLoading = true
 
         Task { [weak self] in
@@ -938,7 +939,7 @@ class CryptoDetailViewModel: ObservableObject {
             } catch {
                 print("⚠️ [CryptoDetail] Technical analysis detail failed: \(error)")
                 // Do NOT fabricate Apple's pivots/levels for this coin (misinformation).
-                self.technicalAnalysisDetailData = nil
+                // An answer already held stays.
             }
             self.isTechnicalDetailLoading = false
         }
@@ -1277,7 +1278,7 @@ class CryptoDetailViewModel: ObservableObject {
         self.isSentimentLoading = false
     }
 
-    private func fetchCryptoTechnicalAnalysis() async {
+    private func fetchCryptoTechnicalAnalysis(keepingHeld: Bool = false) async {
         do {
             let dto = try await apiClient.request(
                 endpoint: .getCryptoTechnicalAnalysis(symbol: cryptoSymbol),
@@ -1286,9 +1287,11 @@ class CryptoDetailViewModel: ObservableObject {
             self.technicalAnalysisData = dto.toDisplayModel()
             self.isTechnicalLoaded = true
             self.technicalUnavailableMessage = nil
+            if technicalAnalysisDetailData != nil { fetchTechnicalAnalysisDetail(again: true) }
             print("✅ [CryptoDetail] Got technical analysis for \(cryptoSymbol) — gauge: \(dto.gaugeValue)")
         } catch {
             print("⚠️ [CryptoDetail] Technical analysis failed for \(cryptoSymbol): \(error)")
+            guard !keepingHeld else { return }
             // No sampleData fallback (a fabricated gauge is financial misinformation and
             // leaks into Cay AI context). Loaded-with-nothing, and say why — the same split
             // as IndexDetailViewModel: a 404 is permanent for the asset, anything else
@@ -1312,10 +1315,14 @@ class CryptoDetailViewModel: ObservableObject {
         }
     }
 
-    func retryTechnicalAnalysis() async {
-        isTechnicalLoaded = false
-        technicalUnavailableMessage = nil
-        await fetchCryptoTechnicalAnalysis()
+    /// `keepingHeld` for the "Details" tap, which asks again behind a card that is on screen (a page
+    /// left open past the close holds the session before): a failure then changes nothing.
+    func retryTechnicalAnalysis(keepingHeld: Bool = false) async {
+        if !keepingHeld {
+            isTechnicalLoaded = false
+            technicalUnavailableMessage = nil
+        }
+        await fetchCryptoTechnicalAnalysis(keepingHeld: keepingHeld)
     }
 
     // MARK: - Contextual Chat Context

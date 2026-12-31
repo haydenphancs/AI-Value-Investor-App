@@ -1144,8 +1144,8 @@ class ResearchViewModel: ObservableObject {
                 let hasInflight = self.reports.contains { $0.status == .processing }
                     || !self.locallyTimedOutReportIds.isEmpty
                 if !hasInflight {
-                    // The older reports may still bring one that is running.
-                    if self.olderReportsTask != nil { continue }
+                    // A list still loading, or its older half, may bring one that is running.
+                    if self.olderReportsTask != nil || self.loadTask != nil { continue }
                     return
                 }
                 if self.isOlderReportRunning, self.olderReportsTask == nil { self.wantsOlderReports = true }
@@ -1727,14 +1727,14 @@ class ResearchViewModel: ObservableObject {
             result = result.filter { personaKeys.contains($0.persona.key) }
         }
 
-        // Search query.
-        let q = reportSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // Search query: as it is typed, or a company the way people write it ("coca cola",
+        // "BRK.B"), as in the chat history.
+        let q = TypedSearch.key(reportSearchText.trimmingCharacters(in: .whitespacesAndNewlines))
         if !q.isEmpty {
-            result = result.filter {
-                $0.ticker.lowercased().contains(q)
-                    || $0.companyName.lowercased().contains(q)
-                    || $0.persona.name.lowercased().contains(q)
-                    || $0.persona.agentLabel.lowercased().contains(q)
+            result = result.filter { report in
+                [report.ticker, report.companyName, report.persona.name, report.persona.agentLabel]
+                    .contains { TypedSearch.key($0).contains(q) }
+                    || TypedSearch.names(q, ticker: report.ticker, company: report.companyName)
             }
         }
 

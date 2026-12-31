@@ -108,7 +108,9 @@ from app.services.price_volatility import (  # noqa: E402  (import-after-import 
     max_session_move,
 )
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
+from typing import (
+    Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple,
+)
 
 from app.config import settings
 from app.integrations.fmp import FMPClient, get_fmp_client
@@ -141,6 +143,7 @@ from app.services._insider_common import (
     distinct_trades,
     ensure_insider_label,
     insider_count_text,
+    insider_percent_base,
     insider_prompt_notes,
     insider_row_date,
     insider_row_shares,
@@ -157,6 +160,7 @@ from app.services._insider_common import (
     normalize_insider_name,
     prepare_insider_rows,
     priced_close_lookup,
+    restated_share_count,
     share_class_multiple,
     _ENTITY_RE,
     _NOT_SITTING_RE,
@@ -167,6 +171,7 @@ from app.services.free_float import company_count, newest_float_row, short_perce
 from app.services.short_interest_basis import restate_short_interest_for_splits
 from app.services._insider_holdings import (
     holding_value,
+    in_todays_shares,
     insider_holdings_from_rows,
     roster_from_holdings,
     unlisted_filers,
@@ -3479,14 +3484,15 @@ class TickerReportDataCollector:
             out.insider_split_days,
             is_adr=profile.get("isAdr") is True,
         )
+        # Every day's close, the ones before a split included (`insider_row_shares`).
+        split_close_on = close_lookup(
+            (row.get("date"), row.get("close")) for row in closes if isinstance(row, dict)
+        )
         insider_data, insider_vital_partial = _build_insider_sections(
             insider_rows, unavailable=bool(getattr(out, "insider_unavailable", False)),
             symbol=out.ticker, close_on=close_on,
             splits=out.insider_split_rows or (),
-            # Every day's close, the ones before a split included (`insider_row_shares`).
-            split_close_on=close_lookup(
-                (row.get("date"), row.get("close")) for row in closes if isinstance(row, dict)
-            ),
+            split_close_on=split_close_on,
         )
         out.insider_data_partial = insider_data
         out.insider_vital_partial = insider_vital_partial
@@ -3504,12 +3510,15 @@ class TickerReportDataCollector:
             or 0
         )
         out.key_management_partial = _build_key_management(
-            _key_management_roster(out, insider_rows, issuer_cik, (profile or {}).get("ceo")),
+            _key_management_roster(
+                out, insider_rows, issuer_cik, (profile or {}).get("ceo"), split_close_on),
             profile,
             current_price,
             beneficial_owners=out.beneficial_owners,
             shares_outstanding=float(_km_shares_out or 0),
             symbol=out.ticker,
+            company_shares=company_count(out.quote, profile),
+            splits=_known_splits(out),
         )
 
         # ── Price action: deterministic earnings + news-catalyst event ──
@@ -5635,7 +5644,9 @@ def _build_hidden_market_signals(
                     else "sell" if net < 0 and summ.num_sellers > summ.num_buyers
                     else "balanced"
                 ),
-                "period": summ.period_description or "Last 12 Months",
+                # Not the Holders label ("Totals: last 12 months"): the report lists only the
+                # trades its totals count.
+                "period": "Last 12 Months",
                 "trades": [a.model_dump() for a in recent],
             }
     except Exception as e:
@@ -8888,8 +8899,17 @@ def _holder_key(name: Any) -> str:
     return " ".join(sorted(tokens))
 
 
+def _known_splits(out: Any) -> List[Dict[str, Any]]:
+    """The splits to restate a balance or a 13D/13G filing for: this collection's own look-up,
+    asked only when a filed price gives a split away, and what the Holders build it holds found
+    (`share_splits`, [] for an ADR). `split_steps` counts one split named by both once."""
+    detail = getattr(getattr(out, "holders_response", None), "ownership_detail", None)
+    return [*(out.insider_split_rows or ()), *(getattr(detail, "share_splits", None) or ())]
+
+
 def _key_management_roster(
     out: Any, insider_rows: List[Dict[str, Any]], issuer_cik: Any, ceo_name: Any = None,
+    close_on: Optional[Callable[[str], Optional[float]]] = None,
 ) -> List[Dict[str, Any]]:
     """Key Management's officer roster — ONE source with the Holders tab's Top 10 and Ask Cay
     AI (2026-10-08): each person's direct holding after their latest Form 4
@@ -8933,7 +8953,8 @@ def _key_management_roster(
                     "issuers — officer holdings withheld", ticker, len(issuers),
                 )
                 return []
-        built = insider_holdings_from_rows(insider_rows or [])
+        built = insider_holdings_from_rows(
+            insider_rows or [], close_on=close_on, symbol=out.ticker)
         roster = roster_from_holdings(built, include_unknown=True, symbol=out.ticker)
         return _km_current(out, roster, issuer_cik, ceo_name)
     except Exception:  # noqa: BLE001 — Key Management falls back to its CEO row, never a 500
@@ -9236,6 +9257,7 @@ def _role_and_stake(role: str, entry: Dict[str, Any]) -> str:
 
 def _beneficial_filings(
     rows: Any, shares_outstanding: float, today: date, symbol: str = "",
+    splits: Sequence[Dict[str, Any]] = (),
 ) -> Dict[str, Dict[str, Any]]:
     """The newest usable 13D/13G filing per individual filer, keyed by their normalized NAME
     (`_filer_key`). ⚠️ Never by the row's `cik`: that is the ISSUER's, so one key held every
@@ -9248,7 +9270,8 @@ def _beneficial_filings(
     ``entities`` (the document names one), ``through`` (who holds the shares, `_held_through`)
     and what `_same_block` reads.
     Somebody whose newest filing only signs for a manager is left out: those shares belong to
-    the manager's customers."""
+    the manager's customers. A filing from before one of the `splits` is counted in today's
+    shares, like the price and the share count it is set beside."""
     rows = [f for f in rows if isinstance(f, dict)] if isinstance(rows, list) else []
     documents: Dict[str, List[Dict[str, Any]]] = {}
     for f in rows:
@@ -9295,6 +9318,9 @@ def _beneficial_filings(
     dropped = 0
     signers: List[str] = []
     for key, entry in _merge_name_variants(by_name).items():
+        for count in ("shares", "sole", "shared"):
+            if splits and entry[count]:
+                entry[count] = restated_share_count(entry[count], entry["date"], splits)
         shares = entry["shares"]
         computed = shares / shares_outstanding * 100 if shares_outstanding > 0 else None
         # 0 shares = the holder left; more shares than exist = an old share basis.
@@ -9380,6 +9406,8 @@ def _build_key_management(
     symbol: str = "",
     *,
     today: Optional[date] = None,
+    company_shares: Optional[float] = None,
+    splits: Sequence[Dict[str, Any]] = (),
 ) -> Dict[str, Any]:
     """Split key management into two sub-sections so the UI can render
     them under separate sub-headers:
@@ -9412,11 +9440,17 @@ def _build_key_management(
     true beneficial ownership (Ellison @ ORCL: 571K direct vs 1.157B
     beneficial) get their shares replaced with the filing's and
     `percent_ownership` attached for the chip. `today` pins the clock for tests.
+
+    Everything is counted in today's shares: a balance or a filing from before one of the
+    `splits` is restated, or its value and percent would be wrong by the split.
+    `company_shares` is the whole company's count, for `insider_percent_base`.
     """
+    insider_roster = in_todays_shares(insider_roster, splits)
+    percent_base = insider_percent_base(symbol, shares_outstanding, company_shares)
     # Individual (IN-type) filers only: a company's 13G (CO) is not an insider.
     filings = _beneficial_filings(
         beneficial_owners, shares_outstanding,
-        today or datetime.now(timezone.utc).date(), symbol,
+        today or datetime.now(timezone.utc).date(), symbol, splits,
     )
 
     # ⚠️ MATCH THE FILING TO THE PERSON BY NAME, NEVER BY POSITION.
@@ -9529,8 +9563,8 @@ def _build_key_management(
             # iOS shows it for OFFICERS ("0.43% / 1.0M"); top holders use the
             # 13G beneficial chip (percent_ownership) instead.
             percent_owned = (
-                round(priced_shares / shares_outstanding * 100, 6)
-                if shares_outstanding > 0 and priced_shares > 0 else None
+                round(priced_shares / percent_base * 100, 6)
+                if percent_base > 0 and priced_shares > 0 else None
             )
             ownership_text = _format_shares_short(shares) if shares_known else "—"
             if shares_known and multiple != 1.0:
@@ -9639,6 +9673,10 @@ def _ownership_base(holders: Any) -> Dict[str, Any]:
     sized = [(_finite_positive(h.percent_ownership) or 0.0, h.name.strip())
              for h in breakdown.top_holders]
     pct, name = max(sized, key=lambda pair: pair[0], default=(0.0, ""))
+    if breakdown.insiders_unknown and breakdown.institutions_unknown:
+        # Neither total fits the company: the counts behind these percents are another size.
+        # NuScale's largest holder read 17.1% on 28M of its 411M shares.
+        pct = 0.0
     return {
         "outside_float_pct": outside if outside is not None and outside <= 100 else None,
         "largest_13f": (

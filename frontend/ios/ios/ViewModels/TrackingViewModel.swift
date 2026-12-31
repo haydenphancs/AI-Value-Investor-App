@@ -2324,8 +2324,8 @@ class TrackingViewModel: ObservableObject {
     ///
     /// Two halves, in this order:
     ///   1. Patch locally so the list is right on THIS run-loop turn. A removal drops the
-    ///      row from `trackedAssets` (`filteredAssets` derives from it — the same line
-    ///      `removeAssetFromAll` uses). An add cannot be drawn yet (the feed row needs a
+    ///      row from `trackedAssets` (`filteredAssets` derives from it; `removeAssetFromAll`
+    ///      relies on it too). An add cannot be drawn yet (the feed row needs a
     ///      quote and the group membership comes from `GET /portfolios`), so it marks the
     ///      ticker in `recentlyAddedTickers` instead — which also fills the search sheet's
     ///      star and, load-bearingly, keeps `performLoad`'s purge from deleting the freshly
@@ -2344,8 +2344,8 @@ class TrackingViewModel: ObservableObject {
     /// Home-pushed detail while Tracking's first load runs), so it is reconciled behind
     /// like any other running load.
     func handleWatchlistChange(_ change: WatchlistChange) {
-        // Own writes already reload this tab (`addTickerFromSearch` → `refresh()`,
-        // `removeAssetFromAll` patches + reloads); they post only for Home and Updates.
+        // Own writes already reload this tab (`addTickerFromSearch` → `refresh()`, a swipe
+        // through `removeTickers`); they post only for Home and Updates.
         guard change.source != .tracking else { return }
         // A removal made elsewhere comes off a snapshot on screen at once too — display state
         // only (the seed is never written anywhere), and even before this tab's first load.
@@ -3246,6 +3246,7 @@ class TrackingViewModel: ObservableObject {
             // tapped (and the optimistic star fills only on that portfolio).
             recentlyAddedTickers[portfolioId, default: []].insert(symbol)
 
+            var refusal: Error?
             do {
                 try await apiClient.request(
                     endpoint: .addToWatchlist(stockId: result.ticker, assetType: result.type)
@@ -3262,10 +3263,17 @@ class TrackingViewModel: ObservableObject {
                 // Most common reason this fails is that the ticker is already
                 // on the master watchlist (409). That's fine — we still want
                 // it in the active portfolio.
+                refusal = error
                 print("[TrackingVM] ⚠️ Watchlist add failed for \(symbol) (likely already present): \(error)")
             }
             do {
-                try await portfolioStore.addTicker(symbol, to: portfolioId)
+                let confirmed = try await portfolioStore.addTicker(symbol, to: portfolioId)
+                // A portfolio takes only what is on the watchlist, and drops the rest without an
+                // error: the star filled, emptied again and said nothing. Read from this write's
+                // own answer: the list on screen still shows it while a second star is being saved.
+                if let refusal, let confirmed, !confirmed.contains(symbol) {
+                    AppActions.shared.reportMutationFailure(refusal, action: "add \(symbol) to your watchlist")
+                }
             } catch {
                 // Was a bare `try?`. The star had already filled in optimistically, so a failure
                 // here meant the user watched it light up for a ticker that never joined the
@@ -3291,38 +3299,10 @@ class TrackingViewModel: ObservableObject {
             reportPortfolioStillLoading(action: "remove \(asset.ticker) from your watchlist")
             return
         }
-        // Optimistic UI removal from the underlying asset list — the swipe
-        // animation looks broken if the row sticks around while the network
-        // request flies.
-        trackedAssets.removeAll { $0.id == asset.id }
-
+        // The row leaves when the server has confirmed it (`handleWatchlistChange`): taken away
+        // first, it stayed away after a failure for as long as the list could not be read again.
         let assetType = watchlistAssetType(for: asset.ticker.uppercased())
-        Task {
-            let failedGroups = await portfolioStore.removeTickerFromAllPortfolios(asset.ticker)
-            do {
-                try await apiClient.request(
-                    endpoint: .removeFromWatchlist(stockId: asset.ticker, assetType: assetType)
-                )
-                print("[TrackingVM] ✅ Removed \(asset.ticker) from watchlist + all portfolios")
-                // The delete strips the ticker from every group server-side, including any
-                // whose own write failed above (the store reverted those): re-read so this
-                // screen shows what the server now holds.
-                if !failedGroups.isEmpty {
-                    _ = await portfolioStore.loadPortfolios()
-                }
-                PortfolioStore.announceWatchlistChange(
-                    ticker: asset.ticker, assetType: assetType,
-                    added: false, source: .tracking
-                )
-            } catch {
-                // The row was removed optimistically before this ran; without a signal the
-                // ticker silently returns on the next refresh.
-                AppActions.shared.reportMutationFailure(
-                    error, action: "remove \(asset.ticker) from your watchlist"
-                )
-                await refresh()
-            }
-        }
+        Task { await portfolioStore.removeFromEverywhere(asset.ticker, assetType: assetType) }
     }
 
     // MARK: - Portfolio Actions

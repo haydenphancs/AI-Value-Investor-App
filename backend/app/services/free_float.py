@@ -9,8 +9,8 @@ Another page said 77.44%, on a float row that knew less than half of the company
   with it, whoever read it first. Newest by the row's OWN date, never by the time it was read: a
   bundle built yesterday can be opened a minute after Home read today's row.
 * `short_percent_of_float` is the one percentage. It is refused (None, never a wrong number) above
-  100%, on a float larger than the company itself, and, when it is very high, on a float row that
-  counts far fewer shares than the company's market value does.
+  100%, on a float larger than the company itself or a hundredth of it, and, when it is very high,
+  on a float row that counts far fewer shares than the company's market value does.
 
 No I/O: the callers read FMP. Process memory only: after a restart the first reader fills it.
 """
@@ -26,8 +26,10 @@ from app.utils.share_classes import row_count, shares_beside_cap
 
 __all__ = [
     "FLOAT_ABOVE_COMPANY",
+    "FLOAT_TOO_SMALL",
     "OLD_SHARE_COUNT",
     "company_count",
+    "counts_far_fewer",
     "float_problem",
     "float_row_problem",
     "newest_float_row",
@@ -37,13 +39,19 @@ __all__ = [
 
 #: Why a float row is not used. Its float is larger than its own share count...
 FLOAT_ABOVE_COMPANY = "float_above_company"
-#: ...or that count is far below the company's, so the row is from before new shares were issued.
+#: ...or that count is far below the company's, so the row is from before new shares were issued...
 OLD_SHARE_COUNT = "old_share_count"
+#: ...or almost nothing of the company would be free. FMP says 1.23M of Berkshire's 1.40B shares,
+#: less than one day's trading: the page read "insiders 99.9%" (2026-12-30).
+FLOAT_TOO_SMALL = "float_too_small"
 
 #: Genuine short interest essentially never passes the whole float: above it one side is old.
 _PERCENT_MAX = 100.0
 #: FMP's own two figures drift a few percent apart between refreshes (3% seen).
 _FLOAT_OVER_COMPANY = 1.1
+#: The least of its own share count a float can be. The wrong rows seen are at 0.09% (BRK-B) and
+#: 0.9% (AKTS); the smallest real floats of listed companies are about 2%.
+_FLOAT_LEAST_SHARE = 0.01
 #: The row's share count against the company's. A company whose second class is not listed can
 #: sit far below it and still be right, so the row is doubted only beside a very high percentage:
 #: of 162 stored bundles both held for two, and both were wrong.
@@ -147,6 +155,13 @@ def company_count(*rows: Any) -> Optional[float]:
     return None
 
 
+def counts_far_fewer(outstanding: Any, company: Any) -> bool:
+    """Does the row count less than two thirds of the company's shares? Not wrong by itself: a
+    second class can be unlisted. A caller needs a second sign that the row is an old one."""
+    counted, whole = _positive(outstanding), _positive(company)
+    return counted is not None and whole is not None and counted < whole * _COUNT_KNOWN
+
+
 def float_problem(
     float_shares: Any, outstanding: Any, *, company: Any = None, percent: Any = None,
 ) -> Optional[str]:
@@ -159,9 +174,10 @@ def float_problem(
         return None
     if free is not None and free > counted * _FLOAT_OVER_COMPANY:
         return FLOAT_ABOVE_COMPANY
-    whole, high = _positive(company), _positive(percent)
-    if (whole is not None and high is not None and high >= _HIGH_PERCENT
-            and counted < whole * _COUNT_KNOWN):
+    if free is not None and free < counted * _FLOAT_LEAST_SHARE:
+        return FLOAT_TOO_SMALL
+    high = _positive(percent)
+    if high is not None and high >= _HIGH_PERCENT and counts_far_fewer(counted, company):
         return OLD_SHARE_COUNT
     return None
 

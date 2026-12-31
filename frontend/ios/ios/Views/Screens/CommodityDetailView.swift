@@ -249,7 +249,8 @@ struct CommodityDetailView: View {
             // there is no market-status gate here — reconnect whenever we come forward.
             viewModel.startLivePriceUpdates()
         }
-        .backSwipe { handleBackTapped() }
+        // The narrow edge: the key figures scroll sideways.
+        .backSwipe(edgeWidth: BackSwipe.narrowEdgeWidth) { handleBackTapped() }
         // OUTSIDE `.backSwipe`, so the modifier and the chart inside read the same box.
         .environment(\.chartTouchRegion, chartTouchRegion)
         .sheet(isPresented: $showShareSheet) {
@@ -378,6 +379,7 @@ struct CommodityDetailView: View {
                         technicalData: technicalData,
                         onDetailTapped: {
                             showTechnicalAnalysisDetail = true
+                            Task { await viewModel.retryTechnicalAnalysis(keepingHeld: true) }
                         }
                     )
                 } else if !viewModel.isTechnicalLoaded {

@@ -824,6 +824,13 @@ def test_a_raising_refund_cas_leaves_the_row_untouched_and_answers_busy(intent):
     assert calls == []
     assert resp.status_code == 409 and _body(resp)["error_code"] == "SYSTEM_BUSY"
     assert _body(resp)["details"]["step"] == "delete_claim"
+    _says_it_is_about_the_report(resp)
+
+
+def _says_it_is_about_the_report(resp):
+    """2026-12-31: SYSTEM_BUSY's own text said "Our analysis engine is at capacity"."""
+    text = _body(resp)["user_message"]
+    assert "delete this report" in text and "analysis engine" not in text
 
 
 def test_a_cas_that_committed_but_lost_its_reply_still_refunds():
@@ -852,6 +859,7 @@ def test_a_raising_peek_refuses_to_delete_rather_than_guessing():
         assert rows[0]["status"] == "completed", intent
         assert calls == []
         assert resp.status_code == 409 and _body(resp)["details"]["step"] == "delete_peek"
+        _says_it_is_about_the_report(resp)
 
 
 def test_a_charged_claimable_row_the_cas_missed_is_not_soft_deleted():
@@ -888,6 +896,7 @@ def test_a_charged_claimable_row_the_cas_missed_is_not_soft_deleted():
         research_ep.CreditService = original
     assert rows[0]["status"] == "pending" and calls == []
     assert resp.status_code == 409 and _body(resp)["details"]["step"] == "delete_claim_race"
+    _says_it_is_about_the_report(resp)
 
 
 def test_a_retry_delete_of_someone_elses_completed_report_reveals_nothing():

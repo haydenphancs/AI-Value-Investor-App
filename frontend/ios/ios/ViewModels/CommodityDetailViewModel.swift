@@ -1040,13 +1040,17 @@ class CommodityDetailViewModel: ObservableObject {
     // MARK: - Technical Analysis
 
     /// Re-run the technical fetch after a failure. Safe to call repeatedly.
-    func retryTechnicalAnalysis() async {
-        isTechnicalLoaded = false
-        technicalUnavailableMessage = nil
-        await fetchTechnicalAnalysis()
+    /// `keepingHeld` for the "Details" tap, which asks again behind a card that is on screen (a page
+    /// left open past the close holds the session before): a failure then changes nothing.
+    func retryTechnicalAnalysis(keepingHeld: Bool = false) async {
+        if !keepingHeld {
+            isTechnicalLoaded = false
+            technicalUnavailableMessage = nil
+        }
+        await fetchTechnicalAnalysis(keepingHeld: keepingHeld)
     }
 
-    private func fetchTechnicalAnalysis() async {
+    private func fetchTechnicalAnalysis(keepingHeld: Bool = false) async {
         do {
             let dto = try await apiClient.request(
                 endpoint: .getTechnicalAnalysis(ticker: commoditySymbol),
@@ -1055,9 +1059,11 @@ class CommodityDetailViewModel: ObservableObject {
             self.technicalAnalysisData = dto.toDisplayModel()
             self.isTechnicalLoaded = true
             self.technicalUnavailableMessage = nil
+            if technicalAnalysisDetailData != nil { fetchTechnicalAnalysisDetail(again: true) }
             print("✅ [CommodityDetailVM] Got technical analysis — gauge: \(dto.gaugeValue)")
         } catch {
             print("⚠️ [CommodityDetailVM] Technical analysis failed: \(error)")
+            guard !keepingHeld else { return }
             // Do NOT fabricate a BUY gauge from sampleData — a hardcoded "Buy" signal
             // on a failed fetch is financial misinformation and leaks into the AI
             // context (contextForCurrentTab). Leave nil; the section stays empty.
@@ -1083,8 +1089,10 @@ class CommodityDetailViewModel: ObservableObject {
         }
     }
 
-    func fetchTechnicalAnalysisDetail() {
-        guard technicalAnalysisDetailData == nil, !isTechnicalDetailLoading else { return }
+    /// `again` when a new gauge landed: the sheet moves with it. It kept the answer of the first look,
+    /// so after a pull or a close it told older levels and counts behind a gauge that had moved on.
+    func fetchTechnicalAnalysisDetail(again: Bool = false) {
+        guard again || technicalAnalysisDetailData == nil, !isTechnicalDetailLoading else { return }
         isTechnicalDetailLoading = true
 
         Task { [weak self] in
@@ -1099,7 +1107,7 @@ class CommodityDetailViewModel: ObservableObject {
             } catch {
                 print("⚠️ [CommodityDetailVM] Technical analysis detail failed: \(error)")
                 // Do NOT fabricate Apple's pivots/levels for this commodity (misinformation).
-                self.technicalAnalysisDetailData = nil
+                // An answer already held stays.
             }
             self.isTechnicalDetailLoading = false
         }

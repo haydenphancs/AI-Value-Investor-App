@@ -5,7 +5,7 @@ JSON keys use snake_case (matching the codebase convention).
 Swift Codable DTOs map snake_case → camelCase via CodingKeys.
 """
 
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -58,11 +58,11 @@ class ShareholderBreakdownSchema(BaseModel):
     # top_holders_sum / unknown) so a wrong number can be traced from the payload.
     institutions_unknown: bool = False
     institutions_source: Optional[str] = None
-    # (2026-12-21) The insider stake had nothing to read — no usable shares-float row (empty,
-    # or a fetch that failed): `insiders_percent` 0.0 is then a PLACEHOLDER, not "no insider
-    # stake". Additive, with a default (never required on the wire); no iOS build decodes it
-    # yet, so `insiders_percent` / `public_other_percent` keep their old values for the
-    # shipped Holders tab. The Overview's ownership card reads it (prints "—", scores neutral).
+    # (2026-12-21) The insider stake had nothing to read: no shares-float row (empty, or a fetch
+    # that failed), or since 2026-12-31 one that cannot be right (`free_float`, NuScale's old
+    # count). `insiders_percent` 0.0 is then a PLACEHOLDER, not "no insider stake". Additive, with
+    # a default (never required on the wire): apps after 1.05 and the Overview's ownership card
+    # print "—" for it, 1.05 prints the 0.0.
     insiders_unknown: bool = False
     top_holders: List[InstitutionalHolderSchema] = []
     top_10_owners: Top10OwnersSchema = Top10OwnersSchema()
@@ -204,6 +204,8 @@ class InsiderActivitySchema(BaseModel):
     price_at_transaction: float = Field(0.0)
     # True when the price is the trade-date close because the filing showed none. Optional.
     price_estimated: Optional[bool] = None
+    # The day it was filed, for the totals after a split (`restated_share_count`). Never sent.
+    filed: Optional[str] = Field(default=None, exclude=True)
 
 
 class InsiderActivitiesDataSchema(BaseModel):
@@ -236,7 +238,10 @@ class CongressActivitySchema(BaseModel):
     date: str                                      # ISO date string "yyyy-MM-dd"
     change_in_millions: float = Field(0.0)         # midpoint of range, signed
     amount_range: str = ""                         # raw range "$1,001 - $15,000"
-    amount_range_max_millions: float = Field(0.0)  # max of range in millions (for sorting)
+    # The range's maximum in millions, for the apps' "By Value" order ONLY: a trade older than
+    # the summary's window carries a millionth of it, so the counted trades come first
+    # (`HoldersService._after_the_counted`). Show `amount_range`, never this.
+    amount_range_max_millions: float = Field(0.0)
     owner: str = "Self"                            # "Self", "Spouse", "Joint"
     transaction_type: str = "Purchase"             # "Purchase" or "Sale"
     price_at_transaction: float = Field(0.0)
@@ -278,6 +283,9 @@ class InsiderHoldingSchema(BaseModel):
     possible_shares: Optional[List[float]] = None  # the same-day balances the day may have ended on
     as_of: str = ""                               # the transaction date that produced the balance
     filed: Optional[str] = None
+    # The filing's market price over that day's split-adjusted close, None without one: whether a
+    # balance filed after a split counts old or new shares (`restated_share_count`).
+    price_to_close: Optional[float] = None
     # A balance last reported before the line's newest indirect transaction: a separate
     # holding that has not traded since, OR an older figure for a listed one. Never summed.
     reported_earlier: bool = False
@@ -333,6 +341,9 @@ class OwnershipDetailSchema(BaseModel):
     # None when the insider rows could not be read (or attributed to this issuer): the chat
     # tool says "unavailable", never "no insider holds anything".
     insider_holdings: Optional[InsiderHoldingsSchema] = None
+    # The stock splits found ({"date", "numerator", "denominator"}). The balances above stand as
+    # filed: one from before a split is in old shares (`_insider_holdings.in_todays_shares`).
+    share_splits: List[Dict[str, Any]] = []
     institutions_quarter: Optional[str] = None    # e.g. "Q2 2026" — the 13F data quarter
     # When the build read the filings (ISO-8601 UTC). The Holders row is cached up to 24 h,
     # so the chat tool states it, and re-reads when a newer filing exists (finding 3).

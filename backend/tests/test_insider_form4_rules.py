@@ -671,8 +671,8 @@ async def test_holders_counts_nyax_through_the_real_build_and_persists_it():
     # (2026-10-07) compute it by the final and round-5 reviews' rules; v6 (2026-10-08) ranks
     # the Top 10 Insiders from those holdings (one roster with chat and the report); v9
     # (2026-12-21) the breakdown carries `insiders_unknown`; v10 (2026-12-27) the Congress total
-    # and chart count the same 365 days.
-    assert svc.supabase.upserts and svc.supabase.upserts[0]["response_json"]["payload_version"] == 11
+    # and chart count the same 365 days; v12 (2026-12-31) one kind of share after a split.
+    assert svc.supabase.upserts and svc.supabase.upserts[0]["response_json"]["payload_version"] == 12
     # a 5-minute hit reports the same (clean) status
     assert (await svc.get_holders_with_status("NYAX"))[1] == []
 

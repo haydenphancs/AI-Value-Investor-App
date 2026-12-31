@@ -7,9 +7,10 @@ null), (c) show the locked stub BEFORE the empty state (a redacted series would 
 print "No congress activity data available"), (d) keep Cay AI from narrating a zeroed
 Congress line, and (e) refetch on `entitlementGeneration` because the DTO is cached 24h.
 
-E5 — `institutions_unknown` (an implausible 13F aggregate is UNKNOWN, not 100%). The wire
-floats stay non-Optional (shipped builds decode a plain Double); the companion flag is
-Optional on iOS and drives the "—" formatters and the muted remainder bar.
+E5 — `institutions_unknown` (an implausible 13F aggregate is UNKNOWN, not 100%), and
+`insiders_unknown` (2026-12-31: a float that cannot be right, like Berkshire's 0.1%). The wire floats
+stay non-Optional (shipped builds decode a plain Double); each companion flag is Optional
+on iOS and drives the "—" formatters and the muted remainder bar.
 
 Comment-stripped, brace-bounded, mutation-tested by hand (`.claude/rules/testing.md` §3).
 """
@@ -213,18 +214,26 @@ def test_breakdown_dto_decodes_the_unknown_flag_as_optional_and_keeps_the_floats
 
 def test_breakdown_formatters_render_a_dash_when_unknown():
     body = _decl_body(_code(_MODELS), "struct ShareholderBreakdown: Identifiable")
-    for formatter in ("var formattedInstitutions: String", "var formattedPublicOther: String"):
+    for formatter, flag in (("var formattedInstitutions: String", "institutionsUnknown"),
+                            ("var formattedInsiders: String", "insidersUnknown"),
+                            ("var formattedPublicOther: String", "publicOtherUnknown")):
         fb = _decl_body(body, formatter)
-        assert "institutionsUnknown" in fb and '"—"' in fb, fb
-    insiders = _decl_body(body, "var formattedInsiders: String")
-    assert "institutionsUnknown" not in insiders, "the insider figure is real and stays"
+        assert f'{flag} ? "—"' in " ".join(fb.split()), fb
+    # Each figure stands on its own; the public's share is what the two leave over.
+    assert "institutionsUnknown" not in _decl_body(body, "var formattedInsiders: String")
+    assert "insidersUnknown" not in _decl_body(body, "var formattedInstitutions: String")
+    assert " ".join(_decl_body(body, "var publicOtherUnknown: Bool").split()) == (
+        "{ insidersUnknown || institutionsUnknown }")
 
 
 def test_breakdown_bar_normalises_by_100_and_draws_a_muted_remainder_when_unknown():
     src = _code(_IOS / "Views" / "Molecules" / "ShareholderBreakdownBar.swift")
     body = _decl_body(src, "struct ShareholderBreakdownBar")
     width = _decl_body(body, "private func segmentWidth(")
-    assert "institutionsUnknown" in width and "100.0" in width, width
+    assert "remainderUnknown" in width and "100.0" in width, width
     assert "HoldersColors.publicOther.opacity(" in body
-    section = _code(_IOS / "Views" / "Organisms" / "ShareholderBreakdownSection.swift")
-    assert "institutionsUnknown: breakdownData.institutionsUnknown" in section
+    section = " ".join(_code(_IOS / "Views" / "Organisms" / "ShareholderBreakdownSection.swift").split())
+    assert "remainderUnknown: breakdownData.publicOtherUnknown" in section
+    # Not a green segment of a size nobody knows.
+    assert ("publicOtherPercent: breakdownData.publicOtherUnknown ? 0 : breakdownData.publicOtherPercent"
+            in section), section[:1500]

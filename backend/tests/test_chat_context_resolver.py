@@ -1434,6 +1434,56 @@ async def test_every_report_narrative_survives_jsonb_key_order(resolver, monkeyp
     assert len(dump) <= _ccr._REPORT_DUMP_CAP
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("net, said", [
+    (132.87, "net buying of 132.87 million shares"), (-406.0, "net selling of 406 million shares"),
+    (-0.0035, "net selling of 0.0035 million shares"),       # after a reverse split
+    (0.0, "no net change"), (None, None), ("x", None), (float("nan"), None)])
+async def test_the_institutions_reach_the_chat_as_one_net_with_its_unit(resolver, monkeypatch, net, said):
+    """2026-12-31: the block went into the dump: "total_buy: 3555.31 | total_sell: 3422.44", with
+    no unit. In a report from before Dec 28 those two are estimates, and no page shows them."""
+    report = _avgo_shaped_report()
+    report["wall_street_consensus"]["hedge_fund_smart_money"]["summary"] = {
+        "total_buy": 3555.31, "total_sell": 3422.44, "total_net_flow": net, "is_positive": True,
+        "period_description": "2-Year"}
+    block = await _resolve_report(resolver, monkeypatch, report)
+    lines = [x for x in block.splitlines() if x.startswith("Institutions (13F filings")]
+    assert lines == ([] if said is None else [
+        f"Institutions (13F filings, 2-Year): {said} (a net only; what they bought and sold is "
+        "not known)."])
+    # A short report leaves the dump room for everything it is allowed to hold.
+    short = {k: report[k] for k in ("symbol", "company_name", "live_date", "wall_street_consensus")}
+    for text in (block, await _resolve_report(resolver, monkeypatch, short)):
+        assert "WSMARK" in text
+        for never in ("3,555", "3555", "3422", "total_buy", "total_sell", "Fund 3", "is_positive"):
+            assert never not in text, never
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("active,said", [(False, False), (True, True)])
+async def test_eight_quarters_without_a_number_are_not_no_net_change(
+        resolver, monkeypatch, active, said):
+    """A company listed after the newest 13F quarter: the page says there is no data, and the
+    stored net is a placeholder 0.0, not a measured zero."""
+    report = _avgo_shaped_report()
+    report["wall_street_consensus"]["hedge_fund_smart_money"] = {
+        "flow_data": [{"month": f"Q{q}", "buy_volume": 0.0, "sell_volume": 0.0, "net_flow": 0.0,
+                       "has_activity": False} for q in range(6)] + [
+            {"month": "Q7", "buy_volume": 1.0 * active, "sell_volume": 0.0},
+            {"month": "Q8", "buy_volume": 0.0, "sell_volume": 1.0 * active}],
+        "summary": {"total_net_flow": 0.0, "period_description": "2-Year"}}
+    block = await _resolve_report(resolver, monkeypatch, report)
+    assert ("Institutions (13F filings, 2-Year): no net change" in block) is said
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("smart", [None, "x", {}, {"summary": None}, {"summary": []}])
+async def test_a_report_without_that_block_has_no_institutions_line(resolver, monkeypatch, smart):
+    report = _avgo_shaped_report()
+    report["wall_street_consensus"]["hedge_fund_smart_money"] = smart
+    assert "Institutions (13F" not in await _resolve_report(resolver, monkeypatch, report)
+
+
 def test_the_avgo_fixture_reproduces_the_starvation_bug():
     """Anti-vacuity: the fixture starves the old dump (2800, yes/no priority, first-come)."""
     old_priority = ("core_thesis", "overall_assessment", "revenue_forecast", "revenue_engine",

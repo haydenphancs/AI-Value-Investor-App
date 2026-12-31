@@ -119,6 +119,28 @@ _OTHER_NOUN = _any(
     "giant giants heavyweight heavyweights target targets forecast forecasts interest breadth",
     "exposure flows inflows outflows assets weight weighting concentration cap capitalization value",
 )
+#: What a stock rises or falls on, and a word for the rise itself: "on gains in Nvidia".
+_OF_A_STOCK = _any(
+    "gain gains loss losses jump rally surge slide drop decline rise rebound advance slump",
+    "sell-off selloff strength weakness results earnings profit profits guidance outlook forecast",
+    "sales numbers orders deal contract win warning",
+)
+_MONTH_NAMES = ("january february march april may june july august september october november "
+                "december")
+_PLACES = ("america asia brazil britain canada china europe france frankfurt germany hong india iran "
+           "israel italy japan kong korea london mexico paris russia seoul spain switzerland taiwan "
+           "tokyo ukraine vietnam")
+_PEOPLE = "Bessent|Fed|Powell|Trump|Waller|Warsh"
+#: With a capital, and no company: "on strong demand in Asia", "on calmer words from Warsh". A word
+#: that opens a company's name too stands with the next one ("North American Construction"), or
+#: counts only without one ("in Shanghai", never "in Shanghai Electric").
+_NO_COMPANY = "|".join(word.capitalize() for word in (
+    _MONTH_NAMES + " " + _PLACES + " beijing berlin brussels gaza moscow tehran washington brent "
+    "chair chairman congress governor president saudi secretary").split()
+) + (rf"|{_PEOPLE}|ADP|AI|CPI|GDP|ISM|OPEC|PCE|PPI|VIX|WTI|Treasur\w+|[A-Z]{{2,4}}s"
+     r"|(?:Q[1-4]|Australia|Mumbai|Shanghai|Sydney|Toronto)(?![\s-]+[A-Z])"
+     r"|(?:North|South)\s+Korea|South\s+Africa|New\s+(?:York|Zealand)|Silicon\s+Valley"
+     r"|Wall\s+Street|Black\s+Friday|Cyber\s+Monday|Big\s+(?:Tech|Oil|Pharma)")
 _COUNT = (
     r"(?:\d+|(?:a\s+)?(?:couple(?:\s+of)?|few)|several|two|three|four|five|six|seven|eight|"
     r"nine|ten|eleven|twelve)"
@@ -139,18 +161,42 @@ _DATE = rf"(?:{_MONTH}\s*\d{{1,2}}\b|(?:mon|tues|wednes|thurs|fri)day\b)"
 #: The rest of "since …" or "… in six months", up to the end of its clause.
 _REST = r"(?:(?!\b(?:and|but|while|as|with)\b)[^,;:()A-Z]){0,60}"
 
+#: Behind "Wall Street": its banks, with their people and their pay ("has added F more jobs", "added
+#: 4,000 jobs", "lost F of its staff"). What else is lost or gained is the market's ("F of its value"),
+#: and so is a move beside somebody else's jobs ("rallied after the economy added 119,000 jobs") …
+_THE_BANKS = (
+    rf"\s+(?:(?:{_HELPER}|{_SIZE}|{_MOVE}|to)\s+){{1,7}}"
+    r"(?:\d[\d,]*\s+(?:more\s+|new\s+)?"
+    r"|F+\s+(?:(?:fewer|more(?!\s+(?:this|in|over|since|for|on)\b))\s+"
+    r"|(?:(?:of|to)\s+(?:its|their|the(?!\s+[a-z]+\s+of\b)|all)|from\s+(?:its|their))\s+)"
+    r"(?:(?!(?:as|on|amid|before|after|when|while|for|and|despite|in)\b)[a-z-]+\s+){0,2})"
+    r"(?:jobs|people|positions|roles|staff|staffers|workforce|headcount|payrolls?|employees|workers"
+    r"|bankers|traders|brokers|analysts|bonus(?:es)?|pay|salaries|fees|deals|revenues?|profits?"
+    r"|branches|offices)\b"
+)
+#: … "has increased its price targets for Micron", "is losing faith in Nike", "is rallying behind Nvidia".
+_THEIR_VIEW = (
+    r"\s+(?:behind|aboard|(?:faith|confidence|interest)\s+in|(?:to\s+)?(?:its|their)\s+"
+    r"(?:[a-z]+\s+)?(?:targets?|estimates|forecasts?|bets|stakes?|holdings|views?))\b"
+)
+
 _INDEX_NAME = (
     r"s\s?&(?:amp;)?\s?p(?:\s*/\s*(?:tsx|asx))?(?:\s+(?:\d{3,4}|midcap\s+400|smallcap\s+600))?"
     r"|nasdaq(?:[-\s]100|\s+composite)?|djia|dow(?:\s+jones)?(?:\s+industrials?)?(?:\s+average)?"
     r"|russell\s+[123]000|nikkei(?:\s+225)?|topix|ftse(?:\s+100)?|dax|cac(?:\s+40)?|hang\s+seng"
     r"|kospi|sensex|nifty(?:\s+50)?|csi\s+300|shanghai\s+composite|(?:euro\s+)?stoxx(?:\s+\d+)?"
     r"|(?:major|main|leading|key|both|three|u\.?s\.?)\s+(?:major\s+|main\s+)?(?:stock\s+)?"
-    r"(?:indexes|indices|averages)|stock\s+market|the\s+(?:broad(?:er)?\s+|overall\s+)?market"
+    r"(?:indexes|indices|averages)|stock\s+markets?|the\s+(?:broad(?:er)?\s+|overall\s+)?market"
     r"|(?:u\.?s\.?|american)\s+(?:stocks|equities)"
     r"|(?:benchmark|blue-chip|tech-heavy|small-cap)(?=\s+(?:stock\s+)?(?:index|average)\b)"
     # "Stocks rallied F": the subject, with nothing before it.
     rf"|(?<![a-z0-9]\s)(?:(?:stocks|equities)(?=\s+(?:{_MOVE}|{_HELPER})\b)"
-    rf"|wall\s+street(?=\s+(?:{_MOVE})\b))"
+    # "Wall Street is up nearly F", not "Wall Street is bullish on Micron, up F". What it "climbed
+    # behind" is a cause.
+    rf"|wall\s+street(?=\s+(?:{_MOVE})\s+behind\b)"
+    rf"|wall\s+street(?!{_THE_BANKS})"
+    rf"(?=\s+(?:(?:{_LINK}|{_SIZE}|F+|week|month|quarter|year|weekly|monthly|annual|"
+    rf"yearly)\s+){{0,8}}(?:{_MOVE})\b(?!{_THEIR_VIEW})))"
 )
 _IN_WORDS = ("one two three four five six seven eight nine ten eleven twelve fifteen twenty "
              "thirty forty fifty").split()
@@ -391,9 +437,37 @@ _ASIDE = re.compile(
     r"|by\s+(?:[a-z'’-]+\s+){0,3})(?!(?:record|high|low)\b)[a-z'’-]+,(?:[^,;]*,)?"
     r"\s*(?:(?:now|still|already)\s+)?)$"
 )
+#: "on gains in Nvidia, up F", "helped by strong results at chipmaker Micron, up F": the figure is
+#: the company's. Read with the sentence's capitals ("by a rally in tech, up F P" is the index's).
+_AT_A_COMPANY = re.compile(
+    rf"\b(?:on|by)\s+(?:(?:[a-z'’-]+\s+){{0,3}}(?P<stock>{_OF_A_STOCK})|(?:[a-z'’-]+\s+){{0,2}}[a-z'’-]+)"
+    rf"\s+(?:in|at|from|for)\s+(?:(?!the\b)[a-z'’-]+\s+)?(?!(?:{_NO_COMPANY})\b)"
+    rf"(?!(?:[A-Z][\w.'’-]*\s+){{1,2}}(?:{_PEOPLE})\b)"          # "Kevin Warsh", "Chicago Fed"
+    r"(?:[A-Z][\w.&'’-]*\s+){0,2}[A-Z][\w.&'’-]*,\s*(?:(?:now|still|already)\s+)?$"
+)
+#: "up F for the week": a wrap-up's words for the index itself, whatever name stands before them.
+_FOR_THE_WEEK = re.compile(
+    r"[^,;]{0,24}?\b(?:for|on)\s+the\s+(?:holiday-shortened\s+)?(?:week|month|quarter|year)\b",
+    re.IGNORECASE)
+#: "the I rose F on data showing consumer prices rose": a cause, then another noun with a verb of
+#: its own. (Not "the I on that basis has gained" or "its rally on AI optimism has added".)
+_ANOTHER_SUBJECT = re.compile(
+    rf"\s+(?>(?:{_words(_HELPER)}\s+)*)(?!(?:in|on|at|by|for|of|against|under)\b)\S.{{0,120}}"
+    r"\b(?:on|amid|despite|that|show(?:s|ed|ing)?|news|data|reports?|word|signs?)\s+(?:.{0,80}\s)?"
+    rf"(?!(?:{_LINK}|{_SIZE}|{_MOVE}|far|that|which)\b)[a-z][a-z.'’-]*\s+"
+    rf"(?:(?:{_words(_HELPER)}|[a-z]+ly)\s+)*"
+)
+#: What it takes when the figure's own words begin with "up" or "down": "that oil is up F".
+_ITS_CLAUSE = re.compile(r"\b(?:that|show(?:s|ed|ing)?)\b|\b(?:is|are|was|were)\s+$")
+#: "Nvidia's F surge P lifted the I": the surge is Nvidia's. ("Wall Street's", "December's",
+#: "Japan's" and "the year's" are the market's.)
+_ANOTHERS = re.compile(r"(?<!wall street)(?<=[a-z])" + "".join(
+    rf"(?<!\b{word})" for word in
+    (_MONTH_NAMES + " " + _PLACES + " australia mumbai shanghai sydney toronto"
+     " market stocks year quarter month week").split()) + r"['’]s\b")
 #: Before an index that is its clause's subject: "with the", "Meanwhile, the benchmark".
 _OPENS = re.compile(
-    rf"(?:[\s'’\"“”A-Z]|(?>(?:wall\s+)?[a-z.]+['’]s\b)|" + _words(_any(
+    rf"(?:[\s'’\"“”A-Z]|(?>(?:(?:hong|south|wall)\s+)?[a-z.]+['’]s\b)|" + _words(_any(
         "the a an broad broader benchmark blue-chip tech-heavy large-cap small-cap overall",
         "meanwhile still both also even for in following despite about nearly up down gains",
         "losses of falling rising gaining losing climbing slipping sliding",
@@ -402,7 +476,8 @@ _OPENS = re.compile(
 #: From a figure to an index named after it: "a F rally in the I", "Up F P, the I".
 _TO_INDEX = re.compile(
     r"(?:(?>['’]s\b)|[\s,'’\"“”PDON-]|" + _words(_MOVE, _any(
-        "the in for by of on broad broader benchmark has is carried pushed lifted sent took taken",
+        "the in for by of on over broad broader benchmark has is carried pushed lifted sent took",
+        "taken",
     )) + ")*"
 )
 _SENTENCE_END = re.compile(r"(?<=[.!?])(?<![A-Z]\.)\s+(?=[A-Z\"“'‘(])")
@@ -449,8 +524,20 @@ def _covers_a_period(coded: str, lo: int, hi: int, percent: float) -> bool:
     return re.search(r"[PO](?![PO]|['’]s\b)", lead + "|" + rest.split("F", 1)[0]) is not None
 
 
-def _moved_an_index(coded: str, lo: int, hi: int) -> bool:
-    """Is a stock index the thing that moved at ``lo:hi``?"""
+def _is_a_companys(said: str, start: int, lo: int, hi: int) -> bool:
+    """Is the figure at ``lo:hi`` that of a company named after the index, which ends at ``start``?
+    Only behind a word for a stock's move or results, or when the index has its own figure by then:
+    "the S&P 500 rose on fresh enthusiasm for OpenAI, up 2.2% this week" is about the index, and so is
+    "the Nasdaq fell on weak guidance from Nvidia, losing 2.4% this week"."""
+    if _FOR_THE_WEEK.match(said, hi) or re.match(r"[a-z]+ing\b", said[lo:]):
+        return False
+    named = _AT_A_COMPANY.search(said, start, lo)
+    return named is not None and (
+        named["stock"] is not None or re.search(r"\d\s?%|\bpercent\b", said[start:lo]) is not None)
+
+
+def _moved_an_index(coded: str, lo: int, hi: int, said: str) -> bool:
+    """Is a stock index the thing that moved at ``lo:hi``? ``said``: the sentence as written."""
     if "I" in coded[lo:hi]:                                     # "rose F, the I F"
         return True
     if coded[hi - 1] != "F" and _IN_INDEX.match(coded, hi):     # "a F gain in the I"
@@ -471,19 +558,25 @@ def _moved_an_index(coded: str, lo: int, hi: int) -> bool:
         if not breaks and _LINKED.fullmatch(gap):
             return True
         if _OPENS.fullmatch(_clause_before(coded, start)) and not (
-                re.search(r"[a-z]['’]s\b", gap) or _ASIDE.search(gap)):
+                re.search(r"[a-z]['’]s\b", gap) or _ASIDE.search(gap)
+                or _is_a_companys(said, end, lo, hi)):
             last = gap[breaks[-1]:] if breaks else gap
             if _LINKED.fullmatch(last) or (breaks and _GOES_ON.match(last)):
                 return True
+            if _ANOTHER_SUBJECT.fullmatch(gap) and (
+                    not re.match(r"(?:up|down|higher|lower)\b", coded[lo:])
+                    or _ITS_CLAUSE.search(gap)):
+                return False
             if not breaks and not re.search(rf"(?<![\w-])(?:{_OTHER_NOUN})(?![\w-])", gap):
                 return True                                     # "the I recovered from a F drop"
     later = next((span for span in names if span[0] >= hi), None)
     # "Up F P, the I", not "Bank stocks, up F P, lifted the I": a comma begins no clause here.
     return (later is not None and _TO_INDEX.fullmatch(coded, hi, later[0]) is not None
-            and _OPENS.fullmatch(_clause_before(coded.replace(",", " "), lo)) is not None)
+            and _OPENS.fullmatch(_clause_before(coded.replace(",", " "), lo)) is not None
+            and _ANOTHERS.search(_clause_before(coded, lo)) is None)
 
 
-def _states_a_move(coded: str, low: str) -> bool:
+def _states_a_move(coded: str, low: str, sentence: str) -> bool:
     said = re.sub(_RANKED, _blank, low)         # "its worst start since 2018" is no statistic
     for figure in re.finditer(r"F+", coded):
         lo, hi = figure.span()
@@ -503,7 +596,7 @@ def _states_a_move(coded: str, low: str) -> bool:
         if _STATISTIC.search(coded, 0, figure.start()) or _STATISTIC_AFTER.search(said, hi):
             continue
         percent = _percent(low[figure.start():figure.end()])
-        if _covers_a_period(coded, lo, hi, percent) and _moved_an_index(coded, lo, hi):
+        if _covers_a_period(coded, lo, hi, percent) and _moved_an_index(coded, lo, hi, sentence):
             return True
     return False
 
@@ -519,7 +612,7 @@ def index_period_moves(text: str) -> List[str]:
         low = _lower(sentence)
         coded = _paint(low, index_named)
         index_named = (index_named or "I" in coded) and not _OTHER_INDEX.search(low)
-        if _states_a_move(coded, low):
+        if _states_a_move(coded, low, sentence):
             found.append(sentence.strip()[:_MAX_QUOTE])
     return found
 

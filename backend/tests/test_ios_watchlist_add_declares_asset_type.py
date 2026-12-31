@@ -167,6 +167,22 @@ def test_no_watchlist_add_call_site_passes_a_literal_nil_type():
     assert not offenders, "\n".join(offenders)
 
 
+def test_every_removal_declares_the_class_too():
+    """2026-12-31: the Updates sheet left it out. A second removal of BTC, the fund, then fell through
+    to the coin's row (raw spelling first, then the pair) and deleted that, shares included."""
+    found = {}
+    for path in _IOS.rglob("*.swift"):
+        for call in re.findall(r"endpoint: \.removeFromWatchlist\([^)]*\)", _stripped(path)):
+            found.setdefault(path.name, []).append(call)
+    assert sorted(found) == ["OnboardingViewModel.swift", "PortfolioStore.swift", "TrackingViewModel.swift",
+                             "UpdatesViewModel.swift"], "a new place removes a ticker: give it the class"
+    for name, calls in found.items():
+        assert all(re.search(r"assetType: (?!nil\b)", call) for call in calls), f"{name}: {calls}"
+    remove = _block(_stripped(_UPDATES_VM), "func removeTicker(", where="UpdatesViewModel.swift")
+    # The chip's scope is the stored spelling: "BTC" is the fund, "BTCUSD" the coin.
+    assert "let assetType = MarketTickerType.resolve(nil, symbol: ticker).rawValue" in remove
+
+
 def test_the_tree_scan_sees_the_real_call_sites():
     """Anti-vacuity for the scan above: it must find the two paths this file is about."""
     found = 0

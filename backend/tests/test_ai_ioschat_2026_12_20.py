@@ -16,6 +16,7 @@ import pytest
 _IOS = Path(__file__).resolve().parents[2] / "frontend/ios/ios"
 _VM = _IOS / "ViewModels/ChatViewModel.swift"
 _SCREEN = _IOS / "Views/Screens/AIChatScreen.swift"
+_TYPED = _IOS / "Core/Utilities/TypedSearch.swift"
 _STORE = _IOS / "Services/ChatStartersStore.swift"
 _LIST = _IOS / "Views/Organisms/ChatMessagesList.swift"
 _MODELS = _IOS / "Models/ChatConversationModels.swift"
@@ -124,7 +125,7 @@ def _search_key(text: str) -> str:
 
 def test_search_folds_both_sides_the_same_way():
     screen = _code(_SCREEN)
-    key = _block(screen, "private static func searchKey(_ text: String) -> String")
+    key = _block(_code(_TYPED), "static func key(_ text: String) -> String")
     for code in ("2018", "2019", "201C", "201D"):
         assert f"\\u{{{code}}}" in key
     assert "locale: nil" in key, "Turkish case rules would stop 'info' matching 'Info'"
@@ -134,10 +135,10 @@ def test_search_folds_both_sides_the_same_way():
     groups = _block(screen, "private var filteredHistoryGroups")
     row = _block(screen, "private static func historyItem(_ item: ChatHistoryItem, matches query: String) -> Bool")
     assert "lowercased()" not in groups + row
-    assert groups.count("Self.searchKey(") == 1
+    assert groups.count("TypedSearch.key(") == 1
     assert "group.items.filter { Self.historyItem($0, matches: query) }" in groups
     assert "[item.title, item.subject, item.subjectName, item.preview]" in row
-    assert "return searchKey(text).contains(query)" in row
+    assert "return TypedSearch.key(text).contains(query)" in row
 
 
 @pytest.mark.parametrize("typed,title", [

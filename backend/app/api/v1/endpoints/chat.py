@@ -37,9 +37,10 @@ from app.api.error_response import (
 )
 from app.utils.supabase_errors import is_transient_supabase_error
 from app.services import price_service
-from app.services.asset_class import profile_is_fund, uses_coingecko_price
+from app.services.asset_class import news_ticker_types, profile_is_fund, uses_coingecko_price
 from app.services.crypto_names import crypto_display_name
 from app.services.search_name_index import everyday_names_of
+from app.services.stock_search_service import is_mutual_fund_symbol, peek_active_name
 from app.services.chat_security import (
     validate_message,
     sanitize_context,
@@ -667,7 +668,8 @@ def _subject_name(row: dict) -> Optional[str]:
             return None
         if context == "CRYPTO" or uses_coingecko_price(symbol):
             return crypto_display_name(symbol)
-        name = _listed(symbol).get("companyName")
+        # The price list holds NASDAQ, NYSE and AMEX from $50M; the directory also Nestlé (NSRGY).
+        name = _listed(symbol).get("companyName") or peek_active_name(symbol)
         return (name.strip() or None) if isinstance(name, str) else None
     except Exception as e:  # noqa: BLE001 — a name is optional, the chat is not
         logger.warning("chat history: no subject name for session=%s (%s: %s)",
@@ -2000,6 +2002,24 @@ def _chat_fund(session_row: Any) -> Optional[str]:
     return str(reference or "").split("|")[0].strip().upper() or None
 
 
+_FUND_NAME_RE = re.compile(r"\b(?:ETF|Fund)\b", re.IGNORECASE)
+
+
+def _is_fund_card(card: dict, symbol: str) -> bool:
+    """Whether a stored price card is a fund's. The price list in memory decides for a symbol it
+    holds: "Morgan Stanley Direct Lending Fund" (MSDL) is a company. It holds companies and ETFs of
+    $50M and more, so a mutual fund (VFIAX), a small ETF, or any symbol before the list is loaded
+    is told by its symbol, its name, or the fixed list of well-known funds (QQQ, GLD)."""
+    listed = _listed(symbol)
+    if listed:
+        return profile_is_fund(listed)
+    return bool(
+        is_mutual_fund_symbol(symbol)
+        or _FUND_NAME_RE.search(str(card.get("company_name") or ""))
+        or "etf" in news_ticker_types([symbol]).values()
+    )
+
+
 def _with_todays_cards(row: dict, chat_fund: Optional[str]) -> dict:
     """A stored message with its price cards as they are sent today; the same row when they are.
 
@@ -2007,8 +2027,7 @@ def _with_todays_cards(row: dict, chat_fund: Optional[str]) -> dict:
     the durable row left as written:
 
     * A FUND's card holds the listing's market value as "market cap", and that is not what the fund
-      holds (QQQM: $75.7B beside about $114B). A fund is the ETF chat's own, or one the price list
-      in memory marks as a fund (with no list loaded, only the first).
+      holds (QQQM: $75.7B beside about $114B). A fund is the ETF chat's own, or `_is_fund_card`.
     * A quote without a volume was stored without the two volume keys, and the app draws no card
       that lacks them. 0 is shown as "—"."""
     rich = row.get("rich_content")
@@ -2023,7 +2042,7 @@ def _with_todays_cards(row: dict, chat_fund: Optional[str]) -> dict:
             fixes = {key: 0 for key in ("volume", "avg_volume") if card.get(key) is None}
         symbol = str(card.get("ticker") or "").strip().upper()
         if card.get("market_cap") is not None and symbol and (
-                symbol == chat_fund or profile_is_fund(_listed(symbol))):
+                symbol == chat_fund or _is_fund_card(card, symbol)):
             fixes["market_cap"] = None
         return {**card, **fixes} if fixes else card
 

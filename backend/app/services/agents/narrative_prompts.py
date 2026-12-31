@@ -3799,6 +3799,13 @@ _IN_CLAUSE = (
     r"(?:\s+(?!(?:while|as|and|but|so|yet|though|although|when|after|before|even|which)\b)"
     r"[\w'’$.%-]+(?:,\d[\w.%]*)*)"
 )
+# "Insider sales signal trouble", "insider selling signals trouble"; never the noun: "the insider selling
+# signal faded in May", "track insider buying signals, Q3 guidance and the next Fed decision".
+_TRADES_SIGNAL = (
+    r"(?:(?:(?<=sales )|(?<=purchases ))signal|(?:(?<=selling )|(?<=buying ))signals)\b"
+    r"(?!\W*$|\s*[,.;:)]|\s+(?:is|are|was|were|has|have|had|looks?|appears?|seems?|remains?|stays?|in|after|before|at|from|by|and"
+    r"|or|on|over|during|around|when|if)\b)"
+)
 # A reason for a trade, or a state of mind. Never a tax rate, real estate, diversified revenue or
 # investor confidence.
 _TRADE_REASON_RE = re.compile("|".join((
@@ -3895,7 +3902,7 @@ _TRADE_REASON_RE = re.compile("|".join((
     r"|\bsee(?:s|ing)?\s+(?:(?:the|its|this)\s+(?:\w+\s+){1,2}|it\s+)?as\b",
     r"(?P<price>\b(?:under|over)[- ]?(?:valued|priced)\b|\bfully\s+(?:valued|priced)\b)",
     # "the purchases show management is comfortable": a mind read out of a trade
-    r"\b(?:show|suggest|indicate|signal|hint|reveal|mean|impl|tell|reflect)(?:s|y|ies)?\s+(?:\w+\s+){0,2}?"
+    r"\b(?:show|suggest|indicate|signal|hint|reveal|mean|impl|tell|reflect|flag)(?:s|y|ies)?\s+(?:\w+\s+){0,2}?"
     r"(?:management|leadership|insiders|executives|directors|team)\s+"
     r"(?:is\s+(?:\w+\s+)?" + _MOOD + r"|(?:\w+\s+)?(?:thinks?|sees?|considers?|expects?|wants?)\b)",
     r"\bskin\s+in\s+the\s+game\b|\bvot(?:es?|ed|ing)\s+with\s+their\s+(?:feet|wallets?|money)\b"
@@ -3906,11 +3913,19 @@ _TRADE_REASON_RE = re.compile("|".join((
     r"(?P<guess>\b(?:likely|probabl[ey]|presumabl[ey]|perhaps|possibl[ey]|evidently|apparent(?:ly)?|seeming(?:ly)?"
     r"|surely|no\s+doubt(?!\s+that)|naturally|typically|usually|often|all\s+likelihood|judging\s+by"
     r"|clearly(?!\s+(?:outpac|exceed|outweigh|outnumber|dominat|more|less|higher|lower))"
-    r"|(?:(?-i:may)|might|could|would)(?!\s+(?:or\s+may\s+)?not\s+(?:say|tell|prove|reveal|be\s+(?:part|known)))"
+    r"|(?:(?-i:may)|might|could|would)(?!\s+(?:or\s+may\s+)?not\s+(?:say|tell|prove|reveal|be\s+(?:part|known|loaded|retrieved|checked|verified)))"
     r"|should\s+(?:not\s+)?(?:be\s+(?:seen|viewed|taken)|read|treat)|need\s+not"
-    r"|appears?|seems?|looks?(?!\s+at\b)|hint(?:s|ing)?|suggest(?:s|ing)?|impl(?:y|ies|ying)"
+    r"|appears?(?!\s+to\s+(?:own|hold)\s+(?:(?:an?|the|about|around|roughly|nearly|only|just|under|over|almost|combined|total|small\w*"
+    r"|large\w*|sizable|significant|modest|fewer|more|less|than|most|some|of|their|all|at|least|remaining|company's)\s+){0,5}"
+    r"(?:[$€£]?\d[\w.,%]*|shares?|stock|stakes?)\b(?!\s+in\s+(?:low|high|poor)))|seems?|looks?(?!\s+at\b)|hint(?:s|ing)?|suggest(?:s|ing)?|impl(?:y|ies|ying)"
     r"|(?:indicat(?:es?|ing)|reflect(?:s|ing)?)(?!\s+\d)|signal(?:l?ing|s?\s+that)"
     r"|points?\s+to(?!\s+(?:watch|note|weigh|bear|keep)\b)|pointing\s+to"
+    r"|" + _TRADES_SIGNAL +
+    # "…, a sign of trouble", never what to look for: "the first sign of insider buying"
+    r"|(?:(?<=\()|(?<=[,;:–—] )|(?<=is )|(?<=are )|(?<=was )|(?<=were )|(?<=as )|(?<=yet )|(?<=remains )|(?<=remain ))"
+    r"(?:an?|another|one|the)\s+(?!only\s)(?:[\w-]+\s+)?sign\s+(?:of|that)"
+    r"|rais(?:es?|ing)\s+(?:\w+\s+){0,2}?(?:questions?|doubts?|concerns?|eyebrows|flags?)"
+    r"|cast(?:s|ing)?\s+(?:\w+\s+)?doubts?"
     r"|reads?\s+(?:as|like)|smacks?\s+of|speaks?\s+(?:to|volumes)|tends?\s+to)\b)",
     # a purpose
     r"\b(?:designed|meant|intended|aim(?:ed|ing|s)?|bid|effort|attempt|wish(?:ing)?|desire|eager|keen|hop(?:e|ing)"
@@ -3930,12 +3945,26 @@ _TRADE_REASON_RE = re.compile("|".join((
     r"reali[sz]e|reduce|lower|limit|spread|lock|harvest|moneti[sz]e|show|signal|support|reassure)\b",
 )), re.IGNORECASE)
 # The read these texts are for: "suggests management is aligned", "the signal looks mixed".
-_ALIGNMENT_RE = re.compile(r"\b(?:(?:mis)?align\w*|mixed|neutral|signals?(?!\s+(?:that|of)\b))\b", re.IGNORECASE)
+_ALIGNMENT_RE = re.compile(
+    r"\b(?:(?:mis)?align\w*|mixed|neutral"
+    # the noun, not "sales may signal trouble"
+    r"|(?<!likely )(?<!may )(?<!might )(?<!could )(?<!would )(?<!can )(?!" + _TRADES_SIGNAL + r")"
+    r"signals?(?!\s+(?:that|of)\b))\b", re.IGNORECASE)
 # The count of the shares, not of a trade: "…, signaling dilution". Never "reflecting dilution fears".
 _READS_DILUTION_RE = re.compile(
     r"\w+\s+(?:\w+\s+){0,2}?dilut(?:ion|ive|ing)\b(?!\s+(?:fears?|concerns?|worr\w*))", re.IGNORECASE)
 # "This likely reflects …" right after a sentence about a trade speaks of that trade.
-_REFERS_BACK_RE = re.compile(r"\W*(?:this|that|these|those|such|it|they)\b", re.IGNORECASE)
+# "The sales suggest …", "The lack of buying points to …" behind a sentence that told a trade: said of that
+# trade. Never "the sales mix suggests", "the cloud sales show" or "the pace of bookings points to".
+_THE_TRADE_AGAIN = (
+    r"the\s+(?:(?:steady|heavy|heavier|net|insider|one-sided|lopsided|persistent|repeated|recent|latest|large|consistent"
+    r"|continued|ongoing|sustained|sheer|open[- ]market)\s+){0,2}"
+    r"(?:(?:lack|absence|pace|pattern|flow|wave|streak|size|timing)\s+of\s+(?:the\s+|any\s+)?(?:insider\s+)?"
+    r"(?:sales|selling|buying|buys|purchases|trades)|sales|selling|buying|purchases|trades|transactions|imbalance|pattern)"
+    r"(?=\s+(?:(?:\w+ly|also|still|may|might|could|would|can|will)\s+){0,3}(?:suggest|signal|point|hint|reflect|indicat|impl"
+    r"|rais|cast|show|speak|look|appear|seem|mean|reveal|betray|convey|confirm|highlight|underscor|remain|serve|stem"
+    r"|is|are|was|were|be)\w*\b)")
+_REFERS_BACK_RE = re.compile(r"\W*(?:(?:this|that|these|those|such|it|they)\b|" + _THE_TRADE_AGAIN + r")", re.IGNORECASE)
 # Points at the person or the stake of the sentence before it, and at nobody once that is gone.
 _POINTS_AT_A_PERSON_RE = re.compile(r"\W*(?:he|she|his|her)\b", re.IGNORECASE)
 _POINTS_AT_A_STAKE_RE = re.compile(
@@ -3945,7 +3974,7 @@ _WHO_TRADED_RE = re.compile(r"\b(?:insider|executive|director|officer)s?\b", re.
 # The same words are honest of the company ("issued shares to raise cash", "a routine dividend"), of
 # what nobody knows and of a sign that is missing. Each is judged in its own clause.
 _CLAUSE_END_RE = re.compile(
-    r"[;:()—–]|[.!?]\s|,(?!\d)"
+    r"[;:()—–]|(?<!\bvs)[.!?]\s|,(?!\d)"
     r"|\b(?:while|whereas|although|though|and|but|yet|so|after|before|when|once|amid|despite|alongside)\b"
     r"|\bas\b(?!\s+(?:part|an?)\b)"
     r"|(?=\b(?:dividends?|buybacks?|payouts?|repurchases?)\s+(?:that|which)\b)",
@@ -4051,6 +4080,87 @@ def _is_about_the_company(clause: str) -> bool:
     return not (opener["held"] and _STAKE_MOVED_RE.search(clause))
 
 
+def _joint_verdict_end(text: str, hit: "re.Match[str]", marks: List["re.Match[str]"], insider: Any) -> int:
+    """Where the verdict ends that the verb of ``hit`` opens in "A 48x multiple and insider selling
+    suggest a thin margin of safety"; 0 when it is none. The trade is joined to a fact of the company
+    in the verb's subject, and what the verb says is about the stock: no reason for the trade. Each
+    part is read from a closed list (`_RESTS_ON_RE`, `_THE_TRADE_ITSELF_RE`, `_NAMES_THE_STOCK_RE`), so
+    "Earnings missed and insider selling suggests …", "With a 48x multiple and slowing growth, insider
+    selling suggests …", "…, perhaps ahead of weaker orders, suggest …" and every sentence with a word
+    they do not know are told by the table's counts."""
+    if not (hit.lastgroup in ("guess", "price") or _SUGGESTS_CAUTION_RE.match(hit.group())) or (
+            not _insider_counts_text(insider)):
+        return 0
+    starts = [0, *(m.end() for m in marks)]
+    n = first = last = bisect_right(starts, hit.start()) - 1
+    while first > max(0, n - _JOINT_REACH) and (
+            marks[first - 1].group().strip().lower() in ("and", ",", "(", ")", "alongside")
+            and _FULL_SENTENCE_RE.search(text, starts[first - 1] + 1, marks[first - 1].start()) is None):
+        first -= 1
+    subject = text[starts[first]:hit.start()]
+    if first and marks[first - 1].group().strip().lower() in ("after", "before", "amid", "despite") and (
+            _A_SIGN_RE.match(hit.group()) is None):
+        # "Insider selling after [earnings] suggests …", "Despite [strong margins], a 48x multiple and …":
+        # their object is no subject of the verb.
+        subject = re.split(r",(?!\d)", subject + ",", maxsplit=1)[1].rstrip(",")
+    if len(subject) > _JOINT_CHARS or (
+            subject.rstrip().endswith(",") and _GUESSES_ASIDE_RE.match(hit.group())):
+        return 0
+    while last < min(len(marks), n + _JOINT_REACH) and marks[last].group().strip().lower() in ("and", ","):
+        last += 1                                        # "… a full price and waning conviction"
+    end = marks[last].start() if last < len(marks) else len(text)
+    # "… raise questions about capital allocation": the writer's own doubt, whatever it is about.
+    doubt = _RAISES_DOUBT_RE.match(hit.group()) is not None
+    if _SPEAKS_OF_THE_PEOPLE_RE.search(text, hit.end() if doubt else hit.start(), end) or (
+            hit["guess"] and not doubt and _NAMES_THE_STOCK_RE.match(text, hit.end(), end) is None):
+        return 0
+    items: List[Tuple[bool, str]] = []                   # (joined by "and"/"with" to the one before?, words)
+    joined = by_and = False
+    for i, piece in enumerate(_SUBJECT_PART_RE.split(subject)):
+        if i % 2:
+            joined = joined or _JOINED_RE.search(piece) is not None
+            by_and = piece.strip().lower() == "and"
+        elif _WORDS_RE.search(piece):
+            items.append((joined, piece))
+            joined = False
+    trade = next((i for i in range(len(items) - 1, -1, -1) if _INSIDER_TRADE_RE.search(items[i][1])
+                  and _NOTHING_NEW_RE.match(items[i][1]) is None), None)
+    if trade is not None and not doubt and not _THE_TRADE_ITSELF_RE.match(items[trade][1]):
+        return 0
+    # "Debt rises and insider selling suggests X": "suggests" is said of the selling alone, "suggest" of the two.
+    # Beside "insider sales" both are "suggest": is there a verb before the "and"?
+    if trade == len(items) - 1 and by_and and _SELLING_RE.search(items[trade][1]):
+        if _SAYS_RE.match(hit.group()) and _TAKEN_AS_ONE_RE.search(subject) is None:
+            return 0
+    elif any(_ITS_OWN_VERB_RE.search(words) for _, words in items):
+        return 0
+    if doubt and trade is not None:                      # it needs no fact of the list, only one more item
+        linked = any(joined for joined, _ in items)
+        return end if linked and any(_INSIDER_TRADE_RE.search(words) is None
+                                     and _NOTHING_NEW_RE.match(words) is None for _, words in items) else 0
+    behind = items if trade is None else items[trade + 1:]
+    facts = items if trade is not None and items[trade][0] else behind
+    if not all(_RESTS_ON_RE.match(words) or _NOTHING_NEW_RE.match(words) for _, words in behind):
+        return 0
+    return end if any(_RESTS_ON_RE.match(words) for _, words in facts) else 0
+
+
+def _doubts_the_two(text: str, hit: "re.Match[str]", starts: List[int], marks: List["re.Match[str]"]) -> bool:
+    """"The share count rose 4.2% while insiders sold $17.6M, raising concerns about capital allocation":
+    the writer's doubt about the two clauses together, one of them a burden of the company. Never beside good
+    news alone, where it reads the trade, nor a doubt about the people."""
+    n = bisect_right(starts, hit.start()) - 1
+    if _RAISES_DOUBT_RE.match(hit.group()) is None or text[starts[n]:hit.start()].strip().lower() not in ("", "which") or (
+            n < 2 or marks[n - 1].group().strip().lower() not in (",", "which")
+            or _SPEAKS_OF_THE_PEOPLE_RE.search(text, hit.end(), hit.end() + 120)):
+        return False
+    # ", and" leaves an empty clause between its two marks
+    two = [k for k in range(n - 1, max(-1, n - 5), -1) if text[starts[k]:marks[k].start()].strip()][:2]
+    return len(two) == 2 and marks[two[0] - 1].group().strip().lower() in _TWO_CLAUSES and any(
+        _A_BURDEN_RE.search(text, starts[k], marks[k].start())
+        and _INSIDER_TRADE_RE.search(text, starts[k], marks[k].start()) is None for k in two)
+
+
 def _trade_reason_hit(
     text: str, insider: Any, tied: Optional[Callable[["re.Match[str]"], bool]] = None,
 ) -> Optional["re.Match[str]"]:
@@ -4059,15 +4169,29 @@ def _trade_reason_hit(
     trade, said not to be known, or a sign that is missing because nobody traded that way.
     ``tied`` tells whether words speak of the trade, for a text that is about more than trades."""
     nobody = _nobody_traded(insider, "buys") and _nobody_traded(insider, "sells")
-    starts = [0, *(m.end() for m in _CLAUSE_END_RE.finditer(text))]
+    marks = list(_CLAUSE_END_RE.finditer(text))
+    starts = [0, *(m.end() for m in marks)]
     of_the_company: Dict[int, bool] = {}
+    aligned: Dict[int, bool] = {}
+    judged = 0                                           # one verdict is read once, to its end
     for hit in _TRADE_REASON_RE.finditer(text):
-        if tied is not None and not tied(hit):
+        if (hit.start() < judged and hit.lastgroup in ("guess", "price")) or (tied is not None and not tied(hit)):
+            continue
+        end = _joint_verdict_end(text, hit, marks, insider)
+        if end:
+            judged = end
+            continue
+        if _DOUBT_OR_SIGN_RE.match(hit.group()) and (
+                _BEHIND_A_FACT_RE.search(text, max(0, hit.start() - 120), hit.start())
+                and _SPEAKS_OF_THE_PEOPLE_RE.search(text, hit.end(), hit.end() + 120) is None):
             continue
         n = bisect_right(starts, hit.start()) - 1
+        if _doubts_the_two(text, hit, starts, marks):
+            continue
         if n not in of_the_company:
-            of_the_company[n] = _is_about_the_company(
-                text[starts[n]:(starts[n + 1:n + 2] or [len(text)])[0]])
+            clause = text[starts[n]:(starts[n + 1:n + 2] or [len(text)])[0]]
+            of_the_company[n] = _is_about_the_company(clause)
+            aligned[n] = _ALIGNMENT_RE.search(clause) is not None
         before = text[max(starts[n], hit.start() - 160):hit.start()]
         after = text[hit.end():hit.end() + 40]
         if (of_the_company[n] and not hit["price"]) or (
@@ -4076,8 +4200,7 @@ def _trade_reason_hit(
         if ((hit["good"] or hit["mind"]) and _SAYS_LITTLE_RE.search(before)) or (
                 hit["why"] and _DENIED_RE.search(before)):
             continue
-        if hit["guess"] and (nobody or _READS_DILUTION_RE.match(text, hit.start()) or _ALIGNMENT_RE.search(
-                text, starts[n], (starts[n + 1:n + 2] or [len(text)])[0])):
+        if hit["guess"] and (nobody or aligned[n] or _READS_DILUTION_RE.match(text, hit.start())):
             continue
         if _STAFF_SHARES_RE.search(hit.group()) and not _INSIDER_TRADE_RE.search(before):
             told = _DILUTES_RE.match(text, hit.end(), hit.end() + 160)
@@ -4091,8 +4214,12 @@ def _trade_reason_hit(
     return None
 
 
-def _trade_reason(text: str, insider: Any) -> Optional[str]:
-    hit = _trade_reason_hit(text, insider)
+def _trade_reason(text: str, insider: Any, after_trade: bool = False) -> Optional[str]:
+    """The same for a text about the insiders, where every such word counts. Only a doubt and "a sign of"
+    may be about something else: "… while the share count rose 18.6%, raising questions about dilution"."""
+    of_the_trade = _speaks_of_the_trade(text, after_trade)
+    hit = _trade_reason_hit(
+        text, insider, lambda hit: _DOUBT_OR_SIGN_RE.match(hit.group()) is None or of_the_trade(hit))
     return hit.group() if hit else None
 
 
@@ -4157,12 +4284,9 @@ def guard_key_management_insight(
         sentence, start = text[start:end].strip(), end
         if not sentence:
             continue
-        about_trade = bool(
-            _INSIDER_TRADE_RE.search(sentence)
-            or (after_trade and _REFERS_BACK_RE.match(sentence))
-        )
-        after_trade = about_trade
-        reason = _trade_reason(sentence, insider) if about_trade else None
+        points_back = bool(after_trade and _REFERS_BACK_RE.match(sentence))
+        after_trade = about_trade = points_back or bool(_INSIDER_TRADE_RE.search(sentence))
+        reason = _trade_reason(sentence, insider, points_back) if about_trade else None
         wrong = reason or _percentage_not_given(sentence, given)
         if wrong is None and gone is not None and gone.match(sentence):
             dropped.append(sentence.split()[0])
@@ -4207,16 +4331,46 @@ _READING_STARTS_RE = re.compile(
     r"\b(?:(?:will|would|could|may|might|can)\s+)?(?:"
     r"(?:signal|suggest|indicat|show|reflect|impl(?:y|ies)|point|hint|rais|confirm|validat|prov(?:e|ing)"
     r"|demonstrat|reveal|underscor|underlin|highlight|express|mean|driven\s+by|due\s+to|because)\w*"
-    r"|be\s+(?:seen|viewed|taken|read)"
+    r"|cast(?:s|ing)?(?=\s+(?:\w+\s+)?doubt)|be\s+(?:seen|viewed|taken|read)"
     r"|as\s+(?:evidence|proof|an?\s+(?:\w+\s+)?(?:sign|signal|indication|show|vote)))\b", re.IGNORECASE)
 _DANGLING_RE = re.compile(
-    r"(?:[\s,;:–—-]{1,3}(?:and|but|while|with|as|to|for|or|which|that|also|further|clearly|strongly|even))+$",
+    r"(?:[\s,;:–—-]{1,3}(?:and|but|while|with|as|to|for|or|which|that|also|further|even|is|are|was|were|now|still|again|thus"
+    r"|not|together|in\s+(?:turn|part)|perhaps|maybe|(?:large|most|main|primari|part|like|potential|possib|probab|simp|mere"
+    r"|effective|arguab|quiet|loud|general|broad|usual|typical|clear|strong|collective|there|evident)ly)){1,6}$",
     re.IGNORECASE)
-_SUBORDINATE_RE = re.compile(r",?\s(?:even\s)?(?:though|although|while|whereas|since)\b", re.IGNORECASE)
+# "…, signaling X" and "… that suggest X" hang on a sentence that stands without them. "… suggest X"
+# was its verb, and in "insider selling is signaling X" and "serves as a sign of X" they are the rest of it.
+_HANGS_BEHIND_RE = re.compile(r"(?:\w+ing|as|due|because|driven)\b", re.IGNORECASE)
+_SET_OFF_RE = re.compile(
+    r"(?:[,;:()–—]|\b(?:sales|purchases|trades|transactions|buys|sells|\d[\w.%]*))\s*(?:(?:[a-z]+ly|thus|again|together|not)\s+){0,6}$",
+    re.IGNORECASE)
+_ITS_LINK_RE = re.compile(
+    r"\b(?:that|which)\W*$|[,;:–—]\s*(?:an?|the|one|another)(?:\s+[\w-]+)?\W*$", re.IGNORECASE)
+# "…, a trend that, if sustained, [would signal X]", "… that largely [reflect X]"
+_BEHIND_ITS_LINK_RE = re.compile(r"\b(?:that|which)\b(,?(?:\s+[a-z’'-]+){1,4},?\s*)$", re.IGNORECASE)
+# What is left breaks off: "insider selling remains a [signal of X]", "sales can be read [as a sign of X]".
+_BREAKS_OFF_RE = re.compile(
+    r"\b(?:an?|the|of|in|on|at|by|from|be|been|being|can|could|may|might|will|would|keeps?|kept|serves?|served|acts?|acted"
+    r"|stands?|stood|remains?|remained|comes?|came|across|read|seen|viewed|taken|sends?|sending)$", re.IGNORECASE)
+_LOOSE_END_RE = re.compile(
+    r"\s*[,;:–—]\s*(?:(?:an?|the|one|another|no)(?:\s+[\w-]+){0,2}"
+    r"|(?P<bare>moves|steps|trades|sales|selling|signs|signals|evidence|proof))$", re.IGNORECASE)
+# "… in 35 trades. This [suggests X]", "…, and this [signals Y]": it points at what is told already.
+_POINTS_BACK_AT_THE_END_RE = re.compile(
+    r"(?:(?P<behind_a_stop>(?<=[.!?;])\s+)|,?\s+(?:and|but|yet)\s+)(?:this|that|these|those|such|it|they"
+    r"|the(?=(?:\s+[\w-]+){0,5}\s+(?:sales|selling|buying|buys|purchases|trades|transactions|imbalance|pattern)"
+    r"(?:\s+(?:may|might|could|would|can|will))?$))\b"
+    r"(?P<rest>(?:\s+[\w-]+){0,6})$", re.IGNORECASE)
+_OPENS_ASIDE_RE = re.compile(
+    r"\W*(?:while|although|though|whereas|since|as|when|if|with|despite|given|after|before)\b", re.IGNORECASE)
+_SUBORDINATE_RE = re.compile(                            # never "since June"
+    r",?\s(?:even\s)?(?:though|although|while|whereas|since(?!\s+(?:(?-i:[A-Z])|\d{4}\b|last|early|late|mid)))\b"
+    r"|,\s(?:and|but|yet)\b", re.IGNORECASE)
 _FULL_SENTENCE_RE = re.compile(
-    r"\b(?:sold|bought|logged|made|recorded|completed|executed|shows?|showed|total(?:s|ed)?|is|are|was|were"
+    r"\b(?:sold|bought|logged|made|recorded|completed|executed|shows?|showed|(?<!in )total(?:s|ed)?(?=\s+[\w$€£~])|is|are|was|were"
     r"|has|have|had|outweigh\w*|outnumber\w*|outpac\w*|exceed\w*|dominat\w*|dumped|unloaded|reached|rose|fell"
-    r"|grew|increased|expanded|diluted|stands?|remains?|came|comes?|continue[sd]?|runs?)\b", re.IGNORECASE)
+    r"|grew|increased|expanded|diluted|stands?|remains?|came|comes?|continue[sd]?|runs|(?<!% )(?<!the )(?<!a )(?<!['’]s )run)\b",
+    re.IGNORECASE)                                       # never "the 140% run", "35 insider sales in total", "$17.6M total"
 # These texts are about the company first: "may", "suggests" and "confident" count only where they
 # speak of the trade, in its own clause or in one that hangs on it (", signaling …", "and may
 # reflect …", ", a sign of …"). "…, while cloud growth may slow" has a subject of its own.
@@ -4224,7 +4378,8 @@ _COUNTED_TRADE_RE = re.compile(
     r"\b(?:insider|executive|director|officer)s?\b"
     r"|(?<![\w$.,])(?:\d[\d,]*|no|zero|one|two|three|net|heavy|steady|persistent)\s+"
     r"(?:open[- ]market\s+|share\s+|stock\s+)?(?:buys?|sells?|sales|selling|buying|purchases?)\b(?!\s+(?:growth|volumes?))"
-    r"|\b(?:reduc|trim|cut|add)\w*\s+(?:to\s+)?their\s+(?:stakes?|holdings?|positions?)\b",
+    r"|\b(?:reduc|trim|cut|add)\w*\s+(?:to\s+)?their\s+(?:stakes?|holdings?|positions?)\b"
+    r"|\b(?:none|nobody|no\s+one)\s+(?:of\s+them\s+)?(?:bought|sold|purchased)\b",
     re.IGNORECASE)
 _TRADE_NOUN = (
     r"(?:sales?|selling|buying|purchases?|trades?|trading|transactions?|disposals?|activity|flows?|exits?|exodus|spree|wave"
@@ -4246,7 +4401,7 @@ _ADVERBS = (
 # Verbs with no subject between them and the trade: "…, signaling …", "… and may reflect …".
 _READS = (
     r"(?:(?:signal|suggest|reflect|hint|show|point|appear|seem|look|read|speak|betray|convey|confirm|reveal|highlight"
-    r"|express|mean)(?:e?s|l?ing|l?ed)?|(?:indicat|rais|mak|validat|prov|demonstrat|underscor|underlin|com)(?:es?|ing|ed)"
+    r"|express|mean|remain|serve|stand|amount|cast)(?:e?s|l?ing|l?ed)?|(?:indicat|rais|mak|validat|prov|demonstrat|underscor|underlin|com)(?:es?|ing|ed)"
     r"|impl(?:y|ies|ied|ying)|stem(?:s|ming)?|came|made|shown"
     r"|(?:doubt|fear|expect|tak|cash|lock|hedg|bett|believ|hop|anticipat|worry|brac|lack|los|see|sens|head|endors"
     r"|buy|sell|purchas|acquir|unload|offload|dump|shedd|trimm)ing"
@@ -4254,25 +4409,34 @@ _READS = (
 _HANGS_ON_RE = re.compile(
     r"\W*" + _ADVERBS + r"(?:"
     r"(?:which|it|they|their|who(?:se)?|to|for|in|on|under|per|by|from|without|driven|tied|linked|related|out|at"
-    r"|ahead)\b"
+    r"|ahead|including)\b"
+    # "during the summer", never "during a year in which cloud demand appears to have cooled"
+    r"|(?:during|over\s+the\s+(?:past|last))\s+[\w'’.%$-]+(?:\s+[\w'’.%$-]+){0,3}\W*$"
     r"|" + _READS +
     r"|(?:this|that|these|those|such)\s+(?:an?\s+)?" + _ADVERBS + r"(?:" + _READS + r"|" + _SIGN_NOUN + r")"
     r"|with\s+(?:[\w'’-]+\s+){0,2}?" + _MIND +
-    r"|(?:" + _STATE + r")(?=\s+(?:of|about|over|that|on|by|with|to|for|in|at|as|given|enough|or)\b|\W*$)"
+    r"|(?:" + _STATE + r")(?=\s+(?:of|about|over|that|on|by|with|to|for|in|at|as|given|enough|or|the|they)\b|\W*$)"
+    r"|(?:moves|trades|sales|steps)\s+(?:that|which)\b"
     r"|(?:as\s+)?(?:part|proof|evidence|signs?)\s+(?:of|that)\b"
     r"|(?:as\s+)?(?:an?|the|one|no|another|clear|further|fresh)\s+(?:[\w'’-]+\s+){0,2}?" + _SIGN_NOUN +
-    r"(?=\s+(?:of|that|which|to|in|for|on|by|from|rather|driven|tied|linked|related|meant|designed|likely|with|against)\b"
+    r"(?=\s+(?:of|that|they|which|to|in|for|on|by|from|rather|driven|tied|linked|related|meant|designed|likely|with|against)\b"
     r"|\W*$)"
     r"|an?\s+(?:\w+\s+)?(?:matter|function|product|result|case|question)\s+of\b"
     r"|(?:an?|the)\s+(?:lack|loss|absence)\s+of\s+(?:[\w'’-]+\s+){0,2}?(?:" + _MIND + r"|" + _TRADE_NOUN + r"\b)"
     r"|(?:an?|the)\s+(?:stake|share|ownership|holding)\s+(?:reduction|increase|cut)\b"
     r"|the\s+(?:[\w'’-]+\s+){0,2}?(?:stakes?|holdings?|selling|buying)\b(?!\s+(?:pressure|prices?|costs?|expenses?|power))"
+    r"|" + _THE_TRADE_AGAIN +
     r")", re.IGNORECASE)
 # Nothing of its own: "($52M)", ", " before "so", "even" before "once", "unsurprisingly,".
 _NO_CLAUSE_RE = re.compile(r"(?:[^A-Za-z]|\b(?:[A-Za-z]{1,2}|even|also|just|then|now|[A-Za-z]+ly)\b|\d[A-Za-z]{1,2}\b)*$")
 _THEIR_MIND_RE = re.compile(
-    r"\b(?:their|(?:management|leadership|leaders)['’]s?)\s+(?:own\s+)?(?:\w+\s+)?" + _MIND,
-    re.IGNORECASE)
+    r"\b(?:their|(?:management|leadership|leaders)['’]s?)\s+(?:own\s+)?(?:\w+\s+)?" + _MIND +
+    r"|\b" + _MIND + r"\s+at\s+the\s+top\b(?!\s+of)", re.IGNORECASE)
+_A_MIND_RE = re.compile(                                  # never "skepticism among hedge funds"
+    r"(?<!investor )(?<!market )(?<!shareholder )(?<!consumer )(?<!customer )\b" + _MIND +
+    r"(?!\s+(?:among|across|from|towards?)\s+(?!(?:the\s+)?(?:\w+\s+)?(?:" + _ITS_PEOPLE + r"|people|those)))", re.IGNORECASE)
+# "… while the shares fell 30%, on fears of a slowdown": the mood of the clause before it.
+_OPENS_ON_RE = re.compile(r"\W*(?:on|in|at|under|by|from|with)\b", re.IGNORECASE)
 _BOTH_READ_RE = re.compile(
     r"\b(?:both|together|suggest|signal|reflect|indicate|imply|hint|point\s+to)\b", re.IGNORECASE)
 # A critical factor's title may name the topic ("Insider Confidence"), never the answer ("Low …").
@@ -4300,34 +4464,191 @@ _MOOD_BESIDE_A_TRADE_RE = re.compile(
     r"|head\w*\s+for\s+the\s+(?:doors?|exits?)"
     r"|part\s+of\s+(?:an?|their)\s+(?:[\w'-]+\s+){0,3}?(?:plans?|programs?)"
     r"|(?:have|has|had)\s+(?:\w+\s+)?(?:grown|turned|become)\s+(?:\w+\s+)?(?:" + _STATE + r"))\b", re.IGNORECASE)
+# `_joint_verdict_end`: who such a verdict never names …
+_SPEAKS_OF_THE_PEOPLE_RE = re.compile(
+    r"\b(?:insiders?|executives?|directors?|officers?|manage(?:rs?|ment)|leaders?(?:hip)?|teams?|board(?:room)?"
+    r"|founders?|c[ef]os?|c-suite|chiefs?|chair\w*|people|some(?:one|body)|any(?:one|body)|no(?:body|\s+one)|whos?e?"
+    r"|top(?![- ]line)|they|their|them|sellers?|smart\s+money"
+    r"|those\s+(?:who|with|in|at|closest|running|inside|selling|holding)|internal(?:ly)?"
+    # … nor their trade once more: "…, and the sales likely reflect that"
+    r"|(?:the|these|those|such)\s+(?:sales|selling|trades|purchases|buying)(?!\s+(?:growth|volumes?|outlook|mix|trend|cycle))"
+    r"|cash\w*\s+(?:in|out)"
+    # … nor that the two belong together, or that something is kept from the reader
+    r"|the\s+same|linked|connected|undisclosed|hidden|fraud\w*|cover-?up|inside\s+the\s+(?:company|business)"
+    r"|commitment|exodus|bad\s+news|behind\s+(?:the\s+scenes|closed\s+doors)|(?:from|on)\s+the\s+inside|priorit\w+|known\s+to"
+    r"|too\s+good\s+to|filings\s+do\s+not|shared\s+with|before\s+the\s+market"
+    r"|than\s+(?:(?:was\s+|has\s+been\s+)?(?:disclosed|reported|guided|admitted|announced)(?=\W*(?:$|and\b))"
+    r"|(?:the\s+(?:company|guidance|filings?|press\s+releases?)|management|investors)\s+(?:has\s+)?"
+    r"(?:says?|said|admits?|admitted|shows?|claims?|lets?|are)))\b"
+    r"|\b(?!caution)" + _MIND, re.IGNORECASE)
+# … what it names at once, before any "of", "about" or verb: the stock ("a thin margin of safety", "that the
+# shares are not cheap"), never a feeling about it ("reservations about the valuation") …
+_NAMES_THE_STOCK_RE = re.compile(
+    r"(?:\s+(?:signal|suggest|indicate|mean|imply|show))?(?:\s+(?:that|at))?"
+    r"(?:\s+the\s+(?:company|business)\s+(?:has|is|needs?|faces|carries|may\s+(?:be|need|face)))?(?:\s+(?!(?:about|over|of|on|in|for|from|with|at|to|between|into|after|before|that|which|who|is|are|was|were"
+    r"|has|have|had|will|would|may|might|could|should|can|must|not|expect\w*|agree\w*|doubt\w*|want\w*|sees?|knows?|thinks?"
+    r"|believ\w*|feels?)\b)\S+){0,5}?"
+    r"\s+(?:stocks?|shares|share\s+(?:price|count)|market\s+(?:\w+\s+)?(?:pays|prices|expects)|pric\w+|valu\w+|multiples?"
+    r"|premiums?|discounts?|bargains?|upside|downside|margins?|gains|room|cushion|risk\w*|caution|cautious|patience|wait\w*|entry"
+    r"|fit|profile|setup|story|growth|earnings|revenues?|orders?|demand|supply|expectations|returns?|rerating|balance\s+sheet"
+    r"|dividends?|buybacks?|dilution|capital|quality|quarters?|half|stretch|year|20\d\d|debate|tight|costs?|deal|build-?up"
+    r"|cycl\w+|refinancing|los(?:e|ing)\s+(?:market\s+)?share|warnings?|execution|position\s+size|ride|volatil\w+|pullback|correction|outlook|leverage|debt|cash|range-bound|rall(?:y|ies)|reward"
+    r"|investors\s+(?:already|should|may|might|must|need|pay)|(?:owners|holders)\s+(?:are\s+)?(?:bear|carry|pay)\w*"
+    r"|little\s+can\s+go\s+wrong|(?:much|most)\s+of\s+it\s+is\s+already\s+in\s+the\s+price|it\s+is\s+(?:no|not\s+a)\s+bargain"
+    r"|company\s+that\s+does\s+not\s+meet|(?:late|early)\s+in\s+(?:its|the)\s+cycle)\b",
+    re.IGNORECASE)
+# … and what it rests on besides the trade: "a 48x multiple", "slowing orders", "$3.1B of debt".
+_FACT = (
+    r"(?:multiples?|valuations?|prices?|premiums?|discounts?|p/[es]|price-to-[a-z-]+|(?:ev/)?ebitda|yields?|ratios?|margins?|growth|slowdown|debt|loans?"
+    r"|leverage|liquidity|cash|flows?|burn|capex|(?:capital\s+)?intensity|spending|investments?|inventor(?:y|ies)|receivables"
+    r"|dilution|issuance|payouts?|ro(?:e|ic)|beta|goodwill|same-store\s+sales|end\s+markets?|(?:export\s+)?controls|antitrust\s+case"
+    r"|dividends?|buybacks?|concentration|orders|order\s+books?|bookings|backlogs?|guidance|outlook|forecasts?|demand|supply"
+    r"|volumes?|traffic|utilization|revenues?|earnings|results|profits?|profitability|losses|costs?|inflation|rates?|moats?"
+    r"|franchise|competition|competitors|rivals|customers?|contracts?|churn|patents?|cliff|lawsuits?|delays?|limits?|curbs"
+    r"|tariffs?|overhang|exposure|reliance|dependence|risks?|uncertainty|volatility|cyclicality|cycle|headwinds?"
+    r"|short\s+(?:interest|positions?)|share\s+(?:counts?|base)|quality|fundamentals|loads?|burdens?|returns|expectations"
+    r"|estimates|downgrades?|runway|rally|run(?:-?up)?|climb|gains?|trends?|(?:margin|pricing|cost|competitive)\s+(?:pressure|compression"
+    r"|erosion)|pricing(?:\s+power)?|balance\s+sheet|stock(?:-based)?\s+compensation|stock\s+pay"
+    r"|institutional\s+(?:trimming|selling|outflows|exits)|(?:guidance|dividend|price)\s+cuts?|hits?)")
+_OF_A_FACT = (
+    r"(?:stretched|deep(?:er)?|credit|rich(?:er)?|full(?:er)?|high(?:er)?|low(?:er)?|elevated|heavy|heavier|lofty|premium|thin(?:ner|ning)?"
+    r"|weak(?:er|ening)?|slow(?:er|ing)?|soft(?:er|ening)?|rising|falling|sliding|shrinking|declining|decelerating"
+    r"|deteriorating|dilutive|widening|narrow(?:er|ing)?|mounting|growing|fading|slipping|strong(?:er)?|solid|robust|record|improving"
+    r"|expanding|healthy|wide(?:r)?|durable|sturdy|cheap|attractive|undemanding|reasonable|accelerating|stable|recurring"
+    r"|better|clean|ample|great|good|bad|poor|tight(?:er)?|expiring|pending|cyclical|peak(?:-cycle)?|new|fresh|steady|persistent"
+    r"|ongoing|continued|negative|free|net|gross|operating|short|share|stock|forward|trailing|current|recent|regulatory"
+    r"|execution|customer|supplier|subscriber|sector|product|export|patent|tariff|per-share|interest|aggressive|ambitious"
+    r"|steep|demanding|excessive|limited|modest|flat|uneven|volatile|large(?:st)?|big(?:gest)?|key|major|significant"
+    r"|substantial|sizable|considerable|serious|already|very|fairly|quite|debt-to-equity|price-to-[a-z-]+|ev/\w+"
+    # the line of business: never a word that is a verb too ("tariffs fuel inflation"), but for "cloud"
+    r"|cloud|services|software|hardware|chip|semiconductor|gpu|ai|memory|storage|networking|data[- ]?center|foundry|wafer"
+    r"|advertising|ads?|subscription|enterprise|consumer|retail|online|e-commerce|gaming|streaming|iphone|pc|smartphone"
+    r"|housing|auto|truck|freight|airline|leisure|restaurant|grocery|apparel|luxury|oil|gas|energy|solar|nuclear|copper"
+    r"|steel|commodity|materials?|equipment|component|labor|wage|drug|vaccine|device|hospital|insurance|deposit|mortgage"
+    r"|commercial|industrial|defense|aerospace|government|federal|china|chinese|european|international|domestic|overseas"
+    r"|us|u\.s\.|holiday|seasonal|organic|core"
+    r"|near-term|long-term|\w+-digit|[$€£~]?\d[\w.,%/-]*)")
+_RESTS_ON_RE = re.compile(
+    r"\W*(?:(?:the\s+|an?\s+)?(?:combination|mix|pairing)\s+of\s+)?"
+    r"(?:(?:both|an?|the|its|this|these|such|no|(?:stock|company)['’]s)\s+){0,2}"
+    r"(?:(?:" + _OF_A_FACT + r"|missed|lost|delayed)\s+)?"
+    r"(?:(?:jump|rise|increase|drop|decline|fall|cut|slowdown|lack|loss|hit)\s+(?:in|of|to)\s+(?:(?:an?|the|its)\s+)?)?"
+    r"(?:(?:" + _OF_A_FACT + r"|" + _FACT + r")\s+){0,6}" + _FACT + r"\b"
+    r"(?:\s+(?:of|at|in|on|to|near|above|below|over|from|for|against|around|per)\s+[\w'’%$.,/-]+(?:\s+[\w'’%$.,/-]+){0,4})?"
+    r"\W*$", re.IGNORECASE)
+# The trade as an item of its own: "heavy insider selling", "$17.6M of insider sales in 2026", never
+# "(the size and) timing of the insider sales" or "insider selling that may reflect weaker orders".
+_THE_TRADE_ITSELF_RE = re.compile(
+    r"\W*(?:(?:the|these|this|those|such|its|all|both|some|any|no|zero)\s+){0,2}(?:(?:lack|absence)\s+of\s+)?"
+    r"(?:(?:" + _OF_A_FACT + r"|open[- ]market|repeated|frequent|consistent|sustained)\s+){0,4}(?:(?:of|in)\s+)?"
+    r"(?:(?:the|net|recent)\s+)?(?:(?:insiders?|executives?|directors?|officers?|management|leadership)['’]?s?\s+"
+    r"(?:open[- ]market\s+|share\s+|stock\s+)?(?:sales?|selling|sells|buying|buys|purchases?|trad(?:es?|ing)|transactions?|activity)"
+    r"|(?:sales?|selling|buying|purchases?)\s+(?:by|from)\s+(?:the\s+)?(?:insiders|executives|directors|officers))"
+    r"(?:\s+(?:of|at|in|on|over|since|during|from|by|worth|totaling|across|and|the|this|last|past|record|file|shares?|stock"
+    r"|(?:quarter|year|month|week)s?|first|second|third|fourth|half|spring|summer|autumn|fall|winter|january|february|march|april"
+    r"|may|june|july|august|september|october|november|december|one|two|three|four|five|six|[$€£]?\d[\w.,%$-]*))*\W*$", re.IGNORECASE)
+_NOTHING_NEW_RE = re.compile(
+    r"\W*(?:(?:(?:taken|considered|viewed)\s+)?together|both|all|also|(?:(?:at|worth|totaling)\s+)?[$€£]?\d[\w.,%$-]*(?:\s+\w+)?"
+    r"|(?:\d+|no|zero)\s+(?:buys?|sells?|sales?|purchases?)(?:\s+(?:vs\.?|versus|against)\s+(?:\d+|no|zero)\s+\w+)?)\W*$",
+    re.IGNORECASE)
+_WORDS_RE = re.compile(r"[A-Za-z]{3}")
+_RAISES_DOUBT_RE = re.compile(r"rais|cast", re.IGNORECASE)
+_TWO_CLAUSES = ("and", "while", "as", "even as", "but", "yet", "though", "although", "whereas")
+_A_BURDEN_RE = re.compile(
+    r"\b(?:share\s+count|dilut\w+|debt|leverage|multiple|times\s+(?:earnings|sales)|short\s+interest|burn\w*|slow\w+|fell|fall\w*"
+    r"|declin\w+|drop\w*|weak\w*|shr[iau]nk\w*|thin\w*)\b", re.IGNORECASE)
+_A_SIGN_RE = re.compile(r"(?:an?|another|one|the)\s+(?:[\w-]+\s+)?sign\s", re.IGNORECASE)
+_DOUBT_OR_SIGN_RE = re.compile(_RAISES_DOUBT_RE.pattern + r"|" + _A_SIGN_RE.pattern, re.IGNORECASE)
+# "Insider sales of $17.6M contrast with a backlog of $2.7B, [a sign of] healthy demand": of the backlog.
+# So is "insider selling pairs with a rising share count, which [raises concerns about] dilution".
+_BEHIND_A_FACT_RE = re.compile(
+    r"\b(?:with|amid|alongside)\s+(?:(?:an?|the|its)\s+)?(?:(?:" + _OF_A_FACT + r"|" + _FACT + r")\s+){0,4}" + _FACT +
+    r"(?:\s+of\s+[$€£]?\d[\w.,%]*)?[,;:–—]\s*(?:which\s+)?$", re.IGNORECASE)
+# A clause of its own, whose verb is a noun too: "high debt limits investment", "customers delay orders",
+# "the multiple contracts" (and insider selling suggests …).
+_ITS_OWN_VERB_RE = re.compile(
+    r"\b[a-z-]+(?<!s)s\s+(?:limit|delay|curb|climb|discount|demand|burden|gain|cost|risk|cut|hit|cloud)\b"
+    r"|\b[a-z-]+[^\Ws]\s+(?:limits|curbs|delays|burdens|discounts|contracts|costs|climbs|gains|risks|cuts|hits)\s+"
+    r"(?:(?:an?|the|its)\s+)?(?:" + _OF_A_FACT + r"|" + _FACT + r")\b"
+    r"|\b(?:multiple|margin|revenue|demand|backlog)\s+contracts\s*$", re.IGNORECASE)
+_SELLING_RE = re.compile(r"\b(?:selling|buying|trading|activity)\b", re.IGNORECASE)
+_SAYS_RE = re.compile(r"(?:suggest|indicate|signal|point|hint|look|appear|seem|reflect|raise|cast|implie)s\b", re.IGNORECASE)
+_TAKEN_AS_ONE_RE = re.compile(r"\b(?:combination|mix|pairing)\s+of\b", re.IGNORECASE)
+# "…, likely tied to a weaker outlook, suggest": the guess is an aside about the trade, no verb.
+_GUESSES_ASIDE_RE = re.compile(
+    r"likely|probabl|presumabl|perhaps|possibl|evidently|apparent|seeming|surely|no\s|naturally|typically|usually|often|all\s"
+    r"|judging|clearly", re.IGNORECASE)
+_JOINED_RE = re.compile(r"\b(?:and|alongside|plus|with)\b", re.IGNORECASE)
+_SUBJECT_PART_RE = re.compile(                           # one group, so that the split keeps what stands between
+    r"(,(?!\d)|[()]|\s+and\s|\b(?:alongside|plus|(?:combined|coupled|paired|together|along)\s+with)\b"
+    r"|\b(?:together|both|all)\b(?=\s*$))", re.IGNORECASE)
+_JOINT_REACH = 12  # clause marks such a sentence may span; more is a model stuck in a loop
+_JOINT_CHARS = 400  # and characters before its verb
+_SUGGESTS_CAUTION_RE = re.compile(r"(?:suggest|point)\w*\s.*caution$", re.IGNORECASE)
 _MAX_READING_CHARS = 4000  # every field is capped at a few dozen words; more is a model stuck in a loop
 _NEUTRAL_INSIDER_WATCH = "Follow new Form 4 filings for insider purchases and sales."
 _NO_INSIDER_TRADES = "No insider bought or sold shares on the open market in the last 12 months."
+
+
+# A clause about the people or their trade: "while leadership …", "as confidence fades", "while the pace …".
+# Never "the pace of cloud growth", "while sales may slow".
+_OF_THE_TRADERS_RE = re.compile(
+    r"\W*(?:the\s+)?" + _ITS_PEOPLE + r"|\W*(?:they|those|sellers?)\b"
+    r"|\W*(?:\w+ing\s+)?(?:conviction|confidence|faith|belief|doubts?|caution)\b"
+    r"|\W*(?:the|this|that|these|those|such|its|their|an?|insider|net)\s+(?:(?:insider|one[- ](?:way|sided)|heavy|steady|net|sheer|recent"
+    r"|selling|buying|trading)\s+){0,2}(?:pace|patterns?|flows?|timing|size|scale|scope|imbalance|activity|skew|tilt|direction|cluster"
+    r"|selling|buying|sales|purchases|trades)\b(?!\s+(?:growth|multiple|mix|outlook|forecast|guidance)"
+    r"|\s+of\s+(?!(?:(?:the|these|those|all|insider|recent)\s+)*(?:insider|sales?\b|sell|buy|purchase|trade|transaction)))", re.IGNORECASE)
+_SAYS_OR_MAY_RE = re.compile(
+    r"(?:suggest|signal|point|hint|look|appear|seem|reflect|indicat|impl|rais|cast|read|speak|tend|may|might|could|would)",
+    re.IGNORECASE)
+_MODAL_RE = re.compile(r"(?:may|might|could|would)\b", re.IGNORECASE)
+# A verb with its subject in front: "orders slowed", never "the Fed" or "(for) increased competition".
+_A_VERB_RE = re.compile(
+    r"\b(?!(?:the|an?|its|their|this|that|these|those|for|from|of|in|on|at|by|with|to|and|or|no|some|any|more|most|less|very"
+    r"|over|under|about|through|across|into|than|as)\b)[\w%]+\s+(?:[a-z]{2,}ed|led|held|hit|slid|sank|lost|won|beat|kept|ran|went|cut|paid"
+    r"|(?:fall|slow|rise|drop|shrink|weaken|climb|cool|slide|soften|improve|lag|mount|fade|grow|decline|narrow|widen)s?|"
+    + _FULL_SENTENCE_RE.pattern + r")\b", re.IGNORECASE)
 
 
 def _tells_an_insider_trade(text: Any) -> bool:
     return isinstance(text, str) and bool(_WHO_TRADED_RE.search(text) and _INSIDER_TRADE_RE.search(text))
 
 
-def _insider_reading(text: Any, insider: Any, after_trade: bool = False) -> Optional["re.Match[str]"]:
-    """The reason or state of mind ``text`` gives to a trade it calls an insider's. ``after_trade``:
-    the sentence before it told one, so "This likely reflects …" speaks of that trade."""
-    if not isinstance(text, str) or len(text) > _MAX_READING_CHARS:
-        return None
-    after_trade = after_trade and _REFERS_BACK_RE.match(text) is not None
-    if not after_trade and not _tells_an_insider_trade(text):
-        return None
+def _speaks_of_the_trade(text: str, after_trade: bool = False) -> Callable[..., bool]:
+    """Tells of a hit in ``text`` whether it speaks of an insider's trade: in the trade's own clause, or in
+    one that hangs on it. ``after_trade``: the sentence before told one, and this one points back to it."""
     marks = list(_CLAUSE_END_RE.finditer(text))
     starts = [0, *(m.end() for m in marks)]
     clauses = [text[a:b] for a, b in zip(starts, [*(m.start() for m in marks), len(text)])]
     trades = [_COUNTED_TRADE_RE.search(clause) for clause in clauses]
     speaks: List[bool] = []
     told = False
+    # "Insider selling, most of it after earnings, points to …", "Insider sales as orders slowed suggest …":
+    # the sentence opens on the trade and nothing else, so the verb behind the asides is said of it.
+    verbless = _THE_TRADE_ITSELF_RE.match(clauses[0]) is not None
+    aside = False
+    own_subject: List[int] = []                          # "…, while the 48x multiple looks stretched"
     for n, clause in enumerate(clauses):
         before = marks[n - 1].group().strip().lower() if n else "."
         spoke = speaks[-1] if n else after_trade
         hangs = _NO_CLAUSE_RE.match(clause) or _HANGS_ON_RE.match(clause)
-        if trades[n]:
+        its_verb = False
+        if n and verbless:
+            closed = before == ")" or (before == "," and aside)
+            if _WORDS_RE.search(clause) is None:
+                aside = aside and not closed             # "(35 sales) and …", ", 35 in all, and …"
+            elif closed:
+                its_verb, verbless = True, False
+            elif before in (",", "("):
+                aside = True
+            elif before in (".", "!", "?", ";", ":", "but", "yet", "so") or (before == "and" and not aside):
+                verbless = False
+            else:                                        # "after earnings suggests …", "(35 sells and $17.6M)"
+                its_verb = not aside
+                if before in _TWO_CLAUSES + ("when",) and _OF_THE_TRADERS_RE.match(clause) is None:
+                    own_subject.append(n)
+        if trades[n] or its_verb:
             speaks.append(True)
         elif before in (".", "!", "?", ";"):
             # "Fearing a slowdown, insiders sold": it waits for its subject.
@@ -4338,13 +4659,20 @@ def _insider_reading(text: Any, insider: Any, after_trade: bool = False) -> Opti
             joined = (before == "and" and not _FULL_SENTENCE_RE.search(clauses[n - 1])
                       and _BOTH_READ_RE.search(clause))
             speaks.append(bool(spoke and (hangs or joined or before in ("amid", "despite", "alongside")))
-                          or (told and _THEIR_MIND_RE.search(clause) is not None))
+                          or (told and bool(_THEIR_MIND_RE.search(clause) or (
+                              hangs and _OPENS_ON_RE.match(clause) is None and _A_MIND_RE.search(clause)))))
         told = told or bool(trades[n])
 
     def tied(hit: "re.Match[str]", words: int = 3) -> bool:
         n = bisect_right(starts, hit.start()) - 1
         if _ONLY_OF_TRADERS_RE.match(hit.group()):
             return True
+        # "Insider sales as orders slowed suggest …": only its second verb is the sentence's
+        if n in own_subject and trades[n] is None and not (
+                _SAYS_OR_MAY_RE.match(hit.group()) and _A_VERB_RE.search(text, starts[n], hit.start())):
+            return False
+        if n - 1 in own_subject and marks[n - 1].group() == "and" and trades[n] is None and _MODAL_RE.match(hit.group()):
+            return False                                 # "…, while growth is slowing and could stall"
         if not speaks[n] or _EFFECT_RE.match(text, hit.start()) or (
                 _OWN_HEAD_RE.search(text, max(0, hit.start() - 60), hit.start())):
             return False
@@ -4352,28 +4680,86 @@ def _insider_reading(text: Any, insider: Any, after_trade: bool = False) -> Opti
         between = text[hit.end():starts[n] + trades[n].start()] if trades[n] else ""
         return len(between) < 200 and len(between.split()) <= words
 
+    return tied
+
+
+def _insider_reading(text: Any, insider: Any, after_trade: bool = False) -> Optional["re.Match[str]"]:
+    """The reason or state of mind ``text`` gives to a trade it calls an insider's. ``after_trade``:
+    the sentence before it told one, so "This likely reflects …" speaks of that trade."""
+    if not isinstance(text, str) or len(text) > _MAX_READING_CHARS:
+        return None
+    after_trade = after_trade and _REFERS_BACK_RE.match(text) is not None
+    if not after_trade and not _tells_an_insider_trade(text):
+        return None
+    tied = _speaks_of_the_trade(text, after_trade)
     return _trade_reason_hit(text, insider, tied) or next(
         (hit for hit in _MOOD_BESIDE_A_TRADE_RE.finditer(text) if tied(hit, 8)), None)
+
+
+_A_STUB_RE = re.compile(r",?\s+(?:while|although|though|whereas|as|when)(?:\s+[a-z][\w-]*){1,6}$", re.IGNORECASE)
 
 
 def _told_without_the_reading(text: str, insider: Any, kind: str) -> Optional[str]:
     """``text`` up to the words that read a trade, or None when that part does not stand alone: a
     "bullet" needs a figure, a "sentence" a verb as well, a "watch" line neither."""
-    if _insider_reading(text, insider) is None:
+    hit = _insider_reading(text, insider)
+    if hit is None:
         return text
     stop = "." if text.rstrip().endswith(".") else ""
+    readings = [reading.span() for reading in _TRADE_REASON_RE.finditer(text)]
+    clause_ends = [m for m in _CLAUSE_END_RE.finditer(text) if m.end() <= hit.start()]
     for cut in reversed(list(_READING_STARTS_RE.finditer(text))[-8:]):
-        head = _DANGLING_RE.sub("", text[:cut.start()].rstrip()).rstrip(" ,;:–—-")
-        aside = max(_SUBORDINATE_RE.finditer(head), key=lambda m: m.start(), default=None)
-        if kind == "sentence" and aside and _FULL_SENTENCE_RE.search(head, aside.end()) is None:
-            # "…, though insider selling [suggests caution]" has lost its verb: the aside goes.
-            head = head[:aside.start()].rstrip(" ,;:–—-")
-            complete = len(head.split()) >= 3
+        at_a_reading = any(start < cut.end() and cut.start() < end for start, end in readings)
+        if not at_a_reading:
+            # "… after the company [raised] guidance, a sign of X", "300 basis [points]": a fact, whole
+            cut = next((m for m in reversed(clause_ends) if m.start() >= cut.end()), cut)
+        before = text[:cut.start()]
+        link = _BEHIND_ITS_LINK_RE.search(before)
+        if link and (link[1].startswith(",") or _FULL_SENTENCE_RE.search(link[1]) is None):
+            before = before[:link.start(1)]
+        head = _DANGLING_RE.sub("", before.rstrip(" ,;:–—-")).rstrip(" ,;:–—-")
+        loose = _LOOSE_END_RE.search(head)               # "…, a [signal of doubt]"; never "…, no purchases"
+        if loose and (loose["bare"] or _INSIDER_TRADE_RE.search(loose.group()) is None):
+            head = head[:loose.start()]
+        back = _POINTS_BACK_AT_THE_END_RE.search(head)
+        if back and (back["behind_a_stop"] or kind != "sentence") and _FULL_SENTENCE_RE.search(back["rest"]) is None:
+            head = head[:back.start()].rstrip(" ,;:–—-")  # a sentence's own ", and this" is an aside, below
+        if head.count("(") > head.count(")"):            # "… over the last year (35 sales[, signaling X])"
+            head = head[:head.rindex("(")].rstrip(" ,;:–—-")
+        broken = _BREAKS_OFF_RE.search(head) is not None
+        stands = not broken and bool(cut.group() == "," or _ITS_LINK_RE.search(before) or (
+            _HANGS_BEHIND_RE.match(cut.group()) and _SET_OFF_RE.search(before)))
+        stub = _A_STUB_RE.search(head) if kind == "bullet" and not stands else None
+        if stub and _A_VERB_RE.search(stub.group()) is None:
+            head = head[:stub.start()]                   # "35 insider sales, while the pace [suggests X]"
+        verb = _FULL_SENTENCE_RE.search(head)
+        aside = max((m for m in _SUBORDINATE_RE.finditer(head) if m.group().strip(", ").lower() not in ("and", "but", "yet")
+                     or (verb and verb.end() <= m.start())), key=lambda m: m.start(), default=None)
+        # "…, while the board raised the dividend[, signaling X]": behind a comma the clause has its verb, if one
+        # `_FULL_SENTENCE_RE` does not know. In "A guidance cut and insider sales [suggest X]" there is none.
+        if kind == "sentence" and aside and (broken or (_FULL_SENTENCE_RE.search(head, aside.end()) is None and not (
+                stands and _A_VERB_RE.search(head, aside.end())))):
+            # "…, though insider selling [suggests caution]" has lost its verb: the aside goes. Never one of
+            # two sides ("2 purchases, but 35 sales") nor the last item of a list ("a 48x multiple, slowing
+            # growth, and 35 insider sales"): with ", signaling …" cut they stay whole, without their verb
+            # two sides are told by the table's counts.
+            listed = aside.group().strip(", ").lower() in ("and", "but", "yet")
+            if (stands and listed) or (
+                    _tells_an_insider_trade(head[:aside.start()]) and _INSIDER_TRADE_RE.search(head, aside.end())):
+                complete = stands
+            else:
+                head = head[:aside.start()].rstrip(" ,;:–—-")
+                complete = len(head.split()) >= 3 and (  # never "Insider selling, most of it."
+                    _INSIDER_TRADE_RE.search(head) is None or _FULL_SENTENCE_RE.search(head) is not None)
         else:
-            complete = len(head.split()) >= 5 and (kind == "watch" or any(ch.isdigit() for ch in head)) and (
-                kind != "sentence" or _FULL_SENTENCE_RE.search(head) is not None)
-        if complete and _insider_reading(head, insider) is None:
-            return head + stop
+            # "While revenue grew 21%, 35 insider sales [suggest …]": the verb before the comma is the aside's.
+            main = head.find(",") + 1 if not stands and _OPENS_ASIDE_RE.match(head) else 0
+            complete = not broken and len(head.split()) >= 5 and (
+                kind == "watch" or any(ch.isdigit() for ch in head)) and (
+                kind != "sentence" or _FULL_SENTENCE_RE.search(head, main) is not None)
+        # A fact's word never cuts behind the first reading: "… suggest downside the filings do [not show]".
+        if complete and (at_a_reading or len(head) < hit.end()) and _insider_reading(head, insider) is None:
+            return head if head.endswith(".") else head + stop
     return None
 
 
@@ -4457,7 +4843,8 @@ def _prose_without_a_reading(text: Any, insider: Any, ticker: Any = None, what: 
             continue
         hit = _insider_reading(sentence, insider, after_trade)
         tells = _tells_an_insider_trade(sentence)
-        after_trade = tells or (after_trade and _REFERS_BACK_RE.match(sentence) is not None)
+        after_trade = tells or (after_trade and bool(
+            _REFERS_BACK_RE.match(sentence) or _COUNTED_TRADE_RE.search(sentence)))    # "None bought."
         if hit is not None:
             found.append(hit.group())
             sentence = _told_without_the_reading(sentence, insider, "sentence") if tells else None
@@ -4506,8 +4893,11 @@ def _gate_factor_readings(report: Dict[str, Any], ticker: str) -> None:
             if not isinstance(factor, dict):
                 continue
             if isinstance(factor.get("description"), str):
-                factor["description"] = _prose_without_a_reading(
-                    factor["description"], insider, ticker, "critical factor")
+                told = factor["description"]
+                factor["description"] = left = _prose_without_a_reading(told, insider, ticker, "critical factor")
+                if left != told and not _tells_an_insider_trade(left) and _WHO_TRADED_RE.search(str(factor.get("title"))):
+                    # A card called "Insider Selling" that is left with "Results are strong."
+                    factor["description"] = f"{left} {_insider_counts_text(insider)}".strip()
             if _title_answers(factor.get("title"), insider):
                 logger.warning(
                     "[insider-guard] critical-factor title corrected: ticker=%s title=%r", ticker, factor["title"])

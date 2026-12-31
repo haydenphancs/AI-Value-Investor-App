@@ -614,7 +614,12 @@ struct ResearchViewWithBinding: View {
             viewModel.startReportsPolling()
         }
         .onChange(of: viewModel.selectedTab) { _, tab in
-            if tab == .reports { viewModel.startReportsPolling() }
+            guard tab == .reports else { return }
+            viewModel.startReportsPolling()
+            // The poll never loads a list that failed (nothing in it is running), so coming back
+            // from Research asks for one too, unless the held one is good and fresh. A running
+            // deletion reads the list again itself.
+            if !viewModel.isDeletingReports { Task { await viewModel.loadIfStale() } }
         }
         // The stop below fires if SwiftUI sends this view a disappear when a cover goes up, so the
         // matching appear must re-arm it, or a processing card stays frozen after the cover

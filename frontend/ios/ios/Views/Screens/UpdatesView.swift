@@ -482,19 +482,6 @@ struct UpdatesView: View {
                 PaywallView(context: .updatesTickers)
                     .environment(\.appState, appState)
             }
-            .alert(
-                "Couldn't update your tickers",
-                isPresented: Binding(
-                    get: { viewModel.watchlistError != nil },
-                    set: { if !$0 { viewModel.watchlistError = nil } }
-                )
-            ) {
-                Button("OK", role: .cancel) { viewModel.watchlistError = nil }
-            } message: {
-                // Watchlist writes previously failed silently: the sheet showed
-                // nothing and the error leaked into the FEED's empty state.
-                Text(viewModel.watchlistError ?? "")
-            }
             .sheet(isPresented: $showManageAssetsSheet) {
                 ManageAssetsSheet(
                     // EVERY ticker in the group, locked ones included. Feeding this the
@@ -511,6 +498,10 @@ struct UpdatesView: View {
                         Task { await viewModel.removeTicker(ticker) }
                     }
                 )
+                // The sheet draws above the root's error toast and holds back this page's alerts:
+                // a failed add or removal was told only after "Done", if at all.
+                .errorPresentationHost()
+                .environment(\.appState, appState)
             }
             // `SearchView` is the one that matters here — it presents the ticker screen in a
             // cover of its own, so `dismiss()` there left this tab's search cover on screen.
@@ -518,10 +509,9 @@ struct UpdatesView: View {
                 showProfile = false
                 showSearch = false
                 showManageAssetsSheet = false
-                // A feed article's in-app browser and the watchlist alert too: a Market widget tap
+                // A feed article's in-app browser too: a Market widget tap
                 // (`caydex://updates/market`) lands on THIS tab, and anything left up covers it.
                 browserLink = nil
-                viewModel.watchlistError = nil
                 // An ask still waiting for a day-rollover reload must not open the chat over
                 // whatever this reset is making room for.
                 dayRolloverAskID = nil

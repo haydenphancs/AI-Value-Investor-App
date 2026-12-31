@@ -913,8 +913,8 @@ def test_the_overview_card_reads_the_holders_flag(monkeypatch):
 
 
 def test_the_ownership_snapshot_version_moved_with_holders():
-    # 6 (2026-12-21) moved with Holders v9 (`insiders_unknown`).
-    assert snapshot._SNAPSHOT_PAYLOAD_VERSION == 6
+    # 7 (2026-12-31) moved with Holders v12 (an impossible float row: insiders unknown).
+    assert snapshot._SNAPSHOT_PAYLOAD_VERSION == 7
 
 
 # ── end to end ───────────────────────────────────────────────────────────────

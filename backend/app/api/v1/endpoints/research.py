@@ -1858,6 +1858,9 @@ async def rate_report(
 
 # ── Delete Report ────────────────────────────────────────────────────────────
 
+#: SYSTEM_BUSY's own text is about the analysis engine, and no analysis is asked for here.
+_REPORT_DELETE_FAILED = "We couldn't delete this report right now. Please try again in a moment."
+
 
 @router.delete("/reports/{report_id}")
 async def delete_report(
@@ -2002,6 +2005,7 @@ def _delete_report_sync(report_id: str, intent: Optional[str], user: dict, supab
         return make_error_response(
             ErrorCode.SYSTEM_BUSY,
             message=f"report {report_id}: status peek failed ({type(e).__name__})",
+            user_message=_REPORT_DELETE_FAILED,
             details={"report_id": report_id, "step": "delete_peek"},
         )
     if (
@@ -2020,6 +2024,7 @@ def _delete_report_sync(report_id: str, intent: Optional[str], user: dict, supab
         return make_error_response(
             ErrorCode.SYSTEM_BUSY,
             message=f"report {report_id} is still {status_before} and charged; retry the delete",
+            user_message=_REPORT_DELETE_FAILED,
             details={"report_id": report_id, "step": "delete_claim_race"},
         )
     if (intent or "").strip().lower() == "retry" and status_before == "completed":
@@ -2107,6 +2112,7 @@ def _settle_raised_delete_claim(supabase: Client, user: dict, report_id: str):
     return make_error_response(
         ErrorCode.SYSTEM_BUSY,
         message=f"report {report_id}: refund claim failed transiently; nothing was deleted",
+        user_message=_REPORT_DELETE_FAILED,
         details={"report_id": report_id, "step": "delete_claim"},
     )
 

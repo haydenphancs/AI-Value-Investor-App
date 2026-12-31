@@ -1212,8 +1212,13 @@ def test_a_card_without_a_reported_volume_is_still_drawn():
 
 # ── cards stored before the fix ──────────────────────────────────────────────
 
-def _universe(monkeypatch, rows):
+def _universe(monkeypatch, rows, directory=None):
+    """What this process holds in memory: the price list, and the names of everything traded."""
+    from app.services import stock_search_service
+
     monkeypatch.setattr(price_service, "peek_universe", lambda: rows)
+    held = {} if directory is None else {stock_search_service._DIRECTORY_KEY: (0.0, directory)}
+    monkeypatch.setattr(stock_search_service, "_cache", held)
 
 
 def _stored_card(ticker="QQQM", cap=75_700_000_000.0):
@@ -1268,6 +1273,39 @@ async def test_a_fund_card_in_another_chat_is_known_by_the_price_list(monkeypatc
                             reference_id="KO")
     assert msg["widget"]["market_cap"] == 350_000_000_000.0
     assert [w["market_cap"] for w in msg["widgets"]] == [None, 350_000_000_000.0, 5.0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ticker, name, kept", [
+    ("VFIAX", "Vanguard 500 Index Fund Admiral Shares", False),     # a mutual fund, by its symbol
+    ("VTSAX", "VTSAX", False),
+    ("PDI", "PIMCO Dynamic Income Fund", False),                    # by its name
+    ("TINY", "Some Small Active ETF", False),                       # too small for the price list
+    ("MSDL", "Morgan Stanley Direct Lending Fund", True),           # a company in the price list
+    ("NSRGY", "Nestlé S.A.", True), ("ZZZ", "ZZZ", True), ("ZZZ", None, True),
+])
+async def test_a_fund_the_price_list_does_not_hold_is_told_by_its_symbol_or_name(
+        monkeypatch, ticker, name, kept):
+    """The list holds companies and ETFs of $50M and more. 2026-12-31: a stored VFIAX card kept its
+    market cap, one row that every card made today leaves out."""
+    _universe(monkeypatch, {"MSDL": {"symbol": "MSDL", "isEtf": False, "isFund": False},
+                            "KO": {"symbol": "KO", "isEtf": False}})
+    card = {**_stored_card(ticker, 7e9), "company_name": name}
+    (msg,) = await _history([_message(card)], context_type="STOCK", stock_id="KO", reference_id="KO")
+    assert (msg["widget"]["market_cap"] == 7e9) is kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rows", [None, {}])
+@pytest.mark.parametrize("ticker, name", [
+    ("QQQM", "Invesco NASDAQ 100 ETF"),
+    ("QQQ", "Invesco QQQ Trust, Series 1"), ("GLD", "SPDR Gold Shares"),  # nothing in the name says so
+])
+async def test_a_fund_card_is_known_before_the_price_list_is_loaded(monkeypatch, rows, ticker, name):
+    _universe(monkeypatch, rows)
+    card = {**_stored_card(ticker), "company_name": name}
+    (msg,) = await _history([_message(card)], context_type="STOCK", stock_id="KO", reference_id="KO")
+    assert msg["widget"]["market_cap"] is None
 
 
 @pytest.mark.parametrize("rich", [
@@ -1360,6 +1398,22 @@ _LIST = {"ORCL": {"companyName": "Oracle Corporation"}, "AAPL": {"companyName": 
 def test_a_chat_carries_the_name_of_what_it_is_about(monkeypatch, row, want):
     _universe(monkeypatch, _LIST)
     assert chat_mod._subject_name(row) == want
+
+
+def test_a_company_the_price_list_leaves_out_still_has_its_name(monkeypatch):
+    """2026-12-31: the price list holds the three big exchanges from $50M, so a chat about Nestlé was
+    not found by "nestle". The directory of everything traded is read as it is held: no refresh."""
+    from app.services import stock_search_service
+
+    monkeypatch.setattr(stock_search_service, "_schedule_refresh",
+                        lambda *_a: pytest.fail("a list of chats may not start a read"))
+    chat = {"context_type": "STOCK", "reference_id": "NSRGY"}
+    _universe(monkeypatch, _LIST, {"NSRGY": "Nestlé S.A.", "ORCL": "Oracle Corp"})
+    assert chat_mod._subject_name(chat) == "Nestlé S.A."
+    assert chat_mod._subject_name({**chat, "reference_id": "ORCL"}) == "Oracle Corporation"
+    assert chat_mod._subject_name({**chat, "reference_id": "ZZZZ"}) is None
+    _universe(monkeypatch, _LIST)
+    assert chat_mod._subject_name(chat) is None
 
 
 @pytest.mark.parametrize("universe", [None, {}, [], "x"])

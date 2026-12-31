@@ -69,11 +69,15 @@ struct WatchlistAddResponseDTO: nonisolated Codable {
     /// false only when this call put the ticker on the watchlist; nil from a backend that predates
     /// the field.
     let alreadyTracked: Bool?
+    /// false when the active portfolio could not take the ticker: it is on the watchlist, and on
+    /// no screen. nil: no portfolio yet, or a backend that predates the field.
+    let inActiveGroup: Bool?
 
     enum CodingKeys: String, CodingKey {
         case ticker
         case assetType = "asset_type"
         case alreadyTracked = "already_tracked"
+        case inActiveGroup = "in_active_group"
     }
 }
 

@@ -20,17 +20,21 @@ struct ConfirmIdentityView: View {
     let showsPassword: Bool
     let accountEmail: String
     let onConfirmed: (String) -> Void
+    /// The server has no such account any more; handed whose it was.
+    let onAccountGone: (String?) -> Void
 
     init(
         viewModel: ConfirmIdentityViewModel,
         showsPassword: Bool,
         accountEmail: String,
-        onConfirmed: @escaping (String) -> Void
+        onConfirmed: @escaping (String) -> Void,
+        onAccountGone: @escaping (String?) -> Void
     ) {
         _viewModel = StateObject(wrappedValue: viewModel)
         self.showsPassword = showsPassword
         self.accountEmail = accountEmail
         self.onConfirmed = onConfirmed
+        self.onAccountGone = onAccountGone
     }
 
     var body: some View {
@@ -76,6 +80,11 @@ struct ConfirmIdentityView: View {
             }
         }
         .interactiveDismissDisabled(viewModel.isWorking)
+        .onChange(of: viewModel.accountIsGone) { _, isGone in
+            guard isGone else { return }
+            onAccountGone(viewModel.account)
+            dismiss()
+        }
     }
 
     // MARK: - Sections
@@ -199,6 +208,7 @@ struct ConfirmIdentityView: View {
         viewModel: ConfirmIdentityViewModel.mockError,
         showsPassword: true,
         accountEmail: "you@example.com",
-        onConfirmed: { _ in }
+        onConfirmed: { _ in },
+        onAccountGone: { _ in }
     )
 }

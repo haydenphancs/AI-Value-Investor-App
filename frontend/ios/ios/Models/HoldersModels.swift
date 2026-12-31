@@ -20,6 +20,8 @@ struct ShareholderBreakdown: Identifiable {
     /// True when the server could not establish a plausible institutional figure; the
     /// two percentages are then 0.0 placeholders, rendered "—" rather than as facts.
     var institutionsUnknown: Bool = false
+    /// The same for the insiders' share, "—" and never 0%.
+    var insidersUnknown: Bool = false
 
     /// Top 10 institutional holders data (legacy)
     let topHolders: [InstitutionalHolder]
@@ -32,6 +34,7 @@ struct ShareholderBreakdown: Identifiable {
         institutionsPercent: Double,
         publicOtherPercent: Double,
         institutionsUnknown: Bool = false,
+        insidersUnknown: Bool = false,
         topHolders: [InstitutionalHolder],
         top10Owners: Top10OwnersData
     ) {
@@ -39,6 +42,7 @@ struct ShareholderBreakdown: Identifiable {
         self.institutionsPercent = institutionsPercent
         self.publicOtherPercent = publicOtherPercent
         self.institutionsUnknown = institutionsUnknown
+        self.insidersUnknown = insidersUnknown
         self.topHolders = topHolders
         self.top10Owners = top10Owners
     }
@@ -48,9 +52,14 @@ struct ShareholderBreakdown: Identifiable {
         insidersPercent + institutionsPercent + publicOtherPercent
     }
 
+    /// The public holds what the other two leave, so it is unknown as soon as one of them is.
+    var publicOtherUnknown: Bool {
+        insidersUnknown || institutionsUnknown
+    }
+
     // Formatted strings — always show 1 decimal
     var formattedInsiders: String {
-        String(format: "%.1f%%", insidersPercent)
+        insidersUnknown ? "—" : String(format: "%.1f%%", insidersPercent)
     }
 
     var formattedInstitutions: String {
@@ -58,7 +67,7 @@ struct ShareholderBreakdown: Identifiable {
     }
 
     var formattedPublicOther: String {
-        institutionsUnknown ? "—" : String(format: "%.1f%%", publicOtherPercent)
+        publicOtherUnknown ? "—" : String(format: "%.1f%%", publicOtherPercent)
     }
 }
 
@@ -276,7 +285,7 @@ struct SmartMoneyFlowSummary {
     /// trade as "2K shares" / "$8K". Mirrors the sibling formatters
     /// `InsiderActivitySummary.formatShares` and
     /// `CongressActivitySummary.formattedNetFlow`, which already branch this way.
-    private static func formatMagnitude(_ value: Double, unit: SmartMoneyFlowUnit) -> String {
+    fileprivate static func formatMagnitude(_ value: Double, unit: SmartMoneyFlowUnit) -> String {
         let mag = abs(value)
         switch unit {
         case .dollars:
@@ -1213,7 +1222,9 @@ struct CongressActivity: Identifiable {
 // MARK: - Congress Activity Summary
 
 struct CongressActivitySummary {
-    let periodDescription: String  // "Last 12 Months"
+    let periodDescription: String  // "Totals: last 12 months"
+    /// The first trade day the totals count. The list under them goes back years.
+    var windowStart: Date? = nil
     let totalBuysInMillions: Double
     let totalSellsInMillions: Double
     let numBuyers: Int
@@ -1223,44 +1234,29 @@ struct CongressActivitySummary {
         totalBuysInMillions - totalSellsInMillions
     }
 
-    var isNetPositive: Bool {
-        netFlowInMillions >= 0
+    /// A trade from before the period the totals count.
+    func isOlder(_ activity: CongressActivity) -> Bool {
+        windowStart.map { activity.date < $0 } ?? false
     }
 
+    // Printed by the chart's formatter: the card said "+ $0K" where the chart said "$0".
     var formattedBuys: String {
-        if totalBuysInMillions >= 1000 {
-            return String(format: "$%.2fB", totalBuysInMillions / 1000)
-        }
-        if totalBuysInMillions >= 1 {
-            return String(format: "$%.2fM", totalBuysInMillions)
-        }
-        return String(format: "$%.0fK", totalBuysInMillions * 1000)
+        SmartMoneyFlowSummary.formatMagnitude(totalBuysInMillions, unit: .dollars)
     }
 
     var formattedSells: String {
-        if totalSellsInMillions >= 1000 {
-            return String(format: "$%.2fB", totalSellsInMillions / 1000)
-        }
-        if totalSellsInMillions >= 1 {
-            return String(format: "$%.2fM", totalSellsInMillions)
-        }
-        return String(format: "$%.0fK", totalSellsInMillions * 1000)
+        SmartMoneyFlowSummary.formatMagnitude(totalSellsInMillions, unit: .dollars)
     }
 
     var formattedNetFlow: String {
         let net = netFlowInMillions
-        let sign = net >= 0 ? "+ " : "- "
-        if abs(net) >= 1000 {
-            return "\(sign)$\(String(format: "%.2f", abs(net) / 1000))B"
-        }
-        if abs(net) >= 1 {
-            return "\(sign)$\(String(format: "%.2f", abs(net)))M"
-        }
-        return "\(sign)$\(String(format: "%.0f", abs(net) * 1000))K"
+        let sign = net > 0 ? "+ " : (net < 0 ? "- " : "")
+        return sign + SmartMoneyFlowSummary.formatMagnitude(net, unit: .dollars)
     }
 
     var netFlowColor: Color {
-        isNetPositive ? AppColors.bullish : AppColors.bearish
+        let net = netFlowInMillions
+        return net > 0 ? AppColors.bullish : (net < 0 ? AppColors.bearish : AppColors.textSecondary)
     }
 
     var buyersLabel: String {
@@ -1293,13 +1289,19 @@ struct CongressActivitiesData {
         activities: []
     )
 
+    /// The trades the totals count come first in either order; the older ones follow them. Mixed, a
+    /// $5M-$25M sale from 13 months ago stood right under "Totals: last 12 months, $1.06M sold".
     func sortedActivities(by option: RecentActivitiesSortOption) -> [CongressActivity] {
-        switch option {
-        case .byValue:
-            // Sort by max of range (largest potential exposure first)
-            return activities.sorted { $0.amountRangeMaxMillions > $1.amountRangeMaxMillions }
-        case .byDate:
-            return activities.sorted { $0.date > $1.date }
+        activities.sorted { a, b in
+            let aIsOlder = summary.isOlder(a)
+            guard aIsOlder == summary.isOlder(b) else { return !aIsOlder }
+            switch option {
+            case .byValue:
+                // By max of range (largest potential exposure first)
+                return a.amountRangeMaxMillions > b.amountRangeMaxMillions
+            case .byDate:
+                return a.date > b.date
+            }
         }
     }
 }

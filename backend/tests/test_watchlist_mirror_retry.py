@@ -27,6 +27,7 @@ import ast
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -186,6 +187,53 @@ def test_retries_exhausted_never_fails_the_add_and_says_there_is_no_repair(caplo
     assert final[-1].levelno == logging.WARNING, "a transient that outlived the retries is WARNING"
     assert "backfill" not in msg.lower(), "the false 'GET /portfolios will backfill it' claim is back"
     assert "re-add" in msg.lower() and "Tracking" in msg
+
+
+@pytest.mark.parametrize("failures, landed", [
+    (0, True), (1, True), (2, True), (3, False), ("duplicate", False)])
+def test_the_add_learns_whether_the_ticker_reached_the_group(failures, landed):
+    """2026-12-31: the welcome pages said "Your 3 picks are in the Tracking tab" of a pick that no
+    screen showed: the failure above was only logged."""
+    broken = [_Dup23505()] if failures == "duplicate" else [_Edge520() for _ in range(failures)]
+    sb = _SB(upsert_failures=broken)
+    assert wl._write_through_to_active_portfolio(sb, _USER, "IRDM") is landed
+    assert ("IRDM" in sb.items()) is landed
+
+
+def test_a_user_without_any_group_yet_is_unknown_and_not_a_failure(monkeypatch):
+    """`GET /portfolios` seeds the first group FROM the watchlist, so the ticker arrives there."""
+    sb = _SB()
+    sb.store["portfolios"].clear()
+    monkeypatch.setattr(sb, "rpc", _ensure_active([None]))
+    assert wl._write_through_to_active_portfolio(sb, _USER, "IRDM") is None
+
+
+def _ensure_active(answers):
+    """`ensure_active_portfolio`, answering ``answers`` one after the other, the last one for good."""
+    left = list(answers)
+
+    def rpc(name, _args):
+        assert name == "ensure_active_portfolio"
+
+        def execute():
+            answer = left.pop(0) if len(left) > 1 else left[0]
+            if isinstance(answer, Exception):
+                raise answer
+            return SimpleNamespace(data=answer)
+        return SimpleNamespace(execute=execute)
+    return rpc
+
+
+@pytest.mark.parametrize("answers, landed", [
+    (["g1"], True), ([_Edge520(), "g1"], True), ([_Edge520()], False)])
+def test_a_failed_repair_of_the_active_group_is_tried_again_and_never_read_as_no_group(monkeypatch, answers, landed):
+    """Groups of which none is active, and the repair fails: the app took "unknown" for saved, and
+    the ticker was on no screen."""
+    sb = _SB()
+    sb.store["portfolios"][0]["is_active"] = False
+    monkeypatch.setattr(sb, "rpc", _ensure_active(answers))
+    assert wl._write_through_to_active_portfolio(sb, _USER, "IRDM") is landed
+    assert ("IRDM" in sb.items()) is landed
 
 
 def test_a_re_add_of_a_mirrored_ticker_is_still_a_no_op():

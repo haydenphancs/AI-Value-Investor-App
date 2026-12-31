@@ -244,9 +244,9 @@ def test_30d_ticks_sit_at_noon_centred_with_end_padding():
     assert "bySettingHour: 12, minute: 0, second: 0" in month, "30D ticks at each tick day's noon"
     assert "stride(from: 0, through: 28, by: 7)" in month
     assert ".topTrailing" not in chart, "a trailing-anchored label sits under the days BEFORE its tick"
-    anchor = _block(chart, "private func labelAnchor() -> UnitPoint?")
-    assert "return trend.window == .month ? .top : nil" in anchor, "30D labels centred on their noon tick"
-    assert "anchor: labelAnchor()," in _block(chart, "private var xAxis: some AxisContent")
+    # Centred by the app (2026-12-31): iOS 27 starts Charts' label at its tick whatever the anchor.
+    assert "anchor" not in _block(chart, "private var xAxis: some AxisContent")
+    assert ".position(x: plot.minX + x," in _block(chart, "private func dateRow(")
     view = _block(chart, "private var chart: some View")
     assert ".chartXScale(domain: domain, range: .plotDimension(startPadding: 0, endPadding: xEndPadding))" in view
     assert "trend.window == .month ? Self.monthEndPadding : 0" in _block(chart, "private var xEndPadding: CGFloat")

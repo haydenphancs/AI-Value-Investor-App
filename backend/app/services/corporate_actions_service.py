@@ -446,6 +446,13 @@ def derive_adjustment_events(
     return events
 
 
+def _same_split(ev: AdjustmentEvent, later: AdjustmentEvent) -> bool:
+    """`later` names the split of `ev` again: the same ratio within a week."""
+    apart = date.fromisoformat(later.date[:10]) - date.fromisoformat(ev.date[:10])
+    return apart.days <= 7 and (
+        (ev.numerator, ev.denominator) == (later.numerator, later.denominator))
+
+
 #: A dividend step larger than this share of the prior close is not a dividend this module
 #: will put a number on. Real distributions (including December capital-gain payouts) sit
 #: far below it; anything above is a corrupt bar or an unclassified action.
@@ -1064,17 +1071,23 @@ class CorporateActionsService:
         Unclassified adjustments are **not** included — they are not splits, and a caller
         parsing this shape must never see a row it cannot interpret. Use
         :meth:`get_adjustment_events` for the full picture.
+
+        One split is one row. In the days around a split FMP can divide the older closes twice
+        (ZYN 1-for-12, WFF 1-for-10, measured 2026-12-19), which dates it on two sessions: a
+        caller that multiplies the rows made 1-for-144 of it. The later date is kept, the first
+        session on the new shares.
         """
         events = await self._events_or_none(symbol, from_date, to_date, kind="split")
         if events is None:
             return None
+        splits = sorted((ev for ev in events if ev.is_split), key=lambda e: e.date, reverse=True)
         return [
             {"symbol": (symbol or "").strip().upper(),
              "date": ev.date,
              "numerator": ev.numerator,
              "denominator": ev.denominator}
-            for ev in sorted(events, key=lambda e: e.date, reverse=True)
-            if ev.is_split
+            for ev, later in zip(splits, [None, *splits])
+            if later is None or not _same_split(ev, later)
         ]
 
     async def has_unclassified_adjustment(

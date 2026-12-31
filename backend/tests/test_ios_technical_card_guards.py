@@ -110,12 +110,12 @@ def test_both_view_models_expose_the_failure_state(vm):
     assert "@Published var isTechnicalLoaded" in src, vm.name
     assert "@Published var technicalUnavailableMessage: String?" in src, vm.name
     assert "@Published var technicalIsRetryable: Bool" in src, vm.name
-    retry = _decl_block(_read(vm), "func retryTechnicalAnalysis() async")
+    retry = _decl_block(_read(vm), "func retryTechnicalAnalysis(keepingHeld: Bool = false) async")
     assert "isTechnicalLoaded = false" in retry and "technicalUnavailableMessage = nil" in retry
 
 
 def test_the_crypto_fetch_sets_loaded_on_both_outcomes():
-    fn = _decl_block(_read(_CRYPTO_VM), "private func fetchCryptoTechnicalAnalysis() async")
+    fn = _decl_block(_read(_CRYPTO_VM), "private func fetchCryptoTechnicalAnalysis(keepingHeld: Bool = false) async")
     assert fn.count("self.isTechnicalLoaded = true") == 2, "success AND failure must mark loaded"
     assert "sampleData" not in fn, "a fabricated gauge is financial misinformation"
     assert "technicalIsRetryable = false" in fn and "technicalIsRetryable = true" in fn

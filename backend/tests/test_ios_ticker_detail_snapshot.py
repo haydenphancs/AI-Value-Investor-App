@@ -316,7 +316,7 @@ def test_a_failed_refresh_under_a_snapshot_card_is_told_with_a_retry():
     assert "markLiveFailed(.technical)" in analysis, "a failed technical refresh is not recorded"
     settle = _block(vm, "private func fetchFinancialSections(_ ticker: String) async {")
     assert "liveFailedParts.formUnion(failedParts)" in settle, "a failed Financials refresh is not recorded"
-    retry = _block(vm, "func retryTechnicalAnalysis() async {")
+    retry = _block(vm, "func retryTechnicalAnalysis(keepingHeld: Bool = false) async {")
     assert "markLiveLanded(.technical)" in retry, "a successful technical retry keeps the snapshot label"
     paint = _block(vm, "private func paintSnapshot(_ snapshot: TickerDetailSnapshot) {")
     assert "holdersError = nil" in paint and "technicalUnavailableMessage = nil" in paint, (

@@ -482,29 +482,36 @@ private struct ShortInterestTrendChart: View {
         // Bars fill the full width (original look) — small symmetric padding only.
         .chartXScale(range: .plotDimension(startPadding: 8, endPadding: 8))
         .chartXAxis {
-            AxisMarks(values: xTickIdx) { value in
+            AxisMarks(values: xTickIdx) { _ in
                 AxisGridLine().foregroundStyle(AppColors.textMuted.opacity(0.1))
-                // First label anchors leading, last anchors trailing, so the edge
-                // dates (incl. the most-recent month) sit fully under their column
-                // instead of overflowing / truncating at the plot edge.
-                AxisValueLabel(anchor: xLabelAnchor(value.as(Int.self) ?? -1)) {
-                    if let i = value.as(Int.self), i >= 0, i < points.count {
-                        Text(Self.mmYY.string(from: points[i].date))
-                            .font(.system(size: 11))
-                            .foregroundColor(AppColors.textMuted)
-                    }
+                // Invisible: it only keeps the row's height. `dateRow` draws the dates.
+                AxisValueLabel { Text(verbatim: "00/00").font(.system(size: 11)).foregroundColor(.clear) }
+            }
+        }
+        .chartOverlay { proxy in
+            GeometryReader { geo in
+                if let plot = proxy.plotFrame {
+                    dateRow(ticks: xTickIdx, proxy: proxy, plot: geo[plot], size: geo.size)
                 }
             }
         }
         .frame(height: 260)
     }
 
-    // Edge x-labels anchor inward (first → leading, last → trailing) so they
-    // align under their column without overflowing the plot edge.
-    private func xLabelAnchor(_ idx: Int) -> UnitPoint {
-        if idx <= 0 { return .topLeading }
-        if idx >= points.count - 1 { return .topTrailing }
-        return .top
+    /// The dates, each centred under its bar. Drawn here and not by Charts: on iOS 27 a label starts AT
+    /// its tick whatever its `anchor` says, so "04/26" stood under a May bar (2026-12-31, the same as in
+    /// `NewsSentimentTrendChart`). The first and the last stay inside the chart.
+    private func dateRow(ticks: [Int], proxy: ChartProxy, plot: CGRect, size: CGSize) -> some View {
+        let half: CGFloat = 16
+        return ForEach(ticks, id: \.self) { i in
+            if points.indices.contains(i), let x = proxy.position(forX: i) {
+                Text(Self.mmYY.string(from: points[i].date))
+                    .font(.system(size: 11))
+                    .foregroundColor(AppColors.textMuted)
+                    .fixedSize()
+                    .position(x: max(half, min(plot.minX + x, size.width - half)), y: (plot.maxY + size.height) / 2)
+            }
+        }
     }
 }
 

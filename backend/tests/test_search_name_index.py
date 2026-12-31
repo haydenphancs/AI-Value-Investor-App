@@ -21,6 +21,7 @@ import pytest
 
 import app.api.v1.endpoints.stocks as stocks_ep
 from app.integrations.fmp import FMPClient
+from app.services.crypto_names import CRYPTO_NAMES
 from app.schemas.stock import StockSearchResult
 from app.services import price_service, stock_search_service
 from app.services import search_name_index as names
@@ -37,13 +38,14 @@ def _universe() -> Dict[str, Dict[str, Any]]:
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line or line.startswith("#"):
             continue
-        symbol, name, exchange, size, kind, volume = line.split("|")
+        symbol, name, exchange, size, kind, volume, *industry = line.split("|")
         assert symbol not in out, f"{symbol} twice in {path.name}"
         out[symbol] = {
             "symbol": symbol, "companyName": name, "marketCap": float(size) * 1e9,
             "price": 1.0, "volume": 1, "avgVolume": float(volume) * 1e6,
             "exchange": _FULL_EXCHANGE[exchange], "exchangeShortName": exchange,
             "isEtf": kind == "etf", "isFund": False, "isActivelyTrading": True,
+            "industry": industry[0] if industry else None,
         }
     return out
 
@@ -238,6 +240,83 @@ ripple                | XRP*
 binance               | BNB*
 doge coin             | DOGE*
 stellar               | XLM* STEL
+bitcoins              | BTC*
+btc price             | BTC* BTC~
+BTC-USD               | BTC*
+btcusd                | BTC*
+BTC/USDT              | BTC*
+btcusdt               | BTC*
+$btc                  | BTC* BTC~
+bitcoin crypto        | BTC*
+solana coin           | SOL*
+xrp coin              | XRP*
+ethereums             | ETH*
+op price              | OP*
+cake price            | CAKE*
+cake stock            | CAKE
+verizon wireless      | VZ
+starbucks coffee      | SBUX
+shell oil             | SHEL
+target stores         | TGT
+walmart stores        | WMT
+cvs pharmacy          | CVS
+ford cars             | F
+t mobile phone        | TMUS
+facebook app          | META
+warner brothers       | WBD
+under armor           | UAA UA
+pepsi cola            | PEP
+proctor gamble        | PG
+hr block              | HRB
+ups store             | UPS
+disney plus           | DIS
+disney world          | DIS
+prudential insurance  | PRU
+chase credit card     | JPM
+gm cars               | GM
+vans                  | VFC
+gaps                  | GAP
+bank of america card  | BAC
+chipotle restaurant   | CMG
+exxon gas             | XOM
+hp computers          | HPQ
+google phone          | GOOGL GOOG
+progressive insurance | PGR
+target card           | TGT
+amazon store          | AMZN
+amazon music          | AMZN
+shell oil company     | SHEL
+starbucks coffee stock | SBUX
+the home depot store  | HD
+citi card             | C
+citi credit card      | C
+citi credit card stock | C
+citi app              | C
+citi clothing         | CTRN
+citizens bank app     | CFG
+citizens insurance    | CIA
+amazon tv             | AMZN
+hp laptop             | HPQ
+dell laptop           | DELL
+starbucks's stock     | SBUX
+cvs's stock           | CVS
+kfc's stock           | YUM
+at&t’s stock          | T
+p&g's stock           | PG
+gm's stock            | GM
+3m’s stock            | MMM
+wells fargo bank's stock | WFC
+kfcs                  | YUM
+atts                  | T
+p&gs                  | PG
+p&gs stock            | PG
+m&ts                  | MTB
+h&rs                  | HRB
+eli lillys and company | LLY
+jpmorgans & co        | JPM
+deeres & co           | DE
+krogers stock and price | KR
+bank of americas & co | BAC
 """.strip().splitlines()
 
 
@@ -267,9 +346,38 @@ async def test_the_name_people_type_is_on_top(monkeypatch, listed, line):
     ("index", "ONEQ~ FDN~ QTEC~"), ("class", "ETC*"), ("class a", ""),  # Ethereum Classic
     ("google class", "GOOGL GOOG"), ("google c", ""),
     ("zzqqx", ""), ("samsung", ""),
+    # A word that says what is sold counts only behind a company's own name.
+    ("new cars", ""), ("pet insurance", ""), ("home insurance", ""), ("gold card", ""),
+    ("puma shoes", ""), ("general insurance", ""), ("wireless", ""), ("coffee", ""), ("news plus", ""),
+    # … and only for a company in that trade: Ring Energy, The Gap, Delta Air Lines, Lee Enterprises.
+    ("ring security", ""), ("gap insurance", ""), ("delta hotels", ""), ("lee jeans", ""),
+    ("delta hotels app", ""),  # an airline has an app, but no hotels
+    # Tortillas are not Mission Produce's avocados; "travel" and "business" begin a name, and are none.
+    ("mission foods", ""), ("travel app", ""), ("business card", ""),
+    ("chess's", ""), ("boss's", ""),
+    ("veri phone", ""), ("v shoes", ""),  # a piece of a name, or a letter, is no name
+    ("quantum computers", ""), ("pet insurance company", ""), ("hp computers", "HPQ"),
+    # "boss" and "toys" are not "bos" and "toy", and "chess" is no plural.
+    ("boss", ""), ("toys", ""), ("chess", ""),
+    # Coins: a share or a fund is asked for, or nothing but the word itself was typed.
+    ("coin", "COIN BRRR~ BCH* BTC* DOGE* FIL* JASMY* LTC* TON* WLD*"),
+    ("alt coins", ""), ("cash coin", "BCH*"),  # not Official Trump
+    ("bitcoin stock", "BTC* IBIT~ FBTC~ GBTC~ BTC~ ARKB~ BITB~ BITO~ HODL~ BCH*"),
 ])
 async def test_the_whole_answer(monkeypatch, listed, query, expected):
     assert await _search(monkeypatch, query) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("typed", ["{symbol} price", "{symbol}-USD", "{name} coin", "{name} crypto", "{name}"])
+async def test_every_coin_is_found_the_way_people_write_it(monkeypatch, listed, typed):
+    """2026-12-31: "btc price" showed the fund with those letters and no coin, "solana coin" nothing."""
+    missing = []
+    for symbol, name in CRYPTO_NAMES.items():
+        text = typed.format(symbol=symbol, name=name)
+        if symbol + "*" not in (await _search(monkeypatch, text)).split():
+            missing.append(text)
+    assert not missing
 
 
 @pytest.mark.asyncio
@@ -302,6 +410,19 @@ async def test_a_very_long_text_is_cut_before_anything_reads_it(monkeypatch, lis
     text = names.read_text("x" * 100_000)
     assert max(len(text.upper), *map(len, text.keys)) <= names._MAX_CHARS
     assert len("".join(names.words_of("x" * 100_000))) <= names._MAX_CHARS, "a listing's name is cut too"
+
+
+@pytest.mark.parametrize("sign", "'\u2018\u2019\u02bc`\u00b4")
+def test_a_row_of_apostrophes_reads_the_list_a_few_times_only(monkeypatch, sign):
+    """Every read of the list holds up the one server process. U+02BC is a letter to Python, so each
+    "ʼs" of 59 was cut off alone and the list read again: 0.3 seconds for one search."""
+    index, reads, hits = names.build_index(UNIVERSE, 0.0), [], names._hits
+    monkeypatch.setattr(names, "_hits", lambda text, idx: reads.append(text.upper) or hits(text, idx))
+    for typed in ("x" + f"{sign}s" * 59, "abc def ghi " + f"{sign}s" * 54, "x " + f"{sign}s " * 39):
+        reads.clear()
+        names.find(names.read_text(typed), index)
+        assert len(reads) <= 4, (typed[:12], len(reads))
+    assert names._POSSESSIVE_RE.sub("", f"O{sign}SHEA{sign}S") == f"O{sign}SHEA", "only at the end of a word"
 
 
 @pytest.mark.asyncio
@@ -367,6 +488,60 @@ def test_the_best_candidates_survive_the_cut():
     assert names.find(names.read_text("gold"), index)[0]["symbol"] == "TOPS"
     assert names.find(names.read_text("gold etf"), index)[0]["symbol"] == "FNDS", "a fund was asked for"
     assert len(names.find(names.read_text("gold"), index)) == names.CANDIDATES
+
+
+_PHONES = "Telecommunications Services"
+
+
+@pytest.mark.parametrize("rows, found", [
+    ([("VZ", "Verizon Communications Inc.", _PHONES)], ["VZ"]),
+    ([("VZ", "Verizon Communications Inc.", _PHONES), ("ACF", "Verizon Foods, Inc.", _PHONES)], []),
+    ([("VZ", "Verizon Communications Inc.", _PHONES), ("VZW", "Verizon Wireless Partners", _PHONES)], []),
+    ([("VZW", "Verizon Wireless Partners", _PHONES)], ["VZW"]),
+    # A trade that sells no phones, or none given: nobody is guessed at.
+    ([("VZ", "Verizon Communications Inc.", "Auto - Parts")], []),
+    ([("VZ", "Verizon Communications Inc.", None)], []),
+    ([("VZ", "Verizon", "Auto - Parts")], []), ([("VZ", "Verizon", _PHONES)], ["VZ"]),
+    # One class without a trade leans on the other one.
+    ([("VZ", "Verizon Communications Inc.", _PHONES), ("VZ-B", "Verizon Communications Inc.", None)], ["VZ", "VZ-B"]),
+])
+def test_what_is_sold_leads_to_a_company_only_when_it_is_the_one_with_that_name(rows, found):
+    index = names.build_index({
+        s: {**UNIVERSE["GS"], "symbol": s, "companyName": n, "industry": i} for s, n, i in rows}, 0.0)
+    assert [r["symbol"] for r in names.find(names.read_text("verizon phone"), index)] == found
+
+
+# FMP's own names of the trades (company-screener, October 2026), in small letters.
+_FMP_INDUSTRIES = """
+agricultural - machinery|agricultural farm products|airlines, airports & air services|apparel - footwear & accessories
+apparel - manufacturers|apparel - retail|auto - dealerships|auto - manufacturers|auto - parts|banks - diversified
+banks - regional|beverages - alcoholic|beverages - non-alcoholic|broadcasting|chemicals - specialty|computer hardware
+consumer electronics|department stores|discount stores|diversified utilities|electronic gaming & multimedia
+entertainment|financial - credit services|financial - mortgages|food confectioners|food distribution
+furnishings, fixtures & appliances|gambling, resorts & casinos|grocery stores|home improvement
+household & personal products|industrial - machinery|insurance - property & casualty
+internet content & information|leisure|luxury goods|manufacturing - tools & accessories
+medical - healthcare plans|medical - pharmaceuticals|oil & gas integrated|packaged foods|publishing
+regulated electric|regulated gas|reit - hotel & motel|rental & leasing services|restaurants
+security & protection services|semiconductors|software - application|solar|specialty retail
+telecommunications services|travel lodging|travel services
+""".replace("\n", "|").strip("|").split("|")
+
+
+def test_every_trade_in_the_table_is_one_the_provider_uses():
+    """A misspelled trade would switch its words off without a sound."""
+    unknown = {t for trades in names._SOLD.values() for t in trades if not any(t in i for i in _FMP_INDUSTRIES)}
+    assert not unknown
+    assert all(trades for trades in names._SOLD.values())
+
+
+@pytest.mark.parametrize("typed, found", [("bdcs", ["BDC", "GBDC"]), ("bdc", ["BDC", "GBDC", "BDCO"]), ("toys", [])])
+def test_three_letters_left_of_a_plural_are_a_ticker_or_a_whole_word(typed, found):
+    rows = [("BDC", "Belden Inc."), ("GBDC", "Golub Capital BDC, Inc."), ("BDCO", "Blue Dolphin Company"),
+            ("TM", "Toyota Motor Corporation")]
+    index = names.build_index({
+        s: {**UNIVERSE["GS"], "symbol": s, "companyName": n, "marketCap": 1e9 - i} for i, (s, n) in enumerate(rows)}, 0.0)
+    assert [r["symbol"] for r in names.find(names.read_text(typed), index)] == found
 
 
 def test_the_share_classes_of_the_typed_root_come_before_a_bigger_stranger():

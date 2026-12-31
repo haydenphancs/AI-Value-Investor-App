@@ -286,6 +286,10 @@ final class OnboardingViewModel: ObservableObject {
                     responseType: WatchlistAddResponseDTO.self
                 )
                 saveStates[symbol] = .saved
+                // On the watchlist, but not in the portfolio that Tracking opens on.
+                if added.inActiveGroup == false {
+                    saveStates[symbol] = .failed(APIError.unknown(message: "Please try again."))
+                }
                 if added.alreadyTracked == true, unconfirmed[symbol] == nil {
                     // Another group had it; this tap put it in the active one as well.
                     unconfirmed[symbol] = APIError.unknown(
@@ -320,7 +324,7 @@ final class OnboardingViewModel: ObservableObject {
     }
 
     /// Whether a save that failed can have landed all the same.
-    private static func mayHaveLanded(_ error: Error) -> Bool {
+    static func mayHaveLanded(_ error: Error) -> Bool {
         switch error as? APIError {
         case .unknown?, .authRequired?:
             return false  // the refusal of a ticker that is there already; never sent

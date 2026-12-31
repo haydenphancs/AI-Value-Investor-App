@@ -904,3 +904,195 @@
 - The S&P 500 slipped 0.4% off its record high.
 - The S&P 500 has fallen 6% below its 200-day moving average.
 - The Nasdaq is close to its 50-day moving average after dropping 6%.
+
+## Found on the second look (2026-12-31)
+# The reason for the day: another noun with a verb, and a figure, of its own.
+- The S&P 500 rose 0.5% on Tuesday on data showing consumer prices rose 2.7% over the past year.
+- The Dow gained 0.4% on Friday on news that unemployment fell to 4.4% in December.
+- Stocks edged lower Thursday on worries oil has climbed 12% this month.
+- The stock market is absorbing a Fed survey that shows loan demand fell 4% last quarter.
+- S&P 500 rises on news inflation rose 2.7% in November
+- The S&P 500 rose 0.5% on Monday on news that oil is up 12% this month.
++ The S&P 500's rally on AI optimism has added 8% this year.
++ The S&P 500 heads into Friday's jobs report up 1.2% for the week.
++ The S&P 500 heads into Friday's report on jobs up 1.2% for the week.
++ The S&P 500 on that basis has gained 7% this week.
+# A stock's own longer rise, after a comma.
+- The S&P 500 rose 0.5% on Monday on gains in Nvidia, up 40% this year.
+- The S&P 500 rose 0.5% on Monday, led by big gains in chipmaker Micron, up 230% this year.
+- The S&P 500 rose 0.5% on Monday, helped by strong results at chipmaker Micron, up 230% this year.
+- The S&P 500 slipped 0.4% on Monday on losses in Tesla, down 30% this year.
+- The S&P 500 rose 0.5% on Monday, helped by upbeat guidance from Advanced Micro Devices, now up 60% this year.
+# The same words, and the figure is the index's: no company stands before the comma.
++ The S&P 500 extended its gains in holiday trading, up 1.8% for the week.
++ The S&P 500 extended gains in quiet dealings, up 1.8% for the week.
++ The S&P 500 climbed in the afternoon, up 1.8% for the week.
++ The S&P 500 surged in response, up 7% in the past week.
++ The S&P 500 rose in New York, up 1.8% for the week.
++ The S&P 500 was buoyed by hopes of a trade truce, up 7% in the past week.
++ The S&P 500 hit a record on Wednesday, driven by a broad rally in tech, up 7% in the past week.
++ The Nasdaq closed at a record, helped by a jump in tech shares, up 1.8% for the week.
++ The S&P 500 climbed on dovish signals from the ECB, up 1.8% for the week.
++ The S&P 500 climbed on dovish signals from the Fed, up 1.8% for the week.
++ The S&P 500 climbed on dovish signals from Fed Chair Powell, up 1.8% for the week.
++ The S&P 500 climbed on strong demand in Asia, up 1.8% for the week.
+# One company's, or oil's, own move that moved the index.
+- Nvidia's 12% surge this week lifted the Nasdaq to a record.
+- Oil's 12% surge this month has pushed the Dow lower.
++ Wall Street's 7% rally in the past week has pushed the S&P 500 to a record.
++ A 7% rally over the past week has pushed the S&P 500 to a record.
+# Wall Street, with a helper word before its move.
++ Wall Street is up nearly 7% in the past week.
++ Wall Street has gained 7% since Dec. 16.
++ Stock markets gained 2% last week.
+- Wall Street is bullish on Micron, up 230% this year.
+- Wall Street has seen bonuses rise 15% this year.
+- Wall Street closed higher on news that unemployment fell to 4.4% in December.
+
+# A name with a capital that is no company, or a wrap-up's "for the week": the index's own figure.
++ The S&P 500 climbed on hopes for peace in Ukraine, up 2% for the week.
++ The S&P 500 climbed on strong factory data from Germany, up 1.4% for the week.
++ The Nasdaq climbed on calmer words from Powell, up 2.2% for the week.
++ The Dow was helped by strong holiday sales in December, up 1.7% for the week.
++ Stocks rallied on strong hiring data from ADP, up 1.8% for the week.
++ The S&P 500 rose 0.5% on Friday on strong retail sales in Germany, up 1.8% this month.
++ The Nasdaq rose 0.9% on Friday on hot demand for GPUs, up 3% this month.
++ The Nasdaq rose 0.9% on Friday on calmer words from Powell, up 2.2% this month.
++ The Dow rose 0.4% on Friday on strong holiday sales in December, up 1.7% this month.
++ The Nasdaq rose on fresh enthusiasm for OpenAI, up 2.2% this week.
++ The Dow rose on steady hiring in Texas, up 1.6% this month.
++ The Nasdaq rose 0.9% on Friday on fresh enthusiasm for OpenAI, up 2.2% for the week.
++ The S&P 500 rose 0.5% on Friday on a rally in Nvidia, up 1.8% for the holiday-shortened week.
++ The S&P 500 climbed on softer guidance from Warsh, up 1.8% this week.
++ The S&P 500 rose 0.5% on Friday on dovish comments from Chair Warsh, up 1.8% this week.
++ The S&P 500 climbed on a ceasefire deal in Gaza, up 1.8% this week.
++ The S&P 500 climbed on a rally in South Korea, up 1.8% this week.
++ The S&P 500 climbed on a rebound in Hong Kong, up 1.8% this week.
++ The S&P 500 climbed on record sales for Black Friday, up 1.8% this week.
++ The S&P 500 climbed on a bullish outlook from Wall Street, up 1.8% this week.
++ The S&P 500 rose on a drop in Brent, up 1.8% this week.
++ The S&P 500 climbed on strong jobs numbers from ADP, up 1.8% this week.
++ The S&P 500 rose 0.5% on Friday on dovish comments from Kevin Warsh, up 1.8% this week.
++ The S&P 500 rose 0.5% on Friday on dovish comments from Jerome Powell, up 1.8% this week.
++ The S&P 500 climbed on a trade deal from Donald J. Trump, up 1.8% this week.
++ The S&P 500 climbed on softer guidance from Chair Hassett, up 1.8% this week.
++ The S&P 500 climbed on softer guidance from Governor Lisa Cook, up 1.8% this week.
++ The S&P 500 climbed on a peace deal in the Middle East, up 1.8% this week.
++ The S&P 500 climbed on a truce deal for North Korea, up 1.8% this week.
++ The S&P 500 climbed on gains in South Africa, up 1.8% this week.
++ The Nasdaq climbed on a rally in New York, up 1.8% this week.
++ The Nasdaq climbed on a strong outlook from Silicon Valley, up 1.8% this week.
++ The Nasdaq climbed on record sales for Cyber Monday, up 1.8% this week.
++ The Nasdaq climbed on gains in Big Tech, up 3% this month.
++ The S&P 500 climbed on gains in Big Oil, up 1.8% this week.
+# A company whose name begins like one of those.
+- The Nasdaq rose 0.8% on Monday on strong guidance from Silicon Motion, up 90% this year.
+- The S&P 500 rose 0.5% on Monday on gains in North American Construction, up 15% this year.
+- The S&P 500 rose 0.5% on Monday on a contract win for New Oriental, up 30% this year.
+- The S&P 500 rose 0.5% on Monday on strong results from Black Hills, up 12% this year.
+- The S&P 500 rose 0.5% on Monday on gains in South Bow, up 18% this year.
+- The S&P 500 rose 0.5% on Monday on gains in Big Lots, up 18% this year.
+# A stock's own rise, with and without a figure of the index before it.
+- The Nasdaq climbed on Monday on strong results from Nvidia, up 40% this year.
+- The Dow climbed on solid earnings from JPMorgan Chase, up 21% this year.
+- The Dow rose 0.4% on Monday on strong demand at Walmart, up 24% this year.
+- The Dow rose 0.4% on Monday on a contract win for Boeing, up 16% this year.
+- The Dow fell 0.5% on Monday on a weak forecast from FedEx, down 22% this year.
+- The Nasdaq rose 0.8% on Monday, led by a gain in Palantir, up 130% this year.
+# The month's, a country's or the market's own rally; and a company's.
++ December's 7% rally has lifted the S&P 500 to a record this month.
++ America's 17% gain this year has carried the S&P 500 past 7,000.
++ Japan's 7% rally this month has lifted the Nikkei to a record.
++ Tokyo's 26% rally this year has lifted the Nikkei past 50,000.
++ Hong Kong's 28% rally this year has lifted the Hang Seng past 27,000.
++ South Korea's 70% rally this year has carried the Kospi past 4,000.
+- Micron's 230% rally this year has lifted the S&P 500.
+- Boeing's 8% slide this month dragged the Dow lower.
+- Apple's 7% jump this week carried the Dow to a record.
+# Wall Street's own move, and its banks' jobs.
++ Wall Street has given back 3% of its gains this month.
++ Wall Street has lost 6% of its value this month.
++ Wall Street has added more than 7% this month.
+- Wall Street has added 6% more jobs this year.
+- Wall Street has lost 6% of its staff this year.
+- Wall Street has added 6% to its headcount this year.
+- Wall Street has gained 5% more from trading fees this year.
++ Wall Street lost 6% of its market value this month.
++ Wall Street gave back 5% of its 2026 gains this week.
++ Wall Street gained 7% to its highest ever this month.
++ Wall Street rallied nearly 7% to its record in the past six sessions.
++ Wall Street gained 7% more this month.
++ Wall Street extended its gains on Friday, up 1.8% for the week.
++ Wall Street gained confidence on Friday, up 1.8% for the week.
+- Wall Street has now lost more than 6% of its staff this year.
+- Wall Street is on track to add 6% more jobs this year.
+- Wall Street has added 4,000 jobs, up 2% from last year.
+- Wall Street has shed 4,000 positions, down 2% from last year.
+- Wall Street has shed 5% of all jobs this year.
+- Wall Street has gained 12% more deals this quarter.
+- Wall Street has lost 6% of its investment bankers this year.
++ Wall Street shed nearly 5% of its market capitalization this month.
++ Wall Street climbed nearly 7% to its loftiest level this month.
++ Wall Street gained 6% more this month.
++ Wall Street recovered 6% of its April losses this week.
++ Wall Street climbed 7% on strong jobs data this month.
++ Wall Street gained 6% more on strong jobs data this month.
++ Wall Street gained 7% from strong jobs data this month.
++ Wall Street recovered 6% of its April losses on strong jobs data this week.
+# … and its analysts' view of one stock.
+- Wall Street has increased its price targets for Micron, up 230% this year.
+- Wall Street has been adding to its bets on Nvidia, up 40% this year.
+- Wall Street has dropped its bearish view of Intel, up 88% this year.
+- Wall Street is losing faith in Nike, down 28% this year.
+- Wall Street has lost patience with Nike, down 28% this year.
+- Wall Street is rallying behind Nvidia, up 40% this year.
+- Wall Street is climbing aboard Palantir, up 130% this year.
+- Wall Street has fallen out of love with Lululemon, down 45% this year.
+
+## Found on the third look (2026-12-31)
+# Wall Street's own move beside somebody else's jobs, traders or deals.
++ Wall Street climbed 7% from its lows as traders bet on rate cuts.
++ This month, Wall Street lost 3% of its value as traders fled chip stocks.
++ Wall Street rallied after the economy added 119,000 jobs, up 1.8% for the week.
++ Wall Street rallied on 119,000 new jobs, up 1.8% for the week.
++ Wall Street gained 7% from the strong jobs report this month.
++ Wall Street gained 6% from the strong bank profits this month.
++ Wall Street climbed 7% from the lows amid deals with China this month.
++ Wall Street climbed 7% to the relief of traders this month.
+# … and its banks' own.
+- Wall Street has added 12% to its bonus pool this year.
+- Wall Street has added 8% to its trading revenue this year.
+- Wall Street has added 20% to its profits this year.
+- Wall Street has added 6% to its pool of bankers this year.
+- Wall Street has added 5% to the payroll this year.
+- Wall Street is set to add 4,000 more jobs this year, up 2% from 2025.
+# What Wall Street "climbed behind" is a cause, whom it "has rallied behind" a stock its analysts like.
++ Wall Street climbed behind strong bank earnings, up 1.8% this week.
++ Wall Street rallied behind a surge in chip stocks, up 3% for the week.
++ Wall Street rallied behind Big Tech, up 3% this month.
+- Wall Street has rallied behind Nvidia, up 40% this year.
+- Wall Street has now moved behind Oracle, up 12% this month.
+- Wall Street has jumped aboard Palantir, up 130% this year.
+# "…, losing F" is said of the sentence's subject, the index.
++ The Nasdaq fell on weak guidance from Nvidia, losing 2.4% this week.
++ The S&P 500 rose on strong earnings from JPMorgan, gaining 1.8% this week.
++ The Dow climbed on gains in Boeing, adding 1.7% this week.
+# Capitals that name no company, and the companies that begin like them.
++ The S&P 500 climbed on a surprise drop in CPI, up 1.8% this week.
++ The S&P 500 rose on a surprise drop in PCE, up 1.1% this week.
++ The Nasdaq climbed on a surprise drop in PPI, up 2.2% this week.
++ The Dow gained on a surprise rise in GDP, up 1.4% this week.
++ The S&P 500 slipped on a jump in WTI, down 1.2% this week.
++ The S&P 500 climbed on a drop in VIX, up 1.8% this week.
++ The S&P 500 climbed on strong numbers from ISM, up 1.1% this week.
++ Stocks climbed on strong earnings in Q3, up 2.1% this month.
++ The S&P 500 climbed on a rally in Shanghai, up 1.8% this week.
+- The S&P 500 rose on gains in Shanghai Electric, up 9% this year.
+- The S&P 500 rose on gains in Toronto-Dominion, up 45% this year.
+- The S&P 500 rose on gains in Q2 Holdings, up 20% this year.
+# A country's or a city's own rally.
++ Shanghai's 18% rally this year has carried the CSI 300 past 4,800.
++ Toronto's 21% gain this year has lifted the S&P/TSX to a record.
++ Mumbai's 9% rally this year has taken the Sensex past 90,000.
++ Australia's 7% gain this year has carried the S&P/ASX 200 past 8,900.
++ Sydney's 7% gain this year has carried the S&P/ASX 200 to a record.

@@ -313,20 +313,12 @@ struct RecentActivitiesSection: View {
             // Activity list
             if congressExpanded {
                 ScrollView {
-                    LazyVStack(spacing: AppSpacing.sm) {
-                        ForEach(displayedActivities) { activity in
-                            CongressActivityRow(activity: activity)
-                        }
-                    }
+                    congressRows(displayedActivities)
                 }
                 .scrollIndicators(.visible)
                 .frame(maxHeight: expandedListHeight)
             } else {
-                LazyVStack(spacing: AppSpacing.sm) {
-                    ForEach(displayedActivities) { activity in
-                        CongressActivityRow(activity: activity)
-                    }
-                }
+                congressRows(displayedActivities)
             }
 
             // Show more / Show less button
@@ -337,6 +329,24 @@ struct RecentActivitiesSection: View {
                 ) {
                     congressExpanded.toggle()
                 }
+            }
+        }
+    }
+
+    /// The rows, with a line before the first one that is older than what the totals above count.
+    private func congressRows(_ activities: [CongressActivity]) -> some View {
+        let summary = data.congressActivities.summary
+        let firstOlder = activities.first(where: summary.isOlder)?.id
+
+        return LazyVStack(alignment: .leading, spacing: AppSpacing.sm) {
+            ForEach(activities) { activity in
+                if activity.id == firstOlder {
+                    Text("Older trades, not in the totals")
+                        .font(AppTypography.labelSmall)
+                        .foregroundColor(AppColors.textMuted)
+                        .padding(.top, AppSpacing.xs)
+                }
+                CongressActivityRow(activity: activity)
             }
         }
     }

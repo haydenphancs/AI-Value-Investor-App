@@ -44,8 +44,8 @@ enum CompanyNameFormatter {
 
     /// Trailing "connector" tokens that can be left orphaned once a suffix that
     /// followed them is removed (e.g. the "de" in a Mexican "S.A.B. de C.V.",
-    /// or the "&" in "Tiffany & Co.").
-    private static let orphanConnectors: Set<String> = ["de", "of", "and", "&"]
+    /// or the "&" in "Tiffany & Co."), or the dash before a share class.
+    private static let orphanConnectors: Set<String> = ["de", "of", "and", "&", "-", "–", "—"]
 
     /// Whole-word phrases that begin an exchange security-type / share-class
     /// descriptor. Everything from the first match onward is dropped. Matching is

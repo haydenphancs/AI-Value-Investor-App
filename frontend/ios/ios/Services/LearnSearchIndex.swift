@@ -157,7 +157,11 @@ struct LearnSearchIndex {
     private static let smallWords: Set<String> = [
         "a", "an", "and", "are", "at", "by", "can", "do", "does", "for", "how", "i", "if", "in", "is",
         "it", "mean", "my", "of", "on", "or", "should", "that", "the", "to", "vs", "what", "whats",
-        "when", "why", "with", "work", "you", "your"
+        "when", "why", "with", "work", "you", "your",
+        // The rest of a question. Not "learn" or "where": a heading of a book needs each of them.
+        "about", "define", "definition", "did", "explain", "explained", "happen", "happened",
+        "importance", "important", "me", "meaning", "means", "read", "reading", "tell", "understand",
+        "understanding", "was", "were", "who", "whos", "works"
     ]
 
     /// The words of a page, with "pe" for its "P/E" and "sp" for its "S&P": people type them so.

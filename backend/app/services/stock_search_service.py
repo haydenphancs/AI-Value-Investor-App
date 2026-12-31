@@ -586,6 +586,13 @@ def get_active_listings() -> Optional[Dict[str, str]]:
     return None
 
 
+def peek_active_name(symbol: str) -> Optional[str]:
+    """The name in the directory this process already holds, however old. Never a read, and never
+    schedules one (names do not move)."""
+    entry = _cache.get(_DIRECTORY_KEY)
+    return entry[1].get(symbol) if entry is not None else None
+
+
 def get_fresh_active_listings() -> Optional[Dict[str, str]]:
     """`get_active_listings`, but None unless the held copy is within `_FRESH_TTL` (2 h).
 

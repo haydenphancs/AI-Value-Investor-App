@@ -196,7 +196,11 @@ def test_no_hand_rolled_back_swipe(screen: str):
     assert "translation.width > 100" not in src, (
         f"{screen}: the hand-rolled back-swipe is back. A bare DragGesture on the screen "
         f"arbitrates with the ScrollView's pan on every flick. Use `.backSwipe {{ … }}`.")
-    assert ".backSwipe {" in src, (
+    # The narrow edge on an asset's page (2026-12-31): the key figures scroll sideways from 16 pt
+    # in, and dragging their row back to its first figure closed the page.
+    has_sideways_row = screen in [s for s, _ in _DETAIL_SCREENS]
+    swipe = ".backSwipe(edgeWidth: BackSwipe.narrowEdgeWidth) {" if has_sideways_row else ".backSwipe {"
+    assert swipe in src, (
         f"{screen}: swipe-to-go-back is gone entirely. These screens set "
         f"`.navigationBarHidden(true)`, which disables the system interactive-pop gesture, so "
         f"removing this leaves no way back except the button.")

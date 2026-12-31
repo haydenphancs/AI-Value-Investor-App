@@ -635,7 +635,10 @@ _RULE_LISTS = (
     """private static let smallWords: Set<String> = [
         "a", "an", "and", "are", "at", "by", "can", "do", "does", "for", "how", "i", "if", "in", "is",
         "it", "mean", "my", "of", "on", "or", "should", "that", "the", "to", "vs", "what", "whats",
-        "when", "why", "with", "work", "you", "your"
+        "when", "why", "with", "work", "you", "your",
+        "about", "define", "definition", "did", "explain", "explained", "happen", "happened",
+        "importance", "important", "me", "meaning", "means", "read", "reading", "tell", "understand",
+        "understanding", "was", "were", "who", "whos", "works"
     ]""",
     """private static let apostrophes: Set<Character> = ["'", "’", "‘", "ʼ", "`", "´"]""",
 )

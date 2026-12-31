@@ -182,7 +182,7 @@ struct NewsSentimentTrendChart: View {
                 .lineStyle(StrokeStyle(lineWidth: 1))
         }
         // End padding on 30D only: its newest label is centred under today's bar and runs past
-        // the bar's right edge (see `xAxis`); the padding keeps it clear of the y-axis column.
+        // the bar's right edge (see `dateRow`); the padding keeps it clear of the y-axis column.
         .chartXScale(domain: domain, range: .plotDimension(startPadding: 0, endPadding: xEndPadding))
         .chartYScale(domain: Double(-peak)...Double(peak))
         .chartPlotStyle { plot in plot.clipped() }
@@ -201,6 +201,9 @@ struct NewsSentimentTrendChart: View {
         }
         .chartOverlay { proxy in
             GeometryReader { geo in
+                if trend.window != .quarter, let plot = proxy.plotFrame {
+                    dateRow(proxy: proxy, plot: geo[plot], height: geo.size.height)
+                }
                 Rectangle()
                     .fill(.clear)
                     .contentShape(Rectangle())
@@ -297,48 +300,44 @@ struct NewsSentimentTrendChart: View {
     }
 
     private var xAxis: some AxisContent {
-        AxisMarks(values: axisDates) { value in
-            // 7D and 30D ticks sit at each day's NOON (`axisDatesUnsorted`), and `.top` centres
-            // the label under its bar. Never `centered: true`: a centred label sits between its
-            // tick and the NEXT one, today's tick has no next one, and Charts dropped today's
-            // label — the newest bar had no day under it (review 2026-10-08).
-            //
-            // 30D used to put today's tick at MIDNIGHT anchored `.topTrailing`, so "Oct 10"
-            // ended at the left edge of today's bar — read as Oct 7–9 — and, reaching back
-            // into "Oct 3", got that label dropped (review 2026-10-10). Centred at noon, the
-            // rest of today's label runs past the plot end, into `xEndPadding`, not the y-axis
-            // column (where an un-anchored label was once cut to "S"). 90D keeps month starts,
-            // labelled from the tick rightwards, and drops ticks near the end instead.
-            //
-            // Greedy collision resolution with today's tick placed FIRST: at large Dynamic
-            // Type, on a 375 pt phone or in a locale with longer month names, the trailing
-            // label can reach back into the today-7 label, and the neighbour is the one
-            // dropped — never today's.
-            AxisValueLabel(
-                format: axisFormat,
-                centered: false,
-                anchor: labelAnchor(),
-                collisionResolution: .greedy(
-                    priority: value.index == value.count - 1 ? 1 : 0,
-                    minimumSpacing: 4
-                )
-            )
-            .font(AppTypography.caption)
-            .foregroundStyle(AppColors.textMuted)
+        AxisMarks(values: axisDates) { _ in
+            // 90D: a month's name starts at its first day, the default place. On 7D and 30D the
+            // label is invisible and only keeps the row's height: `dateRow` draws the dates.
+            AxisValueLabel(format: axisFormat)
+                .font(AppTypography.caption)
+                .foregroundStyle(trend.window == .quarter ? AppColors.textMuted : Color.clear)
         }
     }
 
-    /// `.top` centres a 7D / 30D label on its noon tick; nil (90D) starts a month label at its
-    /// month-start tick.
-    private func labelAnchor() -> UnitPoint? {
-        if trend.window == .week { return .top }
-        return trend.window == .month ? .top : nil
+    /// The 7D and 30D dates, each centred under its bar: a tick is the NOON of its day
+    /// (`axisDatesUnsorted`), the middle of a `unit: .day` bar.
+    ///
+    /// Drawn here and not by Charts, which has put these labels in three wrong places: between two
+    /// ticks (`centered: true`), under the days before (`.topTrailing`), and, on iOS 27, which starts
+    /// a label AT its tick whatever its `anchor` says, about two days late and without today's
+    /// ("Dec 2" stood under December 4, 2026-12-31). A label that is too wide shrinks; none is
+    /// dropped. Today's runs past the plot's end, into `xEndPadding`.
+    private func dateRow(proxy: ChartProxy, plot: CGRect, height: CGFloat) -> some View {
+        let dates: [Date] = axisDates
+        let ticks: [CGFloat] = dates.compactMap { proxy.position(forX: $0) }
+        let slot: CGFloat = ticks.count > 1 ? max(ticks[1] - ticks[0] - 4, 0) : plot.width
+        return ForEach(dates, id: \.self) { date in
+            if let x = proxy.position(forX: date) {
+                Text(date, format: axisFormat)
+                    .font(AppTypography.caption)
+                    .foregroundStyle(AppColors.textMuted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: slot)
+                    .position(x: plot.minX + x, y: (plot.maxY + height) / 2)
+            }
+        }
     }
 
     /// Explicit tick dates, counted back from the trend's own "today" (`asOf`) so the newest
     /// label is always the window's last day: every day for 7D and every 7th day for 30D, both
     /// at noon (the middle of the day's bar), and each month start for 90D. Returned OLDEST
-    /// FIRST, so the collision priority's "last index" is today's tick.
+    /// FIRST: `dateRow` reads a label's room from the first two.
     private var axisDates: [Date] {
         axisDatesUnsorted.sorted()
     }

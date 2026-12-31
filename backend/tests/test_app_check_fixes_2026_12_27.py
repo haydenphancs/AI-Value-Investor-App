@@ -821,3 +821,12 @@ def test_an_add_says_whether_the_ticker_was_there_before(wired, listed, tapped, 
     assert (answer["ticker"], answer["already_tracked"]) == (stored, was_there)
     if not was_there:       # what the app needs to take exactly this one off again
         assert answer["asset_type"] == ("crypto" if stored == "BTCUSD" else "stock")
+
+
+@pytest.mark.parametrize("listed", [[], ["AAPL"]])
+@pytest.mark.parametrize("in_group", [True, False, None])
+def test_an_add_says_whether_the_ticker_reached_the_active_group(wired, monkeypatch, listed, in_group):  # noqa: F811
+    from app.api.v1.endpoints import watchlist
+
+    monkeypatch.setattr(watchlist, "_write_through_to_active_portfolio", lambda *_a: in_group)
+    assert _post_watchlist(_Watchlist(listed), "AAPL")["in_active_group"] is in_group

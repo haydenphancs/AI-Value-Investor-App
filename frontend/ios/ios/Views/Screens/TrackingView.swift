@@ -162,6 +162,8 @@ struct TrackingContentView: View {
                     isInWatchlist: { ticker in viewModel.isOnWatchlist(ticker) },
                     onAddToWatchlist: { result in viewModel.addTickerFromSearch(result) }
                 )
+                .errorPresentationHost()   // a star that could not save says so above the sheet
+                .environment(\.appState, appState)
             }
         }
     }
@@ -345,6 +347,8 @@ struct TrackingContentViewWithBinding: View {
                     isInWatchlist: { ticker in viewModel.isOnWatchlist(ticker) },
                     onAddToWatchlist: { result in viewModel.addTickerFromSearch(result) }
                 )
+                .errorPresentationHost()   // a star that could not save says so above the sheet
+                .environment(\.appState, appState)
             }
         }
         // This tab is the most exposed of the four. ⚠️ This note used to say watchlist and

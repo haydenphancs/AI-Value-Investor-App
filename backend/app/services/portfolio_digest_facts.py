@@ -1804,7 +1804,9 @@ def _drivers(now: AxisRead, then: AxisRead, baseline: Baseline, read: SnapshotRe
              direction: int) -> Tuple[Driver, ...]:
     """What moved a point the way it moved (`direction` +1 / -1), largest effect first, at
     most `DRIVERS_PER_AXIS`. Only causes that push the SAME way are named, so a sentence never
-    reads against the change. A weight shift is named only when nothing else explains it."""
+    reads against the change. One weight shift, the largest, is named when nothing else explains
+    the move, or when it did more than any company's own rating and the companies did not do half
+    of the move (2026-12-31: INTC cut from 22% to 2% did nine tenths, and JNJ was named)."""
     then_mean = then.score if then.score is not None else _mean(then.ratings)
     if then_mean is None:
         return ()
@@ -1834,17 +1836,21 @@ def _drivers(now: AxisRead, then: AxisRead, baseline: Baseline, read: SnapshotRe
             continue
         if push == direction and size > 0:
             found.append((size, t, d))
-    # The largest effect first; a weight shift only when nothing else explains the move, and
-    # then the LARGEST one (2026-12-12 review: the first one in weight order was named).
-    pool = found or sorted(shifts, key=lambda x: (-x[0], x[1]))[:1]
-    pool.sort(key=lambda x: (-x[0], x[1]))
-    return tuple(d for _, _, d in pool[:DRIVERS_PER_AXIS])
+    found.sort(key=lambda x: (-x[0], x[1]))
+    # The LARGEST shift (2026-12-12 review: the first one in weight order was named). Never beside
+    # an amount that was added or removed: that alone shrinks every other share.
+    shift = min(shifts, key=lambda x: (-x[0], x[1]), default=None)
+    if shift and (not found or (shift[0] > found[0][0]
+                                and all(d.kind == DRIVER_RATING for _, _, d in found)
+                                and not _by_companies(now, then, direction))):
+        return (shift[2],)
+    return tuple(d for _, _, d in found[:DRIVERS_PER_AXIS])
 
 
 def _by_companies(now: AxisRead, then: AxisRead, direction: int) -> bool:
     """Whether the companies' own ratings did at least half of a point's move. The rest is the
-    portfolio's: an amount added, cleared or changed (`_drivers` names a changed weight only when
-    nothing else moved, so its first driver alone does not tell)."""
+    portfolio's: an amount added, cleared or changed. `_drivers` asks it too, so its first driver
+    alone does not tell."""
     now_mean = now.score if now.score is not None else _mean(now.ratings)
     then_mean = then.score if then.score is not None else _mean(then.ratings)
     before = {t: r for t, _, r in then.ratings if r}

@@ -1382,9 +1382,9 @@ def test_a_failed_technical_fetch_is_recoverable(vm):
     screen, with no gesture anywhere in the app able to recover it."""
     code = _swift_code(_IOS / "ViewModels" / f"{vm}.swift")
 
-    retry = _func_body(code, "func retryTechnicalAnalysis()")
+    retry = _func_body(code, "func retryTechnicalAnalysis(keepingHeld: Bool = false)")
     assert "isTechnicalLoaded = false" in retry, f"{vm} retry does not clear the terminal flag"
-    assert "fetchTechnicalAnalysis()" in retry
+    assert "fetchTechnicalAnalysis(keepingHeld: keepingHeld)" in retry
 
     refresh = _func_body(code, "func refresh()")
     assert "retryTechnicalAnalysis()" in refresh, \
@@ -1392,7 +1392,7 @@ def test_a_failed_technical_fetch_is_recoverable(vm):
 
     # And the failure must be CLASSIFIED, so the tab can tell "no data for this asset"
     # (the backend 404s) from "the fetch failed" — a retry button on the former lies.
-    fetch = _func_body(code, "func fetchTechnicalAnalysis()")
+    fetch = _func_body(code, "func fetchTechnicalAnalysis(keepingHeld: Bool = false)")
     assert "technicalUnavailableMessage" in fetch
     assert "technicalIsRetryable" in fetch
 

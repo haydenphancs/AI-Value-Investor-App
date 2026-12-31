@@ -189,7 +189,9 @@ struct AppError: Error {
     let analyticsCode = "test"
 }
 __APIERROR__
-struct WatchlistAddResponseDTO { let ticker: String; let assetType: String?; let alreadyTracked: Bool? }
+struct WatchlistAddResponseDTO {
+    let ticker: String, assetType: String?, alreadyTracked: Bool?, inActiveGroup: Bool?
+}
 enum APIEndpoint {
     case addToWatchlist(stockId: String, assetType: String?)
     case removeFromWatchlist(stockId: String, assetType: String?)
@@ -207,10 +209,11 @@ struct URLError: Error {
 }
 enum ChatViewModel { __NEVERSENT__ }
 
-enum Fault: CaseIterable { case none, answerLost, halfStored, failed, offline }
+enum Fault: CaseIterable { case none, answerLost, halfStored, groupMissed, failed, offline }
 
 /// The server's rules (`watchlist.py`): a new ticker lands on the watchlist and in the active group, one of
 /// another group is put in the active one as well (200, already tracked), one that is there is refused (409).
+/// When only the group fails, the answer is still a 200, and says so.
 @MainActor final class APIClient {
     static let shared = APIClient()
     var watchlist: Set<String> = [], active: Set<String> = []
@@ -225,10 +228,11 @@ enum Fault: CaseIterable { case none, answerLost, halfStored, failed, offline }
         if fault == .halfStored { watchlist.insert(symbol); throw APIError.serverError(statusCode: 500) }
         let there = active.contains(symbol), known = watchlist.contains(symbol)
         watchlist.insert(symbol)
-        active.insert(symbol)
+        if fault != .groupMissed { active.insert(symbol) }
         if fault == .answerLost { throw APIError.networkError(URLError(.timedOut)) }
         if there { throw APIError.unknown(message: "\(symbol) is already in your watchlist") }
-        return WatchlistAddResponseDTO(ticker: symbol, assetType: type, alreadyTracked: known)
+        return WatchlistAddResponseDTO(ticker: symbol, assetType: type, alreadyTracked: known,
+                                       inActiveGroup: active.contains(symbol))
     }
 
     func request(endpoint: APIEndpoint) async throws {
@@ -387,6 +391,7 @@ _PICK_BUGS = {
     "an-unread-list-clears-it": ("untapped.filter { holds(tickers, $0) != false }",
                                  "untapped.filter { holds(tickers, $0) == true }"),
     "there-but-called-missing": ("notSaved.filter { holds(tickers, $0) != true }", "notSaved"),
+    "saved-on-no-screen": ("if added.inActiveGroup == false {", "if false {"),
     "a-failed-removal-is-silent": ("                removeErrors[symbol] = error\n", ""),
     "a-pick-again-still-named": ("removeErrors.keys.sorted().filter { !isSelected($0) }",
                                  "removeErrors.keys.sorted()"),
@@ -470,12 +475,12 @@ def test_a_mistake_put_back_is_noticed(bug):
 @_SWIFT_ONLY
 def test_every_pick_ends_where_the_person_was_told():
     ran = _run_swift(_picks_program())
-    assert ran.stdout == "DONE 7200\n", f"{ran.stdout[:3000]}\n{ran.stderr[-3000:]}"
+    assert ran.stdout == "DONE 10368\n", f"{ran.stdout[:3000]}\n{ran.stderr[-3000:]}"
 
 
 @_SWIFT_ONLY
 @pytest.mark.parametrize("bug", _PICK_BUGS)
 def test_a_mistake_with_the_picks_is_noticed(bug):
     ran = _run_swift(_picks_program(*_PICK_BUGS[bug]))
-    assert "FAIL|" in ran.stdout and ran.stdout.endswith("DONE 7200\n"), (
+    assert "FAIL|" in ran.stdout and ran.stdout.endswith("DONE 10368\n"), (
         f"{bug}: {ran.stdout[-1500:] or 'did not run'}\n{ran.stderr[-3000:]}")

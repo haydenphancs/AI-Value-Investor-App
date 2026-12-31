@@ -60,9 +60,12 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.services._insider_common import (
+    INSIDER_SPLITS_UNREAD,
     insider_window_cutoff,
     plain_transaction_phrase,
+    restated_share_count,
     share_class_note,
+    splits_since,
 )
 from app.services.asset_class import detect_asset_class
 from app.utils.market_hours import ET
@@ -221,7 +224,7 @@ def _shares_text(value: Optional[float]) -> str:
     return f"{number:,.4f}".rstrip("0").rstrip(".")
 
 
-def _holding_text(h: Any) -> str:
+def _holding_text(h: Any, splits: Any = ()) -> str:
     # The filing date rides on the person's `latest_transaction` line; one per holding was
     # ~20 characters × every balance against the tool-result cap.
     held = "directly" if h.held == "direct" else "indirectly"
@@ -232,6 +235,13 @@ def _holding_text(h: Any) -> str:
         amount = (f"one of {options} shares (the filings do not show which line came last "
                   f"that day)") if options else "an unreported number of shares"
     text = f"{h.security} held {held}: {amount} as of {h.as_of}"
+    counts = [h.shares] if h.shares is not None else (h.possible_shares or [])
+    split = splits_since(h.as_of, splits) if any(counts) else ""
+    if split:
+        now = [restated_share_count(n, h.as_of, splits, price=h.price_to_close, close=1.0,
+                                    filed=h.filed) for n in counts]
+        said = "already" if now == counts else " or ".join(_shares_text(n) for n in now)
+        text += f" ({said} in today's shares, after the {split})"
     lines = getattr(h, "same_balance_lines", None) or 0
     if lines > 1:
         # One entry the rows cannot prove is ONE holding (review F2): say so, never count it.
@@ -257,14 +267,14 @@ def _trade_text(t: Any) -> str:
     return f"{code}: {phrase}" if code else phrase
 
 
-def _person_view(p: Any) -> Dict[str, Any]:
+def _person_view(p: Any, splits: Any = ()) -> Dict[str, Any]:
     view: Dict[str, Any] = {"name": p.name, "role": p.role}
     when = p.latest_transaction_date
     if p.latest_filing_date and p.latest_filing_date != when:
         when += f" (filed {p.latest_filing_date})"
     trades = [_trade_text(t) for t in p.latest_trades]
     view["latest_transaction"] = when + (": " + "; ".join(trades) if trades else "")
-    view["holdings"] = [_holding_text(h) for h in p.holdings] or [
+    view["holdings"] = [_holding_text(h, splits) for h in p.holdings] or [
         "no holding balance could be read from this person's filings in the period"
     ]
     if p.holdings_not_shown:
@@ -286,7 +296,15 @@ def _insiders_block(detail: Any) -> Dict[str, Any]:
         )
     if holdings.covers_filings_since:
         block["covers_filings_since"] = holdings.covers_filings_since
-    block["people"] = [_person_view(p) for p in holdings.insiders]
+    splits = detail.share_splits
+    block["people"] = [_person_view(p, splits) for p in holdings.insiders]
+    oldest = min((p.latest_transaction_date for p in holdings.insiders), default="")
+    split = splits_since(oldest, splits)
+    if split:
+        block["share_splits"] = (
+            f"{split}. State a holding from before it in today's shares. A transaction dated "
+            f"before it stands as filed: in the shares of its day, or in today's where that day's "
+            f"holding is already in them.")
     # Everyone left out is NAMED (finding 7): a question about one of them must read "not
     # loaded", never "no filing of theirs was found". `_fit` adds the people it drops in front.
     cut = list(holdings.insiders_not_shown_names or [])
@@ -571,7 +589,8 @@ def _with_newest_float(sym: str, resp: Any, short_interest: Any) -> Any:
     """``resp`` with the float figures the app's own screens show (`free_float`, 2026-12-28), as a
     copy: the Holders build is kept for a day, and the stock page can hold a newer reading. All
     four figures come from that one reading. A reading that cannot be right (a float from before
-    new shares were issued) is left out here as it is there: the float block then says so."""
+    new shares were issued) is left out here as it is there, and with it the insiders' percent
+    worked out on it: the float block then says so."""
     from app.services.free_float import float_row_problem, newest_float_row
     from app.services.holders_service import _float_stamps
 
@@ -585,10 +604,21 @@ def _with_newest_float(sym: str, resp: Any, short_interest: Any) -> Any:
         })
         stamps = _float_stamps(row)
         problem = float_row_problem(row, short_interest, detail.company_shares)
+        breakdown = getattr(resp, "shareholder_breakdown", None)
+        if problem is None and getattr(breakdown, "insiders_unknown", False) and (
+                _finite(row.get("outstandingShares")) == _finite(detail.outstanding_shares)):
+            # The build refused this count for another sign than the short interest, which can be
+            # missing here: the 13F filers alone hold more (NuScale's 134M of 411M shares).
+            problem = "refused by the Holders build"
+        changed: Dict[str, Any] = {}
         if problem is not None:
             logger.info("chat tool check_ownership_filings: %s float left out (%s)", sym, problem)
             stamps = dict.fromkeys(stamps)
-        return resp.model_copy(update={"ownership_detail": detail.model_copy(update=stamps)})
+            if breakdown is not None:
+                changed["shareholder_breakdown"] = breakdown.model_copy(
+                    update={"insiders_percent": 0.0, "insiders_unknown": True})
+        changed["ownership_detail"] = detail.model_copy(update=stamps)
+        return resp.model_copy(update=changed)
     except Exception as e:  # noqa: BLE001 — four figures, never the answer
         logger.warning("chat tool check_ownership_filings: %s step=newest_float: %s: %s",
                        sym, type(e).__name__, e, exc_info=True)
@@ -773,7 +803,13 @@ def _institutions_block(resp: Any, degraded: List[str]) -> Dict[str, Any]:
             "shares outside the public float (insiders and other strategic holders): 100 minus "
             "free_float_percent in the float block")
         if known:
-            block["public_and_other_percent"] = _percent(breakdown.public_other_percent)
+            # The build's own figure (the tab's), unless the float moved since: the three then
+            # no longer add up to 100, and the rest is worked out on the newer insiders figure.
+            # 0.06 is the rounding of the tab's one decimal.
+            moved = abs(block["insiders_percent"] - breakdown.insiders_percent) > 0.06
+            block["public_and_other_percent"] = _percent(
+                max(0.0, 100.0 - block["insiders_percent"] - breakdown.institutions_percent)
+                if moved else breakdown.public_other_percent)
     elif "Shares float" not in degraded and breakdown.insiders_percent > 0:
         block["insiders_percent"] = _percent(breakdown.insiders_percent)
         block["insiders_percent_basis"] = "shares outside the public float (insiders and other strategic holders)"
@@ -1032,11 +1068,13 @@ class _InsiderView:
     """The insider side of one Holders build — its read of the filings (`ownership_detail`),
     its insider chart (`insider_data`) and its activity list (`recent_activities` carrying
     ONLY `insider_activities`: never the untiered congressional rows) — readable by
-    `_insider_activity_block` exactly as a `HoldersResponse` is."""
+    `_insider_activity_block` exactly as a `HoldersResponse` is. `splits_unread`: a look-up for
+    splits failed in that build, so its share counts may be from before one."""
 
-    __slots__ = ("ownership_detail", "insider_data", "recent_activities")
+    __slots__ = ("ownership_detail", "insider_data", "recent_activities", "splits_unread")
 
-    def __init__(self, resp: Any) -> None:
+    def __init__(self, resp: Any, splits_unread: bool = False) -> None:
+        self.splits_unread = splits_unread
         self.ownership_detail = getattr(resp, "ownership_detail", None)
         smart = getattr(resp, "insider_data", None)
         if hasattr(smart, "model_copy"):
@@ -1092,11 +1130,13 @@ def _activity_source(sym: str, resp: Any, detail: Any) -> Tuple[Any, Optional[st
     return resp, _ACTIVITY_OLDER_READ
 
 
-def _kept_for(detail: Any) -> int:
+def _kept_for(detail: Any, view: Optional[_InsiderView] = None) -> int:
     """How long a forced read is kept: a day — or, when it lost a page of the feed (people
-    may be missing), only until the next probe, which then retries the rebuild."""
+    may be missing) or a look-up for splits, only until the next probe, which then retries the
+    rebuild."""
     complete = getattr(getattr(detail, "insider_holdings", None), "complete", True)
-    return _FRESH_SECONDS if complete is not False else _PROBE_AFTER_SECONDS
+    whole = complete is not False and not (view is not None and view.splits_unread)
+    return _FRESH_SECONDS if whole else _PROBE_AFTER_SECONDS
 
 
 def _newest_read(sym: str, detail: Any) -> Any:
@@ -1105,7 +1145,7 @@ def _newest_read(sym: str, detail: Any) -> Any:
     kept = _fresh_reads.get(sym)
     if kept is not None:
         kept_at = _built_at(kept)
-        if kept_at is None or _age_seconds(kept_at) > _kept_for(kept):
+        if kept_at is None or _age_seconds(kept_at) > _kept_for(kept, _fresh_views.get(sym)):
             _forget_read(sym)
             kept = None
     if not _has_insiders(detail):
@@ -1207,7 +1247,8 @@ async def _check_and_rebuild(holders: Any, sym: str, best: Any) -> Tuple[Any, Op
     elif fresh is not None:
         # The rebuild's insider chart and activity list are kept WITH its read, so the
         # activity windows describe the same filings as the insiders list (review, 10-08).
-        _remember_read(sym, fresh_detail, _InsiderView(fresh))
+        _remember_read(sym, fresh_detail, _InsiderView(
+            fresh, splits_unread=INSIDER_SPLITS_UNREAD in (fresh_degraded or [])))
         if fresh_degraded:
             logger.info("chat tool check_ownership_filings: %s rebuilt with its insider filings "
                         "but degraded elsewhere (%s) — kept for chat", sym, ", ".join(fresh_degraded))

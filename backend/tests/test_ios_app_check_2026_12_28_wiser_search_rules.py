@@ -56,6 +56,15 @@ _FINDS = {
     "What’s a moat?": _MOATS,
     "risk vs reward": ["Risk and Reward are Linked"],
     "how do dividends work": ["Assessing Management & Dividends", "Key Statistics"],
+    # 2026-12-31: a question in other words found nothing, though its topic alone did.
+    "tell me about etfs": ["ETFs 101", "Navigating the ETF Minefield"],
+    "what was the ftx collapse": ["The FTX Collapse"],
+    "what happened to ftx": ["The FTX Collapse"],
+    "who was benjamin graham": ["The Intelligent Investor"],
+    "why is cash flow important": ["Cash Flow is King"],
+    "how to read a balance sheet": ["The Balance Sheet"],
+    "balance sheet explained": ["The Balance Sheet"],
+    "moat meaning": ["Economic Moats"],
     # What a lesson says, and what an article is about.
     "debt": ["Compound Interest", "The Balance Sheet", "Red Flags"],
     "free cash flow": ["Cash Flow is King"],
@@ -520,6 +529,7 @@ _BUGS = {
     "etfs-is-no-etf": ("guard stem.count >= 4 || isShortPlural else", "guard stem.count >= 4 else"),
     # Small words.
     "a-question-finds-nothing": ("let typed = telling.isEmpty ? all : telling", "let typed = all"),
+    "tell-me-is-a-topic": ('"reading", "tell", "understand"', '"reading", "understand"'),
     "how-is-in-every-text": ("} else if !telling.isEmpty,\n                      Self.matches(",
                              "} else if Self.matches("),
     "the-lists-every-title": ('let isThe = typed.allSatisfy { "the".hasPrefix($0) }', "let isThe = false"),

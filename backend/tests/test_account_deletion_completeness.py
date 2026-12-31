@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 import json
+from types import SimpleNamespace
 
 from fastapi import HTTPException
 
@@ -289,6 +290,53 @@ async def test_a_storage_failure_keeps_the_auth_row(op):
 async def test_auth_step_failure_surfaces_as_a_structured_500():
     sb = FakeSupabase(fail={"auth": "boom"})
     _assert_incomplete(await _delete(sb))
+
+
+class _GoTrueError(Exception):
+    def __init__(self, code):
+        super().__init__(code or "no code")
+        self.code = code
+
+
+class AuthRetryableError(_GoTrueError):
+    """The SDK's name for an answer that never came: the client waits five seconds."""
+
+    def __init__(self):
+        super().__init__(None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raised, asked, gone", [
+    (_GoTrueError("user_not_found"), None, True),               # a second Delete overlapped
+    (AuthRetryableError(), _GoTrueError("user_not_found"), True),   # the answer was lost
+    (AuthRetryableError(), None, False),                        # it is still there
+    (AuthRetryableError(), AuthRetryableError(), False),        # nobody can tell
+    (_GoTrueError(None), _GoTrueError("user_not_found"), True),     # a gateway's error page (520)
+    (_GoTrueError(None), None, False),
+    (_GoTrueError("not_admin"), _GoTrueError("user_not_found"), False),
+])
+async def test_a_deletion_that_went_through_is_never_answered_its_still_here(raised, asked, gone):
+    """2026-12-31: every error of the last step was answered "so it's still here", also when the
+    account was gone, and the next try could only fail."""
+    sb = FakeSupabase()
+    questions = []
+
+    def delete_user(_user_id):
+        raise raised
+
+    def get_user_by_id(user_id):
+        questions.append(user_id)
+        if asked is not None:
+            raise asked
+        return SimpleNamespace(user=SimpleNamespace(id=user_id))
+
+    sb.auth.admin = SimpleNamespace(delete_user=delete_user, get_user_by_id=get_user_by_id)
+    answer = await _delete(sb)
+    if gone:
+        assert answer == {"deleted": True}
+    else:
+        _assert_incomplete(answer)
+    assert questions == ([_USER_ID] if raised.code is None else []), "a code of GoTrue's is an answer"
 
 
 # ── A dropped table must not break deletion ───────────────────────────────────

@@ -29,6 +29,7 @@ import math
 import re
 from bisect import bisect_right
 from datetime import date, datetime, timedelta, timezone
+from fractions import Fraction
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -777,6 +778,19 @@ def share_class_multiple(symbol: object, security_name: object) -> float:
     return units[token] / units[own_class]
 
 
+def insider_percent_base(symbol: object, listed: Any, company: Any) -> float:
+    """The share count an insider's holding is a percent of; 0.0 when it is not known.
+
+    `listed` is FMP's own count, the one behind every other ownership percent. An issuer whose
+    classes differ is the exception: a holding there is stated in ONE class's terms
+    (`share_class_multiple`) while that count leaves the other class out, so Buffett's estate
+    read 19.5% of Berkshire where it holds 12.8%. There it is the whole `company`'s count."""
+    whole = _finite_number(company) or 0.0
+    if symbol_share_class(symbol) is not None and whole > 0:
+        return whole
+    return max(_finite_number(listed) or 0.0, 0.0)
+
+
 #: How `insider_row_value` reached a row's dollars.
 VALUE_FILED = "filed"
 VALUE_ESTIMATED = "estimated"
@@ -925,6 +939,22 @@ def split_steps(splits: Any) -> List[Tuple[str, float]]:
     return [(day.isoformat(), ratio) for day, ratio in out]
 
 
+def splits_since(day: Any, splits: Any) -> str:
+    """The `split_steps` after `day` in words ("10-for-1 split of 2025-11-17"), the ones
+    `restated_share_count` multiplies a count of that day by; "" for none."""
+    day = str(day or "")[:10]
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        return ""
+    named = []
+    for on, ratio in split_steps(splits):
+        if day < on:
+            shares = Fraction(ratio).limit_denominator(1000)
+            named.append(f"{shares.numerator}-for-{shares.denominator} split of {on}")
+    return " and the ".join(named)
+
+
 def restated_share_count(
     shares: Any,
     trade_date: Any,
@@ -932,30 +962,37 @@ def restated_share_count(
     *,
     price: Optional[float] = None,
     close: Optional[float] = None,
+    filed: Any = None,
 ) -> float:
     """A share count from `trade_date` in TODAY's shares: multiplied by every split dated after
     that day (a trade on a split's first session is already on the new count).
 
     For share COUNTS only. A filed dollar amount is count x price as filed, which no split
-    changes. A Form 4 filed after a split may already state the trade in new shares: with the
-    row's filed `price` and that day's split-adjusted `close`, a price that sits nearer the close
-    than the close times the split is left alone. An unreadable count or date changes nothing."""
+    changes. A Form 4 filed after a split may already state the trade in new shares: the row's
+    `price` beside that day's split-adjusted `close` tells, and only splits between the trade
+    and the `filed` day are in question (any later one when that day is unknown). An unreadable
+    count or date changes nothing."""
     count = _finite_number(shares) or 0.0
     day = str(trade_date or "")[:10]
     try:
         date.fromisoformat(day)
     except ValueError:
         return count
-    factor = 1.0
+    known = str(filed or "")[:10]
+    if known < day:
+        known = ""                   # none, or a typo: nobody files before the trade
+    factor = after_filing = 1.0
     for split_day, ratio in split_steps(splits):
         if day < split_day:
             factor *= ratio
+            if known and known < split_day:
+                after_filing *= ratio
+    if factor != after_filing and price and close and price > 0 and close > 0:
+        seen = math.log(price / close)
+        if abs(seen - math.log(after_filing)) < abs(seen - math.log(factor)):
+            factor = after_filing
     if factor == 1.0:
         return count
-    if price and close and price > 0 and close > 0:
-        seen = math.log(price / close)
-        if abs(seen) < abs(seen - math.log(factor)):
-            return count
     out = count * factor
     return out if math.isfinite(out) else count
 
@@ -983,6 +1020,7 @@ def insider_row_shares(
         shares, day, splits,
         price=price / multiple if price else None,
         close=close_on(day) if close_on is not None else None,
+        filed=_filing_date(row),
     )
 
 
@@ -991,19 +1029,23 @@ def insider_row_shares(
 _BASIS_UP, _BASIS_DOWN = 1.2, 0.84
 #: No nameable split moves a price this far (the classifier stops at 1-for-100).
 _BASIS_UNNAMED = 50.0
+#: The families filed at the day's market price. An award's or a gift's price is 0, an exercise's
+#: the option's strike.
+_MARKET_PRICED = frozenset({
+    "purchase", "sale", "sale_option_exercise", "sale_award_settlement", "tax_withholding"})
 
 
 def _basis_gaps(
     rows: Any, close_on: Callable[[str], Optional[float]], symbol: object,
 ) -> List[Tuple[str, float]]:
-    """(day, filed price / that day's split-adjusted close) of every open-market line in the
-    window whose price is off its close by a split's size."""
+    """(day, filed price / that day's split-adjusted close) of every line in the window that was
+    filed at a market price (`_MARKET_PRICED`) off its close by a split's size."""
     cutoff = insider_window_cutoff()
     out: List[Tuple[str, float]] = []
     for row in rows if isinstance(rows, (list, tuple)) else []:
         if not isinstance(row, dict) or not is_equity_line(row.get("securityName")):
             continue
-        if not is_informative(classify_insider_transaction(row.get("transactionType") or "")):
+        if transaction_family(row.get("transactionType")) not in _MARKET_PRICED:
             continue
         day, price = insider_row_date(row), _finite_number(row.get("price"))
         if day < cutoff or not price or price <= 0:
@@ -1015,6 +1057,11 @@ def _basis_gaps(
         if ratio >= _BASIS_UP or ratio <= _BASIS_DOWN:
             out.append((day, ratio))
     return out
+
+
+#: What a Holders build lists as degraded when a look-up for splits failed: its insiders' share
+#: counts may be from before one. Neither the build nor the chat keeps it for a day.
+INSIDER_SPLITS_UNREAD = "Insider share basis"
 
 
 def split_lookup_needed(rows: Any, closes: Iterable[Tuple[Any, Any]], symbol: object = "") -> bool:

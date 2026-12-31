@@ -33,6 +33,9 @@ struct AppSettingsView: View {
     @State private var showConfirmIdentity = false
     /// The proof that sheet obtained, spent when the sheet has finished closing.
     @State private var confirmedProof: String?
+    /// The confirm step found no such account on the server: whose it was.
+    @State private var goneAccount: GoneAccount?
+    private struct GoneAccount { let id: String? }
     /// "Sign out of all devices" (migration 214): its confirmation, in-flight guard and failure.
     @State private var showSignOutEverywhereConfirmation = false
     @State private var isSigningOutEverywhere = false
@@ -140,17 +143,25 @@ struct AppSettingsView: View {
             // while the sheet was still closing, when nothing can be presented. No proof, no
             // deletion, so Cancel does nothing.
             .sheet(isPresented: $showConfirmIdentity, onDismiss: {
+                if let gone = goneAccount {
+                    goneAccount = nil
+                    if !leftBeforeDeletion(of: gone.id) { appState.signOutAfterAccountDeletion() }
+                    return
+                }
                 guard let proof = confirmedProof else { return }
                 confirmedProof = nil
                 deleteAccount(reauthToken: proof)
             }) {
                 ConfirmIdentityView(
-                    viewModel: ConfirmIdentityViewModel(authService: appState.authService),
+                    viewModel: ConfirmIdentityViewModel(
+                        authService: appState.authService, account: appState.user.profile?.id
+                    ),
                     // Unknown (nil) shows the field: hiding it from a password account would leave
                     // only provider buttons that are not theirs.
                     showsPassword: appState.user.profile?.hasPassword != false,
                     accountEmail: appState.user.profile?.email ?? "",
-                    onConfirmed: { proof in confirmedProof = proof }
+                    onConfirmed: { proof in confirmedProof = proof },
+                    onAccountGone: { account in goneAccount = GoneAccount(id: account) }
                 )
                 // A sheet does not inherit this screen's `\.appState` (ios-swiftui.md).
                 .environment(\.appState, appState)
@@ -1111,8 +1122,11 @@ struct AppSettingsView: View {
         return true
     }
 
-    /// A request that timed out or lost its connection may still have been carried out.
+    /// A request that timed out or lost its connection may still have been carried out, and an
+    /// account the server cannot find is one it has deleted.
     private static func mayStillHaveDeleted(_ error: Error) -> Bool {
+        if let apiError = error as? APIError,
+           case .authError(code: "AUTH_ACCOUNT_NOT_FOUND", message: _) = apiError { return true }
         switch AppError.from(error) {
         case .timeout, .noConnection: return true
         default: return false

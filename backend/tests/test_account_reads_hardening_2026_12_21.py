@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import json
 import logging
 import re
 from pathlib import Path
@@ -179,6 +180,24 @@ async def test_the_four_answers_are_identical_on_the_sign_in_fields(no_storage):
     assert all(v == (True, ["email", "google"]) for v in seen.values()), seen
     # Memoised: the edit routes cost no extra round trip once GET /me has asked.
     assert len(sb.rpc_calls) == 1, sb.rpc_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["raises", "matches no row"])
+@pytest.mark.parametrize("route, said, never", [
+    ("DELETE /me/avatar", "remove your photo", "save"), ("POST /me/avatar", "save your photo", "remove")])
+async def test_a_failed_photo_change_names_what_failed(no_storage, monkeypatch, route, said, never, failure):
+    """2026-12-31: a photo that could not be REMOVED was answered "We couldn't save your photo"."""
+    def write(*_a):
+        if failure == "raises":
+            raise RuntimeError("520")
+        return SimpleNamespace(data=[])
+
+    monkeypatch.setattr(users_ep, "_write_avatar_url", write)
+    answer = await _call(route, _UsersSupabase(methods=dict(_APPLE_ONLY)))
+    body = json.loads(answer.body)
+    assert (answer.status_code, body["error_code"]) == (503, "AVATAR_UPLOAD_FAILED")
+    assert said in body["user_message"] and never not in body["user_message"]
 
 
 @pytest.mark.asyncio

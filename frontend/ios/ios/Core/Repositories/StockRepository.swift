@@ -905,6 +905,13 @@ final class StockRepository: StockRepositoryProtocol {
 
     // MARK: - Technical Analysis Detail
 
+    /// The gauge and its "Details" levels are kept apart, each for its own 30 minutes. Whoever asks
+    /// for them again drops both, or the sheet lists nine sells under a gauge that says eleven.
+    func dropTechnicalAnalysis(ticker: String) {
+        cache["technical_\(ticker)"] = nil
+        cache["tech_detail_\(ticker)"] = nil
+    }
+
     func getTechnicalAnalysisDetail(ticker: String) async throws -> TechnicalAnalysisDetailDTO {
         let cacheKey = "tech_detail_\(ticker)"
 
@@ -3559,6 +3566,9 @@ struct ShareholderBreakdownDTO: nonisolated Codable {
     // non-Optional (shipped builds decode a plain Double) and carry 0.0 placeholders
     // when this is true. Optional so a backend predating the flag still decodes.
     let institutionsUnknown: Bool?
+    // The same for the insiders: no usable share-count row (Berkshire, NuScale). Their 0.0 is a
+    // placeholder then, and the public's share, worked out from it, holds them too.
+    let insidersUnknown: Bool?
 
     enum CodingKeys: String, CodingKey {
         case insidersPercent = "insiders_percent"
@@ -3567,6 +3577,7 @@ struct ShareholderBreakdownDTO: nonisolated Codable {
         case topHolders = "top_holders"
         case top10Owners = "top_10_owners"
         case institutionsUnknown = "institutions_unknown"
+        case insidersUnknown = "insiders_unknown"
     }
 
     func toDisplayModel() -> ShareholderBreakdown {
@@ -3575,6 +3586,7 @@ struct ShareholderBreakdownDTO: nonisolated Codable {
             institutionsPercent: institutionsPercent,
             publicOtherPercent: publicOtherPercent,
             institutionsUnknown: institutionsUnknown ?? false,
+            insidersUnknown: insidersUnknown ?? false,
             topHolders: topHolders.map { $0.toDisplayModel() },
             top10Owners: top10Owners.toDisplayModel()
         )
@@ -4004,6 +4016,8 @@ struct CongressActivitiesDataDTO: nonisolated Codable {
 
 struct CongressActivitySummaryDTO: nonisolated Codable {
     let periodDescription: String
+    /// The first trade day the totals count; nil from a server that does not say it.
+    let windowStart: String?
     let totalBuysInMillions: Double
     let totalSellsInMillions: Double
     let numBuyers: Int
@@ -4011,6 +4025,7 @@ struct CongressActivitySummaryDTO: nonisolated Codable {
 
     enum CodingKeys: String, CodingKey {
         case periodDescription = "period_description"
+        case windowStart = "window_start"
         case totalBuysInMillions = "total_buys_in_millions"
         case totalSellsInMillions = "total_sells_in_millions"
         case numBuyers = "num_buyers"
@@ -4020,6 +4035,7 @@ struct CongressActivitySummaryDTO: nonisolated Codable {
     func toDisplayModel() -> CongressActivitySummary {
         return CongressActivitySummary(
             periodDescription: periodDescription,
+            windowStart: windowStart.flatMap { HoldersISODateFormatter.shared.date(from: $0) },
             totalBuysInMillions: totalBuysInMillions,
             totalSellsInMillions: totalSellsInMillions,
             numBuyers: numBuyers,

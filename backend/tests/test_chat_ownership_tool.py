@@ -219,7 +219,7 @@ async def test_the_holdings_ride_into_the_24h_tier_and_back_and_a_v2_row_is_refu
     resp, _ = await svc.get_holders_with_status("CRWV")
     await _drain()
     payload = supabase.upserts[0]["response_json"]
-    assert payload["payload_version"] == hs._HOLDERS_PAYLOAD_VERSION == 11
+    assert payload["payload_version"] == hs._HOLDERS_PAYLOAD_VERSION == 12
     assert payload["ownership_detail"]["insider_holdings"]["insiders"][0]["name"] == "Brian M. Venturo"
     json.dumps(payload, allow_nan=False)  # the row is valid JSON for the jsonb column
 
@@ -1117,6 +1117,31 @@ async def test_hardening_a_rebuild_that_lost_a_page_is_retried_after_the_probe_h
     await cot.fetch_ownership("CRWV")
     assert asked == [old_at, old_at], "the partial read expired: the old build is checked again"
     assert fake.calls.count(("CRWV", True)) == 2, "and the rebuild is retried"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("degraded,rebuilds", [
+    (["Insider share basis"], 2), (["Senate trades", "Insider share basis"], 2), (["Senate trades"], 1), ([], 1)])
+async def test_a_rebuild_that_could_not_look_for_splits_is_retried_too(monkeypatch, degraded, rebuilds):
+    """2026-12-31: one refused look-up, and Cay AI said "200,000 shares" for up to a day where the Holders
+    tab, which does not keep such a build, had the 2,000,000 of after the split."""
+    old_at = _iso(10)
+    fake = _Fresh(_stamped(_PRE_SALE, built_at=old_at), _stamped(_venturo_owner(), built_at=_iso(0)),
+                  fresh_degraded=degraded)
+
+    async def probe(ticker, detail):
+        return detail.built_at == old_at
+
+    fake.newer_insider_filing = probe
+    monkeypatch.setattr(hs, "get_holders_service", lambda: fake)
+    for _ in range(2):
+        assert "302,526" in _first_holding(await cot.fetch_ownership("CRWV"))
+    assert fake.calls.count(("CRWV", True)) == 1, "a follow-up a moment later reads the kept one"
+    cot._fresh_reads["CRWV"] = cot._fresh_reads["CRWV"].model_copy(update={"built_at": _iso(31 / 60)})
+    when, *rest = cot._last_probe["CRWV"]
+    cot._last_probe["CRWV"] = (when - 3600, *rest)
+    assert "302,526" in _first_holding(await cot.fetch_ownership("CRWV"))
+    assert fake.calls.count(("CRWV", True)) == rebuilds
 
 
 @pytest.mark.asyncio

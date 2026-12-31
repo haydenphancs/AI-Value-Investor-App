@@ -88,6 +88,24 @@ EVERYDAY_COMPANIES: Dict[str, Tuple[str, ...]] = {
     "booking.com": ("Booking Holdings Inc.",),
     "tesla motors": ("Tesla, Inc.",),
     "apple computer": ("Apple Inc.",),
+    "warner brothers": ("Warner Bros. Discovery, Inc.",),
+    "under armor": ("Under Armour, Inc.",),
+    "pepsi cola": ("PepsiCo, Inc.",),
+    "proctor gamble": ("The Procter & Gamble Company",),
+    "hr block": ("H&R Block, Inc.",),
+    "ups store": ("United Parcel Service, Inc.",),
+    "disney plus": ("The Walt Disney Company",),
+    "disney world": ("The Walt Disney Company",),
+    "prudential insurance": ("Prudential Financial, Inc.",),
+    "chase credit card": ("JPMorgan Chase & Co.",),
+    # Citi Trends sells clothes and Citizens, Inc. life insurance; "citigroup" is one word.
+    "citi card": ("Citigroup Inc.",),
+    "citi credit card": ("Citigroup Inc.",),
+    "citi app": ("Citigroup Inc.",),
+    "citizens app": ("Citizens Financial Group, Inc.",),
+    "amazon tv": ("Amazon.com, Inc.",),
+    "gm cars": ("General Motors Company",),
+    "vans": ("V.F. Corporation",),
 }
 # Indices and commodities: what people type is the market, what they can open is the fund that
 # follows it. Funds go by ticker (it stays, the name does not: SPY became "State Street SPDR …").
@@ -124,6 +142,9 @@ _LARGEST_COINS = frozenset({"BTC", "ETH"})
 # length limit of its own: everything below works on a capped string.
 _MAX_CHARS = 120
 _APOSTROPHE_RE = re.compile("['\u2018\u2019\u02bc`\u00b4]")
+# No "\b": Python counts U+02BC as a letter, so a row of them came off one by one, each time through
+# the whole list (59 of them: 0.3 s in which the server did nothing else).
+_POSSESSIVE_RE = re.compile(_APOSTROPHE_RE.pattern + r"s(?![a-z0-9])", re.IGNORECASE)
 _WORD_RE = re.compile(r"[a-z0-9]+|&")
 # "&" is on a second page of the phone's keyboard, so S&P 500 is typed without it. Alone the table
 # answers that; "sp500 growth" has to be read as the names are written.
@@ -154,6 +175,55 @@ _SHARE_CLASS = "class"
 # Tried without ONLY when the whole text finds nothing: "chase bank", "apple company", "google
 # inc". Always, "bank of america" would also list everything called America.
 _SAID_ALONG = _FILLER_NAME_WORDS | _FILLER_TYPED_WORDS | {"bank", "com"}
+# What a business sells, said AFTER its name, and who sells it, as parts of FMP's `industry`: "starbucks
+# coffee", "shell oil". Closed. Left out only at the end of a text that found nothing, and only for a
+# company in that trade: "ring security" is not Ring Energy, "gap insurance" not The Gap.
+_SOLD: Dict[str, Tuple[str, ...]] = {
+    word: tuple(trades.split("|"))
+    for words, trades in (
+        ("store stores shop", "retail|stores|restaurants|home improvement|consumer electronics|apparel|telecom"),
+        ("supermarket grocery warehouse", "grocery stores|discount stores|food distribution"),
+        ("pharmacy drugstore", "healthcare plans|pharmaceutical|grocery stores|discount stores"),
+        ("coffee pizza burgers soup foods donuts restaurant restaurants chicken chocolate",
+         "restaurants|food|beverages|farm products|grocery stores"),
+        ("beer drink drinks", "beverages|restaurants"),
+        ("chips", "semiconductors|packaged foods"),
+        ("energy", "beverages|oil & gas|electric|utilities|solar"),
+        ("oil gas", "oil & gas|regulated gas"),
+        ("wireless phone phones", "telecom|consumer electronics"),
+        ("cable tv radio", "telecom|broadcasting|entertainment|consumer electronics"),
+        ("music movies news plus",
+         "entertainment|broadcasting|publishing|internet content|consumer electronics|specialty retail"),
+        ("video", "entertainment|broadcasting|internet content|consumer electronics|specialty retail|software"),
+        ("airline airlines", "airlines"),
+        ("cruise cruises line lines", "travel services"),
+        ("hotel hotels", "lodging|hotel|resorts"),
+        ("car cars truck trucks auto parts tires motorcycles bike", "auto - |rental|specialty retail"),
+        ("rental", "rental"),
+        ("computer computers laptop laptops", "computer hardware|consumer electronics"),
+        ("software", "software"),
+        ("app", "software|internet content|entertainment|travel services|airlines|financial - |banks|insurance"
+                "|retail|stores|restaurants"),
+        ("games toys", "gaming|leisure|entertainment"),
+        ("shoes sneakers jeans clothing", "apparel|luxury"),
+        ("makeup cosmetics toothpaste", "personal products"),
+        ("insurance", "insurance|healthcare plans"),
+        ("card credit", "credit services|banks|retail|stores|consumer electronics"),
+        ("mortgage", "credit services|banks|mortgages"),
+        ("security", "security|software"),
+        ("elevator elevators", "machinery"),
+        ("paint tools furniture", "chemicals|tools|furnishings|specialty retail"),
+    )
+    for word in words.split()
+}
+# Not said of the company that is called so: Quantum Corporation makes tape storage, Mission Produce
+# sells avocados ("mission foods" are tortillas); "travel app" and "business card" name nobody.
+_NOT_WHAT_IT_SELLS = frozenset({"quantum", "mission", "travel", "business"})
+# Said beside a coin: "solana coin", "bitcoin crypto", "BTC-USD". Left out to name a coin only.
+_SAID_OF_A_COIN = frozenset({
+    "coin", "coins", "crypto", "cryptocurrency", "token", "tokens", "usd", "usdt", "com",
+})
+_SHARE_WORDS = frozenset({"stock", "stocks", "share", "shares"})
 
 #: Below this many letters only the BEGINNING of a name or ticker counts, never a later word
 #: or an everyday name: two letters begin some word of a thousand names.
@@ -225,7 +295,11 @@ _EVERYDAY: Dict[str, Tuple[str, ...]] = {
     **{_key(k): tuple(_full_name(words_of(n)) for n in names) for k, names in EVERYDAY_COMPANIES.items()},
     **{_key(k): tuple(_FUND + t for t in tickers) for k, tickers in EVERYDAY_FUNDS.items()},
 }
-_EVERYDAY_COINS: Dict[str, str] = {_key(name): symbol for name, symbol in EVERYDAY_COINS.items()}
+_COIN_HAYSTACKS: Dict[str, str] = {symbol: _haystack(words_of(name)) for symbol, name in CRYPTO_NAMES.items()}
+_EVERYDAY_COINS: Dict[str, str] = {
+    **{name + "s": symbol for symbol, name in _COIN_KEYS.items() if len(name) > _MIN_LOOSE},  # "bitcoins"
+    **{_key(name): symbol for name, symbol in EVERYDAY_COINS.items()},
+}
 
 
 def _by_registered_name() -> Dict[str, Tuple[str, ...]]:
@@ -254,6 +328,7 @@ class SearchText(NamedTuple):
     everyday: Tuple[str, ...]         # what this IS an everyday name of, in order (`_EVERYDAY`)
     likely: Dict[str, int]            # what it is the BEGINNING of an everyday name of → level
     wants_fund: bool                  # "gold etf": a fund is asked for, not a company or a coin
+    coin: str                         # what may name a coin: "solana coin" → solana, "BTC-USD" → btc
 
 
 def _without_share_class(words: List[str]) -> List[str]:
@@ -276,6 +351,10 @@ def read_text(query: str) -> SearchText:
         trimmed.pop()
     keys = tuple(dict.fromkeys(k for k in ("".join(typed), "".join(trimmed)) if k))
 
+    coin = "".join(w.removesuffix("usdt").removesuffix("usd") for w in telling if w not in _SAID_OF_A_COIN)
+    if any(w in _FUND_WORDS | _SHARE_WORDS for w in typed):
+        coin = ""
+
     likely: Dict[str, int] = {}
     for key in keys:
         if len(key) < _MIN_LOOSE:
@@ -295,6 +374,7 @@ def read_text(query: str) -> SearchText:
         everyday=tuple(dict.fromkeys(what for key in keys for what in _EVERYDAY.get(key, ()))),
         likely=likely,
         wants_fund=len(typed) > 1 and any(w in _FUND_WORDS for w in typed),
+        coin=coin,
     )
 
 
@@ -341,6 +421,7 @@ class _Entry(NamedTuple):
     size: float
     volume: float
     is_fund: bool
+    industry: str        # FMP's, in small letters; "" when it gives none
     row: Dict[str, Any]  # what the endpoint reads, in FMP's search shape
 
 
@@ -384,6 +465,7 @@ def build_index(universe: Dict[str, Dict[str, Any]], now: float, held: Optional[
         entries.append(_Entry(
             symbol, ticker, haystack, full_name, _number(raw.get("marketCap")),
             _number(raw.get("avgVolume")) or _number(raw.get("volume")), raw.get("isEtf") is True,
+            str(raw.get("industry") or "").lower(),
             {
                 "symbol": symbol, "name": name, "currency": "USD",
                 "exchange": raw.get("exchange"), "exchangeShortName": raw.get("exchangeShortName"),
@@ -449,17 +531,84 @@ def find(text: SearchText, index: Optional[NameIndex], limit: int = CANDIDATES) 
     try:
         hits = _hits(text, index)
         if not hits:
-            hits = _hits(read_text(_said_shorter(text.upper)), index)
+            hits = _said_shorter(text.upper, index)
+        if not hits:
+            hits = _without_what_it_sells(text.upper, index)
         return [e.row for e in hits[:limit]]
     except Exception as e:  # noqa: BLE001 — FMP's rows still answer
         _note_failure("finding by name", text.upper, e)
         return []
 
 
-def _said_shorter(query: str) -> str:
-    """The text without what the name may not have: "chase bank" → chase, "krogers" → kroger."""
-    said = " ".join(w for w in words_of(query) if w not in _SAID_ALONG)
-    return said[:-1] if len(said) > _MIN_LOOSE and said.endswith("s") else said
+def _said_shorter(query: str, index: NameIndex) -> List[_Entry]:
+    """The text without what the name may not have: "chase bank" → chase, "krogers" → kroger ("chess"
+    is no plural), "starbucks's stock" → starbucks. Three letters left of a plural are a ticker, an
+    everyday name or a whole word of the name: "bdcs" is every BDC, "toys" is not Toyota."""
+    # No "&" is left at the end: "eli lillys and company" → eli lillys → LLY.
+    said = " ".join(w for w in words_of(query) if w == "&" or w not in _SAID_ALONG).rstrip(" &")
+    if len(said) <= _MIN_LOOSE or not said.endswith("s") or said.endswith("ss"):
+        hits = _hits(read_text(said), index)
+    else:
+        said = said[:-1]
+        hits = _hits(read_text(said), index)
+        if len(said) == _MIN_LOOSE:
+            everyday = _EVERYDAY.get(said, ())
+            hits = [e for e in hits
+                    if e.ticker == said or e.full_name in everyday or said in words_of(e.row["name"])]
+    bare = _POSSESSIVE_RE.sub("", query)
+    if hits or bare == query:
+        return hits
+    return _hits(read_text(bare), index) or _said_shorter(bare, index)
+
+
+def _without_what_it_sells(query: str, index: NameIndex) -> List[_Entry]:
+    """"verizon wireless" → verizon, "shell oil company" → shell. Only when what is left is an everyday
+    name, or in that trade the whole name of a company or the first words of ONE company's: "puma
+    shoes" is not Puma Biotechnology, and "new cars" finds nobody."""
+    typed = words_of(query)
+    said = [w for w in typed if w not in _SAID_ALONG]
+    for words in ([typed] if said == typed else [typed, said]):
+        sold: List[str] = []
+        while len(words) > 1 and words[-1] in _SOLD:
+            words, sold = words[:-1], [*sold, words[-1]]
+            if _SOLD.keys() >= set(words):
+                break  # "news app", "restaurant foods": no name was said
+            hits = _seller("".join(words), sold, index)
+            if hits:
+                return sorted(hits, key=lambda e: (-e.size, -e.volume))
+    return []
+
+
+def _seller(key: str, sold: List[str], index: NameIndex) -> List[_Entry]:
+    if key in _NOT_WHAT_IT_SELLS:
+        return []
+    short = _singular(key)
+    everyday = _EVERYDAY.get(key, ())
+
+    def sells(e: _Entry) -> bool:
+        return all(any(trade in e.industry for trade in _SOLD[thing]) for thing in sold)
+
+    called = [e for e in index.entries
+              if e.full_name in everyday or (e.full_name in (key, short) and sells(e))]
+    if called:
+        # Its own name before an everyday one: "hp computers" is HP, not Hewlett Packard Enterprise.
+        return [e for e in called if e.full_name in (key, short)] or called
+    if len(short) < _MIN_LOOSE:
+        return []
+    begins = [e for e in index.entries if not e.is_fund and _NAME_MARK + short in e.haystack
+              and short in _first_words(e.row["name"])]
+    one = len({_issuer_key(e.row["name"]) for e in begins}) == 1
+    return begins if one and any(map(sells, begins)) else []
+
+
+def _singular(key: str) -> str:
+    return key.removesuffix("s") if len(key) > _MIN_LOOSE else key
+
+
+def _first_words(name: str) -> List[str]:
+    """The first one, two and three words of a name: "T-Mobile US, Inc." → t, tmobile, tmobileus."""
+    words = _without_the(words_of(name))
+    return [_singular("".join(words[:n])) for n in range(1, 4)]
 
 
 def _hits(text: SearchText, index: NameIndex) -> List[_Entry]:
@@ -474,19 +623,29 @@ def _hits(text: SearchText, index: NameIndex) -> List[_Entry]:
 
 def _coin_keys(text: SearchText) -> Tuple[str, ...]:
     """The forms of the text that may name a coin: "bitcoin price" does, "bitcoin etf" does not."""
-    return text.keys[:1] if text.wants_fund else text.keys
+    if text.wants_fund:
+        return text.keys[:1]
+    return (*text.keys, text.coin) if text.coin else text.keys
 
 
 def coin_matches(text: SearchText, symbol: str) -> bool:
     """Does the text name this coin in a way the plain substring test misses? "doge coin",
-    "ripple", "bitcoin price"."""
-    name = _COIN_KEYS.get(symbol, "")
-    return any(
-        len(key) >= _MIN_LOOSE and (key in name or any(
-            other == symbol and everyday.startswith(key) for everyday, other in _EVERYDAY_COINS.items()
-        ))
-        for key in _coin_keys(text)
-    )
+    "ripple", "bitcoin price", "btc price"."""
+    if symbol == text.coin.upper():
+        return True
+    name, haystack = _COIN_KEYS.get(symbol, ""), _COIN_HAYSTACKS.get(symbol, "")
+    for key in _coin_keys(text):
+        if len(key) < _MIN_LOOSE:
+            continue
+        if key in text.keys and key in name:
+            return True
+        # Beside "coin" a word is the beginning of the name, or its end: "solana coin", "cash coin".
+        # "alt coins" is not Official Trump.
+        if name.startswith(key) or (haystack + _WORD_MARK).find(_WORD_MARK + key + _WORD_MARK) >= 0:
+            return True
+        if any(other == symbol and everyday.startswith(key) for everyday, other in _EVERYDAY_COINS.items()):
+            return True
+    return False
 
 
 # ── The order on the screen ───────────────────────────────────────────────────
@@ -595,7 +754,7 @@ def _page(
         symbol = coin.symbol.upper()
         name = _COIN_KEYS.get(symbol, "")
         begins = [k for k in keys if name.startswith(k) or symbol.lower().startswith(k)]
-        if symbol == text.upper:
+        if symbol in (text.upper, text.coin.upper()):
             by_symbol.append(coin)
         elif name in keys or any(_EVERYDAY_COINS.get(k) == symbol for k in keys) or (
             begins and symbol in _LARGEST_COINS

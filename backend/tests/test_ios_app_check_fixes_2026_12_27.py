@@ -258,8 +258,8 @@ def test_a_full_load_reads_to_the_end_and_a_poll_does_not():
             "await self.loadReports()") in poll, (
         "every 5 s poll reads the whole account again, or a report that runs below the newest page "
         "never finishes on screen")
-    assert "if !hasInflight { if self.olderReportsTask != nil { continue } return }" in poll, (
-        "the poll ends before the older pages have shown whether one of them holds a running report")
+    assert "if !hasInflight { if self.olderReportsTask != nil || self.loadTask != nil { continue } return }" in poll, (
+        "the poll ends before the list, or its older pages, have shown whether they hold a running report")
 
 
 def test_the_rows_do_not_move_while_the_user_picks():
@@ -424,7 +424,7 @@ def test_every_way_to_take_a_ticker_out_is_known():
     assert found == _DOORS, "a new way to take a ticker out: does it ask before a typed amount goes?"
     server = {p.name: n for p in sorted(_IOS.rglob("*.swift"))
               if (n := len(re.findall(r"endpoint: \.removeFromWatchlist\(", _code(p))))}
-    assert server == {"TrackingViewModel.swift": 2, "UpdatesViewModel.swift": 1, "PortfolioStore.swift": 1,
+    assert server == {"TrackingViewModel.swift": 1, "UpdatesViewModel.swift": 1, "PortfolioStore.swift": 1,
                       "OnboardingViewModel.swift": 1}, (
         "a new way off the watchlist: the server takes the ticker out of every portfolio with it")
 
@@ -508,12 +508,16 @@ def test_the_welcome_pages_take_back_only_what_they_added():
     took it out of every portfolio, with the amount typed for it."""
     dto = _flat(_block(_code(_PORTFOLIO), "struct WatchlistAddResponseDTO: nonisolated Codable"))
     for field in ("let ticker: String", "let assetType: String?", "let alreadyTracked: Bool?",
-                  'case assetType = "asset_type"', 'case alreadyTracked = "already_tracked"'):
+                  "let inActiveGroup: Bool?", 'case assetType = "asset_type"',
+                  'case alreadyTracked = "already_tracked"', 'case inActiveGroup = "in_active_group"'):
         assert field in dto, f"`{field}`: the answer does not decode, or says nothing"
     welcome = _code(_WELCOME)
     _in_order(_flat(_block(welcome, "private func add(_ symbol: String, assetType: String?)")),
               "let earlier = writes[symbol] writes[symbol] = Task {", "let ours = await earlier?.value",
-              "responseType: WatchlistAddResponseDTO.self", "return added.alreadyTracked == false ? added : ours",
+              "responseType: WatchlistAddResponseDTO.self", "saveStates[symbol] = .saved",
+              # Saved, and in no portfolio: no screen would show it (2026-12-31).
+              "if added.inActiveGroup == false { saveStates[symbol] = .failed(",
+              "return added.alreadyTracked == false ? added : ours",
               "} catch {", "return ours }")
     _in_order(_flat(_block(welcome, "private func remove(_ symbol: String)")),
               "let earlier = writes[symbol] writes[symbol] = Task {",
@@ -583,8 +587,11 @@ _MUTATIONS = [
      "self.wantsOlderReports = true", test_a_full_load_reads_to_the_end_and_a_poll_does_not),
     ("poll-starts-the-read-over", _VM, "if self.isOlderReportRunning, self.olderReportsTask == nil {",
      "if self.isOlderReportRunning {", test_a_full_load_reads_to_the_end_and_a_poll_does_not),
-    ("poll-ends-too-early", _VM, "                    if self.olderReportsTask != nil { continue }\n", "",
+    ("poll-ends-too-early", _VM,
+     "                    if self.olderReportsTask != nil || self.loadTask != nil { continue }\n", "",
      test_a_full_load_reads_to_the_end_and_a_poll_does_not),
+    ("poll-ends-while-it-loads", _VM, "self.olderReportsTask != nil || self.loadTask != nil",
+     "self.olderReportsTask != nil", test_a_full_load_reads_to_the_end_and_a_poll_does_not),
     ("two-reads-at-once", _VM, "        guard let edge else { return }\n        olderReportsTask?.cancel()\n",
      "        guard let edge else { return }\n", test_a_full_load_reads_to_the_end_and_a_poll_does_not),
     ("short-page-never-complete", _VM, "                olderReportsPhase = .complete\n            } else if", "            } else if",

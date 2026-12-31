@@ -43,6 +43,7 @@ from app.services._insider_common import (
     classify_insider_transaction,
     INSIDER_MAX_PAGES,
     INSIDER_PAGE_SIZE,
+    INSIDER_SPLITS_UNREAD,
     _normalize_cik,
     VALUE_ESTIMATED,
     VALUE_UNPRICED,
@@ -52,6 +53,7 @@ from app.services._insider_common import (
     insider_row_date,
     insider_row_shares,
     insider_row_value,
+    insider_percent_base,
     insider_split_rows,
     insider_window_cutoff,
     is_equity_line,
@@ -66,9 +68,11 @@ from app.services._insider_common import (
     split_lookup_needed,
 )
 from app.services._insider_holdings import (
-    insider_holdings_from_rows, roster_from_holdings, without_former_insiders,
+    in_todays_shares, insider_holdings_from_rows, roster_from_holdings, without_former_insiders,
 )
-from app.services.free_float import company_count, newest_float_row
+from app.services.free_float import (
+    company_count, counts_far_fewer, float_row_problem, newest_float_row,
+)
 from app.services.corporate_actions_service import (
     effective_window_for_quarter,
     corporate_actions_source,
@@ -465,7 +469,10 @@ _SUPABASE_CACHE_TTL_HOURS = 24
 #:     split of a v10 row was estimated and came out near 3:2 for almost every company. A sale
 #:     filed several times under several owners counts once, and people who have left the
 #:     company are off the insider list.
-_HOLDERS_PAYLOAD_VERSION = 11
+#: 12 → (2026-12-31) after a stock split the eight institution quarters are counted in one kind of
+#:     share and the quarter's dollars use the filed price; the Congress trades its card counts
+#:     are listed first; an insider figure from a float row that cannot be right is unknown.
+_HOLDERS_PAYLOAD_VERSION = 12
 _VERSION_KEY = "payload_version"
 
 #: Degraded reasons of the Institutions 2-year flow (`_build_hedge_fund_smart_money`): a quarter
@@ -627,6 +634,9 @@ _REFRESH_RECENT_QUARTERS = 2
 # the legacy dollar values and must be recomputed. Bump this when the flow
 # unit/formula changes again.
 _HFQ_SHARES_FLOOR = datetime(2026, 6, 1, 0, 0, 0, tzinfo=timezone.utc)
+
+#: How far back a Holders build asks for daily prices.
+_PRICE_HISTORY_DAYS = 760
 
 
 # ── Service class ─────────────────────────────────────────────────
@@ -1010,7 +1020,8 @@ class HoldersService:
 
         # Phase 1: Core data (all in parallel)
         now = datetime.now(timezone.utc)
-        from_date = (now - timedelta(days=760)).strftime("%Y-%m-%d")  # ~2 years for hedge fund chart
+        # ~2 years for hedge fund chart
+        from_date = (now - timedelta(days=_PRICE_HISTORY_DAYS)).strftime("%Y-%m-%d")
         # 365-day window for the insider chart/table/list — page the insider
         # fetch back to here so an active ticker's "last 12 months" isn't
         # truncated by a single 200-row page. Business cutoff lives here, not
@@ -1134,9 +1145,19 @@ class HoldersService:
         )
 
         current_price = _safe_float(quote_data, "price", 0.0)
-        # One float reading for every screen (`free_float`).
+        # One float reading and one rule for every screen (`free_float`): a row that cannot be
+        # right says nothing about the insiders either (BRK-B read "insiders 99.9%").
         shares_float = newest_float_row(ticker, shares_float)
+        company_shares = company_count(quote_data)
         company_profile = shares_float
+        float_refused = float_row_problem(shares_float, {}, company_shares)
+        if float_refused:
+            logger.warning(
+                "[holders-float] %s: float row not used (%s): %r free of %r, the company has %r",
+                ticker, float_refused, shares_float.get("floatShares"),
+                shares_float.get("outstandingShares"), company_shares,
+            )
+            company_profile = {**shares_float, "freeFloat": None}
 
         # Extract monthly price data from historical prices
         monthly_prices = self._extract_monthly_prices(historical_prices)
@@ -1166,7 +1187,8 @@ class HoldersService:
             self._ownership_detail,
             ticker, insider_trading, degraded, data_year, data_quarter, issuer_cik=issuer_cik,
             built_at=now.isoformat(timespec="seconds"), raw_rows=raw_insider_rows,
-            float_row=shares_float, company_shares=company_count(quote_data),
+            float_row=shares_float, company_shares=company_shares,
+            close_on=close_lookup((dp.date, dp.price) for dp in daily_prices),
         )
         # The list is "Last 12 Months" too, like the chart and the summary card: a 1000-row
         # page reaches back years, and the old 100-row pager's ~99-row overshoot became up to
@@ -1225,9 +1247,20 @@ class HoldersService:
             without_former_insiders, self._top_insider_roster(ticker, ownership_detail),
             raw_insider_rows, issuer_cik, symbol=ticker,
         )
+        # One lookup for the sheet's balances, the chart and the list, so they count the same
+        # shares and value a row with no price the same way.
+        close_on, insider_splits, every_split_read = await self._insider_basis(
+            ticker, insider_trading, daily_prices, stock_splits)
+        if not every_split_read:
+            # The bars may add two share counts: fit to serve, not to pin for 24 hours.
+            degraded.append(INSIDER_SPLITS_UNREAD)
+        top_insiders = in_todays_shares(top_insiders, insider_splits)
+        ownership_detail = ownership_detail.model_copy(
+            update={"share_splits": insider_splits})
         breakdown = self._build_shareholder_breakdown(
             company_profile, institutional_holders, top_insiders, current_price,
             inst_ownership_summary, prior_summary=prior_summary, ticker=ticker,
+            company_shares=company_shares,
         )
         # Split ratio for the 13F data quarter. A split multiplies the share count
         # mechanically, so `changeInSharesNumber` / `numberOf13FsharesChange` report the
@@ -1282,12 +1315,6 @@ class HoldersService:
         if split_lookup_failed:
             inst_unclassified = True
 
-        # One lookup for the chart and the list, so they value a row with no price the same way.
-        close_on, insider_splits = await self._insider_basis(
-            ticker, insider_trading, daily_prices)
-        if insider_splits is None:
-            # The bars may add two share counts: fit to serve, not to pin for 24 hours.
-            degraded.append("Insider share basis")
         # Read once: the read below can take seconds, and a build that crosses midnight would
         # store a card and a chart that count different days.
         congress_days = congress_window()
@@ -1307,14 +1334,14 @@ class HoldersService:
             unclassified_action=inst_unclassified,
             symbol=ticker,
             close_on=close_on,
-            insider_splits=insider_splits or (),
+            insider_splits=insider_splits,
             congress_days=congress_days,
         )
 
         # Build live smart money data
         insider_sm = self._build_insider_smart_money(
             insider_trading, monthly_prices, daily_prices, symbol=ticker, close_on=close_on,
-            splits=insider_splits or (),
+            splits=insider_splits,
         )
         hedge_sm = await self._build_hedge_fund_smart_money(ticker, daily_prices, degraded)
         congress_sm = self._build_congress_smart_money(
@@ -1362,6 +1389,7 @@ class HoldersService:
         raw_rows: Optional[List[Dict[str, Any]]] = None,
         float_row: Any = None,
         company_shares: Optional[float] = None,
+        close_on: Optional[Callable[[str], Optional[float]]] = None,
     ) -> OwnershipDetailSchema:
         """Ownership detail (`HoldersResponse.ownership_detail`, never on the wire itself): Ask
         Cay AI's ownership figures AND, through `_top_insider_roster`, the Top 10 Insiders sheet
@@ -1379,7 +1407,7 @@ class HoldersService:
         marker of `raw_rows` (`_insider_feed_marker`), which the chat's freshness probe
         compares against (`newer_insider_filing`), and with the float figures of `float_row`
         (the build's shares-float row, `_float_stamps`) and the ``company_shares`` they are
-        checked against.
+        checked against. `close_on` is `insider_holdings_from_rows`'s.
 
         Never raises: a defect here must not cost the Holders tab its build.
         """
@@ -1420,7 +1448,7 @@ class HoldersService:
             )
             return OwnershipDetailSchema(insider_holdings=None, **stamps)
         try:
-            built = insider_holdings_from_rows(rows)
+            built = insider_holdings_from_rows(rows, close_on=close_on, symbol=ticker)
             skipped = built.pop("rows_skipped", 0)
             if skipped:
                 logger.info(
@@ -1542,8 +1570,9 @@ class HoldersService:
         ticker: str, detail: Optional[OwnershipDetailSchema],
     ) -> List[Dict[str, Any]]:
         """The Top 10 Insiders roster: `roster_from_holdings` over this build's own
-        `ownership_detail.insider_holdings` — the balances Ask Cay AI states and the report's
-        Key Management reads. Withheld holdings give an EMPTY roster (WARNING), never the raw
+        `ownership_detail.insider_holdings` — the balances, as filed, that Ask Cay AI and the
+        report's Key Management read too, each with the build's `share_splits`
+        (`in_todays_shares`). Withheld holdings give an EMPTY roster (WARNING), never the raw
         first-row roster. The sheet ranks DIRECT holdings: people whose direct balance the
         filings leave ambiguous, whose direct balance a later no-balance transaction may have
         changed (`changed_after`), or who hold only indirectly (a trust, family member or
@@ -1589,13 +1618,13 @@ class HoldersService:
         inst_summary: Optional[Dict[str, Any]] = None,
         prior_summary: Optional[Dict[str, Any]] = None,
         ticker: str = "",
+        company_shares: Optional[float] = None,
     ) -> ShareholderBreakdownSchema:
         # ── Derive ownership percentages ──────────────────────────
         # Insiders: from shares-float endpoint (freeFloat %)
         insiders_pct = _insiders_pct_from_profile(profile)
-        # Nothing to read (an empty or failed float row): the 0.0 above is a placeholder.
-        # Flagged for the Overview's ownership card, which prints "—" and scores it neutral;
-        # the floats keep today's values for the shipped Holders tab (see the schema).
+        # Nothing to read (an empty, failed or refused float row): the 0.0 above is a placeholder,
+        # flagged for the apps and the Overview's ownership card, which print "—" (see the schema).
         insiders_unknown = _insiders_pct_unknown(profile)
         if insiders_unknown:
             logger.warning(
@@ -1657,6 +1686,22 @@ class HoldersService:
                 )
             public_other_pct = max(0.0, 100.0 - insiders_pct - institutions_pct)
 
+        # The insiders' percent is a share of the float row's OWN count. NuScale's row counted
+        # 134M of 411M shares, fewer than the 13F filers alone held: it is from before new shares
+        # were issued, and its "2.8% insiders" is about another company size.
+        if (
+            institutions_unknown and not insiders_unknown
+            and counts_far_fewer(outstanding_shares, company_shares)
+            and (_safe_float(inst_summary, "numberOf13Fshares", 0.0) > outstanding_shares
+                 or _safe_float(inst_summary, "ownershipPercent", 0.0) + insiders_pct > 100.0)
+        ):
+            logger.warning(
+                "[holders-insiders-unknown] %s: the shares-float row counts %.0f of the company's "
+                "%.0f shares and the 13F filers hold more — insider %% unknown (0.0 placeholder)",
+                ticker or "?", outstanding_shares, company_shares,
+            )
+            insiders_pct, insiders_unknown = 0.0, True
+
         # Build top holders (legacy list)
         top_holders = self._build_top_holders(inst_holders[:10])
 
@@ -1670,7 +1715,8 @@ class HoldersService:
         top_10_institutions = self._build_top_institutions(inst_holders)
         outstanding_shares = _safe_float(profile, "outstandingShares", 0.0)
         top_10_insiders = self._build_top_insiders(
-            top_insiders, current_price, outstanding_shares, symbol=ticker,
+            top_insiders, current_price,
+            insider_percent_base(ticker, outstanding_shares, company_shares), symbol=ticker,
         )
 
         return ShareholderBreakdownSchema(
@@ -1753,16 +1799,24 @@ class HoldersService:
         ticker: str,
         trades: List[Dict[str, Any]],
         daily_prices: List[DailyPricePointSchema],
-    ) -> Tuple[Optional[Callable[[str], Optional[float]]], Optional[List[Dict[str, Any]]]]:
-        """(`close_on` for a row with no price, the splits to restate the share counts for).
+        stock_splits: Optional[List[Dict[str, Any]]],
+    ) -> Tuple[Optional[Callable[[str], Optional[float]]], List[Dict[str, Any]], bool]:
+        """(`close_on` for a row with no price, the splits found to restate the share counts for,
+        whether every look-up for them was answered).
 
-        `close_on` is None when no row needs one (`priced_close_lookup`). The splits are [] when
-        there is nothing to restate and None when they were needed and could not be read. The
-        profile and split reads happen only for a ticker that needs them (`split_lookup_needed`),
-        and a failed read never values a row on the wrong share basis."""
+        `close_on` is None when no row needs one (`priced_close_lookup`). The profile and split
+        reads happen only for a ticker that needs them (`split_lookup_needed`), and a failed read
+        never values a row on the wrong share basis. One failed look-up leaves what the others
+        found: thrown away, a holding stood in old shares for a day in the chat.
+
+        A filed price gives a split away only when the person bought or sold: whoever had just an
+        award before it stood with the old count (a Netflix director, 2026-12-31). So the splits
+        the institutions' part has read (`_splits_in_hand`) count too."""
         pairs = [(dp.date, dp.price) for dp in daily_prices]
-        if not split_lookup_needed(trades, pairs, ticker):
-            return None, []
+        asked = split_lookup_needed(trades, pairs, ticker)
+        held, all_read = await self._splits_in_hand(ticker, daily_prices, stock_splits)
+        if not asked and not held:
+            return None, held, all_read
         try:
             profile = await self.fmp.get_company_profile(ticker)
         except Exception as e:  # noqa: BLE001 — degrades to unvalued rows, stated as unknown
@@ -1770,16 +1824,47 @@ class HoldersService:
                 "[holders-insider-close] %s: profile read failed, %s: %s — rows with no price "
                 "stay unvalued and share counts stay as filed", ticker, type(e).__name__, e,
             )
-            return None, None
+            return None, [], False
         row = profile[0] if isinstance(profile, list) and profile else profile
         if isinstance(row, dict) and row.get("isAdr") is True:
             # An ADS split says nothing about the ordinary shares a Form 4 counts.
-            return None, []
+            return None, [], True
+        if not asked:
+            return None, held, all_read
         splits = await insider_split_rows(corporate_actions_source(self), ticker, trades, pairs)
         close_on = None
         if needs_close(trades):
             close_on = priced_close_lookup(pairs, None if splits is None else split_days_of(splits))
-        return close_on, splits
+        if splits is None:
+            return close_on, held, False
+        return close_on, [*splits, *held], all_read
+
+    async def _splits_in_hand(
+        self,
+        ticker: str,
+        daily_prices: List[DailyPricePointSchema],
+        stock_splits: Optional[List[Dict[str, Any]]],
+    ) -> Tuple[List[Dict[str, Any]], bool]:
+        """The splits this build reads for the 13F share counts anyway: the last four quarters'
+        (`stock_splits`) and those of the Institutions chart's two years, which it asks for again
+        in a moment. And whether both windows were read. The two years hold the four quarters, but
+        for the six weeks after a quarter's end, when the chart's last quarter is still one behind:
+        then the newest quarter counts too, if the stock traded in it (one that stopped a year ago
+        answers None for the four quarters on every build).
+        A stock that began trading later has no split to know of in them (`_no_split_to_miss`)."""
+        charted = window_for_quarters(self._generate_quarter_keys(8))
+        newest = window_for_quarters(recent_quarters(4))
+        older = (
+            await corporate_actions_source(self).get_split_rows(ticker, *charted)
+            if charted else None
+        )
+        every_read = older is not None or bool(
+            charted and self._no_split_to_miss(daily_prices, charted[1]))
+        if stock_splits is None and charted and newest and newest[1] > charted[1] and (
+                not daily_prices
+                or any(charted[1] < bar.date[:10] <= newest[1] for bar in daily_prices)):
+            every_read = self._no_split_to_miss(daily_prices, newest[1])
+        return [*(stock_splits or []), *(older or [])], every_read
 
     def _build_top_insiders(
         self,
@@ -1897,6 +1982,7 @@ class HoldersService:
             daily_prices=daily_prices,
             split_ratio=split_ratio,
             unclassified_action=unclassified_action,
+            filed_price=self._filed_share_price(inst_holders),
         )
         # Sort by absolute value for the display list (return ALL for frontend pagination)
         inst_activities = sorted(
@@ -1939,9 +2025,31 @@ class HoldersService:
             ),
             congress_activities=CongressActivitiesDataSchema(
                 summary=congress_summary,
-                activities=all_congress_acts,
+                activities=[
+                    a if in_congress_window(a.date, congress_start, congress_end)
+                    else self._after_the_counted(a)
+                    for a in all_congress_acts
+                ],
             ),
         )
+
+    @staticmethod
+    def _filed_share_price(holders: Optional[List[Dict[str, Any]]]) -> Optional[float]:
+        """The quarter-end price the 13F filers used: value / shares, when most of the listed
+        holders agree on one; None otherwise. On the share basis of the filings, unlike the
+        price series, which is restated for every later split."""
+        prices = sorted(
+            value / shares
+            for h in (holders or [])[:15]
+            if isinstance(h, dict)
+            and (shares := _safe_float(h, "sharesNumber", 0.0)) > 0
+            and (value := _safe_float(h, "marketValue", _safe_float(h, "value", 0.0))) > 0
+        )
+        if len(prices) < 3:
+            return None
+        middle = prices[len(prices) // 2]
+        near = sum(abs(price / middle - 1) <= 0.05 for price in prices)
+        return middle if 2 * near > len(prices) else None
 
     def _build_institutional_activities(
         self,
@@ -2109,6 +2217,7 @@ class HoldersService:
         daily_prices: Optional[List[DailyPricePointSchema]] = None,
         split_ratio: float = 1.0,
         unclassified_action: bool = False,
+        filed_price: Optional[float] = None,
     ) -> RecentActivitiesFlowSummarySchema:
         """The newest filed quarter over ALL 13F filers: the net change in shares held, at the
         quarter-end price, and how many institutions added and trimmed.
@@ -2187,6 +2296,18 @@ class HoldersService:
             # (if top-15-bounded) answer.
             qtr_prices = self._quarter_end_prices(daily_prices)
             price = qtr_prices.get((data_year, data_quarter), 0.0)
+            # A split AFTER the quarter: the price series is restated for it, the 13F share counts
+            # are as filed. SanDisk's 10-for-1 (November 2026) made a tenth of the real dollars.
+            # A price that is off by more than any split (1-for-500) is a wrong value on the
+            # filings instead.
+            if price > 0 and filed_price:
+                apart = filed_price / price
+                if 0.002 <= apart < 0.8 or 1.25 < apart <= 100.0:
+                    logger.info(
+                        "[holders-inst-split-after-quarter] %sQ%s: close %.4f, as filed %.4f — "
+                        "the quarter's net is valued at the filed price",
+                        data_year, data_quarter, price, filed_price)
+                    price = filed_price
             if price <= 0:
                 logger.warning(
                     "Institutional flow summary: no quarter-end close for "
@@ -2340,6 +2461,7 @@ class HoldersService:
                 transaction_type=classified,
                 price_at_transaction=round(price, 2),
                 price_estimated=True if how == VALUE_ESTIMATED else None,
+                filed=tx.get("filingDate") if isinstance(tx.get("filingDate"), str) else None,
             ))
 
         # Sort by date descending; caller truncates for display
@@ -2364,6 +2486,7 @@ class HoldersService:
                 return count
             return restated_share_count(
                 count, act.date, splits, price=act.price_at_transaction, close=closes(act.date),
+                filed=act.filed,
             )
 
         informative_buys = 0.0
@@ -2513,6 +2636,18 @@ class HoldersService:
         return result
 
     @staticmethod
+    def _after_the_counted(act: CongressActivitySchema) -> CongressActivitySchema:
+        """A trade the "last 12 months" card does not count, moved behind the ones it counts.
+
+        Every trade ever disclosed stays on the list, but the apps open it sorted by value, and
+        `amount_range_max_millions` is only their sort key (the row prints `amount_range`). With
+        the real key Apple's list began with two sales of $5M-$25M from the days just before the
+        window, right under a card that said $1.06M sold (2026-12-30). Still by size among
+        themselves."""
+        return act.model_copy(update={
+            "amount_range_max_millions": act.amount_range_max_millions / 1e6})
+
+    @staticmethod
     def _build_congress_activity_summary(
         activities: List[CongressActivitySchema],
         window_start: Optional[str] = None,
@@ -2534,7 +2669,8 @@ class HoldersService:
         # To the dollar, like the chart's bars; the app rounds what it prints. In $0.01M steps
         # Apple's card said -$14.88M beside a chart that said -$14.89M (2026-12-27).
         return CongressActivitySummarySchema(
-            period_description="Last 12 Months",
+            # Printed above the card. The list under it goes back further than the totals.
+            period_description="Totals: last 12 months",
             total_buys_in_millions=round(total_buys, 6),
             total_sells_in_millions=round(total_sells, 6),
             num_buyers=len(buyer_names),
@@ -2663,6 +2799,7 @@ class HoldersService:
         usd_sell_millions: Optional[float] = None,
         usd_estimated: bool = False,
         share_digits: int = 2,
+        plain_net: bool = False,
     ) -> SmartMoneyFlowSummarySchema:
         """Compute summary from flow data points.
 
@@ -2687,7 +2824,11 @@ class HoldersService:
         # the number can never disagree (`round(-0.002, 2)` is `-0.0`, and `-0.0 >= 0`).
         verdict_value = usd_net if usd_net is not None else round(net, share_digits)
         return SmartMoneyFlowSummarySchema(
-            total_net_flow=round(net, share_digits),
+            # `plain_net`: exactly the difference of the two totals sent beside it. The app's
+            # Congress card subtracts those itself, and a third rounding printed $431K on the
+            # card and $432K on the chart (Apple, 2026-12-30).
+            total_net_flow=(round(total_buy, share_digits) - round(total_sell, share_digits)
+                            if plain_net else round(net, share_digits)),
             total_buy=round(total_buy, share_digits),
             total_sell=round(total_sell, share_digits),
             is_positive=verdict_value >= 0,
@@ -2901,7 +3042,7 @@ class HoldersService:
         3:2 for almost every company."""
         if not math.isfinite(net):
             return 0.0, 0.0
-        return round(max(0.0, net), 2), round(max(0.0, -net), 2)
+        return round(max(0.0, net), 4), round(max(0.0, -net), 4)
 
     @staticmethod
     def _compute_quarter_flow(
@@ -2914,8 +3055,9 @@ class HoldersService:
 
         The net is the real net 13F share change from the positions-summary —
         the ONE institutional-flow figure FMP reports completely — in millions
-        of shares. We use shares, not dollars: share counts are comparable
-        across quarters, whereas dollar values are distorted by price drift.
+        of shares, as filed. We use shares, not dollars: dollar values are
+        distorted by price drift, while share counts compare across quarters
+        once a later split is restated (``_build_hedge_fund_smart_money`` does).
 
         ``split_ratio`` corrects a stock split that took effect DURING this
         quarter. FMP reports raw (unadjusted) 13F counts, so ``lastNumberOf13F
@@ -3143,8 +3285,8 @@ class HoldersService:
         ``None`` = not proven: no bars, a bar on or before ``day``, an unparseable ``day``,
         or ANY bar whose date does not parse (that unreadable bar could be the one inside the
         window, so it never gets skipped). Order-independent: the earliest bar is found, never
-        assumed to be ``daily_prices[0]``. Used to tell a NEW LISTING from a failed split
-        lookup in `_build_hedge_fund_smart_money`.
+        assumed to be ``daily_prices[0]``. Used in `_build_hedge_fund_smart_money`, to tell a NEW
+        LISTING from a failed split lookup and to leave out the quarters before it.
         """
         try:
             cutoff = date.fromisoformat(str(day)[:10])
@@ -3164,6 +3306,16 @@ class HoldersService:
         if first is None or first <= cutoff:
             return None
         return first.isoformat()
+
+    @classmethod
+    def _no_split_to_miss(
+        cls, daily_prices: Optional[List[DailyPricePointSchema]], last_day: str,
+    ) -> bool:
+        """Whether the stock had at most one day of trading up to ``last_day``: a split needs a day
+        before it, and with one bar the look-up for one answers None on every build. It began after
+        that day, or on it (Palantir on 2020-09-30, the last session of a quarter)."""
+        return any(cls._first_bar_after(bars, last_day)
+                   for bars in (daily_prices, (daily_prices or [])[1:]))
 
     async def _build_hedge_fund_smart_money(
         self,
@@ -3191,7 +3343,8 @@ class HoldersService:
 
         Flow is expressed in MILLIONS OF SHARES (not dollars): the net is
         ``numberOf13FsharesChange`` straight from the positions-summary — the
-        real net 13F share change, comparable across quarters (dollar values
+        real net 13F share change, stored as filed and restated here to the
+        newest quarter's shares when the company split since (dollar values
         would be distorted by price drift). A quarter's buy OR sell side carries
         that net (``_net_sides``): 13F reports positions, not transactions, so
         what was bought and sold in between is not known.
@@ -3261,7 +3414,7 @@ class HoldersService:
             # build was never stored, the Overview ownership card printed "—" and was never
             # cached, and the overview stayed `incomplete`. Proven only by this build's own
             # non-empty price series (every bar parses and the earliest is after the window):
-            # an empty or unreadable series, or any bar inside the window, keeps FAIL CLOSED.
+            # an empty or unreadable series, or a second bar inside the window, keeps FAIL CLOSED.
             _listed_on = (
                 HoldersService._first_bar_after(daily_prices, _win[1])
                 if split_rows is None and _win else None
@@ -3279,6 +3432,11 @@ class HoldersService:
                     ", ".join(f"{y}Q{q}" for y, q in missing),
                 )
                 missing = []
+            elif split_rows is None and self._no_split_to_miss(daily_prices, _win[1]):
+                # It began on the window's last session: nothing to restate, and its first quarter
+                # has 13F positions to read like any other.
+                logger.info("hedge_fund_quarters: [new_listing] %s first traded on the last "
+                            "session of the split window %s", ticker, _win)
             elif split_rows is None:
                 # FAIL CLOSED. `None` is "could not look" (see `get_split_rows`), and
                 # `or []` turned it into ratio 1.0 for every quarter — so a 10:1 split
@@ -3391,10 +3549,27 @@ class HoldersService:
         flow_data: List[SmartMoneyFlowDataPointSchema] = []
         total_buy = 0.0
         total_sell = 0.0
+        # The stored quarters are as filed, each in the shares of its own time. A split changes
+        # the count of every quarter BEFORE it, so all eight are drawn and added in the newest
+        # quarter's shares (the split's own quarter is: `_compute_quarter_flow`). Netflix's
+        # 10-for-1 read "233M sold in two years" where it was 406M (2026-12-30).
+        later, to_newest = 1.0, {}
+        for pair in reversed(target_pairs):
+            to_newest[pair] = later
+            later *= split_ratios.get(pair, 1.0)
+
+        # Prices that begin well after the start asked for: this stock did not trade before that
+        # day. A quarter that ended earlier is about another one (Wolfspeed's old shares, replaced
+        # on 2025-09-29, took 13M off the new stock's total; AKTS was Akoustis before it was
+        # Aktis), so it is no data, as before an IPO.
+        began = self._first_bar_after(daily_prices, (
+            datetime.now(timezone.utc) - timedelta(days=_PRICE_HISTORY_DAYS - 14)).date())
 
         for y, q in target_pairs:
             label = self._quarter_label(y, q)
             row = existing.get((y, q))
+            if began and effective_window_for_quarter(y, q)[1] < began:
+                row = None
             if row:
                 # Everything drawn comes from the net: rows stored before 2026-12-28 still
                 # carry the estimated split in buy_volume / sell_volume (their difference is
@@ -3402,6 +3577,8 @@ class HoldersService:
                 nf_raw = row.get("net_flow")
                 nf = float(nf_raw) if nf_raw is not None else round(
                     float(row.get("buy_volume") or 0) - float(row.get("sell_volume") or 0), 2)
+                # Four decimals (100 shares): after a 1-for-20 a stored 10,000 shares are 500.
+                nf = round(nf * to_newest[(y, q)], 4)
                 bv, sv = self._net_sides(nf)
                 bc_raw = row.get("buyers_count")
                 sc_raw = row.get("sellers_count")
@@ -3415,19 +3592,19 @@ class HoldersService:
             total_sell += sv
             flow_data.append(SmartMoneyFlowDataPointSchema(
                 month=label,
-                buy_volume=round(bv, 2),
-                sell_volume=round(sv, 2),
+                buy_volume=bv,
+                sell_volume=sv,
                 has_activity=(bv > 0 or sv > 0),
-                net_flow=round(nf, 2),
+                net_flow=nf,
                 buyers_count=bc,
                 sellers_count=sc,
             ))
 
-        net = round(total_buy - total_sell, 2)
+        net = round(total_buy - total_sell, 4)
         summary = SmartMoneyFlowSummarySchema(
             total_net_flow=net,
-            total_buy=round(total_buy, 2),
-            total_sell=round(total_sell, 2),
+            total_buy=round(total_buy, 4),
+            total_sell=round(total_sell, 4),
             is_positive=net >= 0,
             period_description="2-Year",
         )
@@ -3683,7 +3860,7 @@ class HoldersService:
             price_data=self._build_price_data(monthly_prices, month_keys),
             daily_prices=windowed_daily,
             flow_data=flow_data,
-            summary=self._build_summary(flow_data, share_digits=6),
+            summary=self._build_summary(flow_data, share_digits=6, plain_net=True),
         )
 
 

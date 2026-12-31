@@ -65,7 +65,9 @@ _CACHE_TTL = 300  # 5 minutes
 #:     neutral 3 — a v5 row scored it the worst case "0% insiders" and printed a Public & Other
 #:     that absorbed the insiders' real stake; fewer than two measured factors → rating 0
 #:     (a v5 row read "Soft" 2/5 over four "—" rows); stars round a half UP (`star_rating`).
-_SNAPSHOT_PAYLOAD_VERSION = 6
+#: 7 → (2026-12-31, Holders v12) a float row that cannot be right leaves the insider stake
+#:     unknown: BRK-B printed "99.9%" insiders, NuScale's was a share of an old share count.
+_SNAPSHOT_PAYLOAD_VERSION = 7
 _VERSION_KEY = "_schema_v"
 
 

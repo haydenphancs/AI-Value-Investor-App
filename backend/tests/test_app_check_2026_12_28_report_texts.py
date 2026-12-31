@@ -17,6 +17,7 @@ The long sentences are the stored reports' own words. Hermetic: no network, no S
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import logging
 import math
@@ -2043,6 +2044,8 @@ _NO_GUESS = _each(
     ("Insider sales clearly {} purchases.", "outpaced|exceeded|outweighed|outnumbered|dominated"),
     ("Insider sales were clearly {}.", "more than purchases|less than a year ago|higher|lower"),
     ("The insider sales {} say why.", "may not|might not|could not|would not|may or may not"),
+    # the prompt's own words for a feed that failed
+    ("The insider trading data could not be {}.", "loaded|retrieved|checked|verified"),
     ("The insider sales might not {} anything.", "tell|prove|reveal"),
     ("The insider sales may or may not be {}.", "part of a plan|known in full"),
     ("A family trust sold shares in {}.", "May"),
@@ -2636,13 +2639,458 @@ _BLIND = json.loads((Path(__file__).parent / "data" / "insider_reading_sentences
 def test_sentences_by_a_writer_who_had_not_seen_the_check():
     """Before it was tied to the trade, 29 of 70 honest ones went: "may" and "suggests" of the business."""
     insider = _insider(2, 35)
-    assert len(_BLIND["honest"]) >= 69 and len(_BLIND["invented"]) >= 47
+    assert len(_BLIND["honest"]) >= 345 and len(_BLIND["invented"]) >= 247
     assert [s for s in _BLIND["honest"] if np_._prose_without_a_reading(s, insider) != s] == []
     assert [s for s in _BLIND["honest"] if np_._points_without_a_reading([s], insider, "sells") != [s]] == []
     for sentence in _BLIND["invented"]:
         left = np_._prose_without_a_reading(sentence, insider)
         assert left != sentence, sentence
         assert np_._prose_without_a_reading(left, insider) == left, left
+
+
+def test_the_one_line_about_the_insiders_may_name_the_company_too():
+    """2026-12-31: "Rising debt and insider selling raise questions about capital allocation" and "…, a sign that
+    demand is cooling" were replaced there, though the doubt and the sign are about the company."""
+    assert len(_BLIND["insight"]) >= 184
+    for insider in (_insider(0, 35), _insider(2, 35)):
+        assert [s for s in _BLIND["insight"] if np_.guard_insider_headline(s, insider) != s] == []
+        assert [s for s in _BLIND["insight"]
+                if np_.guard_key_management_insight(s, insider, np_._percentages(s)) != s] == []
+        for text in ("35 insider sales raise questions about conviction.", "Insiders sold $17.6M, a sign of doubt at the top.",
+                     "Insiders sold $17.6M across 35 trades. This raises questions about their conviction.",
+                     "Insiders sold $17.6M, casting doubt on management's faith in the buildout."):
+            assert np_.guard_insider_headline(text, insider) != text, text
+            assert np_.guard_key_management_insight(text, insider, [17.6]) != text, text
+
+
+def test_a_verdict_needs_a_fact_of_the_company_and_is_about_the_stock():
+    """2026-12-31: "Earnings missed and insider selling suggests more pain ahead", "The size and timing of the
+    insider sales suggest the stock is fully valued" and "With a 48x multiple and slowing growth, insider
+    selling suggests limited upside" passed as verdicts on the stock. All three speak of the selling alone."""
+    stays, goes = _BLIND["beside_another_fact"], _BLIND["of_the_trade_alone"]
+    assert len(stays) >= 134 and len(goes) >= 336
+    for insider in (_insider(0, 35), _insider(2, 35)):
+        counts = np_._insider_counts_text(insider)
+        assert [s for s in stays if np_._prose_without_a_reading(s, insider) != s] == []
+        assert [s for s in stays if np_._points_without_a_reading([s], insider, "sells") != [s]] == []
+        assert [s for s in goes if np_._prose_without_a_reading(s, insider) != counts] == []
+    # The words of a line of business, and of what the company itself faces.
+    for sentence in _each(
+            ("Weaker {} demand and insider selling suggest a harder year.",
+             "cloud|services|software|hardware|chip|semiconductor|GPU|AI|memory|storage|networking|data center|data-center|"
+             "foundry|wafer|advertising|ad|subscription|enterprise|consumer|retail|online|e-commerce|gaming|streaming|iPhone|"
+             "PC|smartphone|housing|auto|truck|freight|airline|leisure|restaurant|grocery|apparel|luxury|oil|gas|energy|solar|"
+             "nuclear|copper|steel|commodity|material|materials|equipment|component|labor|wage|drug|vaccine|device|hospital|"
+             "insurance|deposit|mortgage|commercial|industrial|defense|aerospace|government|federal|China|Chinese|European|"
+             "international|domestic|overseas|US|U.S.|holiday|seasonal|organic|core|credit|deeper"),
+            ("Slowing growth and insider selling suggest the {} fresh capital.",
+             "company has little|company needs|business needs|company may need|company faces costly|company carries little"),
+            ("Slowing growth and insider selling suggest the company {}.",
+             "may be losing share|may be losing market share|is late in its cycle|is early in the cycle|is more cyclical than it looks|"
+             "may be refinancing at a higher cost")):
+        assert np_._prose_without_a_reading(sentence, _insider(0, 35)) == sentence, sentence
+    # "suggests" is said of the selling alone; so is "suggest" behind a clause that has its own verb.
+    for sentence in ("Weaker cloud demand and insider {} a harder year.", "Net debt and insider {} little cushion."):
+        assert np_._prose_without_a_reading(sentence.format("selling suggest"), _insider(0, 35)) == sentence.format("selling suggest")
+        assert np_._prose_without_a_reading(sentence.format("selling suggests"), _insider(0, 35)) == _COUNTS
+    mixed = "The mix of net debt and insider selling suggests little cushion."
+    assert np_._prose_without_a_reading(mixed, _insider(0, 35)) == mixed
+    for sentence in ("Tariffs cloud guidance and insider sales suggest a harder year.",
+                     "High debt limits investment and insider sales suggest a harder year."):
+        assert np_._prose_without_a_reading(sentence, _insider(0, 35)) == _COUNTS
+    # One verdict is read to its end: "likely" and "fully valued" in it are no second one.
+    whole = "A 48x multiple and insider selling suggest the stock is likely fully valued and may slip."
+    assert np_._prose_without_a_reading(whole, _insider(0, 35)) == whole
+    for behind in ("A 48x multiple and insider selling suggest a full price; the insider sales may reflect tax planning.",
+                   "A 48x multiple and insider selling suggest a full price, while 35 insider sales likely signal a top."):
+        assert np_._prose_without_a_reading(behind, _insider(0, 35)) != behind
+
+
+_ASIDES = ("after earnings|before earnings|amid weaker guidance|despite record margins|given the 48x multiple|at a 48x multiple|"
+           "in a weak quarter|into the rally|near record prices|around the guidance cut|on high demand|since the results|"
+           "as orders slowed|while margins held|when guidance rose|because of the valuation|after 1,200 new orders")
+
+
+def test_an_aside_between_the_trade_and_its_verb_hides_nothing():
+    """2026-12-31: "Insider selling, most of it after earnings, points to limited upside" and "Insider sales as orders
+    slowed suggest little cushion" stood in a summary: the verb was looked for in the clause beside it."""
+    insider = _insider(0, 35)
+    alone = _each(("Insider selling, most of it {}, points to limited upside.", _ASIDES),
+                  ("Insider selling {} suggests limited upside.", _ASIDES), ("Insider sales {} suggest little cushion.", _ASIDES),
+                  ("Insider selling, {}, suggests a full price.", _ASIDES), ("Heavy insider selling ({}) suggests limited upside.", _ASIDES))
+    assert [s for s in alone if np_._prose_without_a_reading(s, insider) != _COUNTS] == []
+    assert [s for s in alone if np_.guard_insider_headline(s, insider) == s] == []
+    # The company's own aside, and a clause with a subject of its own.
+    for sentence in ("Insiders sold $17.6M while margins, now at 40%, suggest pricing power.",
+                     "Insiders sold $17.6M, but bookings, up 21%, point to healthy demand.",
+                     "Insiders sold $17.6M as the stock, up 140% this year, suggests much is priced in.",
+                     "Net debt, at $3.1B, suggests little cushion beside 35 insider sales.",
+                     "Insiders sold $17.6M; cloud revenue, the largest line, may slow.",
+                     "Insider selling (35 sales) rose, while margins suggest pricing power.",
+                     "Insider selling, at $17.6M, is on file, and margins suggest pricing power.",
+                     "Insider selling and a 48x multiple, after earnings, suggest limited upside.",
+                     "Despite strong margins, a 48x multiple and insider selling suggest limited upside.",
+                     "Despite 1,200 new orders, a 48x multiple and insider selling suggest limited upside.",
+                     "Insider selling, most of it while orders suggest a slowdown, is on file with the SEC.",
+                     "Heavy insider selling; margins after earnings suggest pricing power.",
+                     "Insiders sold $17.6M despite a record $2.7B backlog, a sign of strong demand."):
+        assert np_._prose_without_a_reading(sentence, insider) == sentence, sentence
+    # The aside ends with its bracket, its comma: a second subject follows (also without the insiders' table).
+    for sentence in ("Insider selling (35 sales) and dilutive buybacks (+3.7%) raise capital allocation concerns.",
+                     "Insider selling, 35 trades in all, and dilutive buybacks, up 3.7%, raise capital allocation concerns."):
+        for table in (insider, _UNAVAILABLE):
+            assert np_._prose_without_a_reading(sentence, table) == sentence, sentence
+
+
+def test_a_doubt_about_two_clauses_is_the_writers_own():
+    """2026-12-31: "The share count rose 4.2% while insiders sold $17.6M, raising concerns about capital allocation"
+    lost its figures to the table's counts: the doubt was taken for one about the sale alone."""
+    insider = _insider(0, 35)
+    for fact, link, doubt in itertools.product(
+            ("the share count rose 4.2%", "net debt climbed to $3.1B", "revenue growth slowed to 4%"), (" while ", " as ", ", and ", " even as "),
+            ("raising concerns about capital allocation", "casting doubt on the premium multiple", "which raises questions about capital discipline")):
+        for first, second in ((fact, "insiders sold $17.6M"), ("insiders sold $17.6M", fact)):
+            told = f"{first[0].upper()}{first[1:]}{link}{second}"
+            whole = f"{told}, {doubt}."
+            assert np_._prose_without_a_reading(whole, insider) == whole
+            assert np_._points_without_a_reading([whole], insider, "sells") == [whole]
+            assert np_.guard_key_management_insight(whole, insider, np_._percentages(whole)) == whole
+            for mind in ("raising questions about their conviction", "casting doubt on management's faith in the plan",
+                         "raising concerns that insiders see trouble"):
+                assert np_._prose_without_a_reading(f"{told}, {mind}.", insider) == f"{told}."
+    # The sale alone, or beside news that raises no doubt.
+    for text in ("Insiders sold $17.6M, raising concerns about capital allocation.",
+                 "Revenue grew 21% while insiders sold $17.6M, raising concerns about capital allocation."):
+        assert np_._prose_without_a_reading(text, insider) != text, text
+
+
+def test_a_doubt_may_name_the_companys_fact_before_the_trade():
+    """2026-12-31: "Dilutive buybacks and 35 insider sells vs 0 buys raise questions about capital discipline" became
+    the counts; with the trade first it stayed. The words of the trade are the reports' own."""
+    insider = _insider(0, 35)
+    for trade in ("35 insider sells vs 0 buys", "35 insider sells vs. 0 buys", "35 insider sells ($17.6M) vs 0 buys in 12 months",
+                  "insider selling ($17.6M) with no buys", "negative insider activity, with 0 buys and 35 sells ($17.6M)",
+                  "35 insider sells ($17.6M) and zero buys over the last 12 months", "a wave of insider selling",
+                  "unanimous insider selling", "a lack of insider buying"):
+        for doubt in ("raise concerns about capital allocation", "raise questions about capital discipline", "cast doubt on the premium multiple"):
+            for text in (f"Dilutive buybacks and {trade} {doubt}.", f"{trade[0].upper()}{trade[1:]} and rising debt {doubt}."):
+                assert np_._prose_without_a_reading(text, insider) == text
+                assert np_.guard_key_management_insight(text, insider, np_._percentages(text)) == text
+        for mind in ("raise questions about management's conviction", "raise concerns that insiders see trouble", "suggest insiders doubt the plan"):
+            assert np_._prose_without_a_reading(f"Dilutive buybacks and {trade} {mind}.", insider) == _COUNTS, trade
+
+
+@pytest.mark.parametrize("trade", ["Zero insider buying over 12 months", "35 insider sales over 12 months", "Heavy insider selling of $17.6M",
+                                   "Persistent insider selling (35 sales, $17.6M)", "35 insider sells ($17.6M) vs 0 buys"])
+def test_a_second_clause_with_a_subject_of_its_own_is_about_that_subject(trade):
+    """2026-12-31: a bear point ended in "Zero insider buying over 12 months, while consensus." """
+    insider = _insider(0, 35)
+    for second in ("while the 48x multiple looks stretched", "although the balance sheet looks strong", "while consensus suggests 14% growth for 2027",
+                   "as cloud growth looks set to slow to 18%", "while short interest at 14.4% reflects market doubts",
+                   "while the pace of cloud growth may slow to 18%", "while sales may slow in 2027", "while the sales mix may shift to 30% services",
+                   "as tariffs threaten margins", "while growth is slowing and could stall"):
+        text = f"{trade}, {second}."
+        assert np_._prose_without_a_reading(text, insider) == text
+        assert np_._points_without_a_reading([text], insider, "sells") == [text]
+    # A clause about the trade itself or its people reads it, and leaves no loose end.
+    for second in () if "vs" in trade else ("while the pace suggests weak conviction", "as the timing suggests doubt", "as the size of the sales suggests a lack of faith",
+                   "while the one-way flow looks bearish", "while the insider selling pace looks like an exit",
+                   "while leadership seems to brace for a slowdown", "as they appear to doubt the plan", "as orders slowed, suggests weak conviction"):
+        text = f"{trade}, {second}."
+        assert np_._prose_without_a_reading(text, insider) == _COUNTS, second
+        left, = np_._points_without_a_reading([text], insider, "sells")
+        assert left in (_COUNTS, f"{trade}.", f"{trade}, as orders slowed."), second
+
+
+@pytest.mark.parametrize("fact,reading", [
+    # "raised", "points", "highlighted", "showed" and "pointed" also open a reading: the cut fell on them.
+    ("Insiders sold $17.6M after the company raised guidance", "a sign of weak conviction"),
+    ("Insiders sold $17.6M as gross margin slipped 300 basis points", "evidence of fading confidence"),
+    ("Insiders logged 35 sales after Q3 results highlighted slower bookings", "a vote of no confidence"),
+    ("Insiders sold $17.6M while the share count showed a 4.2% rise", "a clear sign of doubt"),
+    ("Insiders sold $17.6M after management pointed to softer demand", "which suggests weak conviction"),
+    ("Insiders sold $17.6M in 35 trades", "moves that suggest weak conviction"),
+    ("Insiders sold $17.6M in 35 trades", "sales that signal doubt"),
+    # The company's own act and the market's mood: whoever is confident, the fact stays.
+    ("Insiders sold $17.6M while the company raised its dividend by 8%", "signaling confidence in free cash flow"),
+    ("Insiders sold $17.6M while the company raised its dividend by 8%", "a sign of confidence in free cash flow"),
+    ("Insiders sold $17.6M, though management raised 2027 guidance to $18B", "signaling confidence in demand"),
+    ("Insiders sold $17.6M, but the board authorized a $5B buyback", "reflecting fading confidence"),
+    ("Insiders sold $17.6M while the company repurchased $2.1B of stock", "showing confidence is not shared at the top"),
+    ("Insiders sold $17.6M while short interest climbed to 14.4%", "signaling skepticism about the growth story"),
+])
+def test_the_cut_never_falls_inside_a_fact(fact, reading):
+    """2026-12-31: "Insiders sold $17.6M after the company." and "… as gross margin slipped 300 basis." """
+    insider = _insider(0, 35)
+    assert np_._prose_without_a_reading(f"{fact}, {reading}.", insider) == f"{fact}."
+    assert np_._points_without_a_reading([f"{fact}, {reading}."], insider, "sells") == [f"{fact}."]
+
+
+def test_a_word_behind_the_reading_never_ends_the_sentence():
+    """It read "A 48x multiple and insider selling suggest downside the filings do." """
+    text = "A 48x multiple and insider selling suggest downside the filings do not show."
+    assert np_._prose_without_a_reading(text, _insider(0, 35)) == _COUNTS
+    assert np_._points_without_a_reading([text], _insider(0, 35), "sells") == ["A 48x multiple and insider selling."]
+
+
+def test_the_insiders_headline_and_the_sentence_under_it_judge_by_the_same_rule():
+    insider = _insider(2, 35)
+    kept = ("Insiders sold $17.6M, and a 48x multiple and slowing growth suggest limited upside.",
+            "A 48x multiple and insider selling suggest limited upside.")
+    gone = ("With a 48x multiple and slowing growth, insider selling suggests limited upside.",
+            "Heavy selling at a high price suggests limited upside.")
+    for text in kept + gone:
+        for left in (np_.guard_insider_headline(text, insider), np_.guard_key_management_insight(text, insider, [17.6])):
+            assert (left == text) is (text in kept), text
+    # Every word of the headline is about the trades: each part of the subject must be a fact we know.
+    for text in ("The reduction and high debt suggest limited upside.", "Recent moves and slowing growth suggest limited upside."):
+        assert np_.guard_insider_headline(text, insider) != text
+
+
+def test_a_verdict_on_the_stock_that_names_the_sales_beside_another_fact_stays():
+    """2026-12-31: "Net debt and insider selling suggest little cushion" is about the company. The
+    counts stood there instead, in a risk called Balance Sheet; one of 61 real summaries (Teradyne)
+    had lost its only word of caution."""
+    joined = "Net debt of $3.1B and ongoing insider selling suggest little cushion if orders slip."
+    factor = {"title": "Balance Sheet", "description": joined, "watch": "Track net debt."}
+    report = {"insider_data": _insider(0, 35), "critical_factors": [dict(factor)]}
+    np_._gate_factor_readings(report, "TER")
+    assert report["critical_factors"] == [factor]
+    guard = np_.guard_key_management_insight
+    diluted = "Steady dilution and insider selling suggest outside owners are carrying the cost."
+    assert guard(diluted, _insider(0, 35), []) == diluted
+    # Not beside a table with no trades, and never for what the people think.
+    assert guard(diluted, _UNAVAILABLE, []) != diluted
+    assert "doubts" not in guard(
+        "Net debt and insider selling suggest management doubts the plan.", _insider(0, 35), [])
+
+
+@pytest.mark.parametrize("sentence,left", [
+    ("Revenue grew 21%, and 35 insider sales point to weak conviction.", "Revenue grew 21%."),
+    ("The moat is wide, but heavy insider selling suggests doubts at the top.", "The moat is wide."),
+    ("Its net debt fell, yet insider sales point to weak conviction.", "Its net debt fell."),
+    ("Six insiders made 35 sales, and none bought on the open market, suggesting weak conviction.",
+     "Six insiders made 35 sales, and none bought on the open market."),
+    ("There were 35 insider sales, and zero purchases, over the past year, suggesting weak conviction.",
+     "There were 35 insider sales, and zero purchases, over the past year."),
+    # A list keeps its last item: the words behind it hang on the whole sentence.
+    ("The CEO sold $9.0M, the CFO $4.0M, and three directors $4.6M, suggesting weak conviction.",
+     "The CEO sold $9.0M, the CFO $4.0M, and three directors $4.6M."),
+    ("The balance sheet shows $4B of debt, thin coverage, and 35 insider sales, signaling weak conviction.",
+     "The balance sheet shows $4B of debt, thin coverage, and 35 insider sales."),
+    ("Six insiders sold 52K shares worth $17.6M, no purchases, signaling weak conviction.",
+     "Six insiders sold 52K shares worth $17.6M, no purchases."),
+    ("While revenue grew 21%, insiders made 35 sales worth $17.6M, suggesting weak conviction.",
+     "While revenue grew 21%, insiders made 35 sales worth $17.6M."),
+    # A verb the check does not know is still one: the words behind the comma hang on it.
+    ("While revenue grew 21%, six insiders parted with $17.6M of stock, suggesting weak conviction.",
+     "While revenue grew 21%, six insiders parted with $17.6M of stock."),
+    ("The CEO sold $9.0M, the CFO $4.0M, and three directors $4.6M, a pattern that suggests weak conviction.",
+     "The CEO sold $9.0M, the CFO $4.0M, and three directors $4.6M."),
+    # The name of the reading goes with it.
+    ("Six insiders sold 52K shares, a clear signal of waning confidence.", "Six insiders sold 52K shares."),
+    ("Insiders sold $17.6M over the past year, and this may signal weak conviction.",
+     "Insiders sold $17.6M over the past year."),
+    ("Revenue grew 21%, and the imbalance of 35 insider sales suggests weak conviction.", "Revenue grew 21%."),
+    # No verb is left: the counts. (It read "35 insider sales ($17.6M) are.")
+    ("35 insider sales ($17.6M) are signaling weak conviction.", _COUNTS),
+    ("While revenue grew 21%, 35 insider sales worth $17.6M suggest weak conviction.", _COUNTS),
+])
+def test_what_is_left_of_a_sentence_keeps_its_fact_and_its_verb(sentence, left):
+    """It read "Revenue grew 21%, and 35 insider sales." """
+    assert np_._prose_without_a_reading(sentence, _insider(0, 35)) == left
+
+
+# "…, but insider selling is signaling X": the verb goes with the reading, so the half sentence goes too.
+_LOSES_ITS_VERB = _each(
+    ("{}", "insider selling is signaling caution at the top|insider selling is now signaling caution at the top|"
+           "35 insider sales are signaling weak conviction|insider selling keeps signaling doubt about the outlook|"
+           "insider selling serves as a sign of weak conviction|steady insider selling acts as a signal of weak conviction|"
+           "35 insider sales serve as evidence of weak conviction|35 insider sales stand as evidence of weak conviction|"
+           "35 insider sales can be read as a sign of doubt|insider selling is often seen as a sign of doubt|"
+           "insider selling may be viewed as a sign of doubt|insider selling comes across as a sign of weak conviction|"
+           "insider selling is pointing to weak conviction|insider sales are raising questions about conviction|"
+           "insider selling is casting doubt on the plan|insider selling is sending a signal of weak conviction|"
+           "insider selling remains a signal of weak conviction|insider sales, at $17.6M, are signaling weak conviction|"
+           "insider selling, led by the CEO, is signaling weak conviction"))
+
+
+@pytest.mark.parametrize("front", [
+    "Revenue grew 21%, but", "The moat is wide, but", "Free cash flow is strong, yet", "Margins are holding, and"])
+def test_no_half_sentence_is_left_without_its_verb(front):
+    """2026-12-31: "Free cash flow is strong, yet insider selling serves." stood in a summary."""
+    insider = _insider(0, 35)
+    for second in _LOSES_ITS_VERB:
+        assert np_._prose_without_a_reading(f"{front} {second}.", insider) == front.rpartition(",")[0] + ".", second
+
+
+@pytest.mark.parametrize("sentence,left", [
+    # The words between "that" and the reading go with it.
+    ("Insiders logged 53 sales with no buys, a trend that, if sustained, would signal fading conviction.",
+     "Insiders logged 53 sales with no buys."),
+    ("Insiders logged 53 sales with no buys, a pattern that, over time, suggests weak conviction.",
+     "Insiders logged 53 sales with no buys."),
+    ("Insiders logged 53 sales with no buys, an imbalance that, while common, hints at weak conviction.",
+     "Insiders logged 53 sales with no buys."),
+    ("Insiders made 67 open-market sales worth $74.0M that largely reflect routine diversification.",
+     "Insiders made 67 open-market sales worth $74.0M."),
+    ("Insiders sold $17.6M in 35 trades, which largely reflects routine estate planning.", "Insiders sold $17.6M in 35 trades."),
+    ("Insiders logged 35 sales worth $17.6M over the year, largely reflecting routine diversification.",
+     "Insiders logged 35 sales worth $17.6M over the year."),
+    ("Insiders made 35 sales worth $17.6M, which in turn suggests weak conviction.", "Insiders made 35 sales worth $17.6M."),
+    ("Insiders sold $17.6M in 35 trades, a pace that, if it continues, suggests weak conviction.",
+     "Insiders sold $17.6M in 35 trades."),
+    ("Insiders sold $17.6M in 35 trades, which, taken together, suggests weak conviction.", "Insiders sold $17.6M in 35 trades."),
+    # "that" with a verb of its own is no such link.
+    ("Insiders sold stock that is worth $17.6M, signaling weak conviction.", "Insiders sold stock that is worth $17.6M."),
+    # An adverb, an open bracket and "Inc." at the cut.
+    ("Insiders made 35 sales worth $17.6M, thus signaling weak conviction.", "Insiders made 35 sales worth $17.6M."),
+    ("Insiders made 35 sales worth $17.6M, not suggesting much conviction.", "Insiders made 35 sales worth $17.6M."),
+    ("Insiders own 1.1% and sold $17.6M only, signaling weak conviction.", "Insiders own 1.1% and sold $17.6M only."),
+    ("Insiders sold $17.6M over the last year (35 sales, signaling weak conviction).", "Insiders sold $17.6M over the last year."),
+    ("Insiders sold $17.6M of stock in Apple Inc., suggesting weak conviction.", "Insiders sold $17.6M of stock in Apple Inc."),
+    # A noun or a time in -ly is no adverb.
+    ("Insiders sold $17.6M in 35 trades into the rally signaling weak conviction.", "Insiders sold $17.6M in 35 trades into the rally."),
+    ("Insiders logged 35 sales, nearly all in July, signaling weak conviction.", "Insiders logged 35 sales, nearly all in July."),
+    # What "that" says of the shares is no link of the reading.
+    ("Six insiders sold 52K shares that were vested, signaling weak conviction.", "Six insiders sold 52K shares that were vested."),
+    # "and that serves as …" goes with it.
+    ("Insiders made 35 sales worth $17.6M, and this serves as evidence of weak conviction.", "Insiders made 35 sales worth $17.6M."),
+    ("Insiders made 35 sales worth $17.6M, and that stands as a sign of doubt.", "Insiders made 35 sales worth $17.6M."),
+    ("Insiders made 35 sales worth $17.6M, and that remains a sign of weak conviction.", _COUNTS),
+    ("Insiders made 35 sales worth $17.6M, and that amounts to a vote of no confidence.", _COUNTS),
+    # "since June" is a time, "since demand cooled" a clause.
+    ("Insiders made 35 sales worth $17.6M since June, suggesting weak conviction.", "Insiders made 35 sales worth $17.6M since June."),
+    ("Growth is solid at 21%, since 35 insider sales suggest weak conviction.", "Growth is solid at 21%."),
+    # No verb, though it looks like one.
+    ("The 140% run and 35 insider sales in total suggest weak conviction.", _COUNTS),
+    ("The stock's 140% run beside 35 insider sales suggests weak conviction.", _COUNTS),
+])
+def test_what_stands_between_the_fact_and_the_reading_goes_with_it(sentence, left):
+    assert np_._prose_without_a_reading(sentence, _insider(0, 35)) == left
+
+
+_TOLD = "Insiders sold $17.6M in 35 trades and none bought."
+_SAYS_MORE_OF_THEM = _each(
+    ("{} weak conviction.",
+     "The sales suggest|The selling signals|The steady selling signals|The net selling points to|The insider sales show|"
+     "The purchases suggest|The trades reflect|The transactions hint at|The imbalance suggests|The pattern signals|"
+     "The lack of buying suggests|The absence of any purchases signals|The pace of selling hints at|"
+     "The timing of the sales suggests|The sales may also reflect|The sales clearly signal|The buying looks like|"
+     "Such selling suggests|These sales likely reflect|This suggests|That pattern reflects|It is a sign of|They signal"),
+    ("{} the outlook.",
+     "This raises questions about|That casts doubt on|The sales raise doubts about|The imbalance raises concerns about|"
+     "Such steady selling raises questions about"))
+_SAYS_MORE_OF_THE_COMPANY = _each(
+    ("The {} suggests weak demand.",
+     "sales decline|sales mix|sales growth of 2%|pace of bookings|pattern of orders|lack of growth|absence of new orders|"
+     "flow of orders|buying spree by rivals|selling season|cloud sales trend|activity in cloud|trades desk revenue"),
+    ("{}", "The cloud sales suggest healthy demand.|The sales are listed in the filings.|The sales came after a 140% run.|"
+           "The stock trades at 48x earnings, which suggests limited upside.|Net debt raises questions about the balance sheet.|"
+           "The 48x multiple raises questions about the entry price."))
+
+
+def test_a_second_sentence_about_the_same_sales_is_judged_too():
+    """2026-12-31: "… 35 trades and none bought. The sales suggest weak conviction." stood in a summary and in a
+    bear point: only "this", "these" and "such" were taken to speak of the trade before them."""
+    insider = _insider(0, 35)
+    for second in _SAYS_MORE_OF_THEM:
+        text = f"{_TOLD} {second}"
+        assert np_._prose_without_a_reading(text, insider) == _TOLD, second
+        assert np_._points_without_a_reading([text], insider, "sells") in ([_TOLD], [_COUNTS]), second
+        assert second not in np_.guard_key_management_insight(text, insider, [17.6]), second
+        # "None bought." between the two tells the same trade.
+        apart = f"Insiders sold $17.6M in 35 trades. None bought. {second}"
+        assert np_._prose_without_a_reading(apart, insider) == apart[:-len(second) - 1], second
+        # Behind a sentence about something else nobody knows whose sales they are.
+        other = f"{_TOLD} Revenue grew 21%. {second}"
+        assert np_._prose_without_a_reading(other, insider) == other or "insider" in second, second
+    for second in _SAYS_MORE_OF_THE_COMPANY:
+        text = f"{_TOLD} {second}"
+        assert np_._prose_without_a_reading(text, insider) == text, second
+        assert np_._points_without_a_reading([text], insider, "sells") == [text], second
+
+
+@pytest.mark.parametrize("point,left", [
+    ("Insiders sold $17.6M in 35 trades. This suggests weak conviction.", "Insiders sold $17.6M in 35 trades."),
+    ("Insiders sold $17.6M in 35 trades. Such steady selling signals doubt.", "Insiders sold $17.6M in 35 trades."),
+    ("Insiders sold $17.6M in 35 trades, and this signals doubt.", "Insiders sold $17.6M in 35 trades."),
+    ("Insiders sold $17.6M in 35 trades; the imbalance signals doubt.", "Insiders sold $17.6M in 35 trades."),
+    ("Insiders sold $17.6M in 35 trades. The steady selling may also reflect doubt.", "Insiders sold $17.6M in 35 trades."),
+    # A second topic is no loose end, and a verb of its own keeps a sentence.
+    ("Free cash flow fell 12%. Insider selling suggests doubt.", "Free cash flow fell 12%. Insider selling."),
+    ("Insiders sold $17.6M in 35 trades. They were open market sales, signaling doubt.",
+     "Insiders sold $17.6M in 35 trades. They were open market sales."),
+])
+def test_a_bear_point_does_not_end_on_a_loose_this(point, left):
+    """It read "Insiders sold $17.6M in 35 trades. This." """
+    assert np_._points_without_a_reading([point], _insider(0, 35), "sells") == [left]
+
+
+@pytest.mark.parametrize("text", [
+    "Monitor Form 4 filings for insider buying signals after the next earnings report.",
+    "Track insider buying signals, Q3 guidance, and the next Fed decision.",
+    "Look for the first sign of insider buying after the August earnings report.",
+    "Follow future Form 4 filings for open-market insider purchases or a sign that equity compensation dilution "
+    "begins to decelerate.",
+])
+def test_what_to_watch_may_name_the_signal_it_waits_for(text):
+    report = {"insider_data": _insider(0, 35), "critical_factors": [
+        {"title": "X", "description": "Debt is low.", "watch": text}]}
+    np_._gate_factor_readings(report, "TER")
+    assert report["critical_factors"][0]["watch"] == text
+
+
+def test_a_mood_is_the_traders_only_where_the_clause_is_about_them():
+    """"… while the shares fell 30%, on fears of a slowdown": the market's fears, two commas behind a trade."""
+    insider = _insider(0, 35)
+    for sentence in _each(
+            ("Insiders sold $17.6M while the shares fell 30%, {} fears of a slowdown.", "on|in|amid|under|with|by|from"),
+            ("Insiders sold $17.6M while short interest rose to 14.4%, a sign of skepticism {}.",
+             "among hedge funds|across the sector|from analysts|toward chip makers")):
+        assert np_._insider_reading(sentence, insider) is None, sentence
+    for sentence in _each(
+            ("Insiders sold $17.6M, {} fears of a slowdown.", "on|in|under|with|by|from"),
+            ("Insiders sold $17.6M while orders slipped, a show of skepticism {}.",
+             "among executives|among the top executives|from the CEO|at the top"),
+            ("Insiders sold $17.6M, {}.",
+             "apparently convinced the shares had run too far|a sign they doubt the rally|moves that likely anticipated the guide"),
+            ("With insiders selling $17.6M, {} at the top looks thin.", "confidence|conviction|faith")):
+        assert np_._insider_reading(sentence, insider) is not None, sentence
+    flagged = "Insider selling is a red flag that management expects a downturn."
+    assert np_._prose_without_a_reading(flagged, insider) == _COUNTS
+
+
+@pytest.mark.parametrize("sentence,left", [
+    ("Insiders made 2 purchases worth $2.0M, but 35 sales worth $17.6M, signaling weak conviction.",
+     "Insiders made 2 purchases worth $2.0M, but 35 sales worth $17.6M."),
+    ("Two insider purchases ($2.0M) stand against 35 insider sales ($17.6M), and that imbalance suggests weak conviction.",
+     "Two insider purchases ($2.0M) stand against 35 insider sales ($17.6M)."),
+    # No verb is left for the second side: the table's counts.
+    ("Insiders made 2 purchases worth $2.0M, but 35 sales worth $17.6M suggest weak conviction.", None),
+    ("Insiders made 2 purchases worth $2.0M, while 35 sales worth $17.6M suggest weak conviction.", None),
+    ("Insiders made 35 sales worth $17.6M, though 2 purchases worth $2.0M hint at confidence.", None),
+    ("Insiders made 2 purchases worth $2.0M, but 35 sales worth $17.6M serve as a sign of weak conviction.", None),
+    ("Insiders made 2 purchases worth $2.0M, and 35 sales worth $17.6M are read as signaling weak conviction.", None),
+    ("Insiders made 35 sales worth $17.6M, though 2 purchases worth $2.0M can be read as a sign of confidence.", None),
+    ("Insiders made 2 purchases worth $2.0M, but 35 sales worth $17.6M serve, together, as a sign of weak conviction.", None),
+])
+def test_a_sentence_never_loses_one_of_two_sides(sentence, left):
+    """The $17.6M of sales went with the reading, and "2 purchases worth $2.0M" was all it said."""
+    insider = _insider(2, 35)
+    assert np_._prose_without_a_reading(sentence, insider) == (left or np_._insider_counts_text(insider))
+
+
+def test_a_card_about_the_insiders_still_says_something_about_them():
+    """A risk called "Insider Selling" was left with "Results are strong." """
+    text = "Results are strong, but 35 insider sales against zero purchases signal weak conviction."
+    counts = np_._insider_counts_text(_insider(0, 35))
+    for title, left in (("Insider Selling", f"Results are strong. {counts}"),
+                        ("Balance Sheet", "Results are strong.")):
+        report = {"insider_data": _insider(0, 35), "critical_factors": [
+            {"title": title, "description": text, "watch": "Track net debt."}]}
+        np_._gate_factor_readings(report, "TER")
+        assert report["critical_factors"][0]["description"] == left
 
 
 # Words that only count where they speak of the trade. Each is one entry of a list in the check.
@@ -2879,7 +3327,8 @@ def test_a_model_stuck_in_a_loop_costs_no_time():
     insider = _insider(2, 35)
     started = time.perf_counter()
     for unit in ("and ", ", ", "\u2019", "'", "a ", "a-", "insiders sold ", "insiders sold 3 times, ", "which signals a ",
-                 "their own confidence ", "part of a ", "slowly ", "Insiders sold 3 times. They ", "x that ", "35 sales "):
+                 "their own confidence ", "part of a ", "slowly ", "Insiders sold 3 times. They ", "x that ", "35 sales ",
+                 "suggest risk ", "likely ", ", but sales", "suggesting dilution ", "signal ", "thus ", ", that"):
         for size in (3900, 60000):
             text = f"Insiders sold 35 times, {unit * (size // len(unit))} for lack of conviction."
             np_._prose_without_a_reading(text, insider)
@@ -2892,6 +3341,51 @@ def test_a_model_stuck_in_a_loop_costs_no_time():
 
 def _trades(*rows):
     return {"transactions": [dict(zip(("type", "count", "people", "value"), row)) for row in rows]}
+
+
+class _Counted:
+    """A pattern that counts the searches made with it, and the characters they were given."""
+
+    def __init__(self, pattern):
+        self.pattern, self.calls, self.chars = pattern, 0, 0
+
+    def search(self, text, start=0, end=None):
+        end = len(text) if end is None else end
+        self.calls, self.chars = self.calls + 1, self.chars + end - start
+        return self.pattern.search(text, start, end)
+
+
+def test_a_verdict_is_read_once_however_long_the_model_goes_on(monkeypatch):
+    """Every "suggest" of such a text walked to both of its ends: 2.8 s for one field."""
+    insider = _insider(0, 35)
+    ahead, back = _Counted(np_._SPEAKS_OF_THE_PEOPLE_RE), _Counted(np_._FULL_SENTENCE_RE)
+    with monkeypatch.context() as patched:
+        patched.setattr(np_, "_SPEAKS_OF_THE_PEOPLE_RE", ahead)
+        patched.setattr(np_, "_FULL_SENTENCE_RE", back)
+        text = "Insider selling suggest risk, " + "suggest risk, " * 250
+        np_._trade_reason_hit(text, insider, lambda hit: hit.start() > len(text))   # nobody's: no verdict asked
+        assert (ahead.calls, back.calls) == (0, 0)
+        kept = [np_._joint_verdict_end(text, hit, list(np_._CLAUSE_END_RE.finditer(text)), insider)
+                for hit in np_._TRADE_REASON_RE.finditer(text)]
+        assert len(kept) > 200 and not any(kept)
+        assert ahead.chars <= len(kept) * 15 * (np_._JOINT_REACH + 1)
+        assert back.calls <= len(kept) * np_._JOINT_REACH
+        # Without a comma: a few hundred characters in front of each verb, not all of them.
+        ahead.chars, trades = 0, _Counted(np_._INSIDER_TRADE_RE)
+        patched.setattr(np_, "_INSIDER_TRADE_RE", trades)
+        text = "Insider selling " + "suggest limited upside " * 170
+        kept = [np_._joint_verdict_end(text, hit, list(np_._CLAUSE_END_RE.finditer(text)), insider)
+                for hit in np_._TRADE_REASON_RE.finditer(text)]
+        assert len(kept) > 150 and not any(kept)
+        assert 0 < trades.chars <= len(kept) * 2 * np_._JOINT_CHARS
+        assert 0 < ahead.chars <= len(kept) * 2 * np_._JOINT_CHARS
+    for unit in ("may, ", "looks, ", "suggest risk, ", "may slow, ", "suggest a full price and ", "debt and ", "48x ",
+                 "size of the insider ", "during the ", "that "):
+        text = f"A 48x multiple and insider selling suggest {unit * (3800 // len(unit))}. Insiders fear a slump."
+        started = time.process_time()
+        np_._prose_without_a_reading(text, insider)
+        np_._points_without_a_reading([text], insider, "sells")
+        assert time.process_time() - started < 1, unit
 
 
 @pytest.mark.parametrize("insider, text", [

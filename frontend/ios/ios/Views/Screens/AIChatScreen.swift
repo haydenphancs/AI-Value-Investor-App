@@ -773,45 +773,26 @@ struct AIChatScreen: View {
         .padding(.vertical, AppSpacing.md)
     }
 
-    /// One spelling for both sides of the search. The iOS keyboard types a curly apostrophe
-    /// where our chip questions, and so the chats named after them, carry a straight one.
-    /// No locale: Turkish case rules would stop "info" matching "Info".
-    private static func searchKey(_ text: String) -> String {
-        text.replacingOccurrences(of: "\u{2018}", with: "'")
-            .replacingOccurrences(of: "\u{2019}", with: "'")
-            .replacingOccurrences(of: "\u{201C}", with: "\"")
-            .replacingOccurrences(of: "\u{201D}", with: "\"")
-            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-    }
-
-    /// The letters and digits alone, without "and": people type "coca cola", "mcdonalds",
-    /// "jp morgan" and "johnson and johnson".
-    private static func lettersAndDigits(_ key: String) -> String {
-        key.split { !$0.isLetter && !$0.isNumber }.filter { $0 != "and" }.joined()
-    }
-
-    /// Whether a history row answers the search. `query` is already a `searchKey`.
+    /// Whether a history row answers the search. `query` is already a `TypedSearch.key`.
     private static func historyItem(_ item: ChatHistoryItem, matches query: String) -> Bool {
         let texts: [String?] = [item.title, item.subject, item.subjectName, item.preview]
         let saysIt = texts.contains { text in
             guard let text else { return false }
-            return searchKey(text).contains(query)
+            return TypedSearch.key(text).contains(query)
         }
-        let typed = lettersAndDigits(query)
+        let typed = TypedSearch.lettersAndDigits(query)
         guard !saysIt, !typed.isEmpty else { return saysIt }
-        // From five letters on: with the spaces gone, "ko" is also in "Bank of America".
-        if typed.count >= 5, let name = item.subjectName,
-           lettersAndDigits(searchKey(name)).contains(typed) {
-            return true
+        if TypedSearch.names(query, ticker: item.subject, company: item.subjectName) { return true }
+        return item.subjectAliases.contains {
+            TypedSearch.lettersAndDigits(TypedSearch.key($0)).hasPrefix(typed)
         }
-        return item.subjectAliases.contains { lettersAndDigits(searchKey($0)).hasPrefix(typed) }
     }
 
     /// Search-filtered copy of the history groups (title, preview, and what the chat is about by
     /// ticker and by company name: "Oracle" finds an ORCL chat that never says the name;
     /// case-insensitive). Empty query returns the full list unchanged; empty groups are dropped.
     private var filteredHistoryGroups: [ChatHistoryGroup] {
-        let query = Self.searchKey(historySearchText.trimmingCharacters(in: .whitespacesAndNewlines))
+        let query = TypedSearch.key(historySearchText.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !query.isEmpty else { return viewModel.historyGroups }
         return viewModel.historyGroups.compactMap { group in
             let items = group.items.filter { Self.historyItem($0, matches: query) }

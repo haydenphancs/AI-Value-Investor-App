@@ -164,13 +164,36 @@ async def test_a_stock_that_traded_inside_the_window_still_degrades(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_a_first_bar_on_the_window_end_still_degrades(monkeypatch):
-    """Boundary: a bar ON the last day is a bar inside the window — the stock traded there."""
-    svc, _, _, _ = _service(monkeypatch, splits=None)
+async def test_a_stock_listed_on_the_windows_last_day_is_read_like_any_other(monkeypatch):
+    """A split needs a day before it, and one bar never answers the look-up: until 2026-12-31 a stock
+    listed on a quarter's last session (Palantir, 2020-09-30) counted as failed for three months."""
+    svc, fmp, saved, _ = _service(monkeypatch, splits=None)
+    degraded: List[str] = []
+    out = await svc._build_hedge_fund_smart_money(
+        "NEWCO", daily_prices=_bars(_window_end()), degraded=degraded)
+    await asyncio.sleep(0.05)
+    assert degraded == [] and len(fmp.reads) == 8 and len(saved[0]) == 8
+    assert [p.has_activity for p in out.flow_data] == [False] * 7 + [True], "its first quarter"
+
+
+@pytest.mark.asyncio
+async def test_two_days_of_trading_in_the_window_still_degrade(monkeypatch):
+    svc, fmp, saved, _ = _service(monkeypatch, splits=None)
     degraded: List[str] = []
     await svc._build_hedge_fund_smart_money(
-        "NEWCO", daily_prices=_bars(_window_end()), degraded=degraded)
-    assert degraded == [hs.INST_FLOW_SPLITS_FAILED]
+        "NEWCO", daily_prices=_bars(_window_end() - timedelta(days=1)), degraded=degraded)
+    assert degraded == [hs.INST_FLOW_SPLITS_FAILED] and fmp.reads == [] and saved == []
+
+
+@pytest.mark.parametrize("days,nothing_missed", [
+    (["2026-10-01"], True), (["2026-09-30", "2026-10-01"], True), (["2026-09-29", "2026-10-01"], True),
+    (["2026-09-29", "2026-09-30", "2026-10-01"], False), (["2026-09-30"], False), ([], False), (None, False),
+    (["2026-10-01", "2026-09-30"], False),                    # not in order: not proven
+    (["2026-10-01", "junk"], False), (["junk", "2026-10-01"], True),   # at most one can be inside
+])
+def test_a_split_needs_a_day_before_it(days, nothing_missed):
+    bars = None if days is None else [_p(day) for day in days]
+    assert hs.HoldersService._no_split_to_miss(bars, "2026-09-30") is nothing_missed
 
 
 @pytest.mark.asyncio
@@ -210,7 +233,8 @@ async def test_a_clean_lookup_for_a_new_listing_is_unchanged(monkeypatch):
     assert degraded == []
     assert len(fmp.reads) == 8 and all(strict for _, _, strict in fmp.reads)
     assert saved and len(saved[0]) == 8
-    assert any(p.has_activity for p in out.flow_data)
+    # Since 2026-12-31 not drawn: a quarter from before the listing is about another stock.
+    assert not any(p.has_activity for p in out.flow_data)
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════
@@ -291,7 +315,10 @@ def _wired_new_listing(first_bar: date, n: int = 40):
 
 
 @pytest.mark.asyncio
-async def test_a_new_listings_holders_build_is_stored(_fresh_tiers):
+async def test_a_new_listings_holders_build_is_stored(_fresh_tiers, monkeypatch):
+    # The insiders' four quarters end with the chart's two years, as on most days of the year.
+    monkeypatch.setattr(hs, "recent_quarters",
+                        lambda count: hs.HoldersService._generate_quarter_keys(8)[-count:])
     svc, fmp, supabase = _wired_new_listing(_window_end() + timedelta(days=7))
     resp, degraded = await svc.get_holders_with_status("CRWV")
     await cot_t._drain()

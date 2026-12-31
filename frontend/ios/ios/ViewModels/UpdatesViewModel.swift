@@ -85,10 +85,6 @@ final class UpdatesViewModel: ObservableObject {
     @Published var isLoading: Bool = true
     @Published var isRefreshing: Bool = false
     @Published var error: String?
-    /// Errors from watchlist writes (Manage Assets). Kept SEPARATE from `error`:
-    /// routing an "add ticker failed" through the feed's error state flipped a
-    /// perfectly good timeline into a full-screen "Couldn't load the news".
-    @Published var watchlistError: String?
     @Published var showFilterSheet: Bool = false
 
     /// The feed is empty because there is no account, not because the load broke. Kept as a
@@ -1159,49 +1155,91 @@ final class UpdatesViewModel: ObservableObject {
             print("⏭️ UpdatesVM: \(ticker) already in tabs")
             return
         }
+        let wireClass = (assetType ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+        // The STORED spelling, which is also the chip's scope: a coin is stored as the pair.
+        let stored = wireClass == "crypto" ? CryptoSymbol.pair(ticker) : ticker
+        let generation = identityGeneration
         do {
-            try await apiClient.request(endpoint: .addToWatchlist(stockId: ticker, assetType: assetType))
-            print("✅ UpdatesVM: Added \(ticker) to watchlist")
-            // Tracking and Home are stale otherwise (the backend also mirrored the ticker
-            // into the active group). Post-confirm, with the STORED spelling — a coin is
-            // stored as the pair. This screen ignores its own source below.
-            let wireClass = (assetType ?? "").trimmingCharacters(in: .whitespaces).lowercased()
-            PortfolioStore.announceWatchlistChange(
-                ticker: wireClass == "crypto" ? CryptoSymbol.pair(ticker) : ticker,
-                assetType: wireClass.isEmpty ? MarketTickerType.resolve(nil, symbol: ticker).rawValue : wireClass,
-                added: true, source: .updates
+            let added = try await apiClient.request(
+                endpoint: .addToWatchlist(stockId: ticker, assetType: assetType),
+                responseType: WatchlistAddResponseDTO.self
             )
-            await loadTabs()
+            print("✅ UpdatesVM: Added \(ticker) to watchlist")
+            // The chips are the active portfolio's: outside it the ticker shows up nowhere.
+            if added.inActiveGroup == false {
+                AppActions.shared.reportMutationFailure(
+                    APIError.unknown(message: "Please try again."), action: "add \(ticker) to this portfolio"
+                )
+            }
         } catch {
-            let appError = AppError.from(error)
-            self.watchlistError = appError.message
-            print("⚠️ UpdatesVM: Failed to add \(ticker): \(appError.message)")
+            print("⚠️ UpdatesVM: Failed to add \(ticker): \(type(of: error)): \(error)")
+            // Saved, and only the answer was lost? The portfolio tells. Unread, this kept saying no
+            // while every retry was refused as "already in your watchlist".
+            let saved = await activeTickers()?.contains(stored) == true
+            if saved { await loadTabs() }
+            guard generation == identityGeneration else { return }
+            // That refusal is still said when no chip shows the ticker.
+            guard saved, OnboardingViewModel.mayHaveLanded(error)
+                    || filterTabs.contains(where: { $0.scope == stored }) else {
+                // Never the feed's `error`: that turned a good timeline into "Couldn't load the news".
+                AppActions.shared.reportMutationFailure(error, action: "add \(ticker) to your watchlist")
+                return
+            }
         }
+        // Tracking and Home are stale otherwise (the backend also mirrored the ticker
+        // into the active group). Post-confirm. This screen ignores its own source below.
+        PortfolioStore.announceWatchlistChange(
+            ticker: stored,
+            assetType: wireClass.isEmpty ? MarketTickerType.resolve(nil, symbol: ticker).rawValue : wireClass,
+            added: true, source: .updates
+        )
+        await loadTabs()
     }
 
     func removeTicker(_ symbol: String) async {
+        // The tab scope IS the stored spelling (it came from the watchlist), so it is the right
+        // key for Tracking's row match, and it says which asset it is.
         let ticker = symbol.uppercased()
+        let assetType = MarketTickerType.resolve(nil, symbol: ticker).rawValue
+        let generation = identityGeneration
         do {
-            try await apiClient.request(endpoint: .removeFromWatchlist(stockId: ticker))
-            print("✅ UpdatesVM: Removed \(ticker) from watchlist")
-            // The tab scope IS the stored spelling (it came from the watchlist), so it is
-            // the right key for Tracking's row match. Post-confirm; own source ignored.
-            PortfolioStore.announceWatchlistChange(
-                ticker: ticker, assetType: MarketTickerType.resolve(nil, symbol: ticker).rawValue,
-                added: false, source: .updates
+            // Declared: without it a second removal of `BTC`, the fund, falls through to the
+            // coin `BTCUSD` and deletes that, with its shares.
+            try await apiClient.request(
+                endpoint: .removeFromWatchlist(stockId: ticker, assetType: assetType)
             )
-            feedCache.removeValue(forKey: ticker)
-            await loadTabs()
-            // The removed tab may have been the selected one.
-            if let tab = selectedTab, !filterTabs.contains(where: { $0.scope == tab.scope }) {
-                selectedTab = filterTabs.first
-            }
-            if let tab = selectedTab { await loadFeed(for: tab, force: false) }
+            print("✅ UpdatesVM: Removed \(ticker) from watchlist")
         } catch {
-            let appError = AppError.from(error)
-            self.watchlistError = appError.message
-            print("⚠️ UpdatesVM: Failed to remove \(ticker): \(appError.message)")
+            print("⚠️ UpdatesVM: Failed to remove \(ticker): \(type(of: error)): \(error)")
+            // Removed, and only the answer was lost? Then no portfolio holds it any more. The active
+            // one alone proves nothing: a row here can come from another.
+            let read = await PortfolioStore.shared.loadPortfolios()
+            let gone = read && !PortfolioStore.shared.portfolios.contains { $0.tickers.contains(ticker) }
+            guard generation == identityGeneration else { return }
+            guard gone else {
+                AppActions.shared.reportMutationFailure(error, action: "remove \(ticker) from your watchlist")
+                return
+            }
         }
+        // Post-confirm; own source ignored.
+        PortfolioStore.announceWatchlistChange(
+            ticker: ticker, assetType: assetType, added: false, source: .updates
+        )
+        feedCache.removeValue(forKey: ticker)
+        await loadTabs()
+        // The removed tab may have been the selected one.
+        if let tab = selectedTab, !filterTabs.contains(where: { $0.scope == tab.scope }) {
+            selectedTab = filterTabs.first
+        }
+        if let tab = selectedTab { await loadFeed(for: tab, force: false) }
+    }
+
+    /// What the portfolio behind the chips holds, read live; nil when it cannot be read. The chips
+    /// themselves prove nothing: they stop at thirty tickers, and are only "Market" while the
+    /// database is down.
+    private func activeTickers() async -> [String]? {
+        guard await PortfolioStore.shared.loadPortfolios() else { return nil }
+        return PortfolioStore.shared.activePortfolio?.tickers
     }
 
     // MARK: - Tabs

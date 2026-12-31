@@ -331,10 +331,14 @@ class IndexDetailViewModel: ObservableObject {
     }
 
     /// Re-run the technical fetch after a failure. Safe to call repeatedly.
-    func retryTechnicalAnalysis() async {
-        isTechnicalLoaded = false
-        technicalUnavailableMessage = nil
-        await fetchTechnicalAnalysis()
+    /// `keepingHeld` for the "Details" tap, which asks again behind a card that is on screen (a page
+    /// left open past the close holds the session before): a failure then changes nothing.
+    func retryTechnicalAnalysis(keepingHeld: Bool = false) async {
+        if !keepingHeld {
+            isTechnicalLoaded = false
+            technicalUnavailableMessage = nil
+        }
+        await fetchTechnicalAnalysis(keepingHeld: keepingHeld)
     }
 
     /// Bumped on every tap in the star's popup. `checkWatchlistStatus()` captures it before its GET and
@@ -578,7 +582,7 @@ class IndexDetailViewModel: ObservableObject {
 
     // MARK: - Technical Analysis
 
-    private func fetchTechnicalAnalysis() async {
+    private func fetchTechnicalAnalysis(keepingHeld: Bool = false) async {
         do {
             let dto = try await APIClient.shared.request(
                 endpoint: .getTechnicalAnalysis(ticker: indexSymbol),
@@ -587,9 +591,11 @@ class IndexDetailViewModel: ObservableObject {
             self.technicalAnalysisData = dto.toDisplayModel()
             self.isTechnicalLoaded = true
             self.technicalUnavailableMessage = nil
+            if technicalAnalysisDetailData != nil { fetchTechnicalAnalysisDetail(again: true) }
             print("✅ [IndexDetailVM] Got technical analysis for \(indexSymbol) — gauge: \(dto.gaugeValue)")
         } catch {
             print("⚠️ [IndexDetailVM] Technical analysis failed: \(error)")
+            guard !keepingHeld else { return }
             // Do NOT fabricate a BUY gauge from sampleData — a hardcoded "Buy" signal
             // on a failed fetch is financial misinformation and leaks into Cay AI
             // context. Leave nil; the Analysis section renders its honest empty state.
@@ -610,8 +616,10 @@ class IndexDetailViewModel: ObservableObject {
         }
     }
 
-    func fetchTechnicalAnalysisDetail() {
-        guard technicalAnalysisDetailData == nil, !isTechnicalDetailLoading else { return }
+    /// `again` when a new gauge landed: the sheet moves with it. It kept the answer of the first look,
+    /// so after a pull or a close it told older levels and counts behind a gauge that had moved on.
+    func fetchTechnicalAnalysisDetail(again: Bool = false) {
+        guard again || technicalAnalysisDetailData == nil, !isTechnicalDetailLoading else { return }
         isTechnicalDetailLoading = true
 
         Task { [weak self] in
@@ -626,7 +634,7 @@ class IndexDetailViewModel: ObservableObject {
             } catch {
                 print("⚠️ [IndexDetailVM] Technical analysis detail failed: \(error)")
                 // Do NOT fabricate Apple's pivots/levels for this index (misinformation).
-                self.technicalAnalysisDetailData = nil
+                // An answer already held stays.
             }
             self.isTechnicalDetailLoading = false
         }

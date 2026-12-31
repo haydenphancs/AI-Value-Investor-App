@@ -29,8 +29,8 @@ struct ShareholderBreakdownSection: View {
             ShareholderBreakdownBar(
                 insidersPercent: breakdownData.insidersPercent,
                 institutionsPercent: breakdownData.institutionsPercent,
-                publicOtherPercent: breakdownData.publicOtherPercent,
-                institutionsUnknown: breakdownData.institutionsUnknown
+                publicOtherPercent: breakdownData.publicOtherUnknown ? 0 : breakdownData.publicOtherPercent,
+                remainderUnknown: breakdownData.publicOtherUnknown
             )
             .padding(.vertical, AppSpacing.sm)
 

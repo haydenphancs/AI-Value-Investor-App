@@ -2511,6 +2511,10 @@ class FMPClient:
                 )
                 return []
             raise
+        except (FMPRateLimitException, FMPUnavailableException):
+            # As the summary above: an outage read as "no holders" was stored for 24 hours, and
+            # the quarter's net lost the filed price it is valued at after a split (2026-12-31).
+            raise
         except Exception as e:
             logger.warning(f"Institutional holder request failed for {ticker}: {e}")
             return []

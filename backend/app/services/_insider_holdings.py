@@ -53,10 +53,11 @@ import unicodedata
 from collections import deque
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
 
 from app.services._insider_common import (
     _display_name,
+    _MARKET_PRICED,
     _filing_date,
     _finite_number,
     _form_type,
@@ -67,7 +68,9 @@ from app.services._insider_common import (
     insider_reporter_key,
     is_equity_line,
     officer_title,
+    restated_share_count,
     share_class_multiple,
+    transaction_family,
 )
 
 logger = logging.getLogger(__name__)
@@ -757,7 +760,27 @@ def _trades(rows: List[_Row]) -> List[Dict[str, Any]]:
     return out[:MAX_TRADES]
 
 
-def _person(rows: List[_Row]) -> Dict[str, Any]:
+def _price_to_close(
+    rows: List[_Row], entry: Dict[str, Any], close_on: Optional[Callable[[str], Optional[float]]],
+    symbol: object,
+) -> Optional[float]:
+    """The market price in the filing `entry` comes from, over that day's split-adjusted close:
+    about 1 in today's shares, about 10 in those from before a 10-for-1 split. One Form 4 counts
+    one kind of share, so any of its lines filed at a market price will do. None without one."""
+    close = close_on(entry["as_of"]) if close_on is not None else None
+    if close is None or not close > 0:
+        return None
+    for row in rows:
+        if (row.price and row.date == entry["as_of"] and row.filed == (entry["filed"] or "")
+                and transaction_family(row.code) in _MARKET_PRICED):
+            return row.price / share_class_multiple(symbol, row.security) / close
+    return None
+
+
+def _person(
+    rows: List[_Row], close_on: Optional[Callable[[str], Optional[float]]] = None,
+    symbol: object = "",
+) -> Dict[str, Any]:
     newest_first = sorted(rows, key=lambda r: (r.date, r.filed, -r.order), reverse=True)
     latest_date = newest_first[0].date
     on_latest = [r for r in rows if r.date == latest_date]
@@ -783,6 +806,8 @@ def _person(rows: List[_Row]) -> Dict[str, Any]:
         )
         holdings.extend(entries)
         hidden += omitted
+    for entry in holdings:
+        entry["price_to_close"] = _price_to_close(rows, entry, close_on, symbol)
     return {
         "name": _display_name(name),
         "role": role or "Insider",
@@ -807,6 +832,7 @@ def _days_between(older: str, newer: str) -> int:
 
 def insider_holdings_from_rows(
     rows: Any, *, max_people: int = MAX_PEOPLE, today: Optional[date] = None,
+    close_on: Optional[Callable[[str], Optional[float]]] = None, symbol: object = "",
 ) -> Dict[str, Any]:
     """Per insider, the shares held right after their latest reported transaction on each
     holding line (direct; and each indirect holding separately), dated by that transaction.
@@ -824,7 +850,9 @@ def insider_holdings_from_rows(
     read the TRADE date while the chat says "last filing": a Form 4 filed three weeks ago for
     a 2016 trade (filed late, or 2016 typed for 2026) hid a current director as "most likely
     no longer an insider" (review F5). `today` (UTC by default) bounds every date a row may
-    carry. Never raises on malformed rows (they are skipped and counted)."""
+    carry. `close_on` (`close_lookup` over split-adjusted closes) gives every balance its
+    `price_to_close`, which `in_todays_shares` needs for a Form 4 filed after a split. Never
+    raises on malformed rows (they are skipped and counted)."""
     today = today or datetime.now(timezone.utc).date()
     latest = (today + timedelta(days=1)).isoformat()
     source = rows if isinstance(rows, list) else []
@@ -840,7 +868,7 @@ def insider_holdings_from_rows(
     by_person: Dict[str, List[_Row]] = {}
     for row in parsed:
         by_person.setdefault(row.reporter, []).append(row)
-    filers = [(_person(members), max(r.filed or r.date for r in members))
+    filers = [(_person(members, close_on, symbol), max(r.filed or r.date for r in members))
               for members in by_person.values()]
     filers.sort(key=lambda pf: (pf[0]["latest_transaction_date"],
                                 pf[0]["latest_filing_date"] or "", pf[0]["name"]), reverse=True)
@@ -976,6 +1004,8 @@ def roster_from_holdings(
                 "role": role,
                 "numberOfShares": shares,
                 "as_of": as_of if isinstance(as_of, str) and as_of else None,
+                "filed": _field(entry, "filed") if entry is not None else None,
+                "price_to_close": _field(entry, "price_to_close") if entry is not None else None,
                 "security": (str(_field(entry, "security") or "Shares") if entry is not None
                              else None),
                 "basis": ROSTER_BASIS,
@@ -985,6 +1015,23 @@ def roster_from_holdings(
                            type(e).__name__, e)
             continue
     return out
+
+
+def in_todays_shares(roster: List[Dict[str, Any]], splits: Any) -> List[Dict[str, Any]]:
+    """The roster with every balance in TODAY's shares. A balance counts the shares of the day it
+    was reported for (`as_of`), so somebody who last filed before a 10-for-1 split stood with a
+    tenth of the holding, its value and its percent; one filed after the split may count the new
+    ones already (`price_to_close`). Rows with no count or no date, and a company with no known
+    split, are left as they are."""
+    if not splits:
+        return roster
+    return [
+        {**row, "numberOfShares": restated_share_count(
+            row.get("numberOfShares"), row.get("as_of"), splits,
+            price=row.get("price_to_close"), close=1.0, filed=row.get("filed"))}
+        if row.get("numberOfShares") is not None else row
+        for row in roster
+    ]
 
 
 def roster_name_key(name: Any) -> str:

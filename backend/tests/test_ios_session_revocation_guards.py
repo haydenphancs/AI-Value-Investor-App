@@ -134,9 +134,20 @@ def test_the_confirm_sheet_hands_its_proof_to_the_deletion():
         "the confirm sheet no longer hands its proof to deleteAccount(reauthToken:)")
     # Started from onDismiss, and only with a proof: Cancel closes the same sheet.
     assert re.search(
-        r"onDismiss:\s*\{\s*guard let proof = confirmedProof else \{ return \}\s*"
+        r"\}\s*guard let proof = confirmedProof else \{ return \}\s*"
         r"confirmedProof = nil\s*deleteAccount\(reauthToken:\s*proof\)\s*\}", sheet), (
         "closing the confirm sheet no longer hands its proof on, or deletes without one")
+    # 2026-12-31: the server may answer that there is no such account. An earlier deletion went
+    # through then, and every other way on led back to "Please sign in again".
+    assert re.search(
+        r"onDismiss:\s*\{\s*if let gone = goneAccount \{\s*goneAccount = nil\s*"
+        r"if !leftBeforeDeletion\(of: gone\.id\) \{ appState\.signOutAfterAccountDeletion\(\) \}\s*return\s*\}\s*"
+        r"guard let proof", sheet), (
+        "an account the server no longer has leaves its owner inside it")
+    assert re.search(
+        r"onAccountGone:\s*\{\s*account in goneAccount = GoneAccount\(id: account\)\s*\}", sheet), (
+        "the confirm sheet no longer says whose account is gone")
+    assert "account: appState.user.profile?.id" in sheet, "the sheet does not know whose account it confirms"
     assert re.search(r"\.environment\(\\\.appState,\s*appState\)", sheet), (
         "the confirm sheet lost its `\\.appState` re-injection (ios-swiftui.md: a sheet does not "
         "inherit it and silently gets a throwaway AppState)")
@@ -238,6 +249,13 @@ _MUTATIONS = [
     ("cancel-deletes", _SETTINGS,
      (("guard let proof = confirmedProof else { return }", 'let proof = confirmedProof ?? ""'),),
      test_the_confirm_sheet_hands_its_proof_to_the_deletion, "or deletes without one"),
+    ("gone-account-ignored", _SETTINGS,
+     (("if !leftBeforeDeletion(of: gone.id) { appState.signOutAfterAccountDeletion() }", ""),),
+     test_the_confirm_sheet_hands_its_proof_to_the_deletion, "leaves its owner inside it"),
+    ("gone-account-unchecked", _SETTINGS,
+     (("if !leftBeforeDeletion(of: gone.id) { appState.signOutAfterAccountDeletion() }",
+       "appState.signOutAfterAccountDeletion()"),),
+     test_the_confirm_sheet_hands_its_proof_to_the_deletion, "leaves its owner inside it"),
     ("header-not-sent", _CLIENT,
      (('request.setValue(proof, forHTTPHeaderField: "X-Caydex-Reauth")', "_ = proof"),),
      test_the_client_sends_the_proof_header, "no longer sends the deletion proof"),

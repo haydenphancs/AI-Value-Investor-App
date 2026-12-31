@@ -490,9 +490,10 @@ def test_backswipe_leaves_a_pan_that_starts_on_the_chart(screen_name):
     assert "@State private var chartTouchRegion = ChartTouchRegion()" in screen, screen_name
     inject = ".environment(\\.chartTouchRegion, chartTouchRegion)"
     assert screen.count(inject) == 1, screen_name
-    swipe = screen.find(".backSwipe {")
+    header = ".backSwipe(edgeWidth: BackSwipe.narrowEdgeWidth) {"
+    swipe = screen.find(header)
     assert swipe != -1, f"guard is stale — {screen_name} has no .backSwipe"
-    swipe_end = swipe + len(_block(screen[swipe:], ".backSwipe {")) + len(".backSwipe ")
+    swipe_end = swipe + len(_block(screen[swipe:], header)) + len(header) - 1
     assert screen.index(inject) > swipe_end, (
         f"{screen_name}: the box must be injected OUTSIDE (after) .backSwipe, or the modifier "
         "reads nil while the chart writes a box only it can see"

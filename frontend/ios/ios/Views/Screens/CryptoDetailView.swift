@@ -236,7 +236,8 @@ struct CryptoDetailView: View {
             viewModel.stopLivePriceUpdates()
             viewModel.screenDisappeared()
         }
-        .backSwipe { handleBackTapped() }
+        // The narrow edge: the key figures scroll sideways.
+        .backSwipe(edgeWidth: BackSwipe.narrowEdgeWidth) { handleBackTapped() }
         // OUTSIDE `.backSwipe`, so the modifier and the chart inside read the same box.
         .environment(\.chartTouchRegion, chartTouchRegion)
         .confirmationDialog("Options", isPresented: $showMoreOptions) {
@@ -406,6 +407,7 @@ struct CryptoDetailView: View {
                 onSentimentMoreTap: viewModel.handleSentimentMore,
                 onTechnicalDetailTap: {
                     showTechnicalAnalysisDetail = true
+                    Task { await viewModel.retryTechnicalAnalysis(keepingHeld: true) }
                 },
                 technicalUnavailableMessage: viewModel.technicalUnavailableMessage,
                 technicalIsRetryable: viewModel.technicalIsRetryable,

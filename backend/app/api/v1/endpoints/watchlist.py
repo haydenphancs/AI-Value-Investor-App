@@ -123,14 +123,16 @@ async def add_to_watchlist(
             # ticker that is ALREADY in the active group is a true no-op duplicate, and it
             # keeps its 409 so the Tracking search still says "you have this one".
             if not (await asyncio.to_thread(_ticker_in_active_group, supabase, user_id, ticker)):
-                (await asyncio.to_thread(_write_through_to_active_portfolio, supabase, user_id, ticker))
+                in_group = await asyncio.to_thread(
+                    _write_through_to_active_portfolio, supabase, user_id, ticker)
                 invalidate_feed_cache(user_id)
                 logger.info(
                     "[Watchlist] %s was on the watchlist but outside the active group for "
-                    "user=%s — mirrored in rather than 409-ing",
-                    ticker, user_id,
+                    "user=%s — mirrored in rather than 409-ing (in the group now: %s)",
+                    ticker, user_id, in_group,
                 )
-                return {"ticker": ticker, "message": f"{ticker} added", "already_tracked": True}
+                return {"ticker": ticker, "message": f"{ticker} added", "already_tracked": True,
+                        "in_active_group": in_group}
             logger.warning("[Watchlist] Duplicate: %s already in watchlist for user=%s", ticker, user_id)
             raise HTTPException(status_code=409, detail=f"{ticker} is already in your watchlist")
     except HTTPException:
@@ -236,22 +238,28 @@ async def add_to_watchlist(
         # missing from the feed. A stale cached feed here means the just-added
         # ticker reads as an orphan and gets deleted again — the add undoes itself.
         invalidate_feed_cache(user_id)
-        (await asyncio.to_thread(_write_through_to_active_portfolio, supabase, user_id, ticker))
+        in_group = await asyncio.to_thread(
+            _write_through_to_active_portfolio, supabase, user_id, ticker)
         # News-tone chart: queue the ticker's 90-day sentiment backfill (a no-op when it is
         # already covered, off while SENTIMENT_BACKFILL_ENABLED is false). Never raises and
         # is time-boxed, so it can never fail or stall the add.
         from app.services.news_sentiment_backfill_service import nudge_backfill
 
         await nudge_backfill(supabase, [ticker])
-        # The welcome pages take back only what they added (`OnboardingViewModel.remove`).
-        return {**item, "already_tracked": False}
+        # The welcome pages take back only what they added (`OnboardingViewModel.remove`), and
+        # must not call a pick saved that no screen will show (`in_active_group` False).
+        return {**item, "already_tracked": False, "in_active_group": in_group}
     except Exception as exc:
         logger.error("[Watchlist] DB error inserting %s: %s", ticker, exc)
         raise HTTPException(status_code=500, detail=f"Failed to add {ticker} to watchlist: {exc}")
 
 
-def _write_through_to_active_portfolio(supabase: Client, user_id: str, ticker: str) -> None:
-    """Mirror a watchlist add into the user's ACTIVE group.
+def _write_through_to_active_portfolio(
+    supabase: Client, user_id: str, ticker: str,
+) -> Optional[bool]:
+    """Mirror a watchlist add into the user's ACTIVE group. True: it is there. False: it could
+    not be put there. None: the user has no group yet (`GET /portfolios` seeds the first one FROM
+    the watchlist).
 
     The Tracking/Assets tab renders a GROUP, not the watchlist — `filteredAssets` intersects
     the feed with the active portfolio's tickers. But most add paths (onboarding, the Updates
@@ -286,7 +294,7 @@ def _write_through_to_active_portfolio(supabase: Client, user_id: str, ticker: s
     attempts fail, the only recovery is re-adding the ticker from Tracking, and the log
     line says so.
     """
-    def _mirror_once() -> None:
+    def _mirror_once() -> Optional[bool]:
         active = (
             supabase.table("portfolios")
             .select("id")
@@ -327,7 +335,7 @@ def _write_through_to_active_portfolio(supabase: Client, user_id: str, ticker: s
                     "GET /portfolios seeds one",
                     user_id, ticker,
                 )
-                return
+                return None
             logger.warning(
                 "[Watchlist] user=%s had groups but none active; promoted %s before "
                 "mirroring %s",
@@ -357,9 +365,10 @@ def _write_through_to_active_portfolio(supabase: Client, user_id: str, ticker: s
         logger.info(
             "[Watchlist] Mirrored %s into the user's active group %s", ticker, portfolio_id
         )
+        return True
 
     try:
-        retry_idempotent_sync(
+        return retry_idempotent_sync(
             _mirror_once,
             what=f"watchlist mirror {ticker} user={user_id}",
             logger=logger,
@@ -378,6 +387,7 @@ def _write_through_to_active_portfolio(supabase: Client, user_id: str, ticker: s
             logger.warning(detail, ticker, user_id, type(e).__name__, e)
         else:
             logger.error(detail, ticker, user_id, type(e).__name__, e, exc_info=True)
+        return False
 
 
 @router.delete("")
@@ -569,24 +579,15 @@ def _ticker_in_active_group(supabase: Client, user_id: str, ticker: str) -> bool
 
 
 def _heal_active_group(supabase: Client, user_id: str) -> Optional[str]:
-    """Promote a group to active when the user has some but none is flagged, else None.
+    """Promote a group to active when the user has some but none is flagged: its id, or None when
+    the user genuinely owns no groups.
 
     Thin wrapper over the `ensure_active_portfolio` RPC (migration 126) so the write-through
-    does not have to duplicate the promotion rule. Returns the active group's id, or None
-    when the user genuinely owns no groups (or the RPC failed — a caller that treats those
-    alike is correct, because both mean "there is nowhere to mirror to right now").
+    does not have to duplicate the promotion rule. Its error is the caller's: swallowed here, one
+    dropped connection read as "no groups yet" and the ticker reached no screen (2026-12-31).
     """
-    try:
-        result = supabase.rpc(
-            "ensure_active_portfolio", {"p_user_id": user_id}
-        ).execute()
-        return str(result.data) if result.data else None
-    except Exception as e:  # noqa: BLE001 — the caller degrades; never fail the add
-        logger.warning(
-            "[Watchlist] ensure_active_portfolio failed for user=%s (%s: %s)",
-            user_id, type(e).__name__, e,
-        )
-        return None
+    result = supabase.rpc("ensure_active_portfolio", {"p_user_id": user_id}).execute()
+    return str(result.data) if result.data else None
 
 
 def _delete_target_and_reference(

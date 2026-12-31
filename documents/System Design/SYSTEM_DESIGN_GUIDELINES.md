@@ -1510,7 +1510,12 @@ rows BEFORE the type and listing rules, then orders the page: the exact ticker, 
 company of exactly that name, an everyday name ("google", "tsmc"), then the larger market value first.
 The everyday table names companies by their REGISTERED NAME, never by ticker, because tickers change and
 are handed on; an entry no listing carries any more is logged. With nothing in memory search answers from
-FMP's rows alone, and a fault there costs the names, never the search.
+FMP's rows alone, and a fault there costs the names, never the search. A text that finds nothing is asked
+again without what the business sells ("verizon wireless", "shell oil", 2026-12-31). What is left must be
+an everyday name, or the name of one company whose `industry` (the list's own field) sells such things:
+"puma shoes" is not Puma Biotechnology, "ring security" not Ring Energy, and "new cars" still finds
+nothing. A coin is also found by "btc price", "solana coin" and "BTC-USD"
+(`SearchText.coin`), never when a share or a fund was asked for.
 
 **Tier 1 with no Tier 2, on purpose: the delisted-companies window behind the "Delisted"
 label (2026-11-13).** `app/services/listing_status_service.py` holds FMP's
@@ -2296,6 +2301,17 @@ refused above 100%, on a float larger than the company's own share count, and, f
 that counts less than two thirds of the shares behind the market cap (it is from before new shares
 were issued): the page then says "N/A", Home leaves the stock out and the chat states no figure.
 Pinned by `tests/test_app_check_2026_12_28_short_interest.py`.
+Since 2026-12-31 the insiders' share on the Holders tab, in the report and in Ask Cay AI (100 − free
+float) obeys the same rule, which also refuses a free float under 1% (`FLOAT_TOO_SMALL`): Berkshire's
+row has 1.23M of 1.40B shares free, less than one day's trading, and read "insiders 99.9%", NuScale's
+old count "2.8%". A refused row leaves the figure unknown (`insiders_unknown`), never 0%. The Top 10
+Insiders, the report's people and Ask Cay AI give a balance from before a split in today's shares
+(`in_todays_shares`; the splits are the build's `share_splits`: the ones a filed price gives away and
+the ones read for the 13F counts). A Form 4 filed after the split may count the new shares already:
+its market price beside that day's close tells (`price_to_close`). Where the balances count every
+class in one unit (BRK, BH, ERIE) they are divided by the whole company's count
+(`insider_percent_base`).
+Pinned by `tests/test_app_check_2026_12_31_ownership.py`.
 
 **Institutions: the net, never what was bought and sold (2026-12-28).** A 13F shows positions at the
 quarter's end, so over all filers only the NET change in shares is known, and how many filers added
@@ -2306,6 +2322,8 @@ a stock split, where nearly every holder reads as "added" (KLAC's 10:1: 3,012 of
 share adjustment nobody could name (a 5% stock dividend does the same), and none at all when that
 could not be checked (`_quarters_without_counts`, answered from the split look-up's cache). Pinned by
 `tests/test_app_check_2026_12_28_institutions.py` and `tests/test_ios_app_check_2026_12_28_institutions.py`.
+The eight quarters and their sum are in the NEWEST quarter's shares (2026-12-31): Netflix's quarters from
+before its 10:1 split were added up as they were filed, −233M shares where −406M is right.
 
 **Support and resistance describe the newest finished session (2026-12-28,
 `technical_analysis_service.py`).** FMP's daily history carries the running session as a normal row,
@@ -5839,7 +5857,7 @@ now shares them out (`updates_materiality.market_hold_reason`, asked for the mar
 - **A big move does not wait for its share.** When SPY's class of move rises, or falls by two or more,
   the card is rewritten at once: after the cooldown, and never out of the reserve. One class down is
   drift. If every change of class counted, an index on the edge of one would spend the session's
-  share by 12:10.
+  share by 12:10. A turn of the same size (+1.4% to -1.4%) keeps its class, so it waits for the pace.
 - **An early close.** The full sweeps end with the session at 13:00 ET. From then to 20:00 ET the card
   rides on the 30-minute off-hours pass beside the coins (`updates_insight_sweeper._market_rides_along`),
   judged on SPY's own quote with closed-market timing. The ride neither refreshes nor enriches the
@@ -7733,7 +7751,8 @@ content outcome is a 200 whose `status` string says what happened: `ready`,
   from Soft to Moderate."), the points that stayed, at most two drivers per moved point (a
   holding's own rating move, one that had no amount before, one that no longer has an amount (never
   "added" or "no longer in the portfolio": a cleared holding is still listed), one that now counts or
-  no longer counts, or the LARGEST weight shift only when nothing else explains it; only drivers
+  no longer counts, or the LARGEST weight shift, alone: when nothing else explains the move, or when it
+  did more than any company's own rating and the companies did less than half of it; only drivers
   pushing the SAME way), one fixed meaning per point and direction (the ten lines counsel reads; Price adds
   "not a fair-value estimate"), offered only when the companies' own ratings did at least half of the
   move (`AxisChange.by_companies`) and shown only after the company that moved, and the first-summary / no-points / unknown / unread lines. The

@@ -1431,6 +1431,10 @@ async def upload_my_avatar(
     return await _avatar_response(supabase, user, result.data[0], signed)
 
 
+#: The code's own text is about SAVING a photo.
+_AVATAR_REMOVE_FAILED = "We couldn't remove your photo right now. Please try again in a moment."
+
+
 @router.delete("/me/avatar", response_model=UserResponse)
 async def delete_my_avatar(
     user: dict = Depends(get_current_user),
@@ -1454,13 +1458,15 @@ async def delete_my_avatar(
             "[Avatar] clear failed user=%s: %s", user_id, f"{type(exc).__name__}: {exc}"
         )
         return make_error_response(
-            ErrorCode.AVATAR_UPLOAD_FAILED, message=f"{type(exc).__name__}: {exc}"
+            ErrorCode.AVATAR_UPLOAD_FAILED, message=f"{type(exc).__name__}: {exc}",
+            user_message=_AVATAR_REMOVE_FAILED,
         )
 
     if not result.data:
         logger.error("[Avatar] clear matched no rows for user=%s", user_id)
         return make_error_response(
-            ErrorCode.AVATAR_UPLOAD_FAILED, message="profile update matched no rows"
+            ErrorCode.AVATAR_UPLOAD_FAILED, message="profile update matched no rows",
+            user_message=_AVATAR_REMOVE_FAILED,
         )
 
     await avatar_service.remove_object(user_id, previous_url)
@@ -1816,6 +1822,24 @@ def _deletion_reauth_refusal(user_id: str, proof: Optional[str], claims: dict) -
     return None
 
 
+def _auth_row_is_gone(clients: tuple, user_id: str, error: Exception) -> bool:
+    """Whether the auth row is gone although `admin.delete_user` raised `error`: an overlapping
+    Delete removed it first (`user_not_found`), or ours did and its answer was lost (a timeout, a
+    gateway's page: an error without a code of GoTrue's), which asking once tells. Before 2026-12-31
+    both were answered "it's still here"."""
+    code = getattr(error, "code", None)
+    if code is not None:
+        return code == "user_not_found"
+    try:
+        resolve_admin_client(*clients).auth.admin.get_user_by_id(user_id)
+    except Exception as e:  # noqa: BLE001 — unknown is not gone
+        if getattr(e, "code", None) == "user_not_found":
+            return True
+        logger.warning("Account deletion: could not ask whether user=%s is gone (%s: %s)",
+                       user_id, type(e).__name__, e)
+    return False
+
+
 @router.delete("/me")
 async def delete_account(
     user: dict = Depends(get_current_user),
@@ -1962,6 +1986,7 @@ async def delete_account(
         )
 
     # 5. Identity row + every FK-linked child table.
+    clients = (admin_client, auth_client, supabase)
     try:
         # ADMIN client — the one nothing ever signs in on. `admin.*` does not emit SIGNED_IN
         # itself, which is what made this look safe, but it READS the same headers dict a
@@ -1972,8 +1997,14 @@ async def delete_account(
         # told it had been deleted and had not been. Guideline 5.1.1(v) requires this to work.
         # Falls back to `supabase` when this handler is called directly (the suite's idiom);
         # see auth._auth_of for the same accommodation.
-        resolve_admin_client(admin_client, auth_client, supabase).auth.admin.delete_user(user_id)
+        resolve_admin_client(*clients).auth.admin.delete_user(user_id)
     except Exception as e:
+        if await asyncio.to_thread(_auth_row_is_gone, clients, user_id, e):
+            logger.warning(
+                "Account deletion: the auth row of user=%s is gone although the delete raised "
+                "(%s: %s)", user_id, type(e).__name__, e,
+            )
+            return {"deleted": True}
         # exc_info: this one is diagnosed from logs alone, with no repro — the account is
         # half-deleted by the time we get here and the user cannot be asked to reproduce it.
         logger.error(

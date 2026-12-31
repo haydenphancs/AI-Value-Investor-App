@@ -1,15 +1,15 @@
 # A slice of the company list `price_service` holds in memory, for test_search_name_index.py.
 # Hand-written: the names as FMP spells them, the sizes ROUGH (billions of US dollars) and used
 # only to check an order. Preferreds and notes carry their issuer's own size, as FMP's do.
-# SYMBOL|name|exchange|size|stock or etf|average volume in millions
-AAPL|Apple Inc.|NASDAQ|4100|stock|5
+# SYMBOL|name|exchange|size|stock or etf|average volume in millions|FMP's industry, where a test needs it
+AAPL|Apple Inc.|NASDAQ|4100|stock|5|Consumer Electronics
 APLE|Apple Hospitality REIT, Inc.|NYSE|3|stock|5
 MSFT|Microsoft Corporation|NASDAQ|3700|stock|5
 NVDA|NVIDIA Corporation|NASDAQ|3400|stock|5
-GOOGL|Alphabet Inc.|NASDAQ|3801|stock|30
-GOOG|Alphabet Inc.|NASDAQ|3803|stock|20
-AMZN|Amazon.com, Inc.|NASDAQ|2400|stock|5
-META|Meta Platforms, Inc.|NASDAQ|1700|stock|5
+GOOGL|Alphabet Inc.|NASDAQ|3801|stock|30|Internet Content & Information
+GOOG|Alphabet Inc.|NASDAQ|3803|stock|20|Internet Content & Information
+AMZN|Amazon.com, Inc.|NASDAQ|2400|stock|5|Specialty Retail
+META|Meta Platforms, Inc.|NASDAQ|1700|stock|5|Internet Content & Information
 TSLA|Tesla, Inc.|NASDAQ|1400|stock|5
 AVGO|Broadcom Inc.|NASDAQ|1600|stock|5
 TSM|Taiwan Semiconductor Manufacturing Company Limited|NYSE|1500|stock|5
@@ -17,18 +17,18 @@ BRK-A|Berkshire Hathaway Inc.|NYSE|1091|stock|0.001
 BRK-B|Berkshire Hathaway Inc.|NYSE|1090|stock|4
 JPM|JPMorgan Chase & Co.|NYSE|850|stock|5
 JPM-PC|JPMorgan Chase & Co.|NYSE|850|stock|5
-WMT|Walmart Inc.|NASDAQ|830|stock|5
+WMT|Walmart Inc.|NASDAQ|830|stock|5|Discount Stores
 LLY|Eli Lilly and Company|NYSE|900|stock|5
 V|Visa Inc.|NYSE|640|stock|5
 MA|Mastercard Incorporated|NYSE|500|stock|5
-XOM|Exxon Mobil Corporation|NYSE|500|stock|5
+XOM|Exxon Mobil Corporation|NYSE|500|stock|5|Oil & Gas Integrated
 JNJ|Johnson & Johnson|NYSE|490|stock|5
 JCI|Johnson Controls International plc|NYSE|75|stock|5
 ORCL|Oracle Corporation|NYSE|600|stock|5
 COST|Costco Wholesale Corporation|NASDAQ|420|stock|5
-HD|The Home Depot, Inc.|NYSE|360|stock|5
+HD|The Home Depot, Inc.|NYSE|360|stock|5|Home Improvement
 PG|The Procter & Gamble Company|NYSE|340|stock|5
-BAC|Bank of America Corporation|NYSE|400|stock|5
+BAC|Bank of America Corporation|NYSE|400|stock|5|Banks - Diversified
 BAC-PE|Bank of America Corporation|NYSE|400|stock|5
 BAC-PB|Bank of America Corporation|NYSE|400|stock|5
 BAC-PK|Bank of America Corporation|NYSE|400|stock|5
@@ -40,12 +40,12 @@ PEP|PepsiCo, Inc.|NASDAQ|200|stock|5
 MCD|McDonald's Corporation|NYSE|220|stock|5
 DIS|The Walt Disney Company|NYSE|200|stock|5
 NKE|NIKE, Inc.|NYSE|95|stock|5
-SBUX|Starbucks Corporation|NASDAQ|100|stock|5
+SBUX|Starbucks Corporation|NASDAQ|100|stock|5|Restaurants
 T|AT&T Inc.|NYSE|180|stock|5
 TBB|AT&T Inc. 5.35% GLB NTS 66|NYSE|180|stock|5
 ATAI|Atai Beckley Inc.|NASDAQ|1.5|stock|5
-VZ|Verizon Communications Inc.|NYSE|170|stock|5
-TMUS|T-Mobile US, Inc.|NASDAQ|250|stock|5
+VZ|Verizon Communications Inc.|NYSE|170|stock|5|Telecommunications Services
+TMUS|T-Mobile US, Inc.|NASDAQ|250|stock|5|Telecommunications Services
 MBLY|Mobileye Global Inc.|NASDAQ|10|stock|5
 INTC|Intel Corporation|NASDAQ|210|stock|5
 NTLA|Intellia Therapeutics, Inc.|NASDAQ|1.5|stock|5
@@ -63,9 +63,9 @@ GM|General Motors Company|NYSE|75|stock|5
 GIS|General Mills, Inc.|NYSE|25|stock|5
 GD|General Dynamics Corporation|NYSE|95|stock|5
 MSGM|Motorsport Games Inc.|NASDAQ|0.06|stock|5
-F|Ford Motor Company|NYSE|55|stock|5
-HPQ|HP Inc.|NYSE|22|stock|5
-HPE|Hewlett Packard Enterprise Company|NYSE|33|stock|5
+F|Ford Motor Company|NYSE|55|stock|5|Auto - Manufacturers
+HPQ|HP Inc.|NYSE|22|stock|5|Computer Hardware
+HPE|Hewlett Packard Enterprise Company|NYSE|33|stock|5|Computer Hardware
 HP|Helmerich & Payne, Inc.|NYSE|3|stock|5
 RTX|RTX Corporation|NYSE|240|stock|5
 DE|Deere & Company|NYSE|130|stock|5
@@ -175,7 +175,7 @@ AGNC|AGNC Investment Corp.|NASDAQ|10|stock|5
 AGNCL|AGNC Investment Corp.|NASDAQ|10|stock|5
 TM|Toyota Motor Corporation|NYSE|250|stock|5
 BABA|Alibaba Group Holding Limited|NYSE|400|stock|5
-SHEL|Shell plc|NYSE|220|stock|5
+SHEL|Shell plc|NYSE|220|stock|5|Oil & Gas Integrated
 YUM|Yum! Brands, Inc.|NYSE|39|stock|5
 QSR|Restaurant Brands International Inc.|NYSE|22|stock|5
 CART|Maplebear Inc.|NASDAQ|11|stock|5
@@ -218,7 +218,7 @@ UPS|United Parcel Service, Inc.|NYSE|98|stock|5
 IBM|International Business Machines Corporation|NYSE|213|stock|5
 CVX|Chevron Corporation|NYSE|421|stock|5
 CAT|Caterpillar Inc.|NYSE|367|stock|5
-TGT|Target Corporation|NYSE|70|stock|5
+TGT|Target Corporation|NYSE|70|stock|5|Discount Stores
 CSCO|Cisco Systems, Inc.|NASDAQ|453|stock|5
 NFLX|Netflix, Inc.|NASDAQ|298|stock|5
 MMM|3M Company|NYSE|84|stock|5
@@ -251,3 +251,24 @@ VGIT|Vanguard Intermediate-Term Treasury ETF|NASDAQ|35|etf|5
 GOVT|iShares U.S. Treasury Bond ETF|AMEX|31|etf|5
 SHY|iShares 1-3 Year Treasury Bond ETF|NASDAQ|23|etf|5
 GOVZ|iShares 25+ Year Treasury STRIPS Bond ETF|AMEX|0.3|etf|5
+VFC|V.F. Corporation|NYSE|6|stock|5|Apparel - Manufacturers
+CVS|CVS Health Corporation|NYSE|100|stock|5|Medical - Healthcare Plans
+CAKE|The Cheesecake Factory Incorporated|NASDAQ|3|stock|1
+PBYI|Puma Biotechnology, Inc.|NASDAQ|0.3|stock|1|Biotechnology
+BSX|Boston Scientific Corporation|NYSE|140|stock|5
+CPK|Chesapeake Utilities Corporation|NYSE|3|stock|1
+REI|Ring Energy, Inc.|AMEX|0.4|stock|1|Oil & Gas Exploration & Production
+GAP|The Gap, Inc.|NYSE|9|stock|1|Apparel - Retail
+DAL|Delta Air Lines, Inc.|NYSE|45|stock|1|Airlines, Airports & Air Services
+LEE|Lee Enterprises, Incorporated|NASDAQ|0.2|stock|1|Publishing
+QMCO|Quantum Corporation|NASDAQ|1|stock|1|Computer Hardware
+PGR|The Progressive Corporation|NYSE|125|stock|1|Insurance - Property & Casualty
+NWSA|News Corporation|NASDAQ|15|stock|1|Publishing
+CMG|Chipotle Mexican Grill, Inc.|NYSE|55|stock|5|Restaurants
+CTRN|Citi Trends, Inc.|NASDAQ|0.4|stock|1|Apparel - Retail
+CFG|Citizens Financial Group, Inc.|NYSE|27|stock|5|Banks - Regional
+CIA|Citizens, Inc.|NYSE|0.3|stock|1|Insurance - Life
+AVO|Mission Produce, Inc.|NASDAQ|0.9|stock|1|Food Distribution
+TNL|Travel + Leisure Co.|NYSE|4.5|stock|1|Travel Services
+BFST|Business First Bancshares, Inc.|NASDAQ|0.8|stock|1|Banks - Regional
+DELL|Dell Technologies Inc.|NYSE|90|stock|5|Computer Hardware

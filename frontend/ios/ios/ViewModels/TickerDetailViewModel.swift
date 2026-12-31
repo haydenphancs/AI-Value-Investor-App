@@ -2163,7 +2163,10 @@ class TickerDetailViewModel: ObservableObject {
                     self.technicalAnalysisData = data
                     self.technicalUnavailableMessage = nil
                     self.isTechnicalLoaded = true
-                    if data != nil { markLiveLanded(.technical) }
+                    if data != nil {
+                        markLiveLanded(.technical)
+                        if technicalAnalysisDetailData != nil { fetchTechnicalAnalysisDetail(again: true) }
+                    }
                 case .technicalFailed(let message, let retryable):
                     markLiveFailed(.technical)
                     // A card painted from the snapshot stays (labelled with its time).
@@ -2412,15 +2415,22 @@ class TickerDetailViewModel: ObservableObject {
 
     /// Re-runs ONLY the technical arm after a failure (the ratings and sentiment arms are
     /// untouched), mirroring IndexDetailViewModel.retryTechnicalAnalysis.
-    func retryTechnicalAnalysis() async {
-        isTechnicalLoaded = false
-        technicalUnavailableMessage = nil
+    /// `keepingHeld` for the "Details" tap, which asks again behind a card that is on screen (a page
+    /// left open past the close holds the session before): a failure then changes nothing.
+    func retryTechnicalAnalysis(keepingHeld: Bool = false) async {
+        if !keepingHeld {
+            isTechnicalLoaded = false
+            technicalUnavailableMessage = nil
+        }
+        stockRepository.dropTechnicalAnalysis(ticker: tickerSymbol)
         do {
             let dto = try await stockRepository.getTechnicalAnalysis(ticker: tickerSymbol)
             technicalAnalysisData = dto.toDisplayModel()
             markLiveLanded(.technical)
+            if technicalAnalysisDetailData != nil { fetchTechnicalAnalysisDetail(again: true) }
         } catch {
             print("⚠️ TickerDetailVM: Technical analysis retry failed for \(tickerSymbol): \(error)")
+            guard !keepingHeld else { return }
             markLiveFailed(.technical)
             // A card painted from the snapshot stays (labelled, with the failed-refresh notice).
             guard snapshotPaintedParts[.technical] == nil else {
@@ -2440,8 +2450,10 @@ class TickerDetailViewModel: ObservableObject {
         isTechnicalLoaded = true
     }
 
-    func fetchTechnicalAnalysisDetail() {
-        guard technicalAnalysisDetailData == nil, !isTechnicalDetailLoading else { return }
+    /// `again` when a new gauge landed: the sheet moves with it. It kept the answer of the first look,
+    /// so after a pull or a close it told older levels and counts behind a gauge that had moved on.
+    func fetchTechnicalAnalysisDetail(again: Bool = false) {
+        guard again || technicalAnalysisDetailData == nil, !isTechnicalDetailLoading else { return }
         isTechnicalDetailLoading = true
 
         Task { [weak self] in
@@ -2454,8 +2466,8 @@ class TickerDetailViewModel: ObservableObject {
                 print("⚠️ TickerDetailVM: Technical analysis detail failed for \(self.tickerSymbol): \(error)")
                 // Do NOT fabricate: sampleData shows Apple's pivots / support-resistance
                 // / fibonacci as THIS ticker's actionable price levels (financial
-                // misinformation). Leave nil; the sheet shows an honest unavailable state.
-                self.technicalAnalysisDetailData = nil
+                // misinformation). Nil stays nil: the sheet shows an honest unavailable state.
+                // An answer already held stays.
             }
             self.isTechnicalDetailLoading = false
         }

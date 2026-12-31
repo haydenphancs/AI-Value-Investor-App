@@ -273,11 +273,13 @@ def test_trackings_own_writers_post_for_home_and_updates_and_tracking_ignores_th
     assert "added: true, source: .tracking" in add
     assert "ticker: symbol," in add[add.index(_ANNOUNCE):], "the stored spelling (storedSymbol), not result.ticker"
 
-    remove = _decl_block(vm, "func removeAssetFromAll(_ asset: TrackedAsset)")
-    assert _ANNOUNCE in remove
-    assert remove.index(".removeFromWatchlist(") < remove.index(_ANNOUNCE)
-    assert remove.index(_ANNOUNCE) < remove.index("} catch {")
-    assert "added: false, source: .tracking" in remove
+    # "Remove from all portfolios" is the store's one request (2026-12-31), which posts for every
+    # tab, this one included: the row leaves when the server has confirmed it.
+    remove = " ".join(_strip_comments(_decl_block(vm, "func removeAssetFromAll(_ asset: TrackedAsset)")).split())
+    assert remove == (
+        '{ guard canEditHoldings else { reportPortfolioStillLoading(action: "remove \\(asset.ticker) from your '
+        'watchlist") return } let assetType = watchlistAssetType(for: asset.ticker.uppercased()) '
+        "Task { await portfolioStore.removeFromEverywhere(asset.ticker, assetType: assetType) } }"), remove
 
     sheet = _read(_IOS / "Views/Screens/TrackingView.swift")
     sheet_add = _decl_block(sheet, "struct AddAssetSheet")
@@ -308,9 +310,10 @@ def test_the_remove_branch_drops_a_pending_add_marker():
 def test_updates_announces_the_pair_only_for_a_declared_coin():
     add = _decl_block(_read(_UPDATES_VM), "func addTicker(_ symbol: String, assetType: String?) async")
     call = add[add.index(_ANNOUNCE):]
-    assert 'ticker: wireClass == "crypto" ? CryptoSymbol.pair(ticker) : ticker' in call, (
+    assert 'let stored = wireClass == "crypto" ? CryptoSymbol.pair(ticker) : ticker' in add, (
         "the pair spelling is right ONLY for a declared coin — a bare BTC declared stock is the ETF"
     )
+    assert "ticker: stored," in call
     assert "MarketTickerType.resolve(nil, symbol: ticker).rawValue" in call, "an undeclared class is derived, never empty"
 
 
@@ -321,7 +324,11 @@ def test_updates_manage_assets_posts_after_its_own_request():
         body = _decl_block(src, header)
         assert _ANNOUNCE in body, f"{header}: does not announce"
         assert body.index("request(") < body.index(_ANNOUNCE), f"{header}: announce before request"
-        assert body.index(_ANNOUNCE) < body.index("} catch {"), f"{header}: announce after the catch"
+        # A failure announces nothing. (The catch goes on only when the portfolio shows the change
+        # after all: `a_lost_answer_is_looked_up_first`, test_ios_app_check_2026_12_31.py.)
+        failed = _decl_block(body, "} catch")
+        assert _ANNOUNCE not in failed and body.count(_ANNOUNCE) == 1
+        assert failed.count("return") == 2, f"{header}: a failure announces the change"
         assert f"added: {added}, source: .updates" in body
     add = _decl_block(src, "func addTicker(_ symbol: String, assetType: String?) async")
     assert "CryptoSymbol.pair(ticker)" in add, "a coin added from Updates must announce the pair"

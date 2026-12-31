@@ -20,13 +20,19 @@ final class ConfirmIdentityViewModel: ObservableObject {
     @Published var password = ""
     @Published var isWorking = false
     @Published var errorMessage: String?
+    /// The server has no such account: an earlier deletion went through after all, and only its
+    /// answer was lost.
+    @Published private(set) var accountIsGone = false
 
+    /// Whose account this confirms.
+    let account: String?
     private let authService: AuthService?
 
     private static let log = Logger(subsystem: "com.phan.caydex", category: "auth")
 
-    init(authService: AuthService?) {
+    init(authService: AuthService?, account: String? = nil) {
         self.authService = authService
+        self.account = account
     }
 
     var canSubmitPassword: Bool { !password.isEmpty && !isWorking }
@@ -119,6 +125,12 @@ final class ConfirmIdentityViewModel: ObservableObject {
             guard !Task.isCancelled else { return nil }
             let appError = AppError.from(error)
             Self.log.warning("reauthenticate (\(provider, privacy: .public)) failed: \(appError.analyticsCode, privacy: .public)")
+            // "Please sign in again" can never work here, and every way on led back to it.
+            if let apiError = error as? APIError,
+               case .authError(code: "AUTH_ACCOUNT_NOT_FOUND", message: _) = apiError {
+                accountIsGone = true
+                return nil
+            }
             errorMessage = appError.message
             return nil
         }

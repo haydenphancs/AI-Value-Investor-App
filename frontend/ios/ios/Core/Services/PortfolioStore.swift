@@ -845,20 +845,24 @@ final class PortfolioStore: ObservableObject {
     /// No-op if the ticker is already there. The new item starts with no
     /// per-portfolio holding values; the user fills those in via the
     /// Insights config sheet.
-    func addTicker(_ ticker: String, to portfolioId: String? = nil) async throws {
+    ///
+    /// - Returns: the server-confirmed tickers after THIS write, or nil when nothing was sent or
+    ///   the session ended. The list on screen may already hold a newer edit.
+    @discardableResult
+    func addTicker(_ ticker: String, to portfolioId: String? = nil) async throws -> [String]? {
         let symbol = ticker.uppercased()
         guard let targetId = portfolioId ?? activePortfolioId,
               let index = portfolios.firstIndex(where: { $0.id == targetId }) else {
-            return
+            return nil
         }
-        if portfolios[index].items.contains(where: { $0.ticker == symbol }) { return }
+        if portfolios[index].items.contains(where: { $0.ticker == symbol }) { return nil }
 
         portfolios[index].items.append(
             PortfolioItem(ticker: symbol, shares: nil, marketValue: nil)
         )
         // A failure is reverted inside the write (to the last CONFIRMED membership, and only
         // when no newer edit is queued) — never here, from a copy captured before the await.
-        _ = try await enqueueMembershipWrite(
+        return try await enqueueMembershipWrite(
             portfolios[index].tickers, for: targetId, satisfied: { $0.contains(symbol) }
         ).value
     }
@@ -930,28 +934,15 @@ final class PortfolioStore: ObservableObject {
         })
     }
 
-    /// Remove a ticker from every portfolio (used by the long-press
-    /// "Remove from all portfolios" action). Best-effort: any single sync
-    /// failure is logged but the others still run.
-    ///
-    /// - Returns: the names of the groups whose write failed, so the caller can say so
-    ///   (auth.md §6) — empty when every write succeeded.
-    @discardableResult
-    func removeTickerFromAllPortfolios(_ ticker: String) async -> [String] {
-        let symbol = ticker.uppercased()
-        var failed: [String] = []
-        for portfolio in portfolios where portfolio.tickers.contains(symbol) {
-            do {
-                try await removeTicker(symbol, from: portfolio.id)
-            } catch {
-                let detail = "\(type(of: error)): \(error)"
-                portfolioStoreLog.error(
-                    "remove \(symbol, privacy: .public) from group \(portfolio.id, privacy: .public) failed — \(detail, privacy: .public)"
-                )
-                failed.append(portfolio.name)
-            }
-        }
-        return failed
+    /// The long-press "Remove from all portfolios": ONE request, and nothing changes here until it
+    /// lands. It was a write per portfolio and then the watchlist's own: a connection lost in
+    /// between had already deleted the typed amounts, beside "Couldn't remove".
+    func removeFromEverywhere(_ ticker: String, assetType: String) async {
+        let epoch = identityEpoch
+        // Behind whatever is still being saved: a list sent before the removal would put it back.
+        for id in portfolios.map(\.id) { await waitForQueuedWrites(in: id) }
+        guard epoch == identityEpoch else { return }
+        _ = await takeOffWatchlist(ticker.uppercased(), assetType: assetType, epoch: epoch)
     }
 
     /// Drop tickers from every portfolio that no longer exist on the master
@@ -978,7 +969,7 @@ final class PortfolioStore: ObservableObject {
         // differ → setTickers([]) → the backend deletes every portfolio_items row
         // with no reinsert, destroying hand-entered shares/market_value for good.
         // Genuine emptying always flows through the explicit removeTicker /
-        // removeTickerFromAllPortfolios paths, which are per-ticker and intentional.
+        // removeFromEverywhere paths, which are per-ticker and intentional.
         guard !allowed.isEmpty else {
             print("[PortfolioStore] ⚠️ Skipping purge: empty allow-set (degraded or empty feed) — refusing to clear \(portfolios.count) portfolio(s)")
             return false
@@ -1177,8 +1168,15 @@ final class PortfolioStore: ObservableObject {
             )
         } catch {
             guard epoch == identityEpoch else { return nil }
-            reportPlacementFailure(error, symbol, assetType, action: "remove", place: "from your watchlist")
-            return nil
+            // As in `place`: it may have landed and only the answer was lost. The row stayed then,
+            // with amounts the server no longer has.
+            let wasHeld = !groups(holding: symbol).isEmpty
+            await loadPortfolios()
+            guard epoch == identityEpoch else { return nil }
+            guard wasHeld, groups(holding: symbol).isEmpty else {
+                reportPlacementFailure(error, symbol, assetType, action: "remove", place: "from your watchlist")
+                return nil
+            }
         }
         guard epoch == identityEpoch else { return nil }
         for index in portfolios.indices where portfolios[index].tickers.contains(symbol) {
@@ -1222,7 +1220,7 @@ final class PortfolioStore: ObservableObject {
         let shown = assetType == "crypto" ? CryptoSymbol.bare(symbol) : symbol
         let detail = "\(type(of: error)): \(error)"
         portfolioStoreLog.error(
-            "\(action, privacy: .public) \(symbol, privacy: .public) from the detail star failed — \(detail, privacy: .public)"
+            "\(action, privacy: .public) \(symbol, privacy: .public) \(place, privacy: .private) failed — \(detail, privacy: .public)"
         )
         AppActions.shared.reportMutationFailure(
             error, action: "\(action) \(shown) \(place)", signInFeature: "save \(shown)"

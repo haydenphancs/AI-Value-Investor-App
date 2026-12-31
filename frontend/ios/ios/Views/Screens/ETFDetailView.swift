@@ -225,7 +225,8 @@ struct ETFDetailView: View {
             // `ETFDetailViewModel.maybeStartStreaming` / `CommodityDetailView`.
             viewModel.startLivePriceUpdates()
         }
-        .backSwipe { handleBackTapped() }
+        // The narrow edge: the key figures scroll sideways.
+        .backSwipe(edgeWidth: BackSwipe.narrowEdgeWidth) { handleBackTapped() }
         // OUTSIDE `.backSwipe`, so the modifier and the chart inside read the same box.
         .environment(\.chartTouchRegion, chartTouchRegion)
         .sheet(isPresented: $showShareSheet) {

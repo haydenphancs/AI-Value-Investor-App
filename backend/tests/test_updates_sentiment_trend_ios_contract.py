@@ -318,19 +318,45 @@ def test_a_short_history_opens_on_7d_and_every_window_is_cut_from_the_90d_answer
     assert "userPickedWindow = true" in _decl_block(vm, "func setTrendWindow(")
 
 
-def test_the_last_30d_label_is_centred_under_todays_bar():
-    """Review 2026-10-10: today's 30D tick sat at MIDNIGHT anchored `.topTrailing`, so "Oct 10"
-    ended at the left edge of today's bar (read as Oct 7-9) and pushed "Oct 3" out. Now every
-    30D tick sits at its day's noon, `.top` centres the label under its bar, and 30D gets end
-    padding so the rest of today's label clears the y-axis column."""
+def _flat(text: str) -> str:
+    return " ".join(_strip_comments(text).split())
+
+
+def test_the_7d_and_30d_dates_are_drawn_by_the_app_centred_under_their_bars():
+    """2026-12-31, iOS 27.2: Charts started every label AT its tick whatever its `anchor` said, so
+    "Dec 2" stood under December 4 and today's date was gone. The app draws these dates itself now,
+    centred on the tick of the chart's own scale; Charts' label is invisible there and only keeps
+    the row's height. 90D's month names start at the first of the month, Charts' own place."""
     chart = _read(CHART)
-    axis = _decl_block(chart, "private var xAxis: some AxisContent")
-    assert "anchor: labelAnchor()," in axis
-    anchor = _decl_block(chart, "private func labelAnchor(")
-    assert "return trend.window == .month ? .top : nil" in anchor
+    axis = _flat(_decl_block(chart, "private var xAxis: some AxisContent"))
+    assert axis == (
+        "{ AxisMarks(values: axisDates) { _ in AxisValueLabel(format: axisFormat) "
+        ".font(AppTypography.caption) "
+        ".foregroundStyle(trend.window == .quarter ? AppColors.textMuted : Color.clear) } }"), axis
+    assert "anchor" not in axis and "centered" not in axis, "a place Charts ignores or gets wrong"
+    row = _flat(_decl_block(chart, "private func dateRow("))
+    assert "let dates: [Date] = axisDates" in row
+    assert ("return ForEach(dates, id: \\.self) { date in if let x = proxy.position(forX: date) { "
+            "Text(date, format: axisFormat)") in row, "not the place the chart gives this very date"
+    # `.position` puts the CENTRE of the framed text there.
+    assert ".frame(width: slot) .position(x: plot.minX + x, y: (plot.maxY + height) / 2) }" in row
+    # Every label is drawn: too wide, it shrinks. Charts dropped one on a collision.
+    assert ".lineLimit(1) .minimumScaleFactor(0.7)" in row
+    view = _flat(_decl_block(chart, "private var chart: some View"))
+    overlay = view[view.index(".chartOverlay { proxy in"):]
+    assert ("if trend.window != .quarter, let plot = proxy.plotFrame { dateRow(proxy: proxy, plot: geo[plot], "
+            "height: geo.size.height) }") in overlay, overlay[:600]
+    assert overlay.index("dateRow(") < overlay.index("Rectangle()"), "the dates would take the bars' taps"
+
+
+def test_the_last_30d_label_is_centred_under_todays_bar():
+    """Review 2026-10-10: today's 30D tick sat at MIDNIGHT, so "Oct 10" ended at the left edge of
+    today's bar (read as Oct 7-9). Every 30D tick sits at its day's noon, the middle of its bar, and
+    30D gets end padding so the rest of today's label clears the y-axis column."""
+    chart = _read(CHART)
     assert ".topTrailing" not in _strip_comments(chart)
     dates = _decl_block(chart, "private var axisDates: [Date]")
-    assert "axisDatesUnsorted.sorted()" in dates, "oldest first, so the last index is today"
+    assert "axisDatesUnsorted.sorted()" in dates, "oldest first: the width of a label is read from the first two"
     unsorted = _decl_block(chart, "private var axisDatesUnsorted: [Date]")
     month = unsorted[unsorted.index("case .month:"):unsorted.index("case .quarter:")]
     assert "bySettingHour: 12, minute: 0, second: 0" in month, "30D ticks at each tick day's noon"
@@ -427,24 +453,12 @@ def test_rechecks_pause_while_the_tab_is_hidden():
         "before the guard, so going hidden is reported too"
 
 
-def test_todays_axis_label_wins_a_collision():
-    axis = _decl_block(_read(CHART), "private var xAxis: some AxisContent")
-    assert "collisionResolution: .greedy(" in axis
-    assert "priority: value.index == value.count - 1 ? 1 : 0" in axis
-
-
 def test_todays_7d_label_is_centred_on_its_bar_not_between_ticks():
     """Review 2026-10-08: on 7D the newest bar (today) had no weekday under it. Each label was
     `centered: true`, which places it BETWEEN its tick and the next one, and today's tick has
     no next one, so Charts dropped it. Now each 7D tick sits at the day's noon (the middle of
-    its `unit: .day` bar) and `.top` centres the label on that tick, so no label depends on a
-    neighbour."""
+    its `unit: .day` bar) and `dateRow` centres the label on it: no label depends on a neighbour."""
     chart = _read(CHART)
-    axis = _decl_block(chart, "private var xAxis: some AxisContent")
-    assert "centered: false" in axis
-    assert not re.search(r"centered:(?!\s*false\b)", axis), "no centred label on any window"
-    anchor = _decl_block(chart, "private func labelAnchor(")
-    assert "if trend.window == .week { return .top }" in anchor
     unsorted = _decl_block(chart, "private var axisDatesUnsorted: [Date]")
     week = unsorted[unsorted.index("case .week:"):unsorted.index("case .month:")]
     assert "bySettingHour: 12, minute: 0, second: 0" in week, "7D ticks at each day's noon"

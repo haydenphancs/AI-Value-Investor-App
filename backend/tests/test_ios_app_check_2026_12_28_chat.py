@@ -30,6 +30,7 @@ FILES = {
     "vm": "ViewModels/ChatViewModel.swift",
     "report_vm": "ViewModels/TickerReportViewModel.swift",
     "screen": "Views/Screens/AIChatScreen.swift",
+    "typed": "Core/Utilities/TypedSearch.swift",
     "buy": "Views/Screens/BuyCreditsView.swift",
     "conv": "Models/ChatConversationModels.swift",
     "models": "Models/ChatModels.swift",
@@ -191,11 +192,16 @@ def the_row_draws_the_subject_beside_its_badge(s):
 def the_search_reads_what_a_chat_is_about(s):
     match = _block(s["screen"], "private static func historyItem(_ item: ChatHistoryItem, matches query: String) -> Bool")
     assert "[item.title, item.subject, item.subjectName, item.preview]" in match
-    _order(match, "guard let text else { return false } return searchKey(text).contains(query)",
-           "let typed = lettersAndDigits(query) guard !saysIt, !typed.isEmpty else { return saysIt }",
-           "if typed.count >= 5, let name = item.subjectName, "
-           "lettersAndDigits(searchKey(name)).contains(typed) { return true }",
-           "return item.subjectAliases.contains { lettersAndDigits(searchKey($0)).hasPrefix(typed) }")
+    _order(match, "guard let text else { return false } return TypedSearch.key(text).contains(query)",
+           "let typed = TypedSearch.lettersAndDigits(query) guard !saysIt, !typed.isEmpty else { return saysIt }",
+           # 2026-12-31: the ticker too, so "BRK.B" finds a BRK-B chat and "sp500" one on the S&P 500.
+           "if TypedSearch.names(query, ticker: item.subject, company: item.subjectName) { return true }",
+           "return item.subjectAliases.contains { TypedSearch.lettersAndDigits(TypedSearch.key($0)).hasPrefix(typed) }")
+    names = _block(s["typed"], "static func names(_ query: String, ticker: String?, company: String?) -> Bool")
+    _order(names, "let typed = lettersAndDigits(query)",
+           "if typed.count >= 5, let company, lettersAndDigits(key(company)).contains(typed) { return true }",
+           "guard typed.count >= 3, let ticker else { return false }",
+           "return lettersAndDigits(key(ticker)).hasPrefix(typed)")
     groups = _block(s["screen"], "private var filteredHistoryGroups: [ChatHistoryGroup]")
     assert "group.items.filter { Self.historyItem($0, matches: query) }" in groups
 
@@ -435,11 +441,15 @@ MUTANTS = [
      "                    ChatHistoryTypeBadge(type: item.type)\n"),
     (the_search_reads_what_a_chat_is_about, "screen",
      "[item.title, item.subject, item.subjectName, item.preview]", "[item.title, item.preview]"),
-    (the_search_reads_what_a_chat_is_about, "screen", "if typed.count >= 5, let name", "if let name"),
+    (the_search_reads_what_a_chat_is_about, "typed", "if typed.count >= 5, let company", "if let company"),
+    (the_search_reads_what_a_chat_is_about, "typed", "guard typed.count >= 3, let ticker", "guard let ticker"),
+    (the_search_reads_what_a_chat_is_about, "screen",
+     "        if TypedSearch.names(query, ticker: item.subject, company: item.subjectName) { return true }\n", ""),
     (the_search_reads_what_a_chat_is_about, "screen", "guard !saysIt, !typed.isEmpty else { return saysIt }",
      "guard !saysIt else { return true }"),
     (the_search_reads_what_a_chat_is_about, "screen",
-     "        return item.subjectAliases.contains { lettersAndDigits(searchKey($0)).hasPrefix(typed) }\n",
+     "        return item.subjectAliases.contains {\n"
+     "            TypedSearch.lettersAndDigits(TypedSearch.key($0)).hasPrefix(typed)\n        }\n",
      "        return false\n"),
     (the_delete_question_says_which_chat, "screen", "\\(item.titleForPrompt) will be", "“\\(item.title)” will be"),
     (the_delete_question_says_which_chat, "models", 'return "“\\(title)” (\\(subject))"', 'return "“\\(title)”"'),

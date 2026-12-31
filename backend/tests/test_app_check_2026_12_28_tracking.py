@@ -195,22 +195,76 @@ def test_the_companies_must_have_done_at_least_half_of_the_move(weight_now, comp
         _read({"AAPL": 95.0, "MSFT": 5.0}, profitability={"AAPL": 3, "MSFT": 4}),
         _read({"AAPL": weight_now, "MSFT": 100.0 - weight_now},
               profitability={"AAPL": 4, "MSFT": 4}))
-    company = "AAPL's Profitability rating moved from Moderate to Solid."
-    assert _point(facts).drivers[0].kind == f.DRIVER_RATING
-    assert _shown(facts, _ids(facts, s.KIND_CHANGE)).text == (
-        f"{company} {_MARGINS}" if companies_did_it else company)
+    (driver,) = _point(facts).drivers
+    assert (driver.kind, driver.ticker) == (
+        (f.DRIVER_RATING, "AAPL") if companies_did_it else (f.DRIVER_WEIGHT, "MSFT"))
+    shown = _shown(facts, _ids(facts, s.KIND_CHANGE)).text
+    if companies_did_it:
+        assert shown == f"AAPL's Profitability rating moved from Moderate to Solid. {_MARGINS}"
+    else:
+        assert "MSFT" in shown and "AAPL" not in shown and _MARGINS not in shown
 
 
 def test_an_amount_cut_to_almost_nothing_does_not_hide_behind_a_small_rating_change():
-    """A changed amount is named only when nothing else explains a move, so the named company is
-    not always the main cause: Intel cut from 22% to 2% did most of this one."""
+    """Intel cut from 22% to 2% did most of this move. Until 2026-12-31 the summary named Johnson
+    & Johnson, whose rating moved a little: a true reason, not the main one."""
     facts = _facts(
         _read({"NVDA": 40.0, "AAPL": 33.0, "JNJ": 5.0, "INTC": 22.0},
               profitability={"NVDA": 4, "INTC": 1}),
         _read({"NVDA": 50.0, "AAPL": 42.0, "JNJ": 6.0, "INTC": 2.0},
               profitability={"NVDA": 4, "JNJ": 4, "INTC": 1}))
-    assert [d.ticker for d in _point(facts).drivers] == ["JNJ"]
-    assert not any(_ABOUT_THE_COMPANIES in _shown(facts, p).text for p in _every_pick(facts))
+    assert [d.ticker for d in _point(facts).drivers] == ["INTC"]
+    for picks in _every_pick(facts):
+        text = _shown(facts, picks).text
+        assert _ABOUT_THE_COMPANIES not in text and "JNJ's Profitability rating" not in text
+
+
+def test_a_weak_holding_that_grew_is_the_reason_and_not_a_small_downgrade_beside_it():
+    facts = _facts(
+        _read({"NVDA": 50.0, "AAPL": 42.0, "JNJ": 6.0, "INTC": 2.0},
+              profitability={"NVDA": 4, "JNJ": 3, "INTC": 1}),
+        _read({"NVDA": 30.0, "AAPL": 26.0, "JNJ": 4.0, "INTC": 40.0},
+              profitability={"NVDA": 4, "JNJ": 2, "INTC": 1}))
+    assert [(d.ticker, d.larger) for d in _point(facts).drivers] == [("INTC", True)]
+
+
+def test_a_new_amount_is_the_reason_although_it_shrinks_every_other_share():
+    """NVDA was added with half of the value: Intel's share went from 40% to 20% only for that."""
+    facts = _facts(
+        _read({"AAPL": 60.0, "INTC": 40.0}, profitability={"AAPL": 5, "INTC": 1}),
+        _read({"AAPL": 30.0, "INTC": 20.0, "NVDA": 50.0},
+              profitability={"AAPL": 5, "INTC": 1, "NVDA": 4}))
+    assert [(d.kind, d.ticker) for d in _point(facts).drivers] == [(f.DRIVER_ADDED, "NVDA")]
+
+
+def test_the_largest_single_effect_leads_even_when_the_amounts_together_did_more():
+    """AAPL's own rating did 0.35 of the 0.8; two amounts that grew did 0.21 each."""
+    facts = _facts(
+        _read({"AAPL": 50.0, "MSFT": 5.0, "KO": 5.0, "INTC": 40.0},
+              profitability={"AAPL": 3, "MSFT": 4, "KO": 4, "INTC": 1}),
+        _read({"AAPL": 35.0, "MSFT": 17.5, "KO": 17.5, "INTC": 30.0},
+              profitability={"AAPL": 4, "MSFT": 4, "KO": 4, "INTC": 1}))
+    assert [(d.kind, d.ticker) for d in _point(facts).drivers] == [(f.DRIVER_RATING, "AAPL")]
+
+
+def test_companies_that_did_half_of_the_move_together_are_named_before_one_larger_amount():
+    """Three ratings did 0.2 each, Intel's smaller share 0.3."""
+    facts = _facts(
+        _read({"AAPL": 15.0, "MSFT": 15.0, "KO": 15.0, "NVDA": 35.0, "INTC": 20.0},
+              profitability={"AAPL": 3, "MSFT": 3, "KO": 3, "NVDA": 3, "INTC": 1}),
+        _read({"AAPL": 20.0, "MSFT": 20.0, "KO": 20.0, "NVDA": 38.0, "INTC": 2.0},
+              profitability={"AAPL": 4, "MSFT": 4, "KO": 4, "NVDA": 3, "INTC": 1}))
+    point = _point(facts)
+    assert point.by_companies and {d.kind for d in point.drivers} == {f.DRIVER_RATING}
+
+
+def test_shares_that_only_drift_are_never_the_reason_beside_a_rating_that_moved():
+    facts = _facts(
+        _read({"NVDA": 50.0, "INTC": 20.3, "AAPL": 29.7},
+              profitability={"NVDA": 4, "INTC": 1, "AAPL": 4}),
+        _read({"NVDA": 50.0, "INTC": 20.0, "AAPL": 30.0},
+              profitability={"NVDA": 5, "INTC": 1, "AAPL": 4}))
+    assert [(d.kind, d.ticker) for d in _point(facts).drivers] == [(f.DRIVER_RATING, "NVDA")]
 
 
 def test_whatever_is_picked_a_meaning_has_its_company_and_the_card_stays_short():

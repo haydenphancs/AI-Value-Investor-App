@@ -42,6 +42,7 @@ from app.utils.display_score import display_score
 from app.utils.earnings_yield import without_unpaired_yield
 from app.utils.macro_threat import macro_level_unmeasured
 # A leaf too (entitlements only): the report's Congress block as the caller's plan may see it.
+from app.services.pdf_signals_format import flow_row_has_activity
 from app.services.report_congress_gate import (
     CONGRESS_LOCKED_LINE,
     LOCK_KEYS as _CONGRESS_LOCK_KEYS,
@@ -1205,6 +1206,7 @@ _FIG_OFFICERS_CAP = 600      # five officers with 48-char filing titles
 _FIG_TOP_HOLDERS_CAP = 360     # a title can name the fund the shares are held through
 _FIG_CARD_CAP = 340          # one fundamentals card (five metrics with their peer medians)
 _FIG_CARDS_CAP = 1150        # every fundamentals card together
+_FIG_INSTITUTIONS_CAP = 200    # one line: the 13F net and its unit
 _FIG_SCAN_ROWS = 50          # the most list rows any group reads (a corrupt list is bounded)
 _FIG_PILLARS_MAX = 8
 _FIG_SEGMENTS_MAX = 6
@@ -1264,7 +1266,7 @@ _LEAD_OWNED_SECTION_KEYS: Dict[str, frozenset] = {
     "revenue_forecast": frozenset({"cagr", "eps_growth", "cagr_span", "eps_growth_span",
                                    "beat_summary", "forecast_analyst_count"}),
     "key_management": frozenset({"officers", "top_holders"}),
-    "wall_street_consensus": frozenset({"caydex_fair_value"}),
+    "wall_street_consensus": frozenset({"caydex_fair_value", "hedge_fund_smart_money"}),
 }
 # A measured market size is shown at its own year and never projected (owner decision 2026-10-22,
 # "Measured only"). `future_tam` / `future_year` on a measured row are a backward industry rate
@@ -1834,6 +1836,27 @@ def _manager_item(row: Any, top_holder: bool) -> Optional[Tuple[str, str]]:
     return name.lower(), item
 
 
+def _institution_figures(report: Dict[str, Any]) -> List[_FigSpec]:
+    """The net change over all 13F filers, with its unit: all the page shows and all that is known.
+
+    The stored block also holds `total_buy` and `total_sell`. In a report from before 2026-12-28
+    they are estimates (Apple: 3,555 and 3,422 for a net of +133 million shares), in a newer one
+    the net-buying quarters alone, and the dump gave them to the model with no unit."""
+    street = report.get("wall_street_consensus")
+    flow = street.get("hedge_fund_smart_money") if isinstance(street, dict) else None
+    summary = flow.get("summary") if isinstance(flow, dict) else None
+    net = _fig_float(summary.get("total_net_flow")) if isinstance(summary, dict) else None
+    quarters = flow.get("flow_data") if isinstance(flow, dict) else None
+    if net is None or (not net and isinstance(quarters, list) and quarters
+                       and not any(flow_row_has_activity(q) for q in quarters)):
+        return []   # no quarter with a number: the page says there is no data, the 0 is a placeholder
+    period = _clean_label(summary.get("period_description"), 24) or "recent quarters"
+    side = "net buying" if net > 0 else "net selling" if net < 0 else "no net change"
+    amount = f" of {_num(round(abs(net), 2) or abs(net))} million shares" if net else ""
+    return [(f"Institutions (13F filings, {period}): {side}{amount} (a net only; what they bought "
+             "and sold is not known).", [], _FIG_INSTITUTIONS_CAP)]
+
+
 def _management_figures(report: Dict[str, Any]) -> List[_FigSpec]:
     """Officers in the stored order (the collector's role rank: CEO, CFO, COO, …) and the 13D/G
     holders (some under 5%: a tagged 10% owner is listed at any filed stake). Each line names its REAL basis (final review 2026-10-09 — it used to say "as of the
@@ -1952,6 +1975,7 @@ _FIGURE_GROUPS = (
     (_forecast_figures, _FIG_FORECAST_CAP),
     (_track_record_figures, _FIG_TRACK_CAP),
     (_fundamentals_figures, _FIG_CARDS_CAP),
+    (_institution_figures, _FIG_INSTITUTIONS_CAP),
     (_management_figures, _FIG_OFFICERS_CAP + _FIG_TOP_HOLDERS_CAP),
 )
 

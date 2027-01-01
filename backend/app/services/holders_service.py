@@ -72,8 +72,10 @@ from app.services._insider_common import (
     split_steps,
 )
 from app.services._insider_holdings import (
-    in_todays_shares, insider_holdings_from_rows, roster_from_holdings, without_former_insiders,
+    every_class_counted, in_todays_shares, insider_holdings_from_rows, roster_from_holdings,
+    without_former_insiders,
 )
+from app.services.company_shares_service import get_company_shares_service
 from app.services.free_float import (
     company_count, counts_far_fewer, float_row_problem, newest_float_row, ownership_count,
     ownership_scale, same_count,
@@ -487,7 +489,9 @@ _SUPABASE_CACHE_TTL_HOURS = 24
 #: 14 → (2026-12-31) an ADR's Top 10 Insiders: its price and share count are per US share, its
 #:     filings count ordinary shares. A v13 row read Toyota's chairman (ten to one) at $5,440.6M and
 #:     2.07% instead of $544M and 0.21%.
-_HOLDERS_PAYLOAD_VERSION = 14
+#: 15 → (2027-01-01) an insider with two share classes is listed with both, where the company's count
+#:     holds both. A v14 row had SES AI's CEO at 1.55%, the Class A shares alone, instead of 12.93%.
+_HOLDERS_PAYLOAD_VERSION = 15
 _VERSION_KEY = "payload_version"
 
 #: Degraded reasons of the Institutions 2-year flow (`_build_hedge_fund_smart_money`): a quarter
@@ -1403,7 +1407,8 @@ class HoldersService:
                 degraded.append("Inst prior-quarter summary")
                 prior_summary = None
         # Top 10 Insiders: ONE roster with chat and the report — each person's direct holding
-        # after their latest Form 4 (`roster_from_holdings`), never the first raw roster row
+        # after their latest Form 4, or every class of somebody who holds two
+        # (`roster_from_holdings`), never the first raw roster row
         # (an RSU line read 984,380 for CRWV's Venturo beside chat's 302,526). No holdings (the
         # issuer CIK unknown, the rows unattributable, the fetch failed) → an EMPTY sheet: the
         # raw roster is not a fallback, it is the bug. Without the people who have left, whom the
@@ -1414,7 +1419,17 @@ class HoldersService:
             without_former_insiders, self._top_insider_roster(ticker, ownership_detail),
             raw_insider_rows, issuer_cik, symbol=ticker,
         )
-        top_insiders = in_todays_shares(top_insiders, insider_splits)
+        whole_company = percent_base if company_shares and percent_base else None
+        all_counted: Optional[bool] = None
+        if whole_company and any(row.get("classes") for row in top_insiders):
+            # Two small SEC pages, for the few companies where somebody listed holds two classes.
+            cover, settled = await get_company_shares_service().newest_cover(ticker, issuer_cik)
+            if settled:
+                all_counted = every_class_counted(cover, whole_company, insider_splits)
+            else:
+                degraded.append("Share classes")        # one class for now, and not for 24 hours
+        top_insiders = in_todays_shares(
+            top_insiders, insider_splits, whole_company if all_counted else None)
         if ads_ratio is None:
             # Nobody knows what one of these shares is worth, nor how many there are. The app says so
             # for an empty list; a 0 it prints as "$0.0M".
@@ -1422,7 +1437,7 @@ class HoldersService:
         ownership_detail = ownership_detail.model_copy(
             update={"share_splits": insider_splits, "percent_base_day": filed_on, "filed_count": counted,
                     "split_possible": split_possible,
-                    "percent_base": percent_base if company_shares and percent_base else None,
+                    "percent_base": whole_company, "every_class_counted": all_counted,
                     "is_adr": is_adr, "ads_ratio": ads_ratio, "ads_splits": ads_splits})
         breakdown = self._build_shareholder_breakdown(
             company_profile, institutional_holders, top_insiders, current_price / (ads_ratio or 1.0),
@@ -1740,9 +1755,9 @@ class HoldersService:
         `ownership_detail.insider_holdings` — the balances, as filed, that Ask Cay AI and the
         report's Key Management read too, each with the build's `share_splits`
         (`in_todays_shares`). Withheld holdings give an EMPTY roster (WARNING), never the raw
-        first-row roster. The sheet ranks DIRECT holdings: people whose direct balance the
-        filings leave ambiguous, whose direct balance a later no-balance transaction may have
-        changed (`changed_after`), or who hold only indirectly (a trust, family member or
+        first-row roster. The sheet ranks people who hold shares DIRECTLY: those whose direct
+        balance the filings leave ambiguous, whose direct balance a later no-balance transaction may
+        have changed (`changed_after`), or who hold only indirectly (a trust, family member or
         entity — often a founder) are left out of the ranking and counted in a WARNING, never
         ranked on a guess. Never raises: a defect here must not cost the tab."""
         holdings = getattr(detail, "insider_holdings", None) if detail is not None else None

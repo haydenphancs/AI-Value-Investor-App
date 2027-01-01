@@ -313,10 +313,14 @@ class KeyManagerResponse(BaseModel):
     # percent agrees with its share count (or has nothing to be checked
     # against). iOS renders this as a green "43% owner" chip next to the name.
     percent_ownership: Optional[float] = None
-    # Direct ownership % (this person's shares / shares outstanding). iOS shows
+    # Ownership % (this person's shares / shares outstanding). iOS shows
     # it for OFFICERS in the right column ("0.43% / 1.0M"); top holders use the
     # 13G chip above instead. None when shares-outstanding is unavailable.
     percent_owned: Optional[float] = None
+    # True when the two figures above count every share class the person's Form 4s show, held
+    # directly or not (2027-01-01). Otherwise an officer's are the directly held shares. Read by
+    # report chat; iOS does not decode it.
+    every_class: Optional[bool] = None
 
 
 class KeyManagementResponse(BaseModel):

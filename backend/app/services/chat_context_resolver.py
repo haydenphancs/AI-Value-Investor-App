@@ -1818,7 +1818,9 @@ def _manager_item(row: Any, top_holder: bool) -> Optional[Tuple[str, str]]:
     holding: List[str] = []
     shares = _ownership_text(row.get("ownership"))
     if shares:
-        holding.append(f"{shares} shares")
+        every_class = row.get("every_class") is True
+        holding.append(f"{shares} shares" + (
+            " (every class, direct or not, by Form 4)" if every_class else ""))
     direct = _fig_float(row.get("percent_owned"))
     beneficial = _fig_float(row.get("percent_ownership")) if top_holder else None
     if top_holder:
@@ -1862,7 +1864,8 @@ def _management_figures(report: Dict[str, Any]) -> List[_FigSpec]:
     holders (some under 5%: a tagged 10% owner is listed at any filed stake). Each line names its REAL basis (final review 2026-10-09 — it used to say "as of the
     report date"): an officer's figure is the direct balance right after that person's latest
     Form 4 (`roster_from_holdings`, which can be a year before the report), and a holder's is
-    from its latest 13D/G filing (which can be years old). A list longer than the line's limit
+    from its latest 13D/G filing (which can be years old). Where somebody holds two share classes
+    and both are counted, their own item says so. A list longer than the line's limit
     says how many it shows ("first 5 of 9"), so a missing officer reads as not shown, never as
     absent."""
     km = report.get("key_management")

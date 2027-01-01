@@ -219,7 +219,9 @@ Since 2026-12-25 it also serves the share-class check behind the market cap
 (`app/services/company_shares_service.py`, §7.1): the submissions record and the cover page (`R1.htm`)
 of the newest 10-Q, 10-K, 20-F or 40-F and, when FMP's count looks old, the cover counts of the
 company's earlier filings: `get_company_concept` (taxonomy `dei`) with one class, their own cover
-pages (at most five) with several, for which SEC keeps no such history.
+pages (at most five) with several, for which SEC keeps no such history. Since 2027-01-01 the Holders
+build asks for that newest cover page too, where somebody listed holds two share classes (§7.1 "Every
+share class of one insider").
 
 And `apple_id` (Sign in with Apple's REST API, 2026-11-26, SOC-04): `/auth/token` to exchange the
 single-use authorization code an app ≥ 1.04 sends with `/auth/oauth`, and `/auth/revoke` at account
@@ -2622,7 +2624,8 @@ unexpected error repeat on every rebuild, so they are logged only and stay cache
 Insiders sheet, the report's Key Management and Ask Cay AI's ownership tool (§9b.11) state ONE
 figure per person: the DIRECT holding after their latest Form 4 transaction
 (`_insider_holdings.roster_from_holdings` over `insider_holdings_from_rows`, which chains a
-filing's lines by balance because they are not in time order, and never adds holdings up). The
+filing's lines by balance because they are not in time order, and never adds holdings up, except for
+somebody with two share classes, below). The
 sheet used to take the first raw Form 4 row per name — CRWV's Venturo read an RSU line's 984,380
 there while chat said 302,526 — and Key Management read FMP's raw roster. Now `holders_service`
 ranks the build's own holdings (holdings unavailable → an EMPTY sheet with a WARNING, never the
@@ -2635,6 +2638,28 @@ float figure chat states (`ownership_detail.float_*`: the shares-float row the b
 reads, which `insiders_percent` = 100 − free float is computed from too) and each congressional
 disclosure's filing date (`disclosure_date`, additive on the wire). Every Holders row rebuilds
 from FMP on its first read after the deploy.
+Every share class of one insider (2027-01-01, payload_version 15; owner: "Count all classes"). SES
+AI's CEO read 1.55% of the company, the Class A shares alone; with the Class B shares it is 12.93%
+(the proxy statement says 12.4%). Somebody whose filings show current balances in two lettered classes
+is listed with all of them together, held directly or not, each in today's shares by its own date
+(`_insider_holdings.every_class`, `classes_together`), and the sheet, Key Management and Ask Cay AI
+(`all_classes`) give the same sum. Everybody with one class reads what they did. Not added: a line that
+names no class, a partnership's units, a "Series" (tracking stocks), classes of different worth
+(Berkshire, Biglari, Erie), the US-traded share of a foreign company, a balance that is 0, ambiguous,
+an earlier figure or from before a later trade, and a second time the same balance held directly and
+through the person's own trust. A sum above the company's count is dropped, and so is one over a count
+that leaves a class out: FMP counts 83.5M shares of Kinetik out of 162.4M, where a founder's second
+class would read as twice what it is. The build therefore reads the newest cover page on SEC
+(`CompanySharesService.newest_cover`: two small requests and none to FMP, only where somebody listed
+holds two classes; no market-cap verdict is made of it) and adds only when the count holds 95% of
+every class on it (`every_class_counted`; on 75 companies the ratio was .955 and up or .94 and below).
+The answer is stored with the row, and the report and the chat go by it. When the page cannot be read
+in 3 s the build shows one class and is not kept for 24 h. In the report a person's own 13D/13G still
+leads, unless it counts less than their Form 4s (Brin's has two of Alphabet's three classes). The listed
+people can now add up to more than "Insiders", which is what lies outside the free float; the sheet's
+info page says so. Left as it was: "Common Stock" beside "Class B" (Ford, Hershey), and who holds only
+through trusts is still not ranked (Meta's founder). Pinned by
+`tests/test_insiders_every_share_class_2027_01_01.py`.
 People who have left are off it (2026-12-28, payload_version 11).
 `_insider_holdings.without_former_insiders` takes a person off the Top 10 Insiders sheet and Key
 Management when somebody else now files under a title only one person can hold (CEO, CFO, COO, the
@@ -12640,6 +12665,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-31 | Insiders of foreign companies are counted in ordinary shares, like their filings (§7.1 "An ADR's insiders are counted in ordinary shares"; `_insider_common.read_ads_ratio`; Holders payload 14). One US share can stand for several ordinary ones. How many is read from the prices in those filings, at no request of its own; where they do not tell, the page and the report show no amount. Toyota's chairman reads $544M and 0.21%, not $5,440.6M and 2.07%. An ADR of one share (Sony) and every other company read what they did. | Found while double-checking the ownership numbers. FMP's price, market cap and counts of an ADR are per US share, and nothing it sends says how many ordinary shares that is. | No amounts for any ADR (Sony's are right); a list of ratios kept by hand (only TSMC's five is, whose ADS costs up to a fifth more than its shares); the middle of all lines instead of one vote a day (thirty tax lines of one day decided); recounting a 13D/13G whose percent fits only ADSs (it can be the percent of one share class) |
 | 2026-12-31 | Weekly Top Movers no longer says whose closes the coins use, and between which days ("Crypto: CoinGecko daily close, Fri, Dec 18 to Fri, Dec 25 (UTC day).", §9c.1c). New summaries are written without it and `current_movers_note` takes it out of the saved ones on read, on every app version; `FACTS_VERSION` stays 14, so no saved summary turns "outdated" and none is rebuilt. The coins' moves are measured as before. CoinGecko stays credited on the app's Data Sources page and in the Support text. | Owner: "i don't think we need the line … so remove it" |
 | 2026-12-31 | After a stock split the page, Ask Cay AI and the report show short interest as the right percentage of the float, or none (§7.1 "Short interest as a percentage of the float after a split"; `short_interest_basis.on_one_share_basis`). The splits come from the one look a day; FMP's float row is held against its count behind the 13F filings | The newest settlement counts the old shares until the next one is published: 0.22% for 2.22% after a 10-for-1 | Restating the short count alone (beside a float row that is late too, a right figure became wrong by the ratio); checking the float against the company's own count (late together, the two agree); a price window of its own (the owner: one call per stock and day) |
+| 2027-01-01 | An insider who holds two share classes is listed with both, on the page, in the report and in Ask Cay AI (§7.1 "Every share class of one insider"; `_insider_holdings.every_class`; Holders payload 15). SES AI's CEO reads 12.93%, not 1.55%, and Sergey Brin 5.91%, not 2.96%. Where the company's count leaves a class out, or SEC could not be asked, the list reads as before | Owner: "Count all classes". Only the class a person trades was listed, so a founder who controls the company stood there with a sliver of it | A note beside the old figure (which stays wrong); adding every line without asking which classes the company's count holds (twice too much where it is of the listed class alone); reading 13D/13G on the page as well (one more FMP request per company and build; open) |
 
 ---
 

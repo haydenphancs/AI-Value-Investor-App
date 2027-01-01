@@ -19,7 +19,8 @@ all measured on the live CRWV / NVDA feeds (2026-10-05):
     trust, family member or entity, and one CRWV director holds Class B through at least
     four of them (4,990,542 and 2,871,000 after two same-day conversions, plus a 1,578,349
     gift between two others). Each indirect chain's last balance is reported on its own,
-    with its own date — never summed into one number nothing vouches for. And a chain can
+    with its own date — never summed into one number nothing vouches for. One exception: what
+    somebody with two share classes holds of all of them (`every_class`). And a chain can
     BREAK where the feed is missing a row: NVDA's CEO's main trust reads 581,378,470 on
     2025-09-15 and 521,378,470 before its next row, a 60,000,000-share move no fetched row
     records — so a balance last reported before the line's newest indirect transaction is
@@ -900,6 +901,10 @@ def insider_holdings_from_rows(
 
 #: What every roster row's number is — said once, so no surface reads it as a total.
 ROSTER_BASIS = "shares held directly right after the person's latest reported Form 4 transaction"
+#: The same for somebody who holds two share classes (`every_class`).
+ROSTER_BASIS_EVERY_CLASS = (
+    "shares of every class, held directly or not, after the person's latest reported Form 4 "
+    "transactions")
 
 
 def _field(obj: Any, key: str) -> Any:
@@ -949,6 +954,83 @@ def _possibly_stale(entry: Any) -> bool:
     return not isinstance(as_of, str) or not as_of or after.strip()[:10] >= as_of[:10]
 
 
+# "Class B Common Units" are a partnership's, held beside as many Class B shares of the company.
+_UNITS_RE, _STOCK_RE = re.compile(r"\bunits?\b", re.I), re.compile(r"\b(?:stock|shares?)\b", re.I)
+
+
+def every_class(holdings: Any, symbol: object = "") -> List[Any]:
+    """The balances that make up what somebody with two share classes owns today: the one they are
+    listed with (`_traded_direct`), then every other current one, direct or not. [] for everybody
+    with one class, who stays listed as before.
+
+    Owner, 2027-01-01: "Count all classes". SES AI's CEO stood at 1.55% of the company on the
+    Class A shares alone, beside eight times as many Class B.
+
+    Only lines that name their class, or one holding could count twice: "Common Stock" beside "Class
+    A Common Stock" is the same shares after a renaming (Snowflake), "Common Units" the other half
+    of as many Class B shares (X-energy). A "Series" can be another business of the same filer
+    (Liberty Media's tracking stocks). Classes that are not worth the same (Berkshire, Biglari, Erie)
+    are not added. Nor is a balance that is 0, ambiguous, an earlier figure, or older than a trade
+    that may have changed it."""
+    def current(entry: Any) -> bool:
+        label = str(_field(entry, "security") or "")
+        return (
+            _share_class_token(label).startswith("class-")
+            and (_STOCK_RE.search(label) is not None or _UNITS_RE.search(label) is None)
+            and (holding_value(_field(entry, "shares")) or 0.0) > 0
+            and not _possibly_stale(entry))
+
+    listed = _traded_direct(holdings, symbol)
+    if listed is None or not current(listed):
+        return []
+    lines = [listed, *(e for e in holdings
+                       if e is not listed and current(e) and not _field(e, "reported_earlier"))]
+    labels = [_field(e, "security") for e in lines]
+    two_classes = len({_share_class_token(label) for label in labels}) > 1
+    same_worth = len({share_class_multiple(symbol, label) for label in labels}) == 1
+    return lines if two_classes and same_worth else []
+
+
+def classes_together(
+    lines: Any, splits: Any, company_shares: Optional[float],
+) -> Optional[float]:
+    """The balances of `every_class` in one figure, each counted in today's shares by its own date
+    first. None when there is nothing to add, when the company's own count is not known, and when
+    the sum is above it: then one of the two counts something else, and the person stays listed
+    with the one class.
+
+    The same balance direct and indirect is one holding. Stock put into the person's own trust is
+    no reportable trade, so the direct line can keep its last figure for good."""
+    if not lines or not company_shares:
+        return None
+    total = 0.0
+    held: Dict[Tuple[str, int], Any] = {}
+    for line in lines:
+        shares = _count_today(line, _field(line, "shares"), splits)
+        key = (_share_class_token(_field(line, "security")), round(shares))
+        if held.setdefault(key, _field(line, "held")) == _field(line, "held"):
+            total += shares
+    return total if total <= company_shares else None
+
+
+#: The part of every class's shares a company's count must hold for it to be the count of them all.
+#: Measured on the newest cover pages of 75 companies (2027-01-01): .955 and up where it is, or where
+#: the second class is that small; .94 (Planet Labs) down to .51 (Kinetik) where it is not.
+_EVERY_CLASS_COUNTED = 0.95
+
+
+def every_class_counted(cover: Any, company_shares: float, splits: Any) -> bool:
+    """Does the company's count, which a percentage is a share of, hold every class on its newest
+    cover page (`CompanySharesService.newest_cover`)? Only then are somebody's classes added. FMP's
+    can be of the listed class alone: of Kinetik it counts 83.5M shares out of 162.4M, and a founder's
+    Class B over that reads as twice what it is. A page with one class says that the other one is
+    gone (Vertiv's Class B, last filed in 2018)."""
+    if cover is None or len(cover.classes) < 2:         # a page that cannot be read has none
+        return False
+    return company_shares >= _EVERY_CLASS_COUNTED * sum(
+        restated_share_count(c.shares, cover.as_of, splits) for c in cover.classes)
+
+
 def roster_from_holdings(
     holdings: Any, *, include_unknown: bool = False, symbol: object = "",
 ) -> List[Dict[str, Any]]:
@@ -961,7 +1043,9 @@ def roster_from_holdings(
 
     ``numberOfShares`` is the person's traded DIRECT holding after their latest Form 4
     (`_traded_direct`) — never an option or RSU line (those are not holdings), never an
-    indirect holding, and nothing is ever summed. Three kinds of person have NO such figure:
+    indirect holding. Somebody who holds two share classes has the balances of both under
+    ``classes`` (`every_class`), which `in_todays_shares` adds up; nothing else is ever
+    summed. Three kinds of person have NO such figure:
     one whose direct balance the filings leave ambiguous (the day's lines do not show which
     came last — `possible_shares`), one whose direct balance a later transaction reporting no
     usable balance may have changed (`changed_after`, `_possibly_stale`), and one with no
@@ -994,6 +1078,7 @@ def roster_from_holdings(
             raw_role = _field(person, "type_of_owner")
             raw_role = raw_role.strip() if isinstance(raw_role, str) and raw_role.strip() else role
             as_of = _field(entry, "as_of") if entry is not None else None
+            classes = every_class(_field(person, "holdings"), symbol)
             out.append({
                 "owner": name.strip(),
                 "display_name": name.strip(),
@@ -1009,6 +1094,7 @@ def roster_from_holdings(
                 "security": (str(_field(entry, "security") or "Shares") if entry is not None
                              else None),
                 "basis": ROSTER_BASIS,
+                **({"classes": classes} if classes else {}),
             })
         except Exception as e:  # noqa: BLE001 — one malformed person never costs the roster
             logger.warning("[insider-roster] skipped a malformed holdings entry: %s: %s",
@@ -1017,21 +1103,39 @@ def roster_from_holdings(
     return out
 
 
-def in_todays_shares(roster: List[Dict[str, Any]], splits: Any) -> List[Dict[str, Any]]:
+def _count_today(balance: Any, shares: Any, splits: Any) -> float:
+    return restated_share_count(
+        shares, _field(balance, "as_of"), splits,
+        price=_field(balance, "price_to_close"), close=1.0, filed=_field(balance, "filed"))
+
+
+def in_todays_shares(
+    roster: List[Dict[str, Any]], splits: Any, company_shares: Optional[float] = None,
+) -> List[Dict[str, Any]]:
     """The roster with every balance in TODAY's shares. A balance counts the shares of the day it
     was reported for (`as_of`), so somebody who last filed before a 10-for-1 split stood with a
     tenth of the holding, its value and its percent; one filed after the split may count the new
     ones already (`price_to_close`). Rows with no count or no date, and a company with no known
-    split, are left as they are."""
-    if not splits:
+    split, are left as they are.
+
+    With the company's own count (`company_shares`, where it is `every_class_counted`), somebody
+    who holds two share classes reads both together (`classes_together`); ``one_class`` keeps the
+    class they are listed with."""
+    if splits:
+        roster = [
+            {**row, "numberOfShares": _count_today(row, row.get("numberOfShares"), splits)}
+            if row.get("numberOfShares") is not None else row
+            for row in roster
+        ]
+    if not company_shares:
         return roster
-    return [
-        {**row, "numberOfShares": restated_share_count(
-            row.get("numberOfShares"), row.get("as_of"), splits,
-            price=row.get("price_to_close"), close=1.0, filed=row.get("filed"))}
-        if row.get("numberOfShares") is not None else row
-        for row in roster
-    ]
+    out = []
+    for row in roster:
+        total = classes_together(row.get("classes"), splits, company_shares)
+        out.append(row if total is None else {
+            **row, "numberOfShares": total, "one_class": row["numberOfShares"],
+            "basis": ROSTER_BASIS_EVERY_CLASS})
+    return out
 
 
 def roster_name_key(name: Any) -> str:

@@ -67,6 +67,7 @@ from app.services._insider_common import (
     share_class_note,
     splits_since,
 )
+from app.services._insider_holdings import classes_together, every_class
 from app.services.asset_class import detect_asset_class
 from app.utils.market_hours import ET
 
@@ -102,6 +103,14 @@ _HOW_TO_READ = (
     "A sale's dollar figure is its PROCEEDS, never a tax; withholding for taxes (code F) is "
     "not a sale, and filings report no tax amount. People are listed even with no trade in "
     "the insider_activity windows. An unavailable block means not loaded, never zero."
+)
+
+# Said once, only where somebody listed holds two share classes (`every_class`). Short on purpose: in a
+# long answer its length costs the oldest people their place (`_fit`).
+_ALL_CLASSES_BASIS = (
+    "all_classes is a person's holding in every share class, direct or not, in today's shares "
+    "('earlier figure' entries left out): give that total with its dates. It can be above "
+    "insiders_percent."
 )
 
 # Short interest is read through its own cache (memory → its table → one exchange-data
@@ -267,13 +276,24 @@ def _trade_text(t: Any) -> str:
     return f"{code}: {phrase}" if code else phrase
 
 
-def _person_view(p: Any, splits: Any = ()) -> Dict[str, Any]:
+def _person_view(
+    p: Any, splits: Any = (), symbol: str = "", company_shares: Optional[float] = None,
+) -> Dict[str, Any]:
     view: Dict[str, Any] = {"name": p.name, "role": p.role}
     when = p.latest_transaction_date
     if p.latest_filing_date and p.latest_filing_date != when:
         when += f" (filed {p.latest_filing_date})"
     trades = [_trade_text(t) for t in p.latest_trades]
     view["latest_transaction"] = when + (": " + "; ".join(trades) if trades else "")
+    classes = every_class(p.holdings, symbol)
+    together = classes_together(classes, splits, company_shares)
+    if together is not None:
+        # With its own dates: a long answer keeps one entry of older people, and the other class can
+        # be years older than that one (`_fit`).
+        days = sorted({h.as_of for h in classes})
+        view["all_classes"] = (
+            f"{round(together):,} shares, {_percent(together / company_shares * 100)}% of the company, "
+            f"as of {' to '.join(days if len(days) < 3 else (days[0], days[-1]))}")
     view["holdings"] = [_holding_text(h, splits) for h in p.holdings] or [
         "no holding balance could be read from this person's filings in the period"
     ]
@@ -282,7 +302,7 @@ def _person_view(p: Any, splits: Any = ()) -> Dict[str, Any]:
     return view
 
 
-def _insiders_block(detail: Any) -> Dict[str, Any]:
+def _insiders_block(detail: Any, symbol: str = "") -> Dict[str, Any]:
     """`detail` is the `OwnershipDetailSchema` answered from (see `_freshen`)."""
     holdings = getattr(detail, "insider_holdings", None) if detail is not None else None
     if holdings is None:
@@ -297,7 +317,11 @@ def _insiders_block(detail: Any) -> Dict[str, Any]:
     if holdings.covers_filings_since:
         block["covers_filings_since"] = holdings.covers_filings_since
     splits = detail.share_splits
-    block["people"] = [_person_view(p, splits) for p in holdings.insiders]
+    company_shares = detail.percent_base if detail.every_class_counted else None
+    block["people"] = [
+        _person_view(p, splits, symbol, company_shares) for p in holdings.insiders]
+    if any("all_classes" in person for person in block["people"]):
+        block["all_classes_basis"] = _ALL_CLASSES_BASIS
     oldest = min((p.latest_transaction_date for p in holdings.insiders), default="")
     split = splits_since(oldest, splits)
     if split:
@@ -1419,7 +1443,7 @@ async def fetch_ownership(ticker: str, user_tier: Optional[str] = None) -> Dict[
     # chart and list when it supplied the insiders), or say they predate it.
     activity_source, activity_note = _activity_source(sym, resp, detail)
     built = _built_at(detail)
-    insiders = _insiders_block(detail)
+    insiders = _insiders_block(detail, sym)
     if insiders.get("available") and not insiders.get("people"):
         # No Form 4 filer at all: a foreign private issuer's insiders may be exempt.
         if _is_foreign(await _issuer_profile_flags(sym)):

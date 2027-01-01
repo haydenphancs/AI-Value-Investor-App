@@ -3595,6 +3595,7 @@ class TickerReportDataCollector:
             company_shares=company_count(out.quote, profile),
             splits=splits,
             percent_base=_holders_percent_base(out),
+            every_class_counted=_holders_detail(out, "every_class_counted"),
             ads_ratio=_ads_ratio_of(out, insider_rows, split_close_on),
         )
 
@@ -9052,9 +9053,9 @@ def _key_management_roster(
     close_on: Optional[Callable[[str], Optional[float]]] = None,
 ) -> List[Dict[str, Any]]:
     """Key Management's officer roster — ONE source with the Holders tab's Top 10 and Ask Cay
-    AI (2026-10-08): each person's direct holding after their latest Form 4
-    (`roster_from_holdings`), never the first raw Form 4 row per name (an RSU line read
-    984,380 for CRWV's Venturo beside chat's 302,526).
+    AI (2026-10-08): each person's direct holding after their latest Form 4, or every class of
+    somebody who holds two (`roster_from_holdings`), never the first raw Form 4 row per name (an
+    RSU line read 984,380 for CRWV's Venturo beside chat's 302,526).
 
     Read from the Holders build this collection already holds (`holders_response`, the very
     object the chat tool reads) when it carries the holdings; otherwise derived here from this
@@ -9563,6 +9564,7 @@ def _build_key_management(
     company_shares: Optional[float] = None,
     splits: Sequence[Dict[str, Any]] = (),
     percent_base: Optional[float] = None,
+    every_class_counted: Optional[bool] = None,
     ads_ratio: Optional[float] = 1.0,
 ) -> Dict[str, Any]:
     """Split key management into two sub-sections so the UI can render
@@ -9597,6 +9599,9 @@ def _build_key_management(
     beneficial) get their shares replaced with the filing's and
     `percent_ownership` attached for the chip. `today` pins the clock for tests.
 
+    Somebody who holds two share classes stands with both where the Holders tab
+    lists both (`every_class_counted`), also beside a filing that counts less.
+
     Everything is counted in today's shares: a balance or a filing from before one of the
     `splits` is restated, or its value and percent would be wrong by the split.
     `company_shares` is the whole company's count: every percent is a share of it
@@ -9606,13 +9611,14 @@ def _build_key_management(
     An ADR's price and its company's count are per US share, and its filings count ordinary shares,
     `ads_ratio` of them to one. None = nobody knows: the share counts stay, but no value or percent.
     """
-    insider_roster = in_todays_shares(insider_roster, splits)
     if ads_ratio is None:
         percent_base = current_price = 0.0
     else:
         percent_base = percent_base or ads_ratio * insider_percent_base(
             shares_outstanding, company_shares)
         current_price /= ads_ratio
+    insider_roster = in_todays_shares(
+        insider_roster, splits, percent_base if every_class_counted else None)
     # Individual (IN-type) filers only: a company's 13G (CO) is not an insider.
     filings = _beneficial_filings(
         beneficial_owners, percent_base,
@@ -9667,8 +9673,9 @@ def _build_key_management(
             # `include_unknown`): an UNKNOWN count, shown "—" — never "0".
             shares_known = r.get("numberOfShares") is not None
             shares = _safe_float(r, "numberOfShares")
+            one_class = _safe_float(r, "one_class") or shares
             pct: Optional[float] = None
-            in_top = False
+            in_top = by_filing = False
             # `shares` stay in the line's own class for the row's share count. Its value and
             # percent are in the priced class: Buffett's 188,290 Class A at the BRK-B price
             # read $109M and 0.0088%. A 13G names no class, so its count is left as filed.
@@ -9687,7 +9694,7 @@ def _build_key_management(
                     continue
                 filing = None
             if filing is not None:
-                own = shares * multiple
+                own = one_class * multiple
                 # A filing whose own percent still matches its share count is current at any
                 # age: an unchanged 13G needs no amendment (Ellison's on ORCL). Otherwise it
                 # must be recent and no smaller than what their Form 4 already shows.
@@ -9700,6 +9707,12 @@ def _build_key_management(
                 )
                 stake = filing["pct"] or filing["computed"] or 0.0
                 if usable and (is_major or stake >= _KM_MIN_STAKE_PCT):
+                    in_top = True
+                    # A filing can leave a class out: Brin's counts two of Alphabet's three. Then
+                    # all of theirs together stand, without its chip.
+                    by_filing = shares == one_class or shares <= filing["shares"] * (
+                        _KM_AGREE_RATIO if filing["agrees"] else filing["up_to"])
+                if by_filing:
                     shares = filing["shares"]
                     shares_known = True
                     multiple = 1.0
@@ -9708,7 +9721,7 @@ def _build_key_management(
                         filing["pct"] if filing["agrees"] or filing["computed"] is None
                         else None
                     )
-                    in_top = True
+                if in_top:
                     if stake >= _KM_MIN_STAKE_PCT and owner_only:
                         cleaned_title = _holder_title(matched[i], filings, folded)
                     elif stake >= _KM_MIN_STAKE_PCT and _votes_through_entity(filing):
@@ -9718,14 +9731,14 @@ def _build_key_management(
                         cleaned_title += _KM_VOTES_SHARED
                 elif not usable:
                     ignored += 1
-            priced_shares = 0.0 if in_top and filing["unit_unknown"] else shares * multiple
+            priced_shares = 0.0 if by_filing and filing["unit_unknown"] else shares * multiple
 
             if priced_shares > 0 and current_price > 0:
                 value_str = _format_currency_short(priced_shares * current_price)
             else:
                 value_str = "—"
 
-            # Direct ownership % = this person's shares / shares outstanding.
+            # Ownership % = this person's shares / shares outstanding.
             # iOS shows it for OFFICERS ("0.43% / 1.0M"); top holders use the
             # 13G beneficial chip (percent_ownership) instead.
             percent_owned = (
@@ -9749,9 +9762,11 @@ def _build_key_management(
                 "percent_ownership": round(pct, 1) if pct else None,
                 "percent_owned": percent_owned,
             }
+            if shares != one_class and not by_filing:
+                row["every_class"] = True
 
             if in_top:
-                row["_place"] = filing["place"]
+                row["_place"] = filing["place"] if by_filing else 0.0
                 top_holders.append(row)
             else:
                 row["_rank"] = _roster_rank(r)

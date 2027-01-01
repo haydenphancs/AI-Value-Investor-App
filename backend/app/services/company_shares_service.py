@@ -422,6 +422,25 @@ class CompanySharesService:
         whole = self.peek(sym)
         return whole if whole is not None and whole.describes(listed) else None
 
+    async def newest_cover(
+        self, symbol: Any, cik: Any, *, wait: float = CHECK_WAIT_SECONDS,
+    ) -> Tuple[Optional[CoverPage], bool]:
+        """(the newest cover page that counts this company's shares, settled). ``settled`` False: it
+        could not be read in time. No verdict is made of it and nothing is remembered: for a caller
+        that asks about few companies and keeps its own answer (the Holders tab, once a day)."""
+        filer = normalize_cik(cik)
+        if filer is None or not user_agent_configured():
+            return None, True
+        try:
+            page, _, _ = await asyncio.wait_for(self._newest_page(filer), wait)
+            return page, True
+        except Exception as exc:  # noqa: BLE001 — one figure, never the page
+            log = logger.warning if isinstance(
+                exc, (SECException, asyncio.TimeoutError)) else logger.exception
+            log("[share-classes] sym=%s CIK%s: the cover page could not be read (%s: %s)",
+                symbol, filer, type(exc).__name__, exc)
+            return None, False
+
     # ── the read ──
 
     def _look_up(
@@ -475,21 +494,26 @@ class CompanySharesService:
         self._keep(record)
         return record
 
-    async def _judge_filing(
-        self, sym: str, cik: str, listed: float, statement: float,
-    ) -> Tuple[Verdict, Optional[_Filing]]:
-        sec = self._sec()
-        filings = _cover_filings(await sec.get_submissions(cik))
-        if not filings:
-            return Verdict(None, "no_filing"), None
-        page, filing = None, filings[0]
+    async def _newest_page(
+        self, cik: str,
+    ) -> Tuple[Optional[CoverPage], Optional[_Filing], List[_Filing]]:
+        """(the newest cover page, its filing, every filing that has one)."""
+        filings = _cover_filings(await self._sec().get_submissions(cik))
+        page, filing = None, None
         # The page of a filing made minutes ago may not be out yet: the one before has the same
         # classes.
         for filing in filings[:2]:
             page = await self._cover(cik, filing)
             if page is not None:
                 break
+        return page, filing, filings
 
+    async def _judge_filing(
+        self, sym: str, cik: str, listed: float, statement: float,
+    ) -> Tuple[Verdict, Optional[_Filing]]:
+        page, filing, filings = await self._newest_page(cik)
+        if filing is None:
+            return Verdict(None, "no_filing"), None
         verdict = judge(sym, listed=listed, statement=statement, page=page, form=filing.form)
         if verdict.reason != "too_few_covers" or page is None:
             return verdict, filing
@@ -497,7 +521,7 @@ class CompanySharesService:
             return Verdict(None, "cover_too_old"), filing
         if len(page.classes) == 1:
             history = _earlier_counts(
-                await sec.get_company_concept(cik, _COUNT_TAG, taxonomy="dei"))
+                await self._sec().get_company_concept(cik, _COUNT_TAG, taxonomy="dei"))
         else:
             history = await self._earlier_totals(cik, page, filings[filings.index(filing) + 1:])
         return judge(sym, listed=listed, statement=statement, page=page, form=filing.form,

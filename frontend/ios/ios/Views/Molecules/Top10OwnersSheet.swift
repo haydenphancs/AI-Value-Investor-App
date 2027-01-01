@@ -287,7 +287,7 @@ struct Top10OwnersInfoSheet: View {
 
                             numberExplanation(
                                 title: "Percentage (5.2%)",
-                                description: "The portion of all outstanding shares owned by this entity."
+                                description: "The portion of all outstanding shares owned by this entity. For an insider it can include two share classes, such as Class A and Class B, so the list can add up to more than the Insiders total on the Holders tab."
                             )
                         }
                     }

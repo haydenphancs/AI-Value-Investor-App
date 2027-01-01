@@ -369,6 +369,9 @@ class OwnershipDetailSchema(BaseModel):
     # stand on the other side of a split. None when the company's count was not known.
     percent_base: Optional[float] = None
     percent_base_day: Optional[str] = None
+    # Does that count hold every share class (`_insider_holdings.every_class_counted`)? Somebody's two
+    # classes are added only when True. None: nobody listed holds two, or nobody could ask.
+    every_class_counted: Optional[bool] = None
     # The company's shares of that 13F day as FMP counts them (`holders_service._filed_count`), which
     # no later split changes: it tells whether a float row still counts the shares from before one
     # (`short_interest_basis.on_one_share_basis`).

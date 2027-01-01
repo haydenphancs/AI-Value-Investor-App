@@ -807,7 +807,12 @@ async def test_ownership_percentages_keep_the_count_their_rows_are_a_share_of(mo
     assert out.profile["mktCap"] == pytest.approx(_WHOLE)
     assert out.shares_float is float_row and float_row["outstandingShares"] == 752e6
     for module in (holders_service, chat_ownership_tool):
-        assert not {"get_company_shares_service", "shares_beside_cap"} & set(vars(module))
+        assert "shares_beside_cap" not in vars(module)
+    assert "get_company_shares_service" not in vars(chat_ownership_tool)
+    # The Holders build asks it which classes there are, before it adds up what one person holds of
+    # two (2027-01-01), and takes no count and no cap from it.
+    asked = re.findall(r"get_company_shares_service\(\)\.?(\w*)", inspect.getsource(holders_service))
+    assert asked == ["newest_cover"]
 
 
 @pytest.mark.asyncio

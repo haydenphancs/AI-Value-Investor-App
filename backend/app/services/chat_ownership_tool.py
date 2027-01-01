@@ -585,25 +585,42 @@ def _count_or_none(value: Any) -> Optional[int]:
     return int(number) if number is not None and number >= 0 else None
 
 
-def _with_newest_float(sym: str, resp: Any, short_interest: Any) -> Any:
+def _with_newest_float(sym: str, resp: Any, short_interest: Any, *, looked: bool = True) -> Any:
     """``resp`` with the float figures the app's own screens show (`free_float`, 2026-12-28), as a
     copy: the Holders build is kept for a day, and the stock page can hold a newer reading. All
     four figures come from that one reading. A reading that cannot be right (a float from before
     new shares were issued) is left out here as it is there, and with it the insiders' percent
-    worked out on it: the float block then says so."""
+    worked out on it: the float block then says so.
+
+    ``short_interest`` is in the shares this build knows of (`on_one_share_basis`), so the float has
+    to be: a newer reading outside what the build's own and the company count can be of after a
+    split the build has not heard of, and its own stays. ``looked``: it could look for one."""
     from app.services.free_float import (
         counts_far_fewer, float_row_problem, newest_float_row, same_count)
     from app.services.holders_service import _float_stamps
+    from app.services.short_interest_basis import on_one_share_basis
 
     detail = getattr(resp, "ownership_detail", None)
     if detail is None:
         return resp
     try:
-        row = newest_float_row(sym, {
-            "floatShares": detail.float_shares, "outstandingShares": detail.outstanding_shares,
-            "freeFloat": detail.free_float_percent, "date": detail.float_as_of,
-        })
+        own = {"floatShares": detail.float_shares, "outstandingShares": detail.outstanding_shares,
+               "freeFloat": detail.free_float_percent, "date": detail.float_as_of}
+        row = newest_float_row(sym, own)
+        known = sorted(count for count in (detail.outstanding_shares, detail.company_shares) if count)
+        newer = row.get("outstandingShares")
+        if short_interest and known and not (
+                known[0] <= (newer or 0) <= known[-1] or any(same_count(newer, n) for n in known)):
+            row = own
+        _, in_todays = on_one_share_basis(
+            short_interest, row, detail.share_splits,
+            filed=(detail.filed_count, detail.percent_base_day), looked=looked)
+        row = in_todays or row
         stamps = _float_stamps(row)
+        if in_todays is None:
+            logger.info("chat tool check_ownership_filings: %s the float may count the shares from "
+                        "before a split: its counts are left out", sym)
+            stamps.update(float_shares=None, outstanding_shares=None)
         problem = float_row_problem(row, short_interest, detail.company_shares)
         breakdown = getattr(resp, "shareholder_breakdown", None)
         changed: Dict[str, Any] = {}
@@ -1349,6 +1366,7 @@ async def fetch_ownership(ticker: str, user_tier: Optional[str] = None) -> Dict[
                 "note": "Say ownership filings cover listed companies' shares only."}
 
     from app.services.holders_service import _validate_ticker, get_holders_service
+    from app.services.short_interest_basis import on_one_share_basis
 
     try:
         sym = _validate_ticker(sym)
@@ -1408,7 +1426,14 @@ async def fetch_ownership(ticker: str, user_tier: Optional[str] = None) -> Dict[
             insiders["foreign_issuer"] = _FOREIGN_ISSUER_NOTE
     short_interest, short_status = await _await_side(
         short_task, _SHORT_INTEREST_WAIT - (time.monotonic() - started))
-    resp = _with_newest_float(sym, resp, short_interest)
+    # A split since the newest settlement: the short count and the float in today's shares, by the
+    # splits the Holders build found (none for an ADR).
+    detail = getattr(resp, "ownership_detail", None)
+    short_interest, _ = on_one_share_basis(
+        short_interest, None, getattr(detail, "share_splits", None) or ())
+    resp = _with_newest_float(
+        sym, resp, short_interest, looked=INSIDER_SPLITS_UNREAD not in degraded
+        and not getattr(detail, "split_possible", False))
     result: Dict[str, Any] = {
         "ticker": sym,
         "resolved_as": _resolved_as(sym),

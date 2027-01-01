@@ -369,6 +369,14 @@ class OwnershipDetailSchema(BaseModel):
     # stand on the other side of a split. None when the company's count was not known.
     percent_base: Optional[float] = None
     percent_base_day: Optional[str] = None
+    # The company's shares of that 13F day as FMP counts them (`holders_service._filed_count`), which
+    # no later split changes: it tells whether a float row still counts the shares from before one
+    # (`short_interest_basis.on_one_share_basis`).
+    filed_count: Optional[float] = None
+    # A split of the last weeks cannot be ruled out: no price history, or the price stepped by more
+    # than a tenth and no split can be named for it (a 5-for-4, a spin-off). Short interest is then a
+    # percentage only where the share counts agree.
+    split_possible: bool = False
 
 
 # ── Top-level response ───────────────────────────────────────────

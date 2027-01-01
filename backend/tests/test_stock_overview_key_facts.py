@@ -45,7 +45,7 @@ def _bundle(**over):
                              "freeCashFlow": 1.08807e11}],
         "analyst_est": [{"date": "2027-09-25", "epsAvg": 8.6}, {"date": "2020-09-26", "epsAvg": 3.0}],
         "shares_float": {"floatShares": 14.8e9, "freeFloat": 99.7, "outstandingShares": 14.84e9},
-        "inst_ownership": [{"ownershipPercent": 61.2}],
+        "inst_ownership": [{"ownershipPercent": 61.2, "numberOf13Fshares": 9.08e9, "date": "2026-06-30"}],
         "income_quarterly": [{"epsDiluted": 1.85}, {"epsDiluted": 1.57}, {"epsDiluted": 1.65},
                              {"epsDiluted": 2.40}],
         "short_interest": {"shares_short": 1.2e8, "short_ratio": 1.8, "short_change_3m": -4.2,

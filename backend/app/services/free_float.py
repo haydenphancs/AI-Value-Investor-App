@@ -21,7 +21,7 @@ from __future__ import annotations
 import math
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Mapping, NamedTuple, Optional
+from typing import Any, Dict, Mapping, NamedTuple, Optional, Tuple
 
 from app.utils.share_classes import row_count, shares_beside_cap
 
@@ -31,6 +31,7 @@ __all__ = [
     "OLD_SHARE_COUNT",
     "company_count",
     "counts_far_fewer",
+    "filed_count",
     "float_problem",
     "float_row_problem",
     "newest_float_row",
@@ -174,6 +175,14 @@ def ownership_count(shares: Any, percent: Any) -> Optional[float]:
     """The share count behind "``shares`` are ``percent`` % of the company"."""
     held, share = _positive(shares), _positive(percent)
     return held / share * 100.0 if held is not None and share is not None else None
+
+
+def filed_count(summary: Any) -> Tuple[Optional[float], Optional[str]]:
+    """(the company's shares on a 13F day as FMP counts them, that day), from FMP's summary of a
+    quarter's 13F filings: a row, or the list with it."""
+    row = summary[0] if isinstance(summary, (list, tuple)) and summary else summary
+    row = row if isinstance(row, dict) else {}
+    return ownership_count(row.get("numberOf13Fshares"), row.get("ownershipPercent")), row.get("date")
 
 
 def same_count(counted: Any, company: Any) -> bool:

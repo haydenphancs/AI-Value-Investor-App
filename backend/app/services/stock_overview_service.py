@@ -52,7 +52,10 @@ from app.schemas.stock_overview import (
     snapshot_build_time,
 )
 from app.services.sector_benchmark_service import _FMP_SECTOR_MAP
-from app.services.short_interest_basis import restate_short_interest_for_splits
+from app.services.short_interest_basis import (
+    on_one_share_basis,
+    restate_short_interest_for_splits,
+)
 from app.utils.market_hours import (
     ET,
     SESSION_AFTERHOURS,
@@ -67,9 +70,15 @@ from app.utils.market_hours import (
 from app.integrations.fmp_entitlements import is_blocked_symbol
 from app.services.asset_class import profile_is_fund, uses_coingecko_price
 from app.services.company_shares_service import get_company_shares_service
+from app.services.corporate_actions_service import (
+    corporate_actions_source,
+    history_in_todays_shares,
+    with_live_bar,
+)
 from app.services.free_float import (
     OLD_SHARE_COUNT,
     company_count,
+    filed_count,
     float_row_problem,
     newest_float_row,
     short_percent_of_float,
@@ -458,6 +467,10 @@ def _awaitable_here(task: "asyncio.Task") -> bool:
 _overview_inflight: Dict[str, "asyncio.Task"] = {}
 # How long the overview waits for a short-interest read the bundle did not carry.
 _OVERVIEW_SHORT_WAIT = 2.0
+# ... and for the day's look for a split (`_running_splits`); a later answer serves the next page.
+_SPLIT_LOOK_WAIT = 2.0
+# The daily bars that look needs: the running quarter and the month before it.
+_SPLIT_LOOK_ROWS = 150
 
 
 def _overview_build_done(key: str, task: "asyncio.Task") -> None:
@@ -1523,14 +1536,18 @@ class StockOverviewService:
         from app.services.valuation_snapshot_service import get_valuation_snapshot_service
         from app.services.health_snapshot_service import get_health_snapshot_service
         from app.services.ownership_snapshot_service import get_ownership_snapshot_service
-        fund_task = self._get_fundamentals(ticker)
-        # A Task (not a bare coroutine) so the session-range fetch below can await the
-        # SAME volatile result — reusing the 1D/1W bars already in hand — while the
+        # Tasks (not bare coroutines) so the session-range fetch and the split look below can
+        # await the SAME results — reusing the bars and the quote already in hand — while the
         # gather still runs everything concurrently.
+        fund_task = asyncio.ensure_future(self._get_fundamentals(ticker))
         vol_task = asyncio.ensure_future(
             self._get_volatile(ticker, chart_range, interval, extended_hours)
         )
         ohl_task = self._get_session_ohl(ticker, volatile=vol_task)
+
+        async def _splits() -> Optional[List[Dict[str, Any]]]:
+            return await self._running_splits(ticker, await fund_task, (await vol_task).get("quote"))
+
         sector_perf_task = get_market_movers_service().get_sector_performance()
         industry_perf_task = get_market_movers_service().get_industry_performance()
         # Each snapshot leg reports the STATUS of the card it hands out
@@ -1559,13 +1576,14 @@ class StockOverviewService:
         legs = {
             "fundamentals": fund_task, "volatile": vol_task, "profitability": prof_task,
             "growth": growth_task, "valuation": val_task, "health": health_task,
-            "ownership": ownership_task, "related": related_task,
+            "ownership": ownership_task, "related": related_task, "splits": _splits(),
         }
         timed = {name: _timed_leg(name, aw, timings) for name, aw in legs.items()}
-        fundamentals, volatile, live_sector_perf, live_industry_perf, prof_snapshot, growth_snapshot, val_snapshot, health_snapshot, ownership_snapshot, session_ohl, related = await asyncio.gather(
+        fundamentals, volatile, live_sector_perf, live_industry_perf, prof_snapshot, growth_snapshot, val_snapshot, health_snapshot, ownership_snapshot, session_ohl, related, splits = await asyncio.gather(
             timed["fundamentals"], timed["volatile"], sector_perf_task, industry_perf_task,
             timed["profitability"], timed["growth"], timed["valuation"], timed["health"],
-            timed["ownership"], ohl_task, timed["related"], return_exceptions=True,
+            timed["ownership"], ohl_task, timed["related"], timed["splits"],
+            return_exceptions=True,
         )
         # `fundamentals` and `volatile` are load-bearing (dict-mutated + price
         # source below). With return_exceptions=True a failed FMP fan-out returns
@@ -1681,6 +1699,7 @@ class StockOverviewService:
             ownership_snapshot=ownership_snapshot,
             ipo_price_data=ipo_price_data,
             listing=listing,
+            splits=None if isinstance(splits, BaseException) else splits,
         )
 
         # Cache the formatted profile for chat AI context: a read-merge-write of the shared
@@ -2354,6 +2373,7 @@ class StockOverviewService:
             # quote must not borrow one: every price-dependent row is withheld below instead.
             quote = {}
         quote, fund, _settled = await _on_every_share_class(sym, quote, fund)
+        splits = await self._running_splits(sym, fund, quote)
 
         profile = fund.get("profile") if isinstance(fund.get("profile"), dict) else {}
         short_interest = fund.get("short_interest")
@@ -2376,6 +2396,7 @@ class StockOverviewService:
             short_interest=short_interest,
             income_annual=_rows_of("income_annual"),
             ratios_ttm=fund.get("ratios_ttm") if isinstance(fund.get("ratios_ttm"), dict) else None,
+            splits=splits,
         )
 
         pays_dividend =(_safe_float(profile, "lastDiv") or _safe_float(profile, "lastDividend")) > 0
@@ -2481,6 +2502,33 @@ class StockOverviewService:
         }
         out.update(profile_country_fields(profile))
         return out
+
+    async def _running_splits(
+        self, ticker: str, fund: Dict[str, Any], quote: Any,
+    ) -> Optional[List[Dict[str, Any]]]:
+        """The splits since the last finished quarter, for the short interest: its newest count is
+        from before one for up to five weeks (`on_one_share_basis`). None when nobody could look, or
+        the prices stepped by something no split explains. The Holders build's own look, one FMP
+        request per stock and trading day for both. Never raises."""
+        try:
+            profile = fund.get("profile")
+            if isinstance(profile, dict) and profile.get("isAdr") is True:
+                return []       # an ADS split says nothing about the ordinary shares
+            session = session_trading_date()
+            price = _safe_float(quote if isinstance(quote, dict) else {}, "price")
+            history, one_kind_of_share = history_in_todays_shares(
+                list(fund.get("stock_historical") or [])[-_SPLIT_LOOK_ROWS:], quote, session)
+            if not history or not price or not one_kind_of_share:
+                return None
+            return await asyncio.wait_for(
+                corporate_actions_source(self).get_running_split_rows(
+                    ticker, with_live_bar(history, price, session), all_named=True),
+                timeout=_SPLIT_LOOK_WAIT,
+            )
+        except Exception as e:  # noqa: BLE001 — one figure, never the page
+            logger.warning("Split look failed for %s: %s: %s — its short interest is shown only "
+                           "where the share counts agree", ticker, type(e).__name__, e)
+            return None
 
     async def _key_facts_short_interest(self, sym: str) -> Dict[str, Any]:
         """The exchange-reported short interest through its own cache, waited on for at most
@@ -2752,6 +2800,7 @@ class StockOverviewService:
         health_snapshot=None, ownership_snapshot=None,
         ipo_price_data=None,
         listing: Optional[DelistedListing] = None,
+        splits: Optional[List[Dict[str, Any]]] = (),
     ) -> StockOverviewResponse:
         """Combine fundamentals + volatile into one response.
 
@@ -2836,6 +2885,7 @@ class StockOverviewService:
             short_interest=short_interest,
             income_annual=income_annual,
             ratios_ttm=fund.get("ratios_ttm"),
+            splits=splits,
         )
 
         # Performance periods
@@ -2909,12 +2959,14 @@ class StockOverviewService:
         short_interest: Dict = None,
         income_annual: List[Dict] = None,
         ratios_ttm: Dict = None,
+        splits: Optional[List[Dict[str, Any]]] = (),
     ) -> Tuple[List[KeyStatisticItem], List[KeyStatisticsGroupResponse]]:
         """The Overview's Key Stats rows, flat and in their four groups.
 
         ``income_annual`` (the statements' currency when the quarterly rows carry none) and
         ``ratios_ttm`` (the bundle's trimmed FMP TTM multiple, `_provider_pe_fields`) decide
-        the P/E rows for a filer whose statements are in another currency than its price."""
+        the P/E rows for a filer whose statements are in another currency than its price.
+        ``splits`` are `_running_splits`', None when nobody could look."""
         open_val = _safe_float(quote, "open")
         prev_close = _safe_float(quote, "previousClose")
         day_high = _safe_float(quote, "dayHigh")
@@ -2945,6 +2997,11 @@ class StockOverviewService:
         # A float row from before new shares were issued counts far fewer than the company has:
         # neither its float nor its share count is shown then (2026-12-28, `free_float`).
         shares_float_data = shares_float_data if isinstance(shares_float_data, dict) else {}
+        # A split since the newest settlement: both sides of "Short % of Float" in today's shares.
+        short_interest, float_row = on_one_share_basis(
+            short_interest, shares_float_data, splits or (),
+            filed=filed_count(inst_ownership_data), looked=splits is not None)
+        shares_float_data = float_row or shares_float_data
         company_shares = company_count(quote, profile)
         float_problem = float_row_problem(shares_float_data, short_interest, company_shares)
         reported_shares = (_safe_float(quote, "sharesOutstanding")
@@ -3173,7 +3230,7 @@ class StockOverviewService:
         # Ask Cay AI (`free_float`).
         short_interest = short_interest or {}
         short_pct_val = short_percent_of_float(
-            short_interest, float_shares_val, key_metrics,
+            short_interest, float_shares_val if float_row is not None else None, key_metrics,
             outstanding=shares_float_data.get("outstandingShares"), company=company_shares,
         )
 

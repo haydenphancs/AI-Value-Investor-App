@@ -1350,11 +1350,15 @@ class HoldersService:
         filed_on = effective_window_for_quarter(data_year, data_quarter)[1]
         counted = _filed_count(
             [h for h in institutional_holders or [] if isinstance(h, dict)], inst_ownership_summary or {})
+        bars = with_live_bar(historical_prices, current_price, session)
         close_on, insider_splits, every_split_read = await self._insider_basis(
             ticker, insider_trading, daily_prices, stock_splits,
-            None if "Quote" in degraded else quote_data.get("isAdr") is True,
-            with_live_bar(historical_prices, current_price, session), filed_on,
+            None if "Quote" in degraded else quote_data.get("isAdr") is True, bars, filed_on,
             company_shares / counted if company_shares and counted else None)
+        # Answered from that same look.
+        split_possible = quote_data.get("isAdr") is not True and (not bars or (
+            every_split_read and await corporate_actions_source(self).get_running_split_rows(
+                ticker, bars, all_named=True) is None))
         basis = self._share_basis(
             institutional_holders, inst_ownership_summary or {}, historical_prices, filed_on,
             current_price, company_shares, insider_splits, one_kind_of_share)
@@ -1396,7 +1400,8 @@ class HoldersService:
         )
         top_insiders = in_todays_shares(top_insiders, insider_splits)
         ownership_detail = ownership_detail.model_copy(
-            update={"share_splits": insider_splits, "percent_base_day": filed_on,
+            update={"share_splits": insider_splits, "percent_base_day": filed_on, "filed_count": counted,
+                    "split_possible": split_possible,
                     "percent_base": percent_base if company_shares and percent_base else None})
         breakdown = self._build_shareholder_breakdown(
             company_profile, institutional_holders, top_insiders, current_price,

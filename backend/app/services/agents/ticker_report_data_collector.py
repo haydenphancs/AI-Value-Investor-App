@@ -176,7 +176,7 @@ from app.services.corporate_actions_service import (
 from app.services.free_float import (
     company_count, newest_float_row, same_count, short_percent_of_float,
 )
-from app.services.short_interest_basis import restate_short_interest_for_splits
+from app.services.short_interest_basis import on_one_share_basis, restate_short_interest_for_splits
 from app.services._insider_holdings import (
     holding_value,
     in_todays_shares,
@@ -2701,6 +2701,7 @@ class TickerReportDataCollector:
         await self._restate_short_interest(out)
         # The float it is divided by: one reading for the report, Home and the stock page.
         out.shares_float = newest_float_row(out.ticker, out.shares_float)
+        await self._short_interest_on_one_basis(out, looked=running_splits is not None)
         if peers:
             out.focal_roic_ttm = _resolve_focal_roic_ttm(
                 focal_km_ttm, out.ratios_ttm,
@@ -2941,7 +2942,7 @@ class TickerReportDataCollector:
         )
 
     async def _fetch_running_split_rows(
-        self, out: CollectedTickerData,
+        self, out: CollectedTickerData, **options: bool,
     ) -> Optional[List[Dict[str, Any]]]:
         """The splits since the last finished quarter, None when the look failed. The Holders tab's
         look, one request per stock and trading day for both: the Holders answer this collection
@@ -2951,7 +2952,35 @@ class TickerReportDataCollector:
             return []   # an ADS split says nothing about the ordinary shares a Form 4 counts
         history = with_live_bar(
             _closes_in_todays_shares(out), (out.quote or {}).get("price"), session_trading_date())
-        return await corporate_actions_source(self).get_running_split_rows(out.ticker, history)
+        return await corporate_actions_source(self).get_running_split_rows(out.ticker, history, **options)
+
+    async def _short_interest_on_one_basis(self, out: CollectedTickerData, *, looked: bool) -> None:
+        """The two sides of "short % of float" after a split since the newest settlement
+        (`on_one_share_basis`). Here, not where the figure is built: a stored collection has lost the
+        Holders answer. While nobody can say which shares the float counts, the percentage is left
+        out. ``looked``: the running quarter's look was answered. Never raises."""
+        try:
+            if looked and (out.profile or {}).get("isAdr") is not True:
+                # It saw nothing of today without a live price, or beside one of other shares. A step
+                # no split can be named for is answered from that same look.
+                rows = [r for r in _hist_list(out.historical) if isinstance(r, dict)]
+                looked = bool((out.quote or {}).get("price")) and history_in_todays_shares(
+                    rows, out.quote, session_trading_date())[1] and (
+                        await self._fetch_running_split_rows(out, all_named=True)) is not None
+            splits = _known_splits(out)
+            out.short_interest, row = on_one_share_basis(
+                out.short_interest, out.shares_float, splits, looked=looked,
+                filed=(_holders_detail(out, "filed_count"), _holders_detail(out, "percent_base_day")))
+        except Exception as exc:  # noqa: BLE001 — one signal, never the whole collection
+            logger.warning("Collector pass 2: short interest beside a split failed for %s: %s: %s",
+                           out.ticker, type(exc).__name__, exc)
+            splits, row = None, None
+        if row is None:
+            logger.warning("[report-short-interest] %s: the float may count the shares from before a "
+                           "split (splits known: %s, looked: %s) — no percent of the float", out.ticker,
+                           split_steps(splits), looked)
+            row = {**(out.shares_float or {}), "floatShares": None}
+        out.shares_float = row
 
     async def _restate_short_interest(self, out: CollectedTickerData) -> None:
         """Short interest in today's shares (2026-12-20): SNDK's split read as "+869% vs 3mo" and

@@ -745,7 +745,7 @@ class _NoSplitActions:
         self.asked.append(symbol)
         return []
 
-    async def get_running_split_rows(self, symbol, history):
+    async def get_running_split_rows(self, symbol, history, **_):
         return []
 
     async def unclassified_adjustment_dates_or_none(self, symbol, from_date=None, to_date=None):
@@ -957,7 +957,7 @@ class _HoldersFmp:
 
 
 class _Actions(_Splits):
-    async def get_running_split_rows(self, symbol, history):
+    async def get_running_split_rows(self, symbol, history, **_):
         return []
 
     async def get_unusual_split_rows(self, symbol, history):

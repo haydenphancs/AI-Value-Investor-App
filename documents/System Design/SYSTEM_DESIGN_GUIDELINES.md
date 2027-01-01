@@ -2322,7 +2322,8 @@ count from its own rows (shares ÷ percentage) and replaces it only when it is u
 company's (`ownership_scale`): a quarter's average is never exactly today's count, and a percentage
 that is a little too LOW stays. Where it is replaced and the float row counts under 0.9 of the company
 too, the insiders' total is unknown ("—"): 11% of 300M shares and 42% of 424M are two companies (AST
-SpaceMobile). `GET /stocks/{ticker}` checks no split and leaves its institutions' figure out instead.
+SpaceMobile). `GET /stocks/{ticker}` looks for no split. Where the counts differ it leaves its
+institutions' figure out instead, and its short interest as a percentage of the float.
 
 **Around a stock split nothing may be off by the split.** The filed 13F shares AND FMP's count stay
 the ones of the 13F day, so their percentage is on one kind of share and stays as sent (Sandisk,
@@ -2358,9 +2359,11 @@ kept one but the live quote's (`with_live_bar`): a stock that had doubled since 
 the filers' price nor the company's count confirms, is served but not stored for a day; the next build
 asks again. Nobody waits for it longer than five seconds (`_RUNNING_TIMEOUT`); an answer that comes
 later serves the next build. The report makes the same look, in the same one call: the Holders answer
-it holds can be of the evening before a split. Its short-interest step is not told of that look: it
-would read a year of prices again. All stocks together: 2 to 20 calls a day in December 2026. An ADR's
-insiders are never restated (the quote carries `isAdr` from the profile behind it).
+it holds can be of the evening before a split. So does the stock page, for its short interest
+(`StockOverviewService._running_splits`; it waits two seconds). The look begins 35 days before the
+quarter (`_RUNNING_LEAD_DAYS`), because no settlement in use is older. All stocks together: 2 to 20
+calls a day in December 2026, before the page made it too. An ADR's insiders are never restated (the
+quote carries `isAdr` from the profile behind it).
 
 **Two traps in FMP's price series around a split.** Each series has a live price of its own, so a
 1-for-25 of this morning read as 1-for-24: the bar of the running session is settled first, and only
@@ -2376,6 +2379,29 @@ names that one itself, once FMP has divided its history). A step of
 after the 13F day, and only when the company's share count fits with it and not without it
 (`HoldersService._splits_in_hand`). Any other one (a stock dividend of a tenth, GE Vernova's 1.252967)
 stays a spin-off. All pinned by `tests/test_ownership_of_todays_company_2026_12_31.py`.
+
+**Short interest as a percentage of the float after a split (2026-12-31,
+`short_interest_basis.on_one_share_basis`).** The newest settlement counts the shares of its day until
+the next one is published, two to five weeks later: after a 10-for-1 the page, Ask Cay AI and the report
+showed 0.22% where 2.22% was right, after a 1-for-10 ten times too much. They now multiply that count,
+and the whole series with it, by the splits the daily look has found since. The 3-month change and the
+days to cover compare two counts of one kind and stay. The restated copy names its splits
+(`RESTATED_KEY`), so none counts twice.
+FMP's float row can count the old shares too in a split's first days, and the company's own count with
+it: the two then agree, and prove nothing. So the row is held against FMP's count behind the 13F filings
+(`free_float.filed_count`), which no later split changes, times the splits since that day. A row that
+fits only the shares from before the split is multiplied as well. One that fits both or neither leaves
+the percentage unknown for a week (the page says "N/A"). By then FMP has settled, and only a row that
+fits nothing but the old shares is doubted. The 13F count can be far too small (NuScale's: 2.5 times), so
+after a forward split a row may stand up to three times above it.
+"Nobody could look" is not "no split". After a failed look, without prices, or beside a price step above
+a tenth that no split can be named for (a 5-for-4 and a spin-off look alike: `all_named`,
+`ownership_detail.split_possible`), the percentage is shown only where the two counts agree to a tenth.
+Three limits stay. Where the 13F count is off by just the split's ratio (1.9 times too small before a
+2-for-1), old shares read as new ones or the other way round in that first week. A split of an ADR
+changes nothing here, as it changes nothing for its insiders. And Home's Skeptical Money still leaves out
+every name that split since its settlement. Pinned by
+`tests/test_short_interest_after_a_split_2026_12_31.py`.
 
 **Institutions: the net, never what was bought and sold (2026-12-28).** A 13F shows positions at the
 quarter's end, so over all filers only the NET change in shares is known, and how many filers added
@@ -3236,7 +3262,9 @@ grounding, §2 "No Google Search grounding"; a stored `tam_scope='global'` row r
   class"). An unknown cap reads "N/A" in the prompt, never $0.
 - **One share basis per count.** FINRA rows stay raw in the cache and are restated into today's shares
   on read (`short_interest_basis.py`); insider share totals the same way (`_insider_common.py`), dollars
-  never. A jump only decides whether the split history is read; it is never proof of a split.
+  never. A jump only decides whether the split history is read; it is never proof of a split. After one
+  since the newest settlement the float is checked too (§7.1 "Short interest as a percentage of the float
+  after a split"), before the collection is stored: a stored one has lost the Holders answer.
 - **Key Management.** A 13D/13G filing is identified by the filer's NAME (FMP's `cik` is the issuer's),
   newest per person, and is used only while it still describes the holder: within 24 months, or still
   agreeing with shares outstanding for someone on the Form 4 roster; 5%+ for anyone else.
@@ -6111,7 +6139,7 @@ months by label, in any order and with gaps tolerated; dollars and buyer and sel
 activity list; 12 months from its own summary); the institutional change per largest holder, the
 quarter's other large changes and its flow; the float, shares outstanding and free float from the
 build's ONE shares-float read, with the insiders' percentage derived from that same figure (§7.1
-"One insider roster"); short interest by the Key Stats rule
+"One insider roster"); short interest in the same shares as that float, by the Key Stats rule
 (`free_float.short_percent_of_float`, §7.1), waited on briefly and otherwise omitted with a
 note; the 13D/13G gap, named as "not in this answer", never "none"; and a foreign-issuer note when no
 Form 4 filer was found and the cached profile says non-US or ADR (such insiders may be exempt from
@@ -12563,6 +12591,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-28 | A chat says what it is about and what it read (§9b.10 "Pills and the wire", §9b.11 "A fund's card, and what a chat is about", §6.3 `actionTitle`). One pill per data tool that delivered, the same on both doors; one subject rule for the chip and the history rows; no market cap on a fund's card; one notice for a failed question, which returns to the input only when it is proven unsaved | App check: the answer about Coca-Cola's revenue named only "Money Moves article" as its source; two chats called "What's the market mood?" named no company; QQQM showed 75.66B beside $114B; out of credits drew two notices and lost the question | One pill per tool call, delivered or not (an empty read is no source); fetching a fund's assets for the card (a paid call for one row); returning an unconfirmed question to the input (it may have been answered and charged) |
 | 2026-12-30 | The Updates tab's Market card is rewritten all day long (§9b.10a "The Market card's sixteen rewrites last the whole day"; `updates_materiality.market_hold_reason`, `updates_insight_sweeper._market_rides_along`). The same 16 a day and at most 5 before the bell, now about an hour apart until 20:00 ET, the last two kept until the close; a big index move is written at once; on an early-close day the card rides on the off-hours pass until 20:00 ET. Company and coin cards are unchanged | On 12-28, 12-29 and 12-30 the sixteen were gone by 12:45 to 12:59 ET, and on 12-30 the evening's card still awaited Fed minutes that had come out at 14:00 | A higher cap (paid calls); a fixed 35-minute cooldown in the session (its share ends at 14:10, the last two at 16:15); a rewrite at every change of class; refreshing the market's news on the early-close afternoon (model calls) |
 | 2026-12-31 | Weekly Top Movers no longer says whose closes the coins use, and between which days ("Crypto: CoinGecko daily close, Fri, Dec 18 to Fri, Dec 25 (UTC day).", §9c.1c). New summaries are written without it and `current_movers_note` takes it out of the saved ones on read, on every app version; `FACTS_VERSION` stays 14, so no saved summary turns "outdated" and none is rebuilt. The coins' moves are measured as before. CoinGecko stays credited on the app's Data Sources page and in the Support text. | Owner: "i don't think we need the line … so remove it" |
+| 2026-12-31 | After a stock split the page, Ask Cay AI and the report show short interest as the right percentage of the float, or none (§7.1 "Short interest as a percentage of the float after a split"; `short_interest_basis.on_one_share_basis`). The splits come from the one look a day; FMP's float row is held against its count behind the 13F filings | The newest settlement counts the old shares until the next one is published: 0.22% for 2.22% after a 10-for-1 | Restating the short count alone (beside a float row that is late too, a right figure became wrong by the ratio); checking the float against the company's own count (late together, the two agree); a price window of its own (the owner: one call per stock and day) |
 
 ---
 

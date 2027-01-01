@@ -76,8 +76,8 @@ from app.services.valuation_snapshot_service import gate_caydex_estimate
 from app.services.analyst_service import get_analyst_service
 from app.services.company_shares_service import get_company_shares_service
 from app.services.free_float import (
-    company_count, float_row_problem, newest_float_row, ownership_count, ownership_scale,
-    short_percent_of_float,
+    company_count, filed_count, float_row_problem, newest_float_row, ownership_count, ownership_scale,
+    same_count, short_percent_of_float,
 )
 from app.services.earnings_service import get_earnings_service
 from app.schemas.earnings import EarningsResponse
@@ -729,6 +729,11 @@ async def get_stock_details(ticker: str):
                 response["float_shares"] = float(float_shares)
             if free_float is not None:
                 response["percent_insiders"] = round(100 - float(free_float), 4)
+        # The newest short count can be from before a split, and this route looks for none: where the
+        # float counts other shares than FMP did on the last 13F day, their percentage is left out.
+        filed, _ = filed_count(inst_summary)
+        if filed and not same_count(float_row.get("outstandingShares"), filed):
+            float_shares = None
         short_percent = short_percent_of_float(
             short_data, float_shares, outstanding=float_row.get("outstandingShares"), company=company_shares)
         if short_percent is not None:

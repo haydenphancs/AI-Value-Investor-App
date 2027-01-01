@@ -822,8 +822,8 @@ def _quarter_start():
 class _DailyLook(_Actions):
     """The finished quarters' look-ups, and the running quarter through the real look."""
 
-    async def get_running_split_rows(self, symbol, history):
-        return await CorporateActionsService().get_running_split_rows(symbol, history)
+    async def get_running_split_rows(self, symbol, history, **options):
+        return await CorporateActionsService().get_running_split_rows(symbol, history, **options)
 
 
 def _around(monkeypatch, *a, **k):
@@ -1784,7 +1784,7 @@ def test_a_split_of_the_running_quarter_is_found_with_one_request_a_day(monkeypa
     older = {"2025-01-02": 5.0, **_ADJUSTED}
     for _ in range(3):
         assert _look(monkeypatch, prices, older, symbol="acme ", svc=svc) == _SPLIT
-    assert prices.asked == [("ACME", "2026-09-20", "2026-12-31")], "ten days before September 30"
+    assert prices.asked == [("ACME", "2026-08-26", "2026-12-31")], "35 days before September 30"
     # Another stock is another question, and so is a new session: the split may have come overnight.
     assert _look(monkeypatch, _Prices(_ADJUSTED, "OTHER"), _ADJUSTED, symbol="OTHER", svc=svc) == []
     assert _look(monkeypatch, prices, {**older, "2027-01-04": 11.1}, svc=svc) == _SPLIT
@@ -2101,7 +2101,7 @@ def test_a_stock_listed_yesterday_has_nothing_to_compare(monkeypatch):
 def test_a_stock_that_stopped_trading_is_not_asked_for_again_and_again(monkeypatch, last, asked):
     """Its quote repeats the last close. Beside the one close of the running window, a bar of today
     made two of it: FMP was asked with every build, had nothing to compare, and nothing was kept."""
-    closes = {last: 100.0, "2026-09-18": 90.0}
+    closes = {last: 100.0, "2026-08-25": 90.0}
     prices = _Prices(closes)
     rows = cas.with_live_bar([{"date": d, "close": c} for d, c in closes.items()], 100.0, _THU)
     found = _look(monkeypatch, prices, {r["date"]: r["close"] for r in rows})
@@ -2134,7 +2134,7 @@ def test_after_new_year_the_look_begins_before_december_31(monkeypatch):
     prices = _Prices({**_ADJUSTED, "2027-01-04": 1.1})
     adjusted = {**{d: c / 10 for d, c in _ADJUSTED.items()}, "2027-01-04": 1.1}
     (row,) = _look(monkeypatch, prices, adjusted, today=date(2027, 1, 4))
-    assert row["date"] == "2027-01-04" and prices.asked == [("ACME", "2026-12-21", "2027-01-04")]
+    assert row["date"] == "2027-01-04" and prices.asked == [("ACME", "2026-11-26", "2027-01-04")]
 
 
 # ── ...and the Holders tab counts in it ────────────────────────────────────────────────
@@ -2169,7 +2169,7 @@ def test_a_look_that_failed_is_served_but_not_kept_for_a_day():
 def test_the_build_hands_its_own_unrounded_prices_over():
     """The card's closes are rounded to the cent: a $0.0149 stock reads $0.01, a "split"."""
     class _Asked(_Actions):
-        async def get_running_split_rows(self, symbol, history):
+        async def get_running_split_rows(self, symbol, history, **_):
             self.seen = (symbol, list(history))
             return []
 

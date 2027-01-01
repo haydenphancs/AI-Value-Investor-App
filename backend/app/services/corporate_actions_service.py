@@ -195,6 +195,13 @@ _EVENTS_TTL_CLOSED = 21600.0  # window fully in the past — immutable, see belo
 #: costs a whole build each time.
 _RUNNING_TTL = 86400.0
 _RUNNING_RETRY = 240.0
+#: No short-interest count in use is older than this (`short_interest_basis.on_one_share_basis`):
+#: the look begins that long before the quarter, or a split of a quarter's last days was missing in
+#: the first ones of the next.
+_RUNNING_LEAD_DAYS = 35
+#: A price step above a tenth with no split's ratio can still be one: a 5-for-4, or a close FMP has
+#: corrected in one of its two series only.
+_STEP_COUNTS = math.log(1 / 0.9)
 #: Every Holders build and every report waits for it: FMP's client gives a hanging read 90 seconds.
 #: An answer that comes later serves the next build; thrown away, it was asked for all day.
 _RUNNING_TIMEOUT = 5.0
@@ -1269,13 +1276,24 @@ class CorporateActionsService:
         return None if events is None else _split_rows(symbol, events)
 
     async def get_running_split_rows(
-        self, symbol: str, adjusted_rows: Iterable[Dict[str, Any]]
+        self, symbol: str, adjusted_rows: Iterable[Dict[str, Any]], *, all_named: bool = False,
     ) -> Optional[List[Dict[str, Any]]]:
-        """The splits since the last finished quarter, in :meth:`get_split_rows`' shape and with
-        its ``None`` for "could not look"; also one past 1-for-100 or 100-for-1."""
+        """The splits since the last finished quarter and in the month before its end, in
+        :meth:`get_split_rows`' shape and with its ``None`` for "could not look"; also one past
+        1-for-100 or 100-for-1. With ``all_named`` also ``None`` when the prices of the last
+        `_RUNNING_LEAD_DAYS` step by more than a tenth on a day no split can be named for: a 5-for-4
+        and a spin-off look the same."""
         events = await self._running_events(symbol, adjusted_rows)
-        return None if events is None else [
-            *_split_rows(symbol, events), *_unusual_split_rows(symbol, events)[0]]
+        if events is None:
+            return None
+        rows = [*_split_rows(symbol, events), *_unusual_split_rows(symbol, events)[0]]
+        since = (session_trading_date() - timedelta(days=_RUNNING_LEAD_DAYS)).isoformat()
+        named = {row["date"] for row in rows}
+        if all_named and any(
+                ev.date >= since and not ev.is_split and ev.date not in named
+                and abs(math.log(ev.observed)) > _STEP_COUNTS for ev in events):
+            return None
+        return rows
 
     async def get_unusual_split_rows(
         self, symbol: str, adjusted_rows: Iterable[Dict[str, Any]]
@@ -1294,7 +1312,8 @@ class CorporateActionsService:
     async def _running_events(
         self, symbol: str, adjusted_rows: Iterable[Dict[str, Any]]
     ) -> Optional[List[AdjustmentEvent]]:
-        """Every adjustment since the last finished quarter, ``None`` for "could not look".
+        """Every adjustment since the last finished quarter and in the month before its end, ``None``
+        for "could not look".
 
         ONE price-series call per stock and trading day (owner, 2026-12-31): ``adjusted_rows`` is
         the daily history the caller holds already, and the closes as they traded are kept for the
@@ -1305,7 +1324,7 @@ class CorporateActionsService:
         a week: that stock stopped trading, and the live price beside it only repeats it."""
         sym, today = (symbol or "").strip().upper(), session_trading_date()
         ended = _quarter_bounds(*recent_quarters(1)[0])[1]
-        since = (ended - timedelta(days=_WINDOW_LEAD_DAYS)).isoformat()
+        since = (ended - timedelta(days=_RUNNING_LEAD_DAYS)).isoformat()
         adjusted = {
             day: close for day, close in
             _rows_by_date(adjusted_rows, "close", "adjClose", "price").items() if day >= since

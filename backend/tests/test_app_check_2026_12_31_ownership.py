@@ -393,7 +393,7 @@ class _Actions:
         self.splits, self.lost, self.down, self.asked = splits, lost, down, []
         self.hiccup, self.running = hiccup, running
 
-    async def get_running_split_rows(self, symbol, history):
+    async def get_running_split_rows(self, symbol, history, **_):
         return None if self.running is None else list(self.running)
 
     async def get_unusual_split_rows(self, symbol, history):

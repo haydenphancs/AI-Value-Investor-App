@@ -638,6 +638,7 @@ _REVIEWED = frozenset({
     "navigationBarHidden", "navigationDestination", "onAppear", "onChange", "onDisappear", "onReceive",
     "opacity", "overlay", "sheet", "task", "transition", "zIndex",
     "portfolioPicker",  # the star's popup: an overlay above the whole screen, no layout or text of its own
+    "chartIntervalMenu",  # the chart's "Daily" menu, the same kind of overlay
 })
 #: Reviewed with these arguments only: an environment value that shapes no text, a vertical offset,
 #: an inset at the top or the bottom.

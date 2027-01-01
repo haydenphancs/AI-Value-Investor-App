@@ -288,6 +288,7 @@ struct TickerDetailView: View {
             isPresented: $showPortfolioPicker, ticker: viewModel.storedSymbol,
             onToggle: viewModel.setPortfolio
         )
+        .chartIntervalMenu()
         .navigationBarHidden(true)
         .sheet(isPresented: $showPriceAlerts) {
             // A delisted listing gets no add form: its price no longer moves (Phase 2).

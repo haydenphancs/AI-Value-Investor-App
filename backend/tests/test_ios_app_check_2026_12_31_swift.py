@@ -3,8 +3,8 @@ Tickers" on Updates says about a save or a removal that failed, run for real.
 
 "Totals: last 12 months" stood over trades from 13 months ago, sorted to the top by their size; the
 card said $431K where the chart said $432K, and "+ $0K" where the chart said "$0"; a share nobody could
-work out read "0.0%"; and a company's name on Home ended in the dash that had stood before its share
-class. A ticker saved as the 31st of its portfolio was called failed when the answer got lost, and one
+work out read "0.0%"; a stake under half a million read "$0M"; and a company's name on Home ended in the dash
+that had stood before its share class. A ticker saved as the 31st of its portfolio was called failed when the answer got lost, and one
 the server had refused to remove passed for gone while the database was down. What decides is cut out of the app's source and run under `xcrun swift -`, then once more for
 every mistake it must not make.
 
@@ -26,6 +26,7 @@ import pytest
 _IOS = Path(__file__).resolve().parents[2] / "frontend/ios/ios"
 _HOLDERS = _IOS / "Models/HoldersModels.swift"
 _NAMES = _IOS / "Core/Utilities/CompanyNameFormatter.swift"
+_MENU = _IOS / "Views/Molecules/ChartIntervalMenu.swift"
 
 #: What each `__NAME__` below stands for: the file, and the header of the declaration.
 _PIECES = {
@@ -35,9 +36,17 @@ _PIECES = {
     "SUMMARY": (_HOLDERS, "struct CongressActivitySummary {"),
     "TRADES": (_HOLDERS, "struct CongressActivitiesData {"),
     "NAMES": (_NAMES, "enum CompanyNameFormatter {"),
+    "DOLLARS": (_IOS / "Core/Utilities/SignalDollarFormat.swift", "nonisolated enum SignalDollarFormat {"),
+    "INSTITUTION": (_HOLDERS, "struct TopInstitution: Identifiable {"),
+    "INSIDER": (_HOLDERS, "struct TopInsider: Identifiable {"),
+    "PERCENT": (_HOLDERS, "private func formatOwnershipPercent(_ value: Double) -> String {"),
+    "ACTIVITY": (_HOLDERS, "struct InstitutionalActivity: Identifiable {"),
+    "MENUX": (_MENU, "    private var xOffset: CGFloat {"),
+    "MENUY": (_MENU, "    private var yOffset: CGFloat {"),
 }
 
 _PROGRAM = r'''
+import CoreGraphics
 import Foundation
 
 var failures = 0, cases = 0
@@ -63,6 +72,20 @@ __BREAKDOWN__
 __SUMMARY__
 __TRADES__
 __NAMES__
+enum HoldersDateFormatters { static let displayFormatter = DateFormatter() }
+__DOLLARS__
+__INSTITUTION__
+__INSIDER__
+__PERCENT__
+__ACTIVITY__
+enum AppSpacing { static let xs: CGFloat = 4, sm: CGFloat = 8 }
+struct Menu { let intervals: [Int] }
+struct Panel {
+    let menu: Menu, chip: CGRect, containerSize: CGSize, width: CGFloat = 124, rowHeight: CGFloat = 33
+    var place: String { "\(Int(xOffset)) \(Int(yOffset))" }
+__MENUX__
+__MENUY__
+}
 
 // 1. A share nobody could work out is a dash, never 0%. The public's share is what the others leave.
 func shares(_ insidersUnknown: Bool, _ institutionsUnknown: Bool) -> String {
@@ -145,9 +168,41 @@ for (raw, shown) in [
 ] {
     check(CompanyNameFormatter.clean(raw), shown, raw)
 }
+
+// 5. A holder's dollars, from the server's billions and millions. Under half a million it read "$0M".
+for (dollars, shown) in [(14_500_000_000.0, "$14.5B"), (999_960_000, "$1B"), (460_200_000, "$460.2M"), (1_400_000, "$1.4M"),
+                         (65_305, "$65.3K"), (22_488, "$22.5K"), (512, "$512"), (0, "—")] {
+    check(TopInstitution(rank: 1, name: "", category: "", valueInBillions: dollars / 1e9, percentOwnership: 0).formattedValue,
+          shown, "an institution's \(dollars)")
+    check(TopInsider(rank: 1, name: "", title: "", valueInMillions: dollars / 1e6, percentOwnership: 0).formattedValue,
+          shown, "an insider's \(dollars)")
+}
+func moved(_ millions: Double, held billions: Double) -> String {
+    let row = InstitutionalActivity(institutionName: "", category: "", date: Date(), changeInMillions: millions,
+                                    changePercent: 0, totalHeldInBillions: billions)
+    return row.formattedChange + " | " + row.formattedTotalHeld
+}
+check(moved(1_250, held: 14.5), "+$1.25B | Held: $14.5B", "billions")
+check(moved(-45.3, held: 0.0453), "-$45.30M | Held: $45.3M", "millions")
+check(moved(0.006531, held: 0.000065305), "+$6.5K | Held: $65.3K", "thousands")
+check(moved(-0.000881, held: 0.000000512), "-$881 | Held: $512", "hundreds")
+check(moved(-3.2, held: 0), "-$3.20M | Held: $0", "sold everything")
+check(moved(0, held: 0), "+$0 | Held: $0", "nothing at all")
+
+// 6. The chart's menu: over the chip, at its right edge; under it when the page is scrolled up to it.
+func menu(_ x: CGFloat, _ y: CGFloat, rows: Int = 3) -> String {
+    Panel(menu: Menu(intervals: Array(0..<rows)), chip: CGRect(x: x, y: y, width: 60, height: 24),
+          containerSize: CGSize(width: 390, height: 760)).place
+}
+check(menu(290, 420), "226 309", "above the chip")
+check(menu(290, 111), "226 0", "there is just room")
+check(menu(290, 110), "226 138", "no room above")
+check(menu(290, 200, rows: 6), "226 228", "six rows need more of it")
+check(menu(20, 420), "8 309", "never past the left edge")
+check(menu(360, 420), "258 309", "nor past the right one")
 print("DONE|\(failures)|\(cases)")
 '''
-_CASES = 36
+_CASES = 64
 
 _UPDATES = _IOS / "ViewModels/UpdatesViewModel.swift"
 _SAVE_PIECES = {
@@ -336,6 +391,14 @@ _BUGS = {
                                "SmartMoneyFlowSummary.formatMagnitude(totalBuysInMillions, unit: .shares)"),
     "the-dash-stays": ('"&", "-", "–", "—"]', '"&"]'),
     "only-the-short-dash": ('"&", "-", "–", "—"]', '"&", "-"]'),
+    "whole-millions": ("SignalDollarFormat.compact(valueInBillions * 1_000_000_000)",
+                       'String(format: "$%.0fM", valueInBillions * 1000)'),
+    "an-insiders-tenths-of-a-million": ("SignalDollarFormat.compact(valueInMillions * 1_000_000)",
+                                        'String(format: "$%.1fM", valueInMillions)'),
+    "a-thousand-times-too-much": ("Self.dollars(amount * 1_000_000)", "Self.dollars(amount * 1_000_000_000)"),
+    "sold-everything-is-unknown": ('amount > 0 ? SignalDollarFormat.compact(amount) : "$0"',
+                                   "SignalDollarFormat.compact(amount)"),
+    "the-menu-leaves-the-screen": ("return above >= 0 ? above : chip.maxY + AppSpacing.xs", "return above"),
 }
 _SAVE_BUGS = {
     "the-chips-prove-a-save": ("let saved = await activeTickers()?.contains(stored) == true\n            if saved { await loadTabs() }\n",
@@ -379,6 +442,18 @@ def test_the_stand_ins_match_the_app():
     trade = _cut(models, "struct CongressActivity: Identifiable {")
     for field in ("let name: String", "let date: Date", "let amountRangeMaxMillions: Double"):
         assert field in trade, field
+    # The chart menu's place is worked out from these numbers, and the program types them again.
+    # `rowHeight` is what `PortfolioMenuRow` draws: another font or padding there needs another one.
+    panel = _cut(_MENU.read_text(encoding="utf-8"), "private struct ChartIntervalMenuPanel: View {")
+    space = _cut((_IOS / "Theme/AppTheme.swift").read_text(encoding="utf-8"), "struct AppSpacing {")
+    row = _cut((_IOS / "Views/Molecules/PortfolioHeaderBar.swift").read_text(encoding="utf-8"),
+               "struct PortfolioMenuRow: View {")
+    for where, lines in ((panel, ["private let width: CGFloat = 124", "private let rowHeight: CGFloat = 33",
+                                  ".frame(width: width, alignment: .leading)", ".padding(.vertical, AppSpacing.xs)"]),
+                         (space, ["static let xs: CGFloat = 4", "static let sm: CGFloat = 8"]),
+                         (row, [".font(.system(size: 14))", ".padding(.vertical, 7)"])):
+        for line in lines:
+            assert line in where, line
 
 
 _SWIFT_ONLY = pytest.mark.skipif(

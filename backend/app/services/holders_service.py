@@ -1916,18 +1916,16 @@ class HoldersService:
         self, holders: List[Dict[str, Any]]
     ) -> List[TopInstitutionSchema]:
         """Build top 10 institutions from analytics data."""
-        # Sort by marketValue descending
-        sorted_holders = sorted(
-            holders,
-            key=lambda h: _safe_float(h, "marketValue",
-                            _safe_float(h, "value", 0.0)),
-            reverse=True,
-        )[:10]
+        def value_of(h: Dict[str, Any]) -> float:
+            return _safe_float(h, "marketValue", _safe_float(h, "value", 0.0))
+
+        # Who sold everything is still in the 13F answer, with 0 shares: not an owner, as in the
+        # insiders' list. Two of COOT's ten "top owners" held nothing.
+        owners = [h for h in holders if value_of(h) > 0 or _safe_float(h, "sharesNumber", 0.0) > 0]
 
         result = []
-        for rank, h in enumerate(sorted_holders, 1):
-            value = _safe_float(h, "marketValue",
-                        _safe_float(h, "value", 0.0))
+        for rank, h in enumerate(sorted(owners, key=value_of, reverse=True)[:10], 1):
+            value = value_of(h)
             pct = _holder_pct(h)
 
             name = _holder_name(h)
@@ -1938,13 +1936,9 @@ class HoldersService:
                 # `None.lower()` inside _categorize_institution (AttributeError →
                 # 502 for the whole tab). Reuse the already-resolved name.
                 category=self._categorize_institution(name),
-                # 4 dp, NOT 1. iOS renders sub-$1B values as
-                # `String(format: "$%.0fM", valueInBillions * 1000)`, so rounding
-                # to 1 dp quantized every holding to the nearest $100M: a $40M
-                # stake became 0.0 → "$0M" and a $460M stake became 0.5 → "$500M".
-                # Only mega-caps have $1B+ top holders, so on most tickers the
-                # entire Top-10 sheet read "$0M".
-                value_in_billions=round(value / 1_000_000_000, 4) if value > 0 else 0.0,
+                # 9 dp, whole dollars. At 1 dp a $40M stake was sent as 0.0 and read "$0M";
+                # at 4 dp a $65,305 one was sent as $100K and a $22K one as nothing (COOT).
+                value_in_billions=round(value / 1_000_000_000, 9) if value > 0 else 0.0,
                 # 4 dp matches _build_top_insiders and feeds the iOS adaptive
                 # `formatOwnershipPercent` (which prints down to 4 dp). Rounding
                 # to 1 dp collapsed every sub-0.05% stake to 0.0 → "0.00%".
@@ -2116,7 +2110,7 @@ class HoldersService:
                 rank=rank,
                 name=ins["name"],
                 title=ins["title"],
-                value_in_millions=round(ins["valueInMillions"], 1),
+                value_in_millions=round(ins["valueInMillions"], 6),   # whole dollars
                 percent_ownership=round(ins["percentOwnership"], 4),
             ))
         return result
@@ -2421,14 +2415,10 @@ class HoldersService:
                 institution_name=name,
                 category=self._categorize_institution(name),
                 date=date_str[:10],
-                change_in_millions=round(change_value_millions, 2),
+                change_in_millions=round(change_value_millions, 6),   # whole dollars
                 change_percent=round(change_pct, 2),
-                # 4 dp ($100K resolution), NOT 1. iOS renders sub-$1B values as
-                # `totalHeldInBillions * 1000` millions, so 1 dp snapped every
-                # position to a $100M grid: a real $45.3M holding decoded as 0.0
-                # and rendered "Held: $0M". Wire-compatible — the field is still
-                # billions, so the iOS `>= 1` branch is unchanged for mega-caps.
-                total_held_in_billions=round(total_value / 1_000_000_000, 4) if total_value > 0 else 0.0,
+                # Whole dollars, as in `_build_top_institutions`.
+                total_held_in_billions=round(total_value / 1_000_000_000, 9) if total_value > 0 else 0.0,
                 is_new_position=is_new,
             ))
 

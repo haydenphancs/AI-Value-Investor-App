@@ -20,6 +20,12 @@ H1  Holders: the trades the totals count come first, and a line stands before th
 H2  A report's short-interest chart: "04/26" stood under a May bar. On iOS 27 Charts starts a label at its
     tick, whatever its anchor says, so the app draws these four dates itself, as it does in News Tone.
 E2  A company's name does not end in the dash that stood before its share class.
+C1  The chart's "Daily" menu closes on a tap anywhere. It was drawn inside the chart, and a tap on a tab,
+    the header or a card went past it. So did the two menus of Tracking and the Reports list's "Sort By",
+    each drawn over a part of its page. All of them, and the star's list, close too when the bottom bar
+    opens another tab: they were still open when the user came back.
+H3  A holder's small stake is not "$0M": the Top 10 and "Held:" name the unit that fits. The sheet behind
+    the Top 10 says from which day an amount is: an institution's is the quarter end's, not today's.
 
 Source scans, because there is no XCTest target: comments are cut, declarations are bounded by their
 braces, and each guard has its mistakes behind it. What can be run without the app runs in
@@ -40,9 +46,15 @@ from test_ios_app_check_2026_12_28_chat import _block, _code, _order
 
 _IOS = Path(__file__).resolve().parents[2] / "frontend/ios/ios"
 _PAGES = {name: f"ViewModels/{name}DetailViewModel.swift" for name in ("Ticker", "Crypto", "Index", "Commodity")}
-_VIEWS = {f"{name} page": f"Views/Screens/{name}DetailView.swift" for name in _PAGES}
+_VIEWS = {f"{name} page": f"Views/Screens/{name}DetailView.swift" for name in (*_PAGES, "ETF")}
 FILES = {
     **_PAGES, **_VIEWS,
+    "chart": "Views/Molecules/TickerChartView.swift",
+    "chart menu": "Views/Molecules/ChartIntervalMenu.swift",
+    "menu scrim": "Views/Atoms/MenuScrim.swift",
+    "tracking menus": "Views/Molecules/PortfolioHeaderBar.swift",
+    "reports list": "Views/Organisms/ReportsListSection.swift",
+    "top owners": "Views/Molecules/Top10OwnersSheet.swift",
     "content": "ContentView.swift",
     "research": "ViewModels/ResearchViewModel.swift",
     "updates": "ViewModels/UpdatesViewModel.swift",
@@ -60,6 +72,8 @@ FILES = {
     "names": "Core/Utilities/CompanyNameFormatter.swift",
 }
 _RAW: Dict[str, str] = {key: (_IOS / path).read_text(encoding="utf-8") for key, path in FILES.items()}
+# Tracking's page without the copy above it, which only its preview draws.
+_RAW["tracking root"] = _RAW["tracking page"][_RAW["tracking page"].index("struct TrackingContentViewWithBinding: View"):]
 _SOURCES: Dict[str, str] = {key: _code(text) for key, text in _RAW.items()}
 
 _AGAIN = "if technicalAnalysisDetailData != nil { fetchTechnicalAnalysisDetail(again: true) }"
@@ -300,18 +314,141 @@ def no_name_ends_in_a_dash(s: Dict[str, str]) -> None:
             in s["names"])
 
 
+# ══ C1, H3 — the menus, and small stakes ══════════════════════════════════════════════════════
+
+#: How a menu starts: the layer comes first, so the rows above it keep their taps.
+_LAYER = "{ ZStack(alignment: .topLeading) { MenuScrim(onDismiss: %s) "
+_HELD = ".accessibilityAddTraits(.isModal) .accessibilityAction(.escape, %s)"
+
+
+def a_tap_beside_a_menu_or_another_tab_closes_it(s: Dict[str, str]) -> None:
+    layer = _block(s["menu scrim"], "struct MenuScrim: View")
+    assert "@Environment(\\.isActiveTab) private var isActiveTab" in layer
+    assert _block(layer, "var body: some View") == (
+        "{ Color.black.opacity(0.001) .frame(maxWidth: .infinity, maxHeight: .infinity) "
+        ".contentShape(Rectangle()) .onTapGesture(perform: onDismiss) .accessibilityHidden(true) "
+        ".onChange(of: isActiveTab) { onDismiss() } }")
+
+
+def an_open_menu_reaches_its_page(s: Dict[str, str]) -> None:
+    # A closed menu sends nil, and it must not wipe out the open one beside it.
+    for where, key in (("chart menu", "ChartIntervalMenuKey"), ("tracking menus", "PortfolioHeaderMenuKey"),
+                       ("reports list", "ReportSortMenuKey")):
+        assert _block(s[where], "struct %s: PreferenceKey" % key).endswith("{ value = value ?? nextValue() } }"), key
+
+
+def the_charts_menu_closes_wherever_you_tap(s: Dict[str, str]) -> None:
+    for page in _VIEWS:
+        assert s[page].count("TickerChartView(") == 1
+        # On the page's root, beside the star's popup: above the header, the tabs and the AI bar.
+        assert s[page].count("onToggle: viewModel.setPortfolio ) .chartIntervalMenu() .navigationBarHidden(true)") == 1, (
+            f"{page}: its chart's menu is drawn nowhere")
+        assert s[page].count(".chartIntervalMenu()") == 1, f"{page}: its chart's menu is drawn twice"
+    chart = _block(s["chart"], "struct TickerChartView: View")
+    assert "chartIntervalMenu()" not in chart, "the chart draws its menu itself again"
+    assert chart.count("Button { showIntervalMenu.toggle() } label: {") == 1
+    assert _block(chart, ".anchorPreference(key: ChartIntervalMenuKey.self, value: .bounds)") == (
+        "{ chip in guard showIntervalMenu else { return nil } return ChartIntervalMenu( chip: chip, "
+        "intervals: assetContext.allowedIntervals(for: selectedRange), selected: chartSettings.selectedInterval, "
+        "onPick: pickInterval, onDismiss: { showIntervalMenu = false } ) }")
+    assert _block(chart, "private func pickInterval(_ interval: ChartInterval)").endswith("showIntervalMenu = false }")
+    assert ("overlayPreferenceValue(ChartIntervalMenuKey.self) { menu in if let menu { GeometryReader { proxy in "
+            "ChartIntervalMenuPanel(menu: menu, chip: proxy[menu.chip], containerSize: proxy.size) } "
+            in _block(s["chart menu"], "func chartIntervalMenu() -> some View"))
+    panel = _block(s["chart menu"], "private struct ChartIntervalMenuPanel: View")
+    _order(panel, _LAYER % "menu.onDismiss",
+           "PortfolioMenuRow(title: interval.displayName, isChecked: interval == menu.selected) { menu.onPick(interval) }",
+           _HELD % "menu.onDismiss" + " .offset(x: xOffset, y: yOffset)")
+
+
+def trackings_menus_close_wherever_you_tap(s: Dict[str, str]) -> None:
+    body = _block(_block(s["tracking root"], "struct TrackingContentViewWithBinding: View"), "var body: some View")
+    root = _block(body, "NavigationStack { ZStack")
+    _order(root, "TrackingHeader(", "AssetsTabContent(viewModel: viewModel)")
+    assert body.startswith("{ NavigationStack { ZStack " + root + " .portfolioHeaderMenu(viewModel: viewModel) "), (
+        "the menus are not drawn over the page's header")
+    bar = _block(s["tracking menus"], "struct PortfolioHeaderBar: View")
+    for menu in ("portfolio", "options"):
+        assert bar.count("toggle(.%s)" % menu) == 1
+        assert (".anchorPreference(key: PortfolioHeaderMenuKey.self, value: .bounds) { open(.%s, under: $0) }" % menu
+                in bar)
+    assert _block(bar, "under button: Anchor<CGRect>) -> PortfolioHeaderOpenMenu?") == (
+        "{ guard activeMenu == menu else { return nil } return PortfolioHeaderOpenMenu("
+        "menu: menu, button: button, onDismiss: { activeMenu = nil }) }")
+    assert ("overlayPreferenceValue(PortfolioHeaderMenuKey.self) { open in if let open { GeometryReader { proxy in "
+            "PortfolioHeaderMenuPanel( viewModel: viewModel, menu: open.menu, button: proxy[open.button], "
+            "containerWidth: proxy.size.width, onDismiss: open.onDismiss ) } "
+            in _block(s["tracking menus"], "func portfolioHeaderMenu(viewModel: TrackingViewModel) -> some View"))
+    panel = _block(s["tracking menus"], "private struct PortfolioHeaderMenuPanel: View")
+    _order(panel, _LAYER % "onDismiss",
+           _HELD % "onDismiss" + " .offset(x: xOffset, y: button.maxY + AppSpacing.xs)")
+    # Every row does its work and closes the menu.
+    assert panel.count("PortfolioMenuRow(") == panel.count("onDismiss() }") == 7
+
+
+def the_reports_sort_menu_closes_wherever_you_tap(s: Dict[str, str]) -> None:
+    body = _block(_block(s["content"], "struct ResearchViewWithBinding: View"), "var body: some View")
+    root = _block(body, "ZStack(alignment: .bottom)")
+    _order(root, "ResearchHeader(", "reportsTabContent", "CustomTabBar(")
+    assert body.startswith("{ ZStack(alignment: .bottom) " + root + " .reportSortMenu() "), (
+        "the menu is not drawn over the page's header and tab bar")
+    section = _block(s["reports list"], "struct ReportsListSection: View")
+    assert section.count("Button { showSortMenu = true } label: { sortCapsule }") == 1, "nothing opens the menu"
+    assert _block(section, ".anchorPreference(key: ReportSortMenuKey.self, value: .topLeading)") == (
+        "{ corner in guard showSortMenu else { return nil } return ReportSortMenu( corner: corner, "
+        "selected: sortOption, onPick: { sortOption = $0; showSortMenu = false }, "
+        "onDismiss: { showSortMenu = false } ) }")
+    assert ("overlayPreferenceValue(ReportSortMenuKey.self) { menu in if let menu { GeometryReader { page in "
+            "ReportSortMenuPanel(menu: menu, corner: page[menu.corner]) } } }"
+            in _block(s["reports list"], "func reportSortMenu() -> some View"))
+    panel = _block(s["reports list"], "private struct ReportSortMenuPanel: View")
+    _order(panel, _LAYER % "menu.onDismiss", "menu.onPick(option)", "menu.selected == option ? 1 : 0",
+           _HELD % "menu.onDismiss" + " .offset(x: corner.x, y: corner.y + 34)")
+
+
+def a_small_stake_is_not_nothing(s: Dict[str, str]) -> None:
+    for header, amount in (("struct TopInstitution: Identifiable", "valueInBillions * 1_000_000_000"),
+                           ("struct TopInsider: Identifiable", "valueInMillions * 1_000_000")):
+        assert _block(_block(s["holders"], header), "var formattedValue: String") == (
+            "{ SignalDollarFormat.compact(%s) }" % amount), header
+    row = _block(s["holders"], "struct InstitutionalActivity: Identifiable")
+    assert _block(row, "var formattedTotalHeld: String") == (
+        '{ "Held: \\(Self.dollars(totalHeldInBillions * 1_000_000_000))" }')
+    assert _block(row, "var formattedChange: String").endswith("return sign + Self.dollars(amount * 1_000_000) }")
+    assert ('"What the shares are worth: for institutions at the end of the last reported quarter, '
+            'for insiders at the current price."' in s["top owners"])
+
+
 _GUARDS = [the_levels_move_with_the_gauge, details_asks_again_behind_what_is_shown,
            a_stocks_gauge_and_levels_are_dropped_together, a_lost_answer_is_looked_up_first,
            coming_back_to_the_list_asks_for_it,
            the_list_is_searched_like_the_chats, a_sheet_tells_what_it_could_not_save,
            a_ticker_its_portfolio_did_not_take_is_told, leaving_every_portfolio_is_one_request,
            a_deleted_account_is_let_go, the_older_trades_stand_under_a_line, the_answer_says_what_is_not_known,
-           the_short_interest_dates_stand_under_their_bars, no_name_ends_in_a_dash]
+           the_short_interest_dates_stand_under_their_bars, no_name_ends_in_a_dash,
+           a_tap_beside_a_menu_or_another_tab_closes_it, an_open_menu_reaches_its_page,
+           the_charts_menu_closes_wherever_you_tap, trackings_menus_close_wherever_you_tap,
+           the_reports_sort_menu_closes_wherever_you_tap, a_small_stake_is_not_nothing]
 
 
 @pytest.mark.parametrize("guard", _GUARDS, ids=lambda g: g.__name__)
 def test_the_app(guard: Callable[[Dict[str, str]], None]) -> None:
     guard(_SOURCES)
+
+
+def test_no_other_page_draws_this_chart() -> None:
+    draws = {str(path.relative_to(_IOS)) for path in _IOS.rglob("*.swift")
+             if "TickerChartView(" in _code(path.read_text(encoding="utf-8"))}
+    assert draws == {*_VIEWS.values(), FILES["chart"]}, "a new page with this chart needs `.chartIntervalMenu()` too"
+
+
+def test_no_other_menu_has_a_layer_of_its_own() -> None:
+    # Reports had such a layer in `Color.clear`: its shape tells it, not its colour.
+    layer = ".frame(maxWidth: .infinity, maxHeight: .infinity) .contentShape(Rectangle()) .onTapGesture"
+    own = {path.name for path in _IOS.rglob("*.swift")
+           if layer in (code := _code(path.read_text(encoding="utf-8"))) or "Color.black.opacity(0.001)" in code}
+    # The chats' row menu stands in a cover, and its layer over all of it.
+    assert own == {"MenuScrim.swift", "AIChatScreen.swift"}, "draw the menu on its page's root, with `MenuScrim`"
 
 
 _CATCH_DETAIL = "                // An answer already held stays.\n"
@@ -400,13 +537,66 @@ _MUTATIONS = [
     (the_short_interest_dates_stand_under_their_bars, "signals",
      'AxisValueLabel { Text(verbatim: "00/00")', 'AxisValueLabel(anchor: .top) { Text(verbatim: "00/00")'),
     (no_name_ends_in_a_dash, "names", '"&", "-", "–", "—"]', '"&"]'),
+    *((the_charts_menu_closes_wherever_you_tap, page, "        .chartIntervalMenu()\n", "") for page in _VIEWS),
+    (the_charts_menu_closes_wherever_you_tap, "chart", "guard showIntervalMenu else { return nil }", ""),
+    (the_charts_menu_closes_wherever_you_tap, "chart", "onDismiss: { showIntervalMenu = false }", "onDismiss: {}"),
+    (the_charts_menu_closes_wherever_you_tap, "chart",
+     "            chartSettings.selectedInterval = interval\n        }\n        showIntervalMenu = false\n",
+     "            chartSettings.selectedInterval = interval\n        }\n"),
+    (the_charts_menu_closes_wherever_you_tap, "chart menu", "            MenuScrim(onDismiss: menu.onDismiss)\n", ""),
+    (the_charts_menu_closes_wherever_you_tap, "chart menu", "            .accessibilityAddTraits(.isModal)\n", ""),
+    *((a_tap_beside_a_menu_or_another_tab_closes_it, "menu scrim", "            %s\n" % line, "")
+      for line in (".frame(maxWidth: .infinity, maxHeight: .infinity)", ".contentShape(Rectangle())",
+                   ".onTapGesture(perform: onDismiss)", ".onChange(of: isActiveTab) { onDismiss() }")),
+    *((an_open_menu_reaches_its_page, where, "value = value ?? nextValue()", "value = nextValue()")
+      for where in ("chart menu", "tracking menus", "reports list")),
+    *((guard, where, line, "")
+      for guard, where, line in (
+          (the_charts_menu_closes_wherever_you_tap, "chart menu", "            .offset(x: xOffset, y: yOffset)\n"),
+          (the_charts_menu_closes_wherever_you_tap, "chart menu", ", isChecked: interval == menu.selected"),
+          (trackings_menus_close_wherever_you_tap, "tracking menus",
+           "                .offset(x: xOffset, y: button.maxY + AppSpacing.xs)\n"),
+          (the_reports_sort_menu_closes_wherever_you_tap, "reports list",
+           "            .offset(x: corner.x, y: corner.y + 34)"))),
+    (the_charts_menu_closes_wherever_you_tap, "chart", "showIntervalMenu.toggle()", "showSettingsSheet = true"),
+    (the_charts_menu_closes_wherever_you_tap, "chart", "        .sheet(isPresented: $showSettingsSheet) {\n",
+     "        .chartIntervalMenu()\n        .sheet(isPresented: $showSettingsSheet) {\n"),
+    (trackings_menus_close_wherever_you_tap, "tracking root",
+     "            .portfolioHeaderMenu(viewModel: viewModel)\n", ""),
+    (trackings_menus_close_wherever_you_tap, "tracking menus", "guard activeMenu == menu else { return nil }", ""),
+    (trackings_menus_close_wherever_you_tap, "tracking menus", "onDismiss: { activeMenu = nil })", "onDismiss: {})"),
+    (trackings_menus_close_wherever_you_tap, "tracking menus", "{ open(.options, under: $0) }",
+     "{ open(.portfolio, under: $0) }"),
+    (trackings_menus_close_wherever_you_tap, "tracking menus", "            MenuScrim(onDismiss: onDismiss)\n", ""),
+    (trackings_menus_close_wherever_you_tap, "tracking menus",
+     "                    viewModel.selectSortOption(option)\n                    onDismiss()\n",
+     "                    viewModel.selectSortOption(option)\n"),
+    (the_reports_sort_menu_closes_wherever_you_tap, "content", "        .reportSortMenu()\n", ""),
+    (the_reports_sort_menu_closes_wherever_you_tap, "reports list", "guard showSortMenu else { return nil }", ""),
+    (the_reports_sort_menu_closes_wherever_you_tap, "reports list", "                showSortMenu = true\n", ""),
+    (the_reports_sort_menu_closes_wherever_you_tap, "reports list", "onDismiss: { showSortMenu = false }",
+     "onDismiss: {}"),
+    (the_reports_sort_menu_closes_wherever_you_tap, "reports list", "sortOption = $0; showSortMenu = false",
+     "sortOption = $0"),
+    (the_reports_sort_menu_closes_wherever_you_tap, "reports list",
+     "            MenuScrim(onDismiss: menu.onDismiss)\n", ""),
+    (a_small_stake_is_not_nothing, "holders", "SignalDollarFormat.compact(valueInBillions * 1_000_000_000)",
+     'String(format: "$%.0fM", valueInBillions * 1000)'),
+    (a_small_stake_is_not_nothing, "holders", "SignalDollarFormat.compact(valueInMillions * 1_000_000)",
+     'String(format: "$%.1fM", valueInMillions)'),
+    (a_small_stake_is_not_nothing, "holders", "\\(Self.dollars(totalHeldInBillions * 1_000_000_000))",
+     '$\\(String(format: "%.0f", totalHeldInBillions * 1000))M'),
+    (a_small_stake_is_not_nothing, "holders", "return sign + Self.dollars(amount * 1_000_000)",
+     'return "\\(sign)$\\(String(format: "%.2f", amount))M"'),
+    (a_small_stake_is_not_nothing, "top owners", "for institutions at the end of the last reported quarter, for insiders "
+     "at the current price", "based on current stock price"),
 ]
 
 
 @pytest.mark.parametrize("guard, key, old, new", _MUTATIONS, ids=lambda v: getattr(v, "__name__", None))
 def test_each_mistake_is_noticed(guard: Callable, key: str, old: str, new: str) -> None:
     raw = _RAW[key]
-    assert raw.count(old) == 1, f"`{old.strip()[:90]}` is in {FILES[key]} {raw.count(old)}x: re-derive this mistake"
+    assert raw.count(old) == 1, f"`{old.strip()[:90]}` is in {FILES.get(key, key)} {raw.count(old)}x: re-derive this mistake"
     with pytest.raises((AssertionError, ValueError)):
         guard({**_SOURCES, key: _code(raw.replace(old, new))})
 

@@ -305,7 +305,8 @@ async def test_a_holdings_defect_never_costs_the_holders_tab_its_build(monkeypat
     def _boom(rows):
         raise ValueError("synthetic defect")
     monkeypatch.setattr(hs, "insider_holdings_from_rows", _boom)
-    svc = _wired(_FMP(_venturo_rows(), summary={"cik": CRWV_CIK}))
+    sale = _row(_today(-30), _today(-28), tx="S-Sale", ad="D", shares=65616, price=87.69, owned=302526)
+    svc = _wired(_FMP([sale], summary={"cik": CRWV_CIK}))
     resp, degraded = await svc.get_holders_with_status("CRWV")
     assert degraded == []
     assert resp.recent_activities.insider_activities.activities, "the tab's own data is intact"
@@ -335,6 +336,9 @@ def _breakdown(**kw):
                                  percent_ownership=6.1234),
             TopInstitutionSchema(rank=2, name="Small Fund LP", value_in_billions=0.0421,
                                  percent_ownership=0.004),
+            TopInstitutionSchema(rank=3, name="Tiny Fund LLC", value_in_billions=0.000065305,
+                                 percent_ownership=0.2105),
+            TopInstitutionSchema(rank=4, name="No Amount LP", value_in_billions=0.0, percent_ownership=0.1),
         ]),
     )
     base.update(kw)
@@ -413,7 +417,12 @@ async def test_the_institutional_block_carries_the_quarter_and_the_largest_holde
     assert inst["largest_institutions"][0] == (
         "Vanguard Group Inc: 6.12% of shares, worth $2.50 billion at the quarter's end")
     # a tiny stake keeps its precision instead of rounding to 0.00%
-    assert inst["largest_institutions"][1].startswith("Small Fund LP: 0.004% of shares, worth $42.1 million")
+    assert inst["largest_institutions"][1].startswith("Small Fund LP: 0.004% of shares, worth $42.10 million")
+    # and so does a small amount: it was "worth $0.1 million"
+    assert inst["largest_institutions"][2] == (
+        "Tiny Fund LLC: 0.21% of shares, worth $65,305 at the quarter's end")
+    # An amount nobody knows is not told as "$0".
+    assert inst["largest_institutions"][3] == "No Amount LP: 0.1% of shares"
 
 
 @pytest.mark.asyncio

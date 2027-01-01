@@ -217,7 +217,7 @@ def test_the_top_10_sheet_reads_the_roster_and_keeps_the_display_name():
     out = HoldersService._build_top_insiders(_svc(), roster, current_price=87.0,
                                              outstanding_shares=4.0e8)
     assert [o.name for o in out] == ["Brian M. Venturo"], "never normalised twice ('M. Venturo Brian')"
-    assert out[0].value_in_millions == round(302526 * 87.0 / 1e6, 1)
+    assert out[0].value_in_millions == 26.319762, "302,526 x $87, to the dollar"
     assert out[0].percent_ownership == round(302526 / 4.0e8 * 100, 4)
     assert isinstance(out[0].value_in_millions, float) and isinstance(out[0].percent_ownership, float)
 
@@ -319,8 +319,7 @@ async def test_the_build_ranks_venturo_at_302526_never_the_rsu_line():
     assert degraded == []
     top = resp.shareholder_breakdown.top_10_owners.insiders
     assert [t.name for t in top] == ["Brian M. Venturo"]
-    assert top[0].value_in_millions == round(302526 * 87.0 / 1e6, 1)
-    assert top[0].value_in_millions != round(984380 * 87.0 / 1e6, 1)
+    assert top[0].value_in_millions == 26.319762, "302,526 x $87, never the 984,380 of the RSU line"
     assert top[0].percent_ownership == round(302526 / 4.0e8 * 100, 4)
     # the wire shape iOS decodes: every field present, non-optional, the same type
     body = json.loads(resp.model_dump_json())

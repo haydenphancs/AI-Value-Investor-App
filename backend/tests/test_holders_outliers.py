@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -188,30 +188,71 @@ def test_top_institutions_survive_a_null_name_row():
     assert all(i.category for i in out)
 
 
-# ── Top-10 dollar precision: the $100M grid ──────────────────────────────────
+def test_who_sold_everything_is_not_a_top_owner():
+    """COOT had eight institutions left, and two that held nothing stood at ranks 9 and 10. A holder
+    whose amount is missing stays, at the end: unknown is not zero."""
+    rows = [
+        {"investorName": "SOLD ALL LLC", "marketValue": 0, "sharesNumber": 0, "ownership": 0,
+         "changeInSharesNumberPercentage": -100},
+        {"investorName": "NO AMOUNT LP", "marketValue": None, "sharesNumber": 1_200, "ownership": 0.1},
+        {"investorName": "CITADEL ADVISORS LLC", "marketValue": 65_305, "sharesNumber": 1_853, "ownership": 0.21},
+    ]
+    out = HoldersService._build_top_institutions(_svc(), rows)
+    assert [(i.rank, i.name, i.value_in_billions) for i in out] == [
+        (1, "CITADEL ADVISORS LLC", 0.000065305), (2, "NO AMOUNT LP", 0.0)]
 
-def _ios_format_value_in_billions(v: float) -> str:
-    """Mirror of iOS `TopInstitution.formattedValue` (HoldersModels.swift)."""
-    return f"${v:.1f}B" if v >= 1 else f"${v * 1000:.0f}M"
+
+# ── A holder's dollars: whole ones, from the filing to the phone ─────────────
+
+def _app_dollars(value: float) -> str:
+    """Mirror of iOS `SignalDollarFormat.compact`, which the app prints these amounts with since
+    2026-12-31 (the Swift itself runs in `test_ios_signal_kinds_parity.py`)."""
+    scaled, suffix = value, ""
+    for scale, name in ((1e3, "K"), (1e6, "M"), (1e9, "B"), (1e12, "T")):
+        if round(value / (scale / 1e3), 1) < 1000:
+            break
+        scaled, suffix = value / scale, name
+    return f"${scaled:.1f}".removesuffix(".0") + suffix
 
 
 @pytest.mark.parametrize(
-    "market_value,expected",
+    "market_value,app,up_to_1_05",
     [
-        (48_500_000, "$48M"),      # was "$0M"
-        (52_000_000, "$52M"),      # was "$100M" (+92%)
-        (149_000_000, "$149M"),    # was "$100M" (-33%)
-        (2.5e11, "$250.0B"),       # mega-cap branch unchanged
+        (512, "$512", "$0M"),                        # was sent as 0.0
+        (22_488, "$22.5K", "$0M"),                   # COOT's second: was sent as 0.0
+        (65_305, "$65.3K", "$0M"),                   # COOT's first: was sent as $100K
+        (600_000, "$600K", "$1M"),
+        (1_400_000, "$1.4M", "$1M"),
+        (48_500_000, "$48.5M", "$48M"),
+        (149_000_000, "$149M", "$149M"),
+        (999_960_000, "$1B", "$1000M"),
+        (2.5e11, "$250B", "$250.0B"),
     ],
 )
-def test_top_institution_value_survives_the_round_trip(market_value, expected):
-    """Backend rounded `value / 1e9` to 1 dp — $100M of resolution — while iOS
-    re-expands the sub-$1B branch as `valueInBillions * 1000` millions. The
-    sub-$1B branch could therefore only ever print $0M/$100M/$200M/..."""
-    out = HoldersService._build_top_institutions(
-        _svc(), [{"investorName": "X", "marketValue": market_value, "ownership": 1.0}]
-    )
-    assert _ios_format_value_in_billions(out[0].value_in_billions) == expected
+def test_a_holding_reaches_the_phone_in_whole_dollars(market_value, app, up_to_1_05):
+    """Rounded to 4 places of a billion, a stake came in steps of $100,000 (and of $100M before
+    that, at 1 place): "$0M" in the Top 10 and in "Held:". Apps up to 1.05 go on printing whole
+    millions."""
+    row = {"investorName": "X", "marketValue": market_value, "ownership": 1.0,
+           "sharesNumber": 1_000, "changeInSharesNumber": 100}
+    (top,) = HoldersService._build_top_institutions(_svc(), [row])
+    (moved,) = HoldersService._build_institutional_activities(_svc(), [row])
+    for billions in (top.value_in_billions, moved.total_held_in_billions):
+        assert billions * 1e9 == pytest.approx(market_value)
+        assert _app_dollars(billions * 1e9) == app
+        assert (f"${billions:.1f}B" if billions >= 1 else f"${billions * 1000:.0f}M") == up_to_1_05
+    # A tenth of the shares was added, at the same price.
+    assert moved.change_in_millions == pytest.approx(market_value / 10 / 1e6, abs=1e-6)
+
+
+@pytest.mark.parametrize("shares,price,app", [
+    (25, 35.25, "$881"), (1_200, 35.25, "$42.3K"), (302_526, 87.0, "$26.3M"), (3.2e9, 600.0, "$1.9T")])
+def test_an_insiders_holding_reaches_the_phone_in_whole_dollars(shares, price, app):
+    """At one place of a million everything under $50,000 was sent as 0.0 and read "$0.0M"."""
+    (top,) = HoldersService._build_top_insiders(
+        _svc(), [{"owner": "DOE JANE", "title": "director", "numberOfShares": shares}], price, 1e10)
+    assert top.value_in_millions == pytest.approx(shares * price / 1e6, abs=1e-6)
+    assert _app_dollars(top.value_in_millions * 1e6) == app
 
 
 def test_top_institution_percent_keeps_sub_tenth_precision():
@@ -332,10 +373,11 @@ def test_exchange_disclosures_are_not_counted_as_purchases():
     """HONA 2026-06-29: three "Exchange" rows are the Honeywell Aerospace spinoff
     distribution — no money moved. Counting them as buys made the report assert
     net_direction="buy" for a ticker whose only real disclosure was a SALE."""
+    today = datetime.now(timezone.utc).date()   # the chart shows the last 12 months
     trades = [
-        {"transactionDate": "2026-06-29", "firstName": "Kevin", "lastName": "Hern",
+        {"transactionDate": str(today - timedelta(days=60)), "firstName": "Kevin", "lastName": "Hern",
          "type": "Exchange", "amount": "$15,001 - $50,000", "district": "OK01"},
-        {"transactionDate": "2026-07-10", "firstName": "Dan", "lastName": "Newhouse",
+        {"transactionDate": str(today - timedelta(days=49)), "firstName": "Dan", "lastName": "Newhouse",
          "type": "Sale", "amount": "$1,001 - $15,000", "district": "WA04"},
     ]
     acts = HoldersService._build_congress_activities(_svc(), [], trades, None)
@@ -361,23 +403,6 @@ def test_parse_congress_amount_max_never_raises(amount):
 
 
 # ── Institutional activity precision ─────────────────────────────────────────
-
-def _ios_format_total_held(v: float) -> str:
-    """Mirror of iOS `InstitutionalActivity.formattedTotalHeld`."""
-    return f"Held: ${v:.1f}B" if v >= 1 else f"Held: ${v * 1000:.0f}M"
-
-
-def test_total_held_keeps_sub_100m_resolution():
-    """1 dp in billions snapped every position to a $100M grid: a real $45.3M
-    holding rendered "Held: $0M"."""
-    rows = [{
-        "investorName": "SMALLCAP FUND", "sharesNumber": 1_000_000,
-        "changeInSharesNumber": 100_000, "marketValue": 45_300_000,
-    }]
-    acts = HoldersService._build_institutional_activities(_svc(), rows)
-    assert acts, "row should not be dropped"
-    assert _ios_format_total_held(acts[0].total_held_in_billions) == "Held: $45M"
-
 
 def test_flow_summary_keeps_sub_billion_resolution():
     """iOS derives BOTH the net-flow headline ((in - out) * 1000 millions) and

@@ -566,12 +566,9 @@ struct TopInstitution: Identifiable {
     let valueInBillions: Double
     let percentOwnership: Double
 
+    /// "$14.5B", "$460.2M", "$65.3K": whole millions made every stake under half a million "$0M".
     var formattedValue: String {
-        if valueInBillions >= 1 {
-            return String(format: "$%.1fB", valueInBillions)
-        } else {
-            return String(format: "$%.0fM", valueInBillions * 1000)
-        }
+        SignalDollarFormat.compact(valueInBillions * 1_000_000_000)
     }
 
     var formattedPercent: String {
@@ -590,12 +587,9 @@ struct TopInsider: Identifiable {
     let valueInMillions: Double
     let percentOwnership: Double
 
+    /// "—" when the server had no price to value the shares with (it sends 0).
     var formattedValue: String {
-        if valueInMillions >= 1000 {
-            return String(format: "$%.1fB", valueInMillions / 1000)
-        } else {
-            return String(format: "$%.1fM", valueInMillions)
-        }
+        SignalDollarFormat.compact(valueInMillions * 1_000_000)
     }
 
     var formattedPercent: String {
@@ -717,10 +711,14 @@ struct InstitutionalActivity: Identifiable {
 
     var formattedChange: String {
         let sign = changeInMillions >= 0 ? "+" : "-"
-        if abs(changeInMillions) >= 1000 {
-            return "\(sign)$\(String(format: "%.2f", abs(changeInMillions) / 1000))B"
+        let amount = abs(changeInMillions)
+        if amount >= 1000 {
+            return "\(sign)$\(String(format: "%.2f", amount / 1000))B"
         }
-        return "\(sign)$\(String(format: "%.2f", abs(changeInMillions)))M"
+        if amount >= 1 {
+            return "\(sign)$\(String(format: "%.2f", amount))M"
+        }
+        return sign + Self.dollars(amount * 1_000_000)
     }
 
     var formattedChangePercent: String {
@@ -732,10 +730,12 @@ struct InstitutionalActivity: Identifiable {
     }
 
     var formattedTotalHeld: String {
-        if totalHeldInBillions >= 1 {
-            return "Held: $\(String(format: "%.1f", totalHeldInBillions))B"
-        }
-        return "Held: $\(String(format: "%.0f", totalHeldInBillions * 1000))M"
+        "Held: \(Self.dollars(totalHeldInBillions * 1_000_000_000))"
+    }
+
+    /// Nothing held or changed is "$0" here, not the "—" of an unknown amount.
+    private static func dollars(_ amount: Double) -> String {
+        amount > 0 ? SignalDollarFormat.compact(amount) : "$0"
     }
 
     var formattedDate: String {

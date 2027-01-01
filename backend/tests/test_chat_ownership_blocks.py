@@ -252,9 +252,8 @@ def _inst(name, change, pct, *, new=False, held=1.0, date="2026-08-14"):
 
 @pytest.mark.asyncio
 async def test_each_listed_holder_carries_its_change_and_new_positions_say_new(monkeypatch):
-    acts = [_inst("Vanguard Group Inc", 120.5, 3.2), _inst("Fresh Capital LP", 45.0, 100.0, new=True,
-                                                          held=0.045),
-            _inst("Seller Fund", -80.0, -4.1)]
+    acts = [_inst("Vanguard Group Inc", 120.5, 3.2, held=2.5),
+            _inst("Fresh Capital LP", 45.0, 100.0, new=True, held=0.045), _inst("Seller Fund", -80.0, -4.1)]
     flow = RecentActivitiesFlowSummarySchema(period_description="Apr - Jun 2026",
                                              quarter_description="Q2", in_flow_in_billions=0.0,
                                              out_flow_in_billions=12.2, net_flow_in_billions=-12.2,
@@ -271,6 +270,27 @@ async def test_each_listed_holder_carries_its_change_and_new_positions_say_new(m
         "Q2 (Apr - Jun 2026): all 13F filers together cut a net $12.20 billion of stock (change in "
         "shares held, at the quarter-end price); 2,789 institutions added or opened a position, "
         "3,396 trimmed or closed one")
+
+
+@pytest.mark.asyncio
+async def test_each_13f_row_of_a_filer_is_told_with_its_own_trade(monkeypatch):
+    """ASTS and USAR, 2026-12-31: Susquehanna's second row had grown by 27.38% and was told with the
+    first one's sale; Jane Street's listed row was told with the sale of a row that is not listed."""
+    two, one = "SUSQUEHANNA INTERNATIONAL GROUP, LLP", "JANE STREET GROUP, LLC"
+    listed = [TopInstitutionSchema(rank=rank, name=name, value_in_billions=held, percent_ownership=1.0)
+              for rank, (name, held) in enumerate([(two, 0.6777), (two, 0.4158), (one, 0.0722)], 1)]
+    acts = [_inst(two, -246.91, -26.71, held=0.6777), _inst(two, 89.38, 27.38, held=0.4158),
+            _inst(one, -24.52, -36.4, held=0.0428), _inst(one, 21.29, 41.83, held=0.0722)]
+    _serve(monkeypatch, _resp(inst_acts=acts, breakdown=ShareholderBreakdownSchema(
+        insiders_percent=0.0, institutions_percent=38.5, public_other_percent=61.5,
+        institutions_source="summary", top_10_owners=Top10OwnersSchema(institutions=listed))))
+    inst = (await cot.fetch_ownership("CRWV"))["institutions"]
+    assert [row.split("; ")[1] for row in inst["largest_institutions"]] == [
+        "-26.71% shares in the quarter (sold about $246.91 million)",
+        "+27.38% shares in the quarter (bought about $89.38 million)",
+        "+41.83% shares in the quarter (bought about $21.29 million)"]
+    assert inst["other_large_changes"] == [
+        "JANE STREET GROUP, LLC: -36.4% shares in the quarter (sold about $24.52 million)"]
 
 
 @pytest.mark.parametrize("fields,text", [
@@ -301,7 +321,7 @@ def test_no_known_figure_no_text(fields):
 async def test_a_change_with_no_usable_figure_adds_nothing(monkeypatch):
     acts = [InstitutionalActivitySchema.model_construct(
         institution_name="Vanguard Group Inc", date="2026-08-14", change_in_millions=float("nan"),
-        change_percent=None, total_held_in_billions=1.0, is_new_position=False, category="x")]
+        change_percent=None, total_held_in_billions=2.5, is_new_position=False, category="x")]
     _serve(monkeypatch, _resp(inst_acts=acts))
     inst = (await cot.fetch_ownership("CRWV"))["institutions"]
     assert inst["largest_institutions"][0].endswith("at the quarter's end")
@@ -568,7 +588,8 @@ async def test_forty_insiders_and_full_side_lists_fit_and_everyone_is_shown_or_n
     breakdown = ShareholderBreakdownSchema(insiders_percent=41.2, institutions_percent=38.5,
                                            public_other_percent=20.3,
                                            top_10_owners=Top10OwnersSchema(institutions=insts))
-    acts = [_inst(f"Institution With A Long Name {i} " + "x" * 40, 10.0 + i, 1.5) for i in range(15)]
+    acts = [_inst(f"Institution With A Long Name {i} " + "x" * 40, 10.0 + i, 1.5, held=1.0 + i)
+            for i in range(15)]
     flow = RecentActivitiesFlowSummarySchema(quarter_description="Q2", net_flow_in_billions=1.0,
                                              institutions_added=2789, institutions_trimmed=3396)
     _serve(monkeypatch, _resp(people=people, breakdown=breakdown, inst_acts=acts, inst_flow=flow))

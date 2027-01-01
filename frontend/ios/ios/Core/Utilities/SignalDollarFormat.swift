@@ -3,7 +3,7 @@
 //  ios
 //
 //  The dollar figure on the Home "CEO Buys" signal card ("$46.8M bought") and its
-//  drill-down rows.
+//  drill-down rows, and what a holder's shares are worth on the Holders tab (Top 10, "Held:").
 //
 //  ⚠️ FOUNDATION ONLY — no `import SwiftUI`. There is no XCTest target, so this is executed
 //  by piping it into `xcrun swift -` from `backend/tests/test_ios_signal_kinds_parity.py`.

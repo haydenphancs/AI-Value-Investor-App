@@ -204,6 +204,7 @@ struct CryptoDetailView: View {
             isPresented: $showPortfolioPicker, ticker: viewModel.storedSymbol,
             onToggle: viewModel.setPortfolio
         )
+        .chartIntervalMenu()
         .navigationBarHidden(true)
         .sheet(isPresented: $showPriceAlerts) {
             PriceAlertsSheet(ticker: cryptoSymbol, assetType: "crypto",

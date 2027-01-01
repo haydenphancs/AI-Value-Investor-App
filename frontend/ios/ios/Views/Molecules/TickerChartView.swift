@@ -587,7 +587,7 @@ struct TickerChartView: View {
 
                 // Interval selector — only show when multiple intervals are available
                 if assetContext.allowedIntervals(for: selectedRange).count > 1 {
-                    // Custom Liquid Glass dropdown (see intervalMenuOverlay) —
+                    // Custom Liquid Glass dropdown (see ChartIntervalMenu) —
                     // matches the Assets-tab Sort popup. Not a native Menu (can't
                     // shrink/restyle it) and not a popover (has a beak).
                     Button {
@@ -609,7 +609,16 @@ struct TickerChartView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .anchorPreference(key: ChartIntervalAnchorKey.self, value: .bounds) { $0 }
+                    .anchorPreference(key: ChartIntervalMenuKey.self, value: .bounds) { chip in
+                        guard showIntervalMenu else { return nil }
+                        return ChartIntervalMenu(
+                            chip: chip,
+                            intervals: assetContext.allowedIntervals(for: selectedRange),
+                            selected: chartSettings.selectedInterval,
+                            onPick: pickInterval,
+                            onDismiss: { showIntervalMenu = false }
+                        )
+                    }
                 }
 
                 // Settings icon
@@ -633,13 +642,6 @@ struct TickerChartView: View {
                     .frame(height: ChartRangeMoveLine.rowHeight, alignment: .bottom)
                     .padding(.trailing, AppSpacing.lg)
                     .allowsHitTesting(false)
-            }
-        }
-        // Custom interval dropdown, anchored to the "5 min" chip. Opens UPWARD
-        // over the chart so it floats correctly without the parent's help.
-        .overlayPreferenceValue(ChartIntervalAnchorKey.self) { anchor in
-            GeometryReader { geo in
-                intervalMenuOverlay(anchor: anchor, geo: geo)
             }
         }
         .sheet(isPresented: $showSettingsSheet) {
@@ -839,85 +841,16 @@ struct TickerChartView: View {
         }
     }
 
-    // MARK: - Interval dropdown (custom Liquid Glass popup)
-
-    private static let intervalMenuWidth: CGFloat = 124
-    private static let intervalRowHeight: CGFloat = 33
-
-    /// Scrim (tap to dismiss) + the glass panel positioned just ABOVE the chip.
-    @ViewBuilder
-    private func intervalMenuOverlay(anchor: Anchor<CGRect>?, geo: GeometryProxy) -> some View {
-        if showIntervalMenu, let anchor {
-            let rect = geo[anchor]
-            let intervals = assetContext.allowedIntervals(for: selectedRange)
-            let width = Self.intervalMenuWidth
-            let panelHeight = CGFloat(intervals.count) * Self.intervalRowHeight + AppSpacing.sm
-            // Right-align to the chip, clamped to the chart bounds.
-            let x = min(max(AppSpacing.sm, rect.maxX - width), geo.size.width - width - AppSpacing.sm)
-            // Open upward so the panel never spills under the tabs below.
-            let y = rect.minY - AppSpacing.xs - panelHeight
-
-            ZStack(alignment: .topLeading) {
-                Color.black.opacity(0.001)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .onTapGesture { showIntervalMenu = false }
-
-                VStack(spacing: 0) {
-                    ForEach(intervals) { interval in
-                        intervalRow(interval)
-                    }
-                }
-                .frame(width: width, alignment: .leading)
-                .padding(.vertical, AppSpacing.xs)
-                .glassPanel(cornerRadius: AppCornerRadius.large)
-                .offset(x: x, y: y)
-            }
-            .transition(.identity)
+    private func pickInterval(_ interval: ChartInterval) {
+        // The ONLY interval write: a tap, remembered for the range it was picked on.
+        ChartSelectionMemory.rememberUserInterval(interval, for: selectedRange)
+        // Preserve the no-animation interval switch from the old menu.
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            chartSettings.selectedInterval = interval
         }
-    }
-
-    private func intervalRow(_ interval: ChartInterval) -> some View {
-        Button {
-            // The ONLY interval write: a tap, remembered for the range it was picked on.
-            ChartSelectionMemory.rememberUserInterval(interval, for: selectedRange)
-            // Preserve the no-animation interval switch from the old menu.
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                chartSettings.selectedInterval = interval
-            }
-            showIntervalMenu = false
-        } label: {
-            HStack(spacing: AppSpacing.sm) {
-                ZStack {
-                    if chartSettings.selectedInterval == interval {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(AppColors.primaryBlue)
-                    }
-                }
-                .frame(width: 16)
-
-                Text(interval.displayName)
-                    .font(.system(size: 14))
-                    .foregroundColor(AppColors.textPrimary)
-
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, AppSpacing.md)
-            .padding(.vertical, 7)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-/// Carries the interval chip's bounds up so the dropdown can anchor to it.
-private struct ChartIntervalAnchorKey: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? = nil
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = nextValue() ?? value
+        showIntervalMenu = false
     }
 }
 
@@ -1187,6 +1120,7 @@ final class ChartSeriesBox {
             )
             .padding(.vertical)
             .background(AppColors.background)
+            .chartIntervalMenu()
         }
 
         /// Built in a loop — never one literal of initializer calls (see

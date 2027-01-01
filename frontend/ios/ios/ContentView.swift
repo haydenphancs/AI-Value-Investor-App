@@ -546,6 +546,7 @@ struct ResearchViewWithBinding: View {
             // refresh control; a dark scrim plus a second spinner over the whole tab is what a
             // TestFlight tester reported as "the whole screen here is blink".
         }
+        .reportSortMenu()
         // NO appear-time segment seed. This view is mounted once and never re-created, so an
         // appear hook here re-runs whenever SwiftUI re-appears it after a cover (report reader,
         // Profile, Trending, the shell's chat or push destination); a seed snapped Reports back to

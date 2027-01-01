@@ -84,6 +84,7 @@ struct TrackingContentView: View {
                 // only ever covered. The Assets list now shows `TrackedAssetsSkeleton` in place
                 // of a full-screen spinner.
             }
+            .portfolioHeaderMenu(viewModel: viewModel)
             .sheet(isPresented: $viewModel.showAddAssetSheet) {
                 AddAssetSheet(
                     onAssetAdded: { _ in
@@ -236,6 +237,7 @@ struct TrackingContentViewWithBinding: View {
                 // only ever covered. The Assets list now shows `TrackedAssetsSkeleton` in place
                 // of a full-screen spinner.
             }
+            .portfolioHeaderMenu(viewModel: viewModel)
             .sheet(isPresented: $viewModel.showAddAssetSheet) {
                 AddAssetSheet(
                     onAssetAdded: { _ in
@@ -458,10 +460,6 @@ struct AssetsTabContent: View {
     /// the tap already has them — and a hidden tab never builds that List at launch.
     @Environment(\.isActiveTab) private var isActiveTab
 
-    // Which custom header popup (portfolio switcher / sort+manage) is open.
-    // Hosted here, above the list, via an anchor-preference overlay so the
-    // popup floats over the scroll content and a tap anywhere dismisses it.
-    @State private var activeHeaderMenu: PortfolioHeaderMenu?
     /// A removal waiting for the user's yes.
     @State private var removal: HoldingRemoval?
 
@@ -480,7 +478,7 @@ struct AssetsTabContent: View {
             VStack(spacing: AppSpacing.md) {
                 // Active portfolio name (left) + "..." management menu (right).
                 // Replaces the old Sort button — sort now lives inside the menu.
-                PortfolioHeaderBar(viewModel: viewModel, activeMenu: $activeHeaderMenu)
+                PortfolioHeaderBar(viewModel: viewModel)
                     .padding(.top, AppSpacing.sm)
 
                 // Assets List Section — scoped to the active portfolio.
@@ -571,18 +569,6 @@ struct AssetsTabContent: View {
         // over 0.2 s, so the first frame after a tap shows the skeleton bleeding through the
         // rows. The tab's own fade (ContentView's opacity) is an ancestor and is unaffected.
         .transaction(value: isActiveTab) { $0.animation = nil }
-        // Floating header popups (portfolio switcher + sort/manage). Anchored
-        // to each trigger's bounds and drawn above the scroll content.
-        .overlayPreferenceValue(PortfolioHeaderMenuAnchorKey.self) { anchors in
-            GeometryReader { proxy in
-                PortfolioHeaderMenuOverlay(
-                    viewModel: viewModel,
-                    activeMenu: $activeHeaderMenu,
-                    anchors: anchors,
-                    proxy: proxy
-                )
-            }
-        }
         // The Portfolio Insights switch is per ACCOUNT: a sign-in, sign-out, account switch or
         // reconnect shows that account's stored value. Display only — the config sheet and the
         // Saturday summary's ON / OFF follow the user's own toggle (`insightsToggle`), never a

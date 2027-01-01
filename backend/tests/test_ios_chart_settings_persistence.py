@@ -276,8 +276,10 @@ def test_range_and_interval_are_written_only_from_a_user_tap():
     chart = _code(_CHART)
     pill = _block(chart, "ForEach(assetContext.allowedRanges")
     assert "ChartSelectionMemory.rememberUserRange(range)" in pill
-    row = _block(chart, "private func intervalRow(")
-    assert "ChartSelectionMemory.rememberUserInterval(interval, for: selectedRange)" in row
+    pick = _block(chart, "private func pickInterval(")
+    assert "ChartSelectionMemory.rememberUserInterval(interval, for: selectedRange)" in pick
+    # Called by a row of the interval menu and by nothing else.
+    assert chart.count("pickInterval") == 2 and "onPick: pickInterval," in chart
 
 
 # ── 5. Every detail screen restores before its sinks ──────────────────────────

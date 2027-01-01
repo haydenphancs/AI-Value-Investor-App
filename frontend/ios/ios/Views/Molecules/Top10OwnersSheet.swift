@@ -282,7 +282,7 @@ struct Top10OwnersInfoSheet: View {
                         VStack(spacing: AppSpacing.sm) {
                             numberExplanation(
                                 title: "Value ($14.5B)",
-                                description: "The total market value of shares owned, based on current stock price."
+                                description: "What the shares are worth: for institutions at the end of the last reported quarter, for insiders at the current price."
                             )
 
                             numberExplanation(

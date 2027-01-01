@@ -101,13 +101,17 @@ struct ReportsListSection: View {
             // under the finger, and another report would be picked.
             if isSelecting { loadNotice }
         }
-        // Custom sort dropdown floats above the list, anchored under the Sort
-        // button. Overlay sits BEFORE the horizontal padding so its leading
-        // edge lines up with the Sort capsule's leading edge.
-        .overlay(alignment: .topLeading) {
-            if showSortMenu {
-                sortDropdown
-            }
+        // The open Sort menu goes up to the page, which draws it (see `reportSortMenu()`).
+        // BEFORE the horizontal padding, so the panel's leading edge lines up with the Sort
+        // capsule's leading edge.
+        .anchorPreference(key: ReportSortMenuKey.self, value: .topLeading) { corner in
+            guard showSortMenu else { return nil }
+            return ReportSortMenu(
+                corner: corner,
+                selected: sortOption,
+                onPick: { sortOption = $0; showSortMenu = false },
+                onDismiss: { showSortMenu = false }
+            )
         }
         .padding(.horizontal, AppSpacing.lg)
     }
@@ -116,7 +120,7 @@ struct ReportsListSection: View {
 
     private var headerRow: some View {
         HStack(spacing: AppSpacing.sm) {
-            // Sort — opens a custom dropdown (see sortDropdown). Not a system
+            // Sort — opens a custom dropdown (see ReportSortMenu). Not a system
             // Menu (can't shrink its ~280pt min width) and not a .popover
             // (has a beak that isn't the iOS-standard look here).
             Button {
@@ -180,62 +184,6 @@ struct ReportsListSection: View {
         .padding(.horizontal, AppSpacing.sm)
         .padding(.vertical, AppSpacing.xs)
         .background(Capsule().fill(AppColors.cardBackgroundLight))
-    }
-
-    // Custom sort dropdown (no popover beak), anchored under the Sort button.
-    // iOS-style: a "Sort By" section header on top, then the options with a
-    // right-aligned checkmark on the active one (kept right, not the system
-    // menu's left). Backdrop catches outside taps to dismiss. Width is fixed;
-    // height grows by the header row.
-    private var sortDropdown: some View {
-        ZStack(alignment: .topLeading) {
-            Color.clear
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .onTapGesture { showSortMenu = false }
-
-            VStack(alignment: .leading, spacing: 0) {
-                // Section header — mirrors the iOS "Sort By" menu caption.
-                Text("Sort By")
-                    .font(AppTypography.caption)
-                    .foregroundColor(AppColors.textSecondary)
-                    .padding(.leading, AppSpacing.lg)
-                    .padding(.trailing, AppSpacing.md)
-                    .padding(.top, AppSpacing.sm + 2)
-                    .padding(.bottom, AppSpacing.xs)
-
-                ForEach(ReportSortOption.allCases, id: \.rawValue) { option in
-                    Button {
-                        sortOption = option
-                        showSortMenu = false
-                    } label: {
-                        HStack(spacing: AppSpacing.md) {
-                            Text(option.rawValue)
-                                .font(AppTypography.body)
-                                .foregroundColor(AppColors.textPrimary)
-                            Spacer(minLength: AppSpacing.md)
-                            Image(systemName: "checkmark")
-                                .font(AppTypography.iconSmall).fontWeight(.semibold)
-                                .foregroundColor(AppColors.primaryBlue)
-                                .opacity(sortOption == option ? 1 : 0)   // reserve space → rows stay aligned
-                        }
-                        .padding(.leading, AppSpacing.lg)    // more space at left
-                        .padding(.trailing, AppSpacing.md)   // less space at right
-                        .padding(.vertical, AppSpacing.sm + 2)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                }
-            }
-            .frame(width: 178)
-            // Native iOS 26 Liquid Glass — the material supplies the translucent
-            // frost, the rounded shape, the adaptive edge highlight, AND the
-            // floating-layer shadow, so there's no manual fill / stroke / shadow
-            // (an opaque fill would defeat the translucency; a manual shadow
-            // would double up). Honors Reduce Transparency automatically.
-            .glassPanel(cornerRadius: AppCornerRadius.medium)
-            .offset(y: 34)   // drop just below the Sort capsule
-        }
     }
 
     private func iconCapsule(systemName: String, active: Bool) -> some View {
@@ -495,6 +443,97 @@ struct ReportsListSection: View {
     }
 }
 
+// MARK: - Sort menu
+
+/// The open "Sort By" menu, sent up by the list. nil while it is closed.
+struct ReportSortMenu {
+    /// The list's top left corner; the panel opens just below the Sort capsule there.
+    let corner: Anchor<CGPoint>
+    let selected: ReportSortOption
+    let onPick: (ReportSortOption) -> Void
+    let onDismiss: () -> Void
+}
+
+struct ReportSortMenuKey: PreferenceKey {
+    static var defaultValue: ReportSortMenu? = nil
+    static func reduce(value: inout ReportSortMenu?, nextValue: () -> ReportSortMenu?) {
+        value = value ?? nextValue()
+    }
+}
+
+extension View {
+    /// Draws the Reports list's "Sort By" menu over this whole screen while it is open: put it on
+    /// the page's root. Drawn inside the list, a tap on the header or the tab bar went past it and
+    /// left it open.
+    func reportSortMenu() -> some View {
+        overlayPreferenceValue(ReportSortMenuKey.self) { menu in
+            if let menu {
+                GeometryReader { page in
+                    ReportSortMenuPanel(menu: menu, corner: page[menu.corner])
+                }
+            }
+        }
+    }
+}
+
+/// Custom dropdown (no popover beak), anchored under the Sort button. iOS-style: a "Sort By"
+/// section header on top, then the options with a right-aligned checkmark on the active one (kept
+/// right, not the system menu's left). Width is fixed; height grows by the header row.
+private struct ReportSortMenuPanel: View {
+    let menu: ReportSortMenu
+    let corner: CGPoint
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            MenuScrim(onDismiss: menu.onDismiss)
+
+            VStack(alignment: .leading, spacing: 0) {
+                // Section header — mirrors the iOS "Sort By" menu caption.
+                Text("Sort By")
+                    .font(AppTypography.caption)
+                    .foregroundColor(AppColors.textSecondary)
+                    .padding(.leading, AppSpacing.lg)
+                    .padding(.trailing, AppSpacing.md)
+                    .padding(.top, AppSpacing.sm + 2)
+                    .padding(.bottom, AppSpacing.xs)
+
+                ForEach(ReportSortOption.allCases, id: \.rawValue) { option in
+                    Button {
+                        menu.onPick(option)
+                    } label: {
+                        HStack(spacing: AppSpacing.md) {
+                            Text(option.rawValue)
+                                .font(AppTypography.body)
+                                .foregroundColor(AppColors.textPrimary)
+                            Spacer(minLength: AppSpacing.md)
+                            Image(systemName: "checkmark")
+                                .font(AppTypography.iconSmall).fontWeight(.semibold)
+                                .foregroundColor(AppColors.primaryBlue)
+                                .opacity(menu.selected == option ? 1 : 0)   // reserve space → rows stay aligned
+                        }
+                        .padding(.leading, AppSpacing.lg)    // more space at left
+                        .padding(.trailing, AppSpacing.md)   // less space at right
+                        .padding(.vertical, AppSpacing.sm + 2)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                }
+            }
+            .frame(width: 178)
+            // Native iOS 26 Liquid Glass — the material supplies the translucent
+            // frost, the rounded shape, the adaptive edge highlight, AND the
+            // floating-layer shadow, so there's no manual fill / stroke / shadow
+            // (an opaque fill would defeat the translucency; a manual shadow
+            // would double up). Honors Reduce Transparency automatically.
+            .glassPanel(cornerRadius: AppCornerRadius.medium)
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
+            .accessibilityAction(.escape, menu.onDismiss)
+            .offset(x: corner.x, y: corner.y + 34)   // drop just below the Sort capsule
+        }
+    }
+}
+
 #Preview {
     ScrollView {
         ReportsListSection(
@@ -517,6 +556,7 @@ struct ReportsListSection: View {
         )
     }
     .background(AppColors.background)
+    .reportSortMenu()
 }
 
 #Preview("Failed first load") {

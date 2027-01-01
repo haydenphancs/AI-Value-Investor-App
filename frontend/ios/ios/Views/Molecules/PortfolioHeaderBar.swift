@@ -11,9 +11,10 @@
 //  These used to be native SwiftUI `Menu`s, but iOS owns a native menu's
 //  width, row height, and open animation — none are tweakable. We render
 //  custom anchored popups instead: narrower, tighter rows, and NO open
-//  animation. The header emits each trigger's bounds via an anchor
-//  preference; `PortfolioHeaderMenuOverlay` (hosted by the parent scroll
-//  view) draws the active popup + a full-screen dismiss scrim above the list.
+//  animation. The header sends its open menu up via an anchor preference,
+//  and `.portfolioHeaderMenu(viewModel:)` on the page's root draws it. Drawn
+//  over the list alone, a tap on the search bar, the profile picture or the
+//  segments went past it and left it open.
 //
 
 import SwiftUI
@@ -25,21 +26,42 @@ enum PortfolioHeaderMenu: Hashable {
     case options     // right "..." button
 }
 
-/// Carries each trigger's bounds up to the parent so the floating popup can
-/// anchor itself directly beneath the button that opened it.
-struct PortfolioHeaderMenuAnchorKey: PreferenceKey {
-    static var defaultValue: [PortfolioHeaderMenu: Anchor<CGRect>] = [:]
-    static func reduce(
-        value: inout [PortfolioHeaderMenu: Anchor<CGRect>],
-        nextValue: () -> [PortfolioHeaderMenu: Anchor<CGRect>]
-    ) {
-        value.merge(nextValue()) { $1 }
+/// The open menu, sent up to the page. It hangs from the button that opened it. nil while both are
+/// closed.
+struct PortfolioHeaderOpenMenu {
+    let menu: PortfolioHeaderMenu
+    let button: Anchor<CGRect>
+    let onDismiss: () -> Void
+}
+
+struct PortfolioHeaderMenuKey: PreferenceKey {
+    static var defaultValue: PortfolioHeaderOpenMenu? = nil
+    static func reduce(value: inout PortfolioHeaderOpenMenu?, nextValue: () -> PortfolioHeaderOpenMenu?) {
+        value = value ?? nextValue()
+    }
+}
+
+extension View {
+    /// Draws the header's open menu over this whole page: put it on the page's root.
+    func portfolioHeaderMenu(viewModel: TrackingViewModel) -> some View {
+        overlayPreferenceValue(PortfolioHeaderMenuKey.self) { open in
+            if let open {
+                GeometryReader { proxy in
+                    PortfolioHeaderMenuPanel(
+                        viewModel: viewModel, menu: open.menu, button: proxy[open.button],
+                        containerWidth: proxy.size.width, onDismiss: open.onDismiss
+                    )
+                }
+                // No insertion/removal transition — the popup is on or off, instantly.
+                .transition(.identity)
+            }
+        }
     }
 }
 
 struct PortfolioHeaderBar: View {
     @ObservedObject var viewModel: TrackingViewModel
-    @Binding var activeMenu: PortfolioHeaderMenu?
+    @State private var activeMenu: PortfolioHeaderMenu?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
@@ -110,9 +132,7 @@ struct PortfolioHeaderBar: View {
         }
         .buttonStyle(.plain)
         .disabled(pickerIsReadOnly)
-        .anchorPreference(key: PortfolioHeaderMenuAnchorKey.self, value: .bounds) {
-            [.portfolio: $0]
-        }
+        .anchorPreference(key: PortfolioHeaderMenuKey.self, value: .bounds) { open(.portfolio, under: $0) }
     }
 
     // MARK: - Snapshot status ("Updated <time>")
@@ -172,65 +192,63 @@ struct PortfolioHeaderBar: View {
 
     private var optionsButton: some View {
         MoreOptionsButton { toggle(.options) }
-            .anchorPreference(key: PortfolioHeaderMenuAnchorKey.self, value: .bounds) {
-                [.options: $0]
-            }
+            .anchorPreference(key: PortfolioHeaderMenuKey.self, value: .bounds) { open(.options, under: $0) }
     }
 
     private func toggle(_ menu: PortfolioHeaderMenu) {
         // Plain assignment — no `withAnimation`, so the popup appears instantly.
         activeMenu = (activeMenu == menu) ? nil : menu
     }
+
+    private func open(_ menu: PortfolioHeaderMenu, under button: Anchor<CGRect>) -> PortfolioHeaderOpenMenu? {
+        guard activeMenu == menu else { return nil }
+        return PortfolioHeaderOpenMenu(menu: menu, button: button, onDismiss: { activeMenu = nil })
+    }
 }
 
-// MARK: - Floating popup overlay (hosted by the parent scroll view)
+// MARK: - Floating popup (drawn by the page's root)
 
-struct PortfolioHeaderMenuOverlay: View {
+private struct PortfolioHeaderMenuPanel: View {
     @ObservedObject var viewModel: TrackingViewModel
-    @Binding var activeMenu: PortfolioHeaderMenu?
-    let anchors: [PortfolioHeaderMenu: Anchor<CGRect>]
-    let proxy: GeometryProxy
+    let menu: PortfolioHeaderMenu
+    let button: CGRect
+    let containerWidth: CGFloat
+    let onDismiss: () -> Void
 
     private let menuWidth: CGFloat = 196
     private let edgeInset: CGFloat = 8
 
     var body: some View {
-        if let menu = activeMenu, let anchor = anchors[menu] {
-            let rect = proxy[anchor]
-            ZStack(alignment: .topLeading) {
-                // Full-screen, near-invisible scrim: tap anywhere to dismiss.
-                Color.black.opacity(0.001)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .onTapGesture { activeMenu = nil }
+        ZStack(alignment: .topLeading) {
+            MenuScrim(onDismiss: onDismiss)
 
-                panel(for: menu)
-                    .frame(width: menuWidth, alignment: .leading)
-                    .padding(.vertical, AppSpacing.xs)
-                    // Native iOS 26 Liquid Glass. The material itself supplies the
-                    // translucent frost, the rounded shape, the adaptive edge
-                    // highlight, AND the floating-layer shadow — so there's no
-                    // manual fill / stroke / clipShape / shadow (an opaque fill
-                    // would defeat the translucency; a manual shadow would double
-                    // up). It also honors Reduce Transparency automatically.
-                    .glassPanel(cornerRadius: AppCornerRadius.large)
-                    .offset(x: xOffset(for: menu, rect: rect), y: rect.maxY + AppSpacing.xs)
-            }
-            // No insertion/removal transition — the popup is on or off, instantly.
-            .transition(.identity)
+            panel
+                .frame(width: menuWidth, alignment: .leading)
+                .padding(.vertical, AppSpacing.xs)
+                // Native iOS 26 Liquid Glass. The material itself supplies the
+                // translucent frost, the rounded shape, the adaptive edge
+                // highlight, AND the floating-layer shadow — so there's no
+                // manual fill / stroke / clipShape / shadow (an opaque fill
+                // would defeat the translucency; a manual shadow would double
+                // up). It also honors Reduce Transparency automatically.
+                .glassPanel(cornerRadius: AppCornerRadius.large)
+                .accessibilityElement(children: .contain)
+                .accessibilityAddTraits(.isModal)
+                .accessibilityAction(.escape, onDismiss)
+                .offset(x: xOffset, y: button.maxY + AppSpacing.xs)
         }
     }
 
     /// Left chip opens leading-aligned; the "..." button opens trailing-aligned.
     /// Clamp so the panel never spills past a screen edge.
-    private func xOffset(for menu: PortfolioHeaderMenu, rect: CGRect) -> CGFloat {
-        let desired = menu == .options ? rect.maxX - menuWidth : rect.minX
-        let maxX = proxy.size.width - menuWidth - edgeInset
+    private var xOffset: CGFloat {
+        let desired = menu == .options ? button.maxX - menuWidth : button.minX
+        let maxX = containerWidth - menuWidth - edgeInset
         return min(max(edgeInset, desired), max(edgeInset, maxX))
     }
 
     @ViewBuilder
-    private func panel(for menu: PortfolioHeaderMenu) -> some View {
+    private var panel: some View {
         switch menu {
         case .portfolio: portfolioPanel
         case .options:   optionsPanel
@@ -247,7 +265,7 @@ struct PortfolioHeaderMenuOverlay: View {
                     isChecked: portfolio.id == viewModel.portfolioStore.activePortfolioId
                 ) {
                     viewModel.setActivePortfolio(portfolio.id)
-                    activeMenu = nil
+                    onDismiss()
                 }
             }
 
@@ -261,14 +279,14 @@ struct PortfolioHeaderMenuOverlay: View {
                 isDisabled: !viewModel.canEditPortfolio
             ) {
                 viewModel.openNewPortfolioSheet()
-                activeMenu = nil
+                onDismiss()
             }
             PortfolioMenuRow(
                 title: "Edit Portfolios", systemImage: "pencil",
                 isDisabled: !viewModel.canEditPortfolio
             ) {
                 viewModel.openEditPortfolioSheet()
-                activeMenu = nil
+                onDismiss()
             }
         }
     }
@@ -291,7 +309,7 @@ struct PortfolioHeaderMenuOverlay: View {
                     isChecked: option == viewModel.sortOption
                 ) {
                     viewModel.selectSortOption(option)
-                    activeMenu = nil
+                    onDismiss()
                 }
             }
 
@@ -305,14 +323,14 @@ struct PortfolioHeaderMenuOverlay: View {
                     isChecked: viewModel.sortAscending
                 ) {
                     viewModel.setSortDirection(ascending: true)
-                    activeMenu = nil
+                    onDismiss()
                 }
                 PortfolioMenuRow(
                     title: labels.descending,
                     isChecked: !viewModel.sortAscending
                 ) {
                     viewModel.setSortDirection(ascending: false)
-                    activeMenu = nil
+                    onDismiss()
                 }
             }
 
@@ -324,7 +342,7 @@ struct PortfolioHeaderMenuOverlay: View {
                 isDisabled: viewModel.portfolioStore.activePortfolio == nil
             ) {
                 viewModel.openManageTickersSheet()
-                activeMenu = nil
+                onDismiss()
             }
         }
     }
@@ -332,7 +350,8 @@ struct PortfolioHeaderMenuOverlay: View {
 
 // MARK: - Compact popup row
 
-/// Shared with the detail star's popup (`PortfolioPickerMenu`), so the two menus look the same.
+/// Shared with the detail star's popup (`PortfolioPickerMenu`) and the chart's interval menu
+/// (`ChartIntervalMenu`), so the menus look the same.
 struct PortfolioMenuRow: View {
     let title: String
     var systemImage: String? = nil
@@ -387,7 +406,7 @@ struct PortfolioMenuDivider: View {
 }
 
 #Preview {
-    PortfolioHeaderBar(viewModel: TrackingViewModel(), activeMenu: .constant(nil))
+    PortfolioHeaderBar(viewModel: TrackingViewModel())
         .padding(.vertical)
         .background(AppColors.background)
 }

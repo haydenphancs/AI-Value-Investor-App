@@ -535,7 +535,7 @@ def test_holders_top_10_report_key_management_and_chat_state_the_same_share_coun
     top = HoldersService._build_top_insiders(
         HoldersService.__new__(HoldersService), roster_from_holdings(holdings),
         current_price=100.0, outstanding_shares=1e8)
-    assert top[0].value_in_millions == round(302526 * 100.0 / 1e6, 1)
+    assert top[0].value_in_millions == 30.2526
     assert top[0].percent_ownership == round(302526 / 1e8 * 100, 4)
     # report (from the holders object, and from the collection's own rows — same number)
     for out in (_Out(resp), _Out(None)):

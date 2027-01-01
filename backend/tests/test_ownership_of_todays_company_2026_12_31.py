@@ -1048,8 +1048,8 @@ def test_an_unusual_split_counts_like_any_other(monkeypatch, ratio, name, grown,
     # Past a hundred, the look-up of Sue's sale has no name for the second date of the split: right,
     # and asked again until FMP has settled.
     assert (inst, degraded) == (70.0, ["Insider share basis"] if twice and ratio < 0.01 else [])
-    assert people == {who: (pytest.approx(8.0 / grown, abs=1e-3), 800.0) for who in ("Pat", "Ann")} | {
-        "Sue": (pytest.approx(1.0 / grown, abs=1e-3), 100.0)}
+    assert people == {who: (pytest.approx(8.0 / grown, abs=1e-3), pytest.approx(800.0)) for who in ("Pat", "Ann")} | {
+        "Sue": (pytest.approx(1.0 / grown, abs=1e-3), pytest.approx(100.0))}
     # With its older closes doubled, a split of a quarter's first session has a second date in the
     # finished quarter: one split all the same.
     told = _splits_of(out)

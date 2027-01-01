@@ -475,5 +475,5 @@ def test_a_tap_on_a_portfolio_saves_at_once_and_keeps_the_popup_open():
     # Drawn from the store with the unsettled taps on top, never from the popup's own copy.
     assert "let ticked = store.placement(of: ticker)" in menu
     # Tapping outside closes, and the active portfolio stays where the user left it.
-    assert ".onTapGesture(perform: onDismiss)" in menu
+    assert "MenuScrim(onDismiss: onDismiss)" in menu
     assert "store.createPortfolio(named: name, activate: false)" in menu

@@ -831,11 +831,9 @@ def _institutions_block(resp: Any, degraded: List[str]) -> Dict[str, Any]:
             block["public_and_other_percent"] = _percent(breakdown.public_other_percent)
     activities = list(getattr(getattr(resp, "recent_activities", None),
                               "institutional_activities", None) or [])
-    by_name = {}
-    for act in activities:
-        key = str(getattr(act, "institution_name", "") or "").strip().lower()
-        if key and key not in by_name:
-            by_name[key] = act
+    # One filer can have two 13F rows, each with its own trade: a row is its name AND its amount. By
+    # name alone, Susquehanna's second ASTS row, a purchase, was told with the first one's sale.
+    trades = {(str(a.institution_name or "").strip().lower(), a.total_held_in_billions): a for a in activities}
     top = list(getattr(getattr(breakdown, "top_10_owners", None), "institutions", None) or [])
     listed: set = set()
     if top:
@@ -844,11 +842,10 @@ def _institutions_block(resp: Any, degraded: List[str]) -> Dict[str, Any]:
             text = f"{inst.name}: {_percent(inst.percent_ownership)}% of shares"
             value = float(inst.value_in_billions or 0.0)
             if value > 0:
-                text += (f", worth ${value:,.2f} billion" if value >= 1
-                         else f", worth ${value * 1000:,.1f} million") + " at the quarter's end"
-            key = str(inst.name or "").strip().lower()
-            listed.add(key)
-            change = _change_text(by_name.get(key))
+                text += f", worth {_usd_text(value * 1e9)} at the quarter's end"
+            row = (str(inst.name or "").strip().lower(), inst.value_in_billions)
+            listed.add(row)
+            change = _change_text(trades.get(row))
             if change:
                 text += f"; {change}"
             rows.append(text)
@@ -856,8 +853,7 @@ def _institutions_block(resp: Any, degraded: List[str]) -> Dict[str, Any]:
         known = True
     elif "Institutional holders" in degraded:
         block["largest_institutions"] = "could not be loaded right now"
-    others = [a for a in activities
-              if str(getattr(a, "institution_name", "") or "").strip().lower() not in listed]
+    others = [trade for row, trade in trades.items() if row not in listed]
     changes = []
     for act in others[:4]:
         text = _change_text(act, with_worth=True)

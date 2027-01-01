@@ -3,7 +3,7 @@
 //  ios
 //
 //  Organism: the popup under the star on the five detail screens. It lists every portfolio in the
-//  same glass menu as Tracking's switcher (`PortfolioHeaderMenuOverlay`). Each tap saves at once
+//  same glass menu as Tracking's switcher (`PortfolioHeaderBar`). Each tap saves at once
 //  (owner, 2026-12-24: no Save button) and the popup stays open, so several can be ticked in one
 //  go. Tapping outside closes it.
 //
@@ -80,7 +80,7 @@ struct PortfolioPickerMenu: View {
     @State private var isCreating = false
     @State private var nameProblem: String?
 
-    // Same panel as `PortfolioHeaderMenuOverlay`.
+    // Same panel as Tracking's switcher.
     private let menuWidth: CGFloat = 196
     private let edgeInset: CGFloat = 8
     /// One line of `PortfolioMenuRow`: 14pt text and 7pt above and below.
@@ -88,11 +88,7 @@ struct PortfolioPickerMenu: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            Color.black.opacity(0.001)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .onTapGesture(perform: onDismiss)
-                .accessibilityHidden(true)
+            MenuScrim(onDismiss: onDismiss)
 
             panel
                 .frame(width: menuWidth, alignment: .leading)

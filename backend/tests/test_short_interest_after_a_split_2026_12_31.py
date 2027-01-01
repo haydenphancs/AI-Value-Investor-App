@@ -498,6 +498,20 @@ def test_an_adr_is_read_as_before_and_not_looked_for(monkeypatch, ratio):
     assert _everywhere(monkeypatch, fmp) == (shown,) * 3
 
 
+@pytest.mark.parametrize("ratio", [1.0, 10.0])
+def test_nor_by_a_look_for_its_insiders_that_failed(monkeypatch, ratio):
+    """The Holders build looks for a split of the US share: a price filed before one does not tell how many
+    ordinary shares it is. The chat took that look's failure for a split that may be missing, and alone
+    of the three left the percentage out."""
+    fmp = _NoTradedPrices(ratio, grown=2.5, adr=True)
+    held, degraded = _holders(monkeypatch, fmp)
+    assert hs.INSIDER_SPLITS_UNREAD in degraded
+    assert _everywhere(monkeypatch, fmp, held=(held, degraded)) == (0.89 if ratio == 1.0 else 0.09,) * 3
+    # Without the quote nobody knows that it is one: a percentage only where the counts agree.
+    unknown = held.model_copy(update={"ownership_detail": held.ownership_detail.model_copy(update={"is_adr": None})})
+    assert _in_chat(monkeypatch, fmp, unknown, degraded)[0] is None
+
+
 @pytest.mark.parametrize("ratio,late,grown,shown", [
     (1.0, (), 1.0, 2.22), (1.0, (), 1.08, 2.06), (10.0, ("float", "count"), 1.0, 2.22),
     (10.0, (), 1.0, None), (0.1, ("count",), 1.0, None),     # 0.22% and 22.22%

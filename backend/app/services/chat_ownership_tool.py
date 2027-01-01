@@ -1427,13 +1427,14 @@ async def fetch_ownership(ticker: str, user_tier: Optional[str] = None) -> Dict[
     short_interest, short_status = await _await_side(
         short_task, _SHORT_INTEREST_WAIT - (time.monotonic() - started))
     # A split since the newest settlement: the short count and the float in today's shares, by the
-    # splits the Holders build found (none for an ADR).
+    # splits the Holders build found (none for an ADR, whose look is for its insiders alone: the page
+    # and the report leave its short interest as it is, whether that look was answered or not).
     detail = getattr(resp, "ownership_detail", None)
     short_interest, _ = on_one_share_basis(
         short_interest, None, getattr(detail, "share_splits", None) or ())
     resp = _with_newest_float(
-        sym, resp, short_interest, looked=INSIDER_SPLITS_UNREAD not in degraded
-        and not getattr(detail, "split_possible", False))
+        sym, resp, short_interest, looked=getattr(detail, "is_adr", None) is True or (
+            INSIDER_SPLITS_UNREAD not in degraded and not getattr(detail, "split_possible", False)))
     result: Dict[str, Any] = {
         "ticker": sym,
         "resolved_as": _resolved_as(sym),

@@ -341,9 +341,9 @@ async def test_holdings_unavailable_gives_an_empty_sheet_never_the_raw_roster():
     assert resp.shareholder_breakdown.top_10_owners.insiders == []
 
 
-def test_the_payload_version_is_13():
-    # 13 (2026-12-31): every percentage but the insiders' total is a share of the company of today.
-    assert hs._HOLDERS_PAYLOAD_VERSION == 13
+def test_the_payload_version_is_14():
+    # 14 (2026-12-31): an ADR's insiders are valued in ordinary shares, not one US share for each.
+    assert hs._HOLDERS_PAYLOAD_VERSION == 14
 
 
 # ── source guards: neither builder reads the raw roster for holdings ──────────────────

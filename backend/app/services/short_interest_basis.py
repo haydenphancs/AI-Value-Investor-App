@@ -28,7 +28,7 @@ THE RULES
   says that nobody can tell.
 
 NOT COVERED: a split under about 4-for-3 between two settlements, and an ADR's since the newest one
-(every screen leaves ADRs alone, as it does their insiders).
+(every screen leaves its short interest as it is).
 """
 
 from __future__ import annotations

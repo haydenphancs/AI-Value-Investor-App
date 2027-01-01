@@ -377,6 +377,15 @@ class OwnershipDetailSchema(BaseModel):
     # than a tenth and no split can be named for it (a 5-for-4, a spin-off). Short interest is then a
     # percentage only where the share counts agree.
     split_possible: bool = False
+    # How many ordinary shares, which the filings and `percent_base` count, one US share of an ADR is
+    # (`read_ads_ratio`): its price and `company_shares` are per US share. 1.0 at any other company,
+    # None when an ADR's filings do not tell. `is_adr` None: no quote to say whether it is one.
+    ads_ratio: Optional[float] = None
+    is_adr: Optional[bool] = None
+    # The splits of an ADR's US share, in the shape of `share_splits`. They change no insider's count:
+    # a price filed before one does not tell the ratio. None: nobody could look for one, and the
+    # company's figures do not rule one out.
+    ads_splits: Optional[List[Dict[str, Any]]] = []
 
 
 # ── Top-level response ───────────────────────────────────────────

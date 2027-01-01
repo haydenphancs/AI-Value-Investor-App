@@ -3535,17 +3535,42 @@ def _key_management_insight_prompt(
          if isinstance(h, dict) and h.get("name") and not _stake_pct(h, "percent_ownership")),
         None,
     )
+    # No value either: a filing at an ADR that does not show what it counts. 30M shares can be 3% or
+    # 30%, so the 6% below them on the card may not be the largest stake.
+    unsized = (
+        unknown is not None and unknown is top_holders[0] and unknown.get("ownership_value") == "—")
+    if unsized:
+        major_pct, major = 0.0, None
+
+    def worth(holder: Dict[str, Any]) -> Any:
+        """Their value, or the number of shares where nobody knows it: never a dash."""
+        value = holder.get("ownership_value")
+        return f"{holder['ownership']} shares" if value == "—" and holder.get("ownership") else value
+
     if major and round(major_pct, 1) >= 5.0:
         anchor_line = (
             f"DOMINANT HOLDER: {major.get('name')} holds {round(major_pct, 1)}% "
-            f"({major.get('ownership_value')}). Judge recent activity "
+            f"({worth(major)}). Judge recent activity "
             f"against this base — but name the activity, don't dismiss it."
         )
     elif unknown:
         anchor_line = (
             f"DOMINANT HOLDER: not established. {unknown.get('name')} holds "
-            f"({unknown.get('ownership_value')}), but the share of the company is not certain: "
+            f"({worth(unknown)}), but the share of the company is not certain: "
             "give no percent and never call the stake dominant or small."
+            + (" Nor call anybody else the largest or dominant holder." if unsized else "")
+        )
+    elif any(
+        isinstance(o, dict) and o.get("percent_owned") is None
+        and any(c in "123456789" for c in str(o.get("ownership") or ""))
+        for o in km.get("officers") or []
+    ):
+        # Shares, but no percent of any: nobody knows of how many. An ADR whose filings do not tell
+        # what one US share stands for (`read_ads_ratio`), so a founder's 8% read "none holds 5%+".
+        anchor_line = (
+            "DOMINANT HOLDER: not established. What share of the company the PEOPLE listed hold is "
+            "not known: give no percent, never call a stake dominant, large or small, and never say "
+            "there is no dominant, major or 5%+ holder. Judge the insiders by aggregate buy/sell flow."
         )
     else:
         # The card lists people only. Told just "none holds 5%+", the model wrote "no dominant

@@ -162,6 +162,7 @@ from app.services._insider_common import (
     normalize_insider_name,
     prepare_insider_rows,
     priced_close_lookup,
+    read_ads_ratio,
     restated_share_count,
     share_class_multiple,
     split_days_of,
@@ -3594,6 +3595,7 @@ class TickerReportDataCollector:
             company_shares=company_count(out.quote, profile),
             splits=splits,
             percent_base=_holders_percent_base(out),
+            ads_ratio=_ads_ratio_of(out, insider_rows, split_close_on),
         )
 
         # ── Price action: deterministic earnings + news-catalyst event ──
@@ -9009,17 +9011,38 @@ def _holders_percent_base(out: Any) -> Optional[float]:
             _known_splits(out), _holders_detail(out, "share_splits")) if first > day)
 
 
+def _ads_ratio_of(
+    out: Any, insider_rows: List[Dict[str, Any]], close_on: Callable[[str], Optional[float]],
+) -> Optional[float]:
+    """How many of the ordinary shares its filings count one US share of this company is: 1.0 unless
+    it is an ADR, None when an ADR's filings do not tell (`read_ads_ratio`). Read again here: the
+    Holders build of this collection can be a day old. On the morning a US share came to stand for
+    ten shares instead of one, the page's one beside today's price made $8.0B of $800M. Any ratio but
+    that build's gives None, so its `_holders_percent_base` always counts these shares.
+
+    That build also looked for the splits of the US share. None when it could not, at a company where
+    one is not ruled out. Without the build (or without its quote) nobody did: the report is its
+    buyer's alone."""
+    on_page, splits = _holders_detail(out, "is_adr"), _holders_detail(out, "ads_splits")
+    if on_page is not True and (out.profile or {}).get("isAdr") is not True:
+        return 1.0
+    if on_page and splits is None:
+        return None
+    return read_ads_ratio(
+        insider_rows, close_on, splits, out.ticker,
+        None if on_page is None else _holders_detail(out, "ads_ratio"))
+
+
 def _share_count_not_confirmed(out: Any) -> bool:
     """Do the Holders answer and the company itself count different shares? They do around a split:
     the company's count can be days late, the split can still be to come (FMP divides its older
     closes twice in the days around one), or no look could name it. An insider's figures can then
     be off by the split, and nobody but this buyer gets the report. With one of the two counts
-    missing, a split of the last week is enough. Nothing of an ADR's insiders is restated."""
-    if (out.profile or {}).get("isAdr") is True:
-        return False
+    missing, a split of the last week is enough. The company's count of an ADR is of US shares, the
+    other one of the ordinary shares they stand for."""
     base, count = _holders_percent_base(out), company_count(out.quote, out.profile)
     if base and count:
-        return not same_count(base, count)
+        return not same_count(base / (_holders_detail(out, "ads_ratio") or 1.0), count)
     week_ago = (datetime.now(timezone.utc).date() - timedelta(days=7)).isoformat()
     return any(day > week_ago for day, _ in split_steps(_known_splits(out)))
 
@@ -9312,9 +9335,12 @@ def _one_row_per_stake(
 
 def _printed_pct(entry: Dict[str, Any]) -> float:
     """The percent the holder's row prints: the filed one, or shares / shares outstanding when the
-    two disagree (one share class, or an old share count)."""
+    two disagree (one share class, or an old share count). With `unit_unknown` the row prints none,
+    and its title says no more than the smaller one."""
     if entry["agrees"] or entry["computed"] is None:
         return entry["pct"] or 0.0
+    if entry["unit_unknown"] and entry["pct"]:
+        return min(entry["computed"], entry["pct"])
     return entry["computed"]
 
 
@@ -9374,7 +9400,7 @@ def _role_and_stake(role: str, entry: Dict[str, Any]) -> str:
 
 def _beneficial_filings(
     rows: Any, shares_outstanding: float, today: date, symbol: str = "",
-    splits: Sequence[Dict[str, Any]] = (),
+    splits: Sequence[Dict[str, Any]] = (), ads_ratio: Optional[float] = 1.0,
 ) -> Dict[str, Dict[str, Any]]:
     """The newest usable 13D/13G filing per individual filer, keyed by their normalized NAME
     (`_filer_key`). ⚠️ Never by the row's `cik`: that is the ISSUER's, so one key held every
@@ -9388,7 +9414,13 @@ def _beneficial_filings(
     and what `_same_block` reads.
     Somebody whose newest filing only signs for a manager is left out: those shares belong to
     the manager's customers. A filing from before one of the `splits` is counted in today's
-    shares, like the price and the share count it is set beside."""
+    shares, like the price and the share count it is set beside.
+
+    `unit_unknown`: one US share is `ads_ratio` ordinary ones, and the filing's own percent does not
+    show that it counted those. It can have counted US shares: then it is `up_to` times as many. Or
+    the percent is that of one share class, as the form asks for: at two to one, 60M shares filed as
+    10% of class A read 120M. So its count stands as filed, with no percent and no value. Its `place`
+    among the holders is that of its own percent, or of the most it can be."""
     rows = [f for f in rows if isinstance(f, dict)] if isinstance(rows, list) else []
     documents: Dict[str, List[Dict[str, Any]]] = {}
     for f in rows:
@@ -9440,8 +9472,9 @@ def _beneficial_filings(
                 entry[count] = restated_share_count(entry[count], entry["date"], splits)
         shares = entry["shares"]
         computed = shares / shares_outstanding * 100 if shares_outstanding > 0 else None
-        # 0 shares = the holder left; more shares than exist = an old share basis.
-        if shares <= 0 or (computed is not None and computed > 100):
+        # 0 shares = the holder left; more shares than exist = an old share basis. Not when a US
+        # share is half a share: 60M of them are 60% of a company with 50M shares.
+        if shares <= 0 or (computed is not None and computed * min(ads_ratio or 1.0, 1.0) > 100):
             dropped += 1
             continue
         if entry["_signs"]:
@@ -9449,6 +9482,10 @@ def _beneficial_filings(
             continue
         entry["computed"] = computed
         entry["agrees"] = _km_pct_agrees(entry["pct"], computed)
+        entry["unit_unknown"] = not entry["agrees"] and ads_ratio not in (None, 1.0)
+        entry["up_to"] = max(ads_ratio, 1.0) if entry["unit_unknown"] else 1.0
+        entry["place"] = (
+            entry["pct"] or (computed or 0.0) * entry["up_to"] if entry["unit_unknown"] else 0.0)
         entry["recent"] = (
             entry["date"] is not None and (today - entry["date"]).days <= _KM_RECENT_DAYS
         )
@@ -9526,6 +9563,7 @@ def _build_key_management(
     company_shares: Optional[float] = None,
     splits: Sequence[Dict[str, Any]] = (),
     percent_base: Optional[float] = None,
+    ads_ratio: Optional[float] = 1.0,
 ) -> Dict[str, Any]:
     """Split key management into two sub-sections so the UI can render
     them under separate sub-headers:
@@ -9565,13 +9603,20 @@ def _build_key_management(
     (`insider_percent_base`), and a filed one that is not (of one class, or of the company before it
     issued many new shares) gets no chip. `percent_base` is the count the Holders build used, which
     goes first: on a split's first day the company's own can count the other kind of share.
+    An ADR's price and its company's count are per US share, and its filings count ordinary shares,
+    `ads_ratio` of them to one. None = nobody knows: the share counts stay, but no value or percent.
     """
     insider_roster = in_todays_shares(insider_roster, splits)
-    percent_base = percent_base or insider_percent_base(shares_outstanding, company_shares)
+    if ads_ratio is None:
+        percent_base = current_price = 0.0
+    else:
+        percent_base = percent_base or ads_ratio * insider_percent_base(
+            shares_outstanding, company_shares)
+        current_price /= ads_ratio
     # Individual (IN-type) filers only: a company's 13G (CO) is not an insider.
     filings = _beneficial_filings(
         beneficial_owners, percent_base,
-        today or datetime.now(timezone.utc).date(), symbol, splits,
+        today or datetime.now(timezone.utc).date(), symbol, splits, ads_ratio,
     )
 
     # ⚠️ MATCH THE FILING TO THE PERSON BY NAME, NEVER BY POSITION.
@@ -9649,7 +9694,7 @@ def _build_key_management(
                 usable = (
                     own <= filing["shares"] * _KM_AGREE_RATIO if filing["agrees"]
                     else filing["recent"] and (
-                        filing["shares"] >= own
+                        filing["shares"] * filing["up_to"] >= own
                         or filing["pct"] is None or filing["computed"] is None
                     )
                 )
@@ -9673,7 +9718,7 @@ def _build_key_management(
                         cleaned_title += _KM_VOTES_SHARED
                 elif not usable:
                     ignored += 1
-            priced_shares = shares * multiple
+            priced_shares = 0.0 if in_top and filing["unit_unknown"] else shares * multiple
 
             if priced_shares > 0 and current_price > 0:
                 value_str = _format_currency_short(priced_shares * current_price)
@@ -9706,6 +9751,7 @@ def _build_key_management(
             }
 
             if in_top:
+                row["_place"] = filing["place"]
                 top_holders.append(row)
             else:
                 row["_rank"] = _roster_rank(r)
@@ -9729,7 +9775,7 @@ def _build_key_management(
         stake = entry["pct"] or computed or 0.0
         if (
             not entry["recent"] or stake < _KM_MIN_STAKE_PCT
-            or (computed is not None and computed < _KM_MIN_COMPUTED_PCT)
+            or (computed is not None and computed * entry["up_to"] < _KM_MIN_COMPUTED_PCT)
         ):
             unused += 1
             continue
@@ -9741,10 +9787,12 @@ def _build_key_management(
             "ownership": _format_shares_short(f_shares),
             "ownership_value": (
                 _format_currency_short(f_shares * current_price)
-                if current_price > 0 else "—"
+                if current_price > 0 and not entry["unit_unknown"] else "—"
             ),
             "percent_ownership": round(chip, 1) if chip else None,
-            "percent_owned": round(computed, 6) if computed is not None else None,
+            "percent_owned": (
+                round(computed, 6) if computed is not None and not entry["unit_unknown"] else None),
+            "_place": entry["place"],
         })
     if unused:
         logger.info(
@@ -9753,11 +9801,13 @@ def _build_key_management(
         )
 
     top_holders.sort(
-        key=lambda r: r.get("percent_ownership") or r.get("percent_owned") or 0, reverse=True,
+        key=lambda r: r.get("percent_ownership") or r.get("percent_owned") or r["_place"], reverse=True,
     )
     officers.sort(key=lambda r: (r["_rank"], -r["_shares"]))
 
     top_holders = top_holders[:3]
+    for holder in top_holders:
+        holder.pop("_place")
     officers = officers[:5]
     for o in officers:
         o.pop("_rank", None)

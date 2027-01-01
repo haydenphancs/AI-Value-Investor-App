@@ -2365,6 +2365,52 @@ quarter (`_RUNNING_LEAD_DAYS`), because no settlement in use is older. All stock
 calls a day in December 2026, before the page made it too. An ADR's insiders are never restated (the
 quote carries `isAdr` from the profile behind it).
 
+**An ADR's insiders are counted in ordinary shares (2026-12-31, `_insider_common.read_ads_ratio`).**
+FMP's price, market cap and share counts of an ADR are per US share (ADS), its Form 4 filings count
+ordinary shares, and one ADS can be several of them. Toyota's is ten: its chairman read $5,440.6M and
+2.07% in the Top 10 Insiders and in the report's Key Management, for $544M and 0.21%. Nothing FMP sends
+gives that number. The filings do, at no request of their own: that day's ADS close ÷ the filed price,
+over the lines at a market price (sales, purchases, shares withheld for tax; never what an option cost).
+Each trade day has one vote, the middle of its lines. The middle of the days has to lie within 5% of a
+number of shares an ADS stands for in practice (`_ADS_SHARES`; no 9, 11 or 12: an ADS can cost a tenth
+more than its shares at home), or within 2% of a half to a fifth, on three trade days or more, because a
+price in another currency can look like one. Three days in four must fit it, the newest among them: after
+a split at home that the ADS does not follow (it stands for more shares instead), only the newest show
+that. That one may be off by a day's jump (`_ADS_JUMP`), but not two in a row. Then the price is divided
+by the number and the company's count multiplied (`ownership_detail.percent_base`, `ads_ratio`). Near one
+share each (Sony) nothing changes. The report reads the number again from its own rows. The Holders build
+it holds can be of the evening before a change: when the two differ, it has none.
+
+When the filings do not tell, the amounts are left out: an empty list on the page, for which the app has
+a sentence (version 1.05 would print a 0 as "$0.0M"), and "—" beside the share counts in the report,
+whose insight is then told that nobody knows the stakes, not that "none holds 5%+". The same goes, unless
+an ADS is one share, for a 13D/13G whose own percent does not show that it counted ordinary shares: it
+can have counted ADSs, or give the percent of one share class. It is an old one, and left out, only if it
+is too small beside the person's own Form 4 balance, or too large for the company, in either count. Its
+row keeps the place that percent gives it. When that is the first, the insight calls nobody the dominant
+holder. (While nobody knows the ratio, the percent a filing gives itself is still shown.)
+
+Only a company FMP flags `isAdr` is asked. At any other one a price ten times the close is a split, and
+the prices do not tell the two apart. After a split of the ADS (`ads_splits`) only lines from after it
+count, and the percentage is one of the count after it. While a look for splits fails, no page is kept,
+and that of an ADR has amounts only if the company's count and the price its 13F filers used both say
+that nothing has split since the 13F day (`_nothing_split`): filed prices of before a 1-for-10 read like
+ten shares each. (Without a price history nobody looks at the running quarter, and only the count can be
+asked.) If they do not, `ads_splits` is None, and the report, which looks for no split of an ADS itself,
+has no amounts either. It is shared like any other: a dash is right for every buyer, and where the look
+fails on every build each opening would be a new report, to be paid again. A page without a quote, which
+cannot say that it is an ADR, is not kept: one share each, unless the filed prices say otherwise. TSMC's
+five is written down with the day it was looked up (`_ADS_KNOWN`; a later split of the ADS ends it): its
+ADS cost 3% to over 20% more than five shares during 2026.
+
+Every reading is in the log (`[insider-ads-ratio]`), because some limits stay. The SEC wants prices in US
+dollars (Form 4, instruction 5), but one filed in the home currency can happen to fit (eight shares in
+Hong Kong dollars read as one). A year's only sale, filed at the price of the ADS, reads as one share
+too. A price ten times off on the newest trade day leaves the amounts out until the next line. After a
+split at home that the ADS does not follow, whoever files a grant reads too high until the next sale. And
+while the look at the finished quarters fails too, a split of both shares from before the 13F day goes
+unseen, as at any other company.
+
 **Two traps in FMP's price series around a split.** Each series has a live price of its own, so a
 1-for-25 of this morning read as 1-for-24: the bar of the running session is settled first, and only
 that one (`_settle_live_factor`). And the older traded closes can carry the ratio twice for some days
@@ -2399,8 +2445,9 @@ a tenth that no split can be named for (a 5-for-4 and a spin-off look alike: `al
 `ownership_detail.split_possible`), the percentage is shown only where the two counts agree to a tenth.
 Three limits stay. Where the 13F count is off by just the split's ratio (1.9 times too small before a
 2-for-1), old shares read as new ones or the other way round in that first week. A split of an ADR
-changes nothing here, as it changes nothing for its insiders. And Home's Skeptical Money still leaves out
-every name that split since its settlement. Pinned by
+changes nothing here: the look at its US share (`ads_splits`) is for its insiders alone, and page, chat
+and report show its short interest as it is, whether that look was answered or not. And Home's Skeptical
+Money still leaves out every name that split since its settlement. Pinned by
 `tests/test_short_interest_after_a_split_2026_12_31.py`.
 
 **Institutions: the net, never what was bought and sold (2026-12-28).** A 13F shows positions at the
@@ -12590,6 +12637,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-28 | Three numbers that were no longer true (§7.1 "Support and resistance describe the newest finished session"; §9b.10a "A card that is days old says so"; §3 item 3). Levels use the newest finished session and their caches carry its date; an Insights card's badge covers its own age, `newer_stories` counts what came out after it, and the Market card gives no index move over more than one session; an old Congress trade names its year | App check: Apple's "resistance" stood below its own price from the close until the next open; a card from Thursday said "up to date" above fifty newer stories and "up nearly 7% in the past week" (that week: +1.8%); a trade of March 2020 read "Traded Mar 5" | Rewriting cards while the market is closed (paid calls); hiding an old card (its points are still true); ONLY asking the model to leave index moves out (does not reach stored cards; it is told as well since 2026-12-30); marking the card stale (nothing is coming to replace it); dropping old Congress trades (the disclosure is the news) |
 | 2026-12-28 | A chat says what it is about and what it read (§9b.10 "Pills and the wire", §9b.11 "A fund's card, and what a chat is about", §6.3 `actionTitle`). One pill per data tool that delivered, the same on both doors; one subject rule for the chip and the history rows; no market cap on a fund's card; one notice for a failed question, which returns to the input only when it is proven unsaved | App check: the answer about Coca-Cola's revenue named only "Money Moves article" as its source; two chats called "What's the market mood?" named no company; QQQM showed 75.66B beside $114B; out of credits drew two notices and lost the question | One pill per tool call, delivered or not (an empty read is no source); fetching a fund's assets for the card (a paid call for one row); returning an unconfirmed question to the input (it may have been answered and charged) |
 | 2026-12-30 | The Updates tab's Market card is rewritten all day long (§9b.10a "The Market card's sixteen rewrites last the whole day"; `updates_materiality.market_hold_reason`, `updates_insight_sweeper._market_rides_along`). The same 16 a day and at most 5 before the bell, now about an hour apart until 20:00 ET, the last two kept until the close; a big index move is written at once; on an early-close day the card rides on the off-hours pass until 20:00 ET. Company and coin cards are unchanged | On 12-28, 12-29 and 12-30 the sixteen were gone by 12:45 to 12:59 ET, and on 12-30 the evening's card still awaited Fed minutes that had come out at 14:00 | A higher cap (paid calls); a fixed 35-minute cooldown in the session (its share ends at 14:10, the last two at 16:15); a rewrite at every change of class; refreshing the market's news on the early-close afternoon (model calls) |
+| 2026-12-31 | Insiders of foreign companies are counted in ordinary shares, like their filings (§7.1 "An ADR's insiders are counted in ordinary shares"; `_insider_common.read_ads_ratio`; Holders payload 14). One US share can stand for several ordinary ones. How many is read from the prices in those filings, at no request of its own; where they do not tell, the page and the report show no amount. Toyota's chairman reads $544M and 0.21%, not $5,440.6M and 2.07%. An ADR of one share (Sony) and every other company read what they did. | Found while double-checking the ownership numbers. FMP's price, market cap and counts of an ADR are per US share, and nothing it sends says how many ordinary shares that is. | No amounts for any ADR (Sony's are right); a list of ratios kept by hand (only TSMC's five is, whose ADS costs up to a fifth more than its shares); the middle of all lines instead of one vote a day (thirty tax lines of one day decided); recounting a 13D/13G whose percent fits only ADSs (it can be the percent of one share class) |
 | 2026-12-31 | Weekly Top Movers no longer says whose closes the coins use, and between which days ("Crypto: CoinGecko daily close, Fri, Dec 18 to Fri, Dec 25 (UTC day).", §9c.1c). New summaries are written without it and `current_movers_note` takes it out of the saved ones on read, on every app version; `FACTS_VERSION` stays 14, so no saved summary turns "outdated" and none is rebuilt. The coins' moves are measured as before. CoinGecko stays credited on the app's Data Sources page and in the Support text. | Owner: "i don't think we need the line … so remove it" |
 | 2026-12-31 | After a stock split the page, Ask Cay AI and the report show short interest as the right percentage of the float, or none (§7.1 "Short interest as a percentage of the float after a split"; `short_interest_basis.on_one_share_basis`). The splits come from the one look a day; FMP's float row is held against its count behind the 13F filings | The newest settlement counts the old shares until the next one is published: 0.22% for 2.22% after a 10-for-1 | Restating the short count alone (beside a float row that is late too, a right figure became wrong by the ratio); checking the float against the company's own count (late together, the two agree); a price window of its own (the owner: one call per stock and day) |
 

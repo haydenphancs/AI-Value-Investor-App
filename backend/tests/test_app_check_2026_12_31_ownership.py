@@ -532,7 +532,7 @@ def test_a_split_that_was_found_does_not_vouch_for_the_years_nobody_could_read(k
     sheet, _, degraded, _ = _built(split_day, _day(20, split_day), kind, price, hiccup=2)
     assert sheet == _IN_TODAYS_SHARES and degraded == ["Insider share basis"]
     _, _, degraded, _ = _built(split_day, _day(20, split_day), kind, price, adr=True, hiccup=2)
-    assert degraded == [], "an ADR's splits change nothing here"
+    assert degraded == ["Insider share basis"], "one nobody could look for can hide what a US share is"
 
 
 def test_without_the_quote_the_counts_stay_as_filed_and_are_not_kept():
@@ -546,7 +546,10 @@ def test_without_the_quote_the_counts_stay_as_filed_and_are_not_kept():
     def basis(is_adr):
         return asyncio.run(svc._insider_basis("ACME", svc.fmp.rows, prices, [split], is_adr))[1:]
 
-    assert (basis(None), basis(True), basis(False)) == (([], False), ([], True), ([split], True))
+    # At an ADR it is the ADS that split, and no insider's count is restated for it. The last value:
+    # how many ordinary shares one ADS is. The one sale is from before the split.
+    assert (basis(None), basis(True), basis(False)) == (
+        ([], False, 1.0), ([split], True, None), ([split], True, 1.0))
 
 
 def test_a_lost_look_up_of_the_trades_keeps_what_the_other_two_found():

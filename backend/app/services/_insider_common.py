@@ -30,6 +30,7 @@ import re
 from bisect import bisect_right
 from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction
+from statistics import median
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -1042,13 +1043,13 @@ _MARKET_PRICED = frozenset({
     "purchase", "sale", "sale_option_exercise", "sale_award_settlement", "tax_withholding"})
 
 
-def _basis_gaps(
+def _market_lines(
     rows: Any, close_on: Callable[[str], Optional[float]], symbol: object,
-) -> List[Tuple[str, float]]:
-    """(day, filed price / that day's split-adjusted close) of every line in the window that was
-    filed at a market price (`_MARKET_PRICED`) off its close by a split's size."""
+) -> List[Tuple[str, float, float]]:
+    """(day, filed price in `symbol`'s class, that day's split-adjusted close) of every line in the
+    window that was filed at a market price (`_MARKET_PRICED`)."""
     cutoff = insider_window_cutoff()
-    out: List[Tuple[str, float]] = []
+    out: List[Tuple[str, float, float]] = []
     for row in rows if isinstance(rows, (list, tuple)) else []:
         if not isinstance(row, dict) or not is_equity_line(row.get("securityName")):
             continue
@@ -1058,12 +1059,17 @@ def _basis_gaps(
         if day < cutoff or not price or price <= 0:
             continue
         close = close_on(day)
-        if not close or close <= 0:
-            continue
-        ratio = price / share_class_multiple(symbol, row.get("securityName")) / close
-        if ratio >= _BASIS_UP or ratio <= _BASIS_DOWN:
-            out.append((day, ratio))
+        if close and close > 0:
+            out.append((day, price / share_class_multiple(symbol, row.get("securityName")), close))
     return out
+
+
+def _basis_gaps(
+    rows: Any, close_on: Callable[[str], Optional[float]], symbol: object,
+) -> List[Tuple[str, float]]:
+    """(day, filed price / close) of the `_market_lines` off their close by a split's size."""
+    ratios = ((day, price / close) for day, price, close in _market_lines(rows, close_on, symbol))
+    return [(day, ratio) for day, ratio in ratios if ratio >= _BASIS_UP or ratio <= _BASIS_DOWN]
 
 
 #: What a Holders build lists as degraded when a look-up for splits failed: its insiders' share
@@ -1145,6 +1151,102 @@ def priced_close_lookup(
         return close_on(iso_date) if str(iso_date or "")[:10] >= last_split else None
 
     return after_splits
+
+
+# ── An ADR: a price per US share, filings in the shares behind it ──────────────────────
+#
+# FMP's price, market cap and share counts of an ADR are all per US share (ADS). Its insiders' filings
+# count ordinary shares, and one ADS can be several of them: Toyota's is ten, so its chairman's
+# $544M and 0.21% read $5,440.6M and 2.07% (2026-12-31). Nothing FMP sends gives that number. The
+# filings do: the ADS's close of the day, over the price filed for one ordinary share.
+
+#: How many ordinary shares an ADS is, in practice. No 9, 11 or 12: an ADS can trade a tenth dearer
+#: or cheaper than its shares do at home, and that must not make another number of a ten.
+_ADS_SHARES = (*range(2, 9), 10, 13, 15, *range(20, 51, 5), *range(100, 1001, 100), 2000)
+_ADS_NEAR = 0.05
+#: Or it is a part of one share (1/2, 1/4). A price filed in another currency can look the same, and
+#: the dollars would read several times too high: only when closer, and on several trade days.
+_ADS_PARTS = (2, 3, 4, 5)
+_ADS_PART_NEAR, _ADS_PART_DAYS = 0.02, 3
+#: The trade days that must say the same number. With fewer, two kinds of line stand side by side.
+_ADS_AGREE = 0.75
+#: So far off the newest trade day alone can be: the stock jumped. A 4-for-3 split at home is further
+#: off, and after a 5-for-4 the second sale is as far off as the first.
+_ADS_JUMP = 1.3
+#: Where the prices cannot tell: the number and the day it was looked up, which a later split of the
+#: ADS ends. TSMC's ADS is five shares, but traded from 3% to over 20% above them during 2026: its
+#: filings would read five, six or nothing. Further off than this, they count the ADS, or the number
+#: is no longer true. Only a price in Taiwan dollars, thirty to one, says nothing against it.
+_ADS_KNOWN: Dict[str, Tuple[float, str]] = {"TSM": (5.0, "2026-12-31")}
+_ADS_KNOWN_NEAR, _ADS_KNOWN_ABROAD = 1.5, 1 / 20
+
+
+def _nearest_ads_ratio(seen: float, days: int) -> Optional[float]:
+    """The number a close of ``seen`` times the filed price stands for; None when near none."""
+    if 1 / _BASIS_UP < seen < 1 / _BASIS_DOWN:
+        return 1.0
+    shares = min(_ADS_SHARES, key=lambda n: abs(seen / n - 1))
+    if abs(seen / shares - 1) <= _ADS_NEAR:
+        return float(shares)
+    parts = min(_ADS_PARTS, key=lambda n: abs(seen * n - 1))
+    if days >= _ADS_PART_DAYS and abs(seen * parts - 1) <= _ADS_PART_NEAR:
+        return 1.0 / parts
+    return None
+
+
+def read_ads_ratio(
+    rows: Any,
+    close_on: Callable[[str], Optional[float]],
+    splits: Any = (),
+    symbol: object = "",
+    expected: Optional[float] = None,
+) -> Optional[float]:
+    """How many of the ordinary shares its Form 4 lines count one US share (ADS) of this ADR is:
+    10.0 for Toyota, 1.0 for Sony. None when its filings do not tell.
+
+    Ask only for an ADR. At any other company a filed price ten times its close is a split
+    (`insider_split_rows`); nothing in the prices tells the two apart.
+
+    `close_on` is `close_lookup(split-adjusted closes)`. Only lines filed at the day's market price
+    count, never an exercise price. Every trade day has one vote, the middle of its lines: one day's
+    thirty tax lines do not decide. A line from before the newest of the ADR's own `splits` has none:
+    its price can be that of an old share. Three in four must fit the number, and the newest must
+    (`_ADS_JUMP`): after a split at home that the ADS does not follow, only the newest show the new
+    one, and for months the old one would give a wrong stake. So a typing error on the newest day
+    leaves None until the next line; on an older one it changes nothing.
+
+    `expected` is what a build of up to a day ago read. It holds where these lines say nothing. When
+    they say something else, the ADS has come to stand for another number, or both shares have
+    split: nobody knows which, so None."""
+    since = max((day for day, _ in split_steps(splits)), default="")
+    by_day: Dict[str, List[float]] = {}
+    for day, price, close in _market_lines(rows, close_on, symbol):
+        if day >= since:
+            by_day.setdefault(day, []).append(close / price)
+    votes = [median(by_day[day]) for day in sorted(by_day)]          # the newest trade day last
+    known, looked_up = _ADS_KNOWN.get(str(symbol or "").strip().upper(), (None, ""))
+    if since > looked_up:
+        known = None
+    found = known or (_nearest_ads_ratio(median(votes), len(votes)) if votes else None)
+    if found and votes:
+        off = [vote / found for vote in votes]
+        if known:
+            fits = [far < _ADS_KNOWN_ABROAD or 1 / _ADS_KNOWN_NEAR < far < _ADS_KNOWN_NEAR for far in off]
+        else:
+            fits = [1 / _BASIS_UP < far < 1 / _BASIS_DOWN for far in off]
+            fits[-1] = fits[-1] or (fits[-2] and 1 / _ADS_JUMP < off[-1] < _ADS_JUMP)
+        if not fits[-1] or sum(fits) < _ADS_AGREE * len(votes):
+            found = None
+    if expected is not None and not known and found != expected:
+        found = None if votes else expected
+    logger.log(
+        logging.WARNING if votes and found is None else logging.INFO,
+        "[insider-ads-ratio] %s: one US share is %s ordinary share(s); its close was %s times the "
+        "price filed on %d trade day(s), %s on the newest; expected: %s", symbol,
+        "an unknown number of" if found is None else f"{found:g}",
+        round(median(votes), 3) if votes else "?", len(votes), round(votes[-1], 3) if votes else "?",
+        expected)
+    return found
 
 
 _ACCESSION_RE = re.compile(r"\b(\d{10}-\d{2}-\d{6})\b")

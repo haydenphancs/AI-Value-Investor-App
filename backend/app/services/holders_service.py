@@ -64,6 +64,7 @@ from app.services._insider_common import (
     _display_name,
     prepare_insider_rows,
     priced_close_lookup,
+    read_ads_ratio,
     restated_share_count,
     share_class_multiple,
     split_days_of,
@@ -483,7 +484,10 @@ _SUPABASE_CACHE_TTL_HOURS = 24
 #: 13 → (2026-12-31) every percentage but the insiders' total (100 − free float) is a share of the
 #:     company's own count of today: where FMP divided by far fewer shares, NuScale's largest
 #:     holder read 17.1% instead of 6.8%. Holdings are in today's shares from a split's first day.
-_HOLDERS_PAYLOAD_VERSION = 13
+#: 14 → (2026-12-31) an ADR's Top 10 Insiders: its price and share count are per US share, its
+#:     filings count ordinary shares. A v13 row read Toyota's chairman (ten to one) at $5,440.6M and
+#:     2.07% instead of $544M and 0.21%.
+_HOLDERS_PAYLOAD_VERSION = 14
 _VERSION_KEY = "payload_version"
 
 #: Degraded reasons of the Institutions 2-year flow (`_build_hedge_fund_smart_money`): a quarter
@@ -1350,23 +1354,35 @@ class HoldersService:
         filed_on = effective_window_for_quarter(data_year, data_quarter)[1]
         counted = _filed_count(
             [h for h in institutional_holders or [] if isinstance(h, dict)], inst_ownership_summary or {})
+        is_adr = None if "Quote" in degraded else quote_data.get("isAdr") is True
         bars = with_live_bar(historical_prices, current_price, session)
-        close_on, insider_splits, every_split_read = await self._insider_basis(
-            ticker, insider_trading, daily_prices, stock_splits,
-            None if "Quote" in degraded else quote_data.get("isAdr") is True, bars, filed_on,
+        close_on, splits, every_split_read, ads_ratio = await self._insider_basis(
+            ticker, insider_trading, daily_prices, stock_splits, is_adr, bars, filed_on,
             company_shares / counted if company_shares and counted else None)
         # Answered from that same look.
         split_possible = quote_data.get("isAdr") is not True and (not bars or (
             every_split_read and await corporate_actions_source(self).get_running_split_rows(
                 ticker, bars, all_named=True) is None))
-        basis = self._share_basis(
-            institutional_holders, inst_ownership_summary or {}, historical_prices, filed_on,
-            current_price, company_shares, insider_splits, one_kind_of_share)
-        if not (every_split_read and basis.known):
+        # A split of the ADS says nothing about the ordinary shares a Form 4 counts, so no insider of an
+        # ADR is restated. Only the count their shares are a part of has split.
+        insider_splits = [] if is_adr else splits
+        figures = (institutional_holders, inst_ownership_summary or {}, historical_prices, filed_on,
+                   current_price, company_shares)
+        basis = self._share_basis(*figures, insider_splits, one_kind_of_share)
+        of_insiders = self._share_basis(*figures, splits, one_kind_of_share) if is_adr else basis
+        if not (every_split_read and basis.known and of_insiders.known):
             # The bars may add two share counts: fit to serve, not to pin for 24 hours.
             degraded.append(INSIDER_SPLITS_UNREAD)
-        percent_base = basis.insiders_of or insider_percent_base(
-            _safe_float(company_profile, "outstandingShares", 0.0), company_shares)
+        ads_splits: Optional[List[Dict[str, Any]]] = splits if is_adr else []
+        if is_adr and not (every_split_read and historical_prices) and not (
+                one_kind_of_share and self._nothing_split(
+                    institutional_holders, historical_prices, filed_on, counted, company_shares, splits)):
+            # Nobody could look for a split of the ADS, and the figures do not rule one out. A price
+            # filed before one tells no ratio, here or in the report.
+            ads_ratio, ads_splits = None, None
+        # In the shares the filings count: an ADR's own count is, like its price, per US share.
+        percent_base = (ads_ratio or 0.0) * (of_insiders.insiders_of or insider_percent_base(
+            _safe_float(company_profile, "outstandingShares", 0.0), company_shares))
         _, count_short = _institutions_of_today(
             institutional_holders, inst_ownership_summary or {}, company_shares, basis.per_filed)
         if not count_short and not _institutional_pct_plausible(
@@ -1399,12 +1415,17 @@ class HoldersService:
             raw_insider_rows, issuer_cik, symbol=ticker,
         )
         top_insiders = in_todays_shares(top_insiders, insider_splits)
+        if ads_ratio is None:
+            # Nobody knows what one of these shares is worth, nor how many there are. The app says so
+            # for an empty list; a 0 it prints as "$0.0M".
+            top_insiders = []
         ownership_detail = ownership_detail.model_copy(
             update={"share_splits": insider_splits, "percent_base_day": filed_on, "filed_count": counted,
                     "split_possible": split_possible,
-                    "percent_base": percent_base if company_shares and percent_base else None})
+                    "percent_base": percent_base if company_shares and percent_base else None,
+                    "is_adr": is_adr, "ads_ratio": ads_ratio, "ads_splits": ads_splits})
         breakdown = self._build_shareholder_breakdown(
-            company_profile, institutional_holders, top_insiders, current_price,
+            company_profile, institutional_holders, top_insiders, current_price / (ads_ratio or 1.0),
             inst_ownership_summary, prior_summary=prior_summary, ticker=ticker,
             company_shares=company_shares, split_factor=basis.per_filed, insider_base=percent_base,
         )
@@ -1961,9 +1982,11 @@ class HoldersService:
         history: Sequence[Dict[str, Any]] = (),
         filed_on: str = "",
         grown: Optional[float] = None,
-    ) -> Tuple[Optional[Callable[[str], Optional[float]]], List[Dict[str, Any]], bool]:
-        """(`close_on` for a row with no price, the splits found to restate the share counts for,
-        whether every look-up for them was answered).
+    ) -> Tuple[Optional[Callable[[str], Optional[float]]], List[Dict[str, Any]], bool, Optional[float]]:
+        """(`close_on` for a row with no price, the splits found to restate the share counts for (an
+        ADR's are the ADS's, and restate nobody's), whether every look-up for them was answered, how
+        many of the shares its filings count one share of this company is: 1.0, but for an ADR
+        `read_ads_ratio`, None when they do not tell).
 
         `close_on` is None when no row needs one (`priced_close_lookup`). The filings' own split
         look-up is made only for a ticker that needs it (`split_lookup_needed`), and a failed read
@@ -1979,19 +2002,20 @@ class HoldersService:
         asked = split_lookup_needed(trades, pairs, ticker)
         held, all_read = await self._splits_in_hand(
             ticker, daily_prices, stock_splits, history, filed_on, grown)
+        # Without the quote: one for one, unless the filed prices say otherwise. They are an ADR's then, or
+        # of before a split nobody found, and nobody knows what these shares are a part of.
+        ads_ratio = 1.0 if is_adr is False else read_ads_ratio(
+            trades, close_lookup(pairs), held, ticker, None if is_adr else 1.0)
         if not asked and not held:
-            return None, held, all_read
+            return None, held, all_read, ads_ratio
         if is_adr is None:
             logger.warning(
                 "[holders-insider-close] %s: without the quote nobody knows whether this is an ADR "
                 "— rows with no price stay unvalued and share counts stay as filed", ticker,
             )
-            return None, [], False
-        if is_adr:
-            # An ADS split says nothing about the ordinary shares a Form 4 counts.
-            return None, [], True
-        if not asked:
-            return None, held, all_read
+            return None, [], False, ads_ratio
+        if is_adr or not asked:
+            return None, held, all_read, ads_ratio
         splits = await insider_split_rows(
             corporate_actions_source(self), ticker, trades, pairs, known=held)
         close_on = None
@@ -1999,8 +2023,8 @@ class HoldersService:
             close_on = priced_close_lookup(
                 pairs, None if splits is None else split_days_of([*splits, *held]))
         if splits is None:
-            return close_on, held, False
-        return close_on, [*splits, *held], all_read
+            return close_on, held, False, ads_ratio
+        return close_on, [*splits, *held], all_read, ads_ratio
 
     async def _splits_in_hand(
         self,
@@ -2058,7 +2082,8 @@ class HoldersService:
         outstanding_shares: float = 0.0,
         symbol: str = "",
     ) -> List[TopInsiderSchema]:
-        """Rank `roster` (`roster_from_holdings` rows) by holding value, top 10.
+        """Rank `roster` (`roster_from_holdings` rows) by holding value, top 10. The price and
+        `outstanding_shares` are of the shares it counts: of an ADR's ordinary ones, not of the ADS.
 
         A row with an unknown share count (None, NaN, a bool, a non-number) or none at all
         (0) holds nothing that can be ranked: it is left out — never listed as "$0.0M"."""
@@ -2224,6 +2249,20 @@ class HoldersService:
         holders agree on one; None otherwise. On the share basis of the filings, unlike the
         price series, which is restated for every later split."""
         return _agreed(_filed_price(h) for h in (holders or [])[:15] if isinstance(h, dict))
+
+    @classmethod
+    def _nothing_split(
+        cls, holders: Optional[List[Dict[str, Any]]], history: List[Dict[str, Any]], quarter_end: str,
+        counted: Optional[float], company: Optional[float], splits: Sequence[Dict[str, Any]],
+    ) -> bool:
+        """Has nothing split since the 13F day but for ``splits``? Asked when a look for more of them
+        failed. Both the company's count, beside the one ``counted`` on that day, and the price the
+        filers used have to say so: either can be days late. A build without its price history has
+        only the count to ask."""
+        since = math.prod(ratio for day, ratio in split_steps(splits) if day > quarter_end)
+        filed, close = cls._filed_share_price(holders), _closes_of(history)(quarter_end)
+        return same_count((counted or 0.0) * since, company) and (
+            not close or (filed is not None and _near(filed / close, since)))
 
     @classmethod
     def _share_basis(

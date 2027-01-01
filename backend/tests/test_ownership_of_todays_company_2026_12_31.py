@@ -36,7 +36,9 @@ from app.services import free_float as ff
 from app.services import holders_service as hs
 from app.services import ownership_snapshot_service as oss
 from app.services import price_service as prices
+from app.services.agents import narrative_prompts as np_
 from app.services.agents import ticker_report_data_collector as C
+from app.services.agents.persona_config import get_persona_config
 from app.services.corporate_actions_service import (
     CorporateActionsService, effective_window_for_quarter,
 )
@@ -49,7 +51,7 @@ from test_app_check_2026_12_31_ownership import (
 )
 from test_app_check_fixes_2026_12_27 import _freeze
 from test_chat_ownership_blocks import _serve
-from test_holders_institutional_plausibility import _FMP, _wired
+from test_holders_institutional_plausibility import _FMP, _FakeSupabase, _wired
 from test_price_alert_splits import MEASURED
 from test_report_key_management_2026_12_20 import _f, _r
 
@@ -1714,6 +1716,648 @@ def test_the_reports_people_are_a_share_of_the_company_too():
     before = _people(roster, [filing])
     assert before["officers"][0]["percent_owned"] == pytest.approx(0.0992, abs=1e-4)
     assert before["top_holders"][0]["percent_ownership"] == 30.0
+
+
+# ── an ADR: one US share can be several of the shares its filings count ────────────────
+
+#: Every 2026 line of an insider at a market price: (days before December 31, filed price, close of the
+#: US share, how many lines). One US share of Toyota is ten ordinary shares, one of Sony is one.
+TOYOTA = [(197, 17.83, 172.77, 1), (189, 16.71, 166.50, 13), (176, 17.84, 177.15, 2), (160, 17.84, 177.42, 4),
+          (148, 18.41, 185.89, 1), (17, 21.20, 210.01, 1), (6, 22.17, 221.43, 15)]
+SONY = [(227, 22.61, 22.71, 2), (197, 20.54, 20.24, 1), (178, 21.08, 21.16, 2), (149, 22.71, 22.35, 2),
+        (148, 22.49, 22.44, 2), (136, 23.83, 23.70, 1), (106, 24.29, 23.73, 1), (29, 26.49, 27.09, 9),
+        (28, 26.92, 26.42, 1), (15, 25.22, 24.64, 1)]
+#: What Sony's people paid for their options: the US share cost 1.4 to 5.3 times as much.
+SONY_OPTIONS = [(232, 4.28, 22.79), (232, 16.47, 22.79), (202, 4.21, 20.53), (140, 8.08, 23.61), (136, 11.61, 23.70),
+                (111, 8.35, 23.90), (20, 14.10, 25.39)]
+
+
+def _lines(lines, kind="S-Sale", who="Seller Sue", title="Chief Financial Officer"):
+    return [{**_filed(who, _day(ago), 1_000_000, filed, title, kind), "securitiesTransacted": 10 + n}
+            for ago, filed, _, *times in lines for n in range(times[0] if times else 1)]
+
+
+class _Adr(_Around):
+    """An ADR at ``price`` with ``count`` US shares. Pat was granted ``held`` of the shares its filings
+    count and never traded one; Sue did, on the days of ``lines``."""
+
+    def __init__(self, lines=(), price=100.0, count=100e6, held=8_000_000, adr=True):
+        super().__init__(1.0)
+        self.now, self.count = price, count
+        self.summary = {**self.summary, "numberOf13Fshares": round(0.7 * count)}
+        self.quote = {"price": price, "previousClose": price, "marketCap": price * count,
+                      **({"isAdr": True} if adr else {})}
+        self.traded = {**dict.fromkeys(self.traded, price), **{_day(ago): close for ago, _, close, *_ in lines}}
+        self.trades = [_filed("Founder Pat", _day(300), held, 0.0, "Chief Executive Officer", "A-Award"),
+                       *_lines(lines)]
+
+    async def get_shares_float(self, t): return {"freeFloat": 90.0, "outstandingShares": self.count}
+
+    async def get_institutional_holder(self, t, limit=20):
+        return _holders(self.count, self.traded[self.end], ("A", 9.0), ("B", 8.0), ("C", 7.0), ("D", 6.0))
+
+
+def _in_the_report(out):
+    """{first name: (shares, %, value)} of its Key Management"""
+    rows = out.key_management_partial["officers"] + out.key_management_partial["top_holders"]
+    return {p["name"].split()[0]: (p["ownership"], p["percent_owned"], p["ownership_value"]) for p in rows}
+
+
+def _pat_everywhere(monkeypatch, fmp, adr=True):
+    """(% and $M on the page, [% and value in a report with the page's answer in hand, and in one
+    without], what degraded, the page)"""
+    people, *_, degraded, page = _with_the_real_looks(monkeypatch, fmp)
+    reports = [_in_the_report(_report(monkeypatch, fmp, held, adr=adr))["Pat"] for held in (page, None)]
+    return people.get("Pat"), [pat[1:] for pat in reports], degraded, page
+
+
+def test_toyotas_chairman_holds_a_fifth_of_a_percent(monkeypatch):
+    """24,459,830 ordinary shares at $222.43, the price of ten, over the number of US shares: the page
+    and the paid report read $5,440.6M and 2.07%."""
+    fmp = _Adr(TOYOTA, price=222.43, count=1_178_887_740, held=24_459_830)
+    page, reports, degraded, answer = _pat_everywhere(monkeypatch, fmp)
+    assert page == (0.2075, 544.059999) and degraded == []
+    assert reports == [(pytest.approx(0.207482, abs=1e-6), "$544.1M")] * 2
+    # A report whose own profile does not say that it is an ADR takes the page's word.
+    assert _in_the_report(_report(monkeypatch, fmp, answer, adr=False))["Pat"][1:] == reports[0]
+    # What was filed is told as it was filed, by the chat too.
+    assert answer.ownership_detail.share_splits == []
+    (pat,) = [p for p in cot._insiders_block(answer.ownership_detail)["people"] if p["name"] == "Pat Founder"]
+    assert "24,459,830" in pat["holdings"][0] and "today's shares" not in pat["holdings"][0]
+
+
+#: (price, the company's count, its largest insider's shares worked back from them, and what the page
+#: read on December 31, 2026 before this change)
+AS_BEFORE = {
+    "SONY": (26.39, 5_872_000_000, 663_130, 0.0113, 17.5),
+    "NVDA": (135.03, 24_012_000_000, 69_780_789, 0.2906, 9422.5),
+    "TSLA": (389.99, 3_952_757_946, 710_172_568, 17.9665, 276960.2),
+    "INTC": (56.57, 5_315_000_000, 383_596, 0.0072, 21.7),
+    "AAPL": (337.33, 14_532_200_000, 3_559_719, 0.0245, 1200.8),
+}
+
+
+@pytest.mark.parametrize("symbol", AS_BEFORE)
+def test_a_us_share_that_is_one_share_reads_to_the_digit_what_it_did(monkeypatch, symbol):
+    """Sony is an ADR like Toyota, the others are none. What people pay for options is no market price."""
+    price, count, held, percent, dollars = AS_BEFORE[symbol]
+    seen = []
+    for adr in {symbol == "SONY", False}:
+        lines = [(ago, filed * price / 26.39, close * price / 26.39, *n) for ago, filed, close, *n in SONY]
+        fmp = _Adr(lines, price, count, held, adr)
+        fmp.trades += _lines([(ago, paid * price / 26.39, 0) for ago, paid, _ in SONY_OPTIONS], "M-Exempt")
+        page, reports, degraded, answer = _pat_everywhere(monkeypatch, fmp, adr)
+        assert (page[0], round(page[1], 1), degraded) == (percent, dollars, [])
+        assert page[1] == pytest.approx(held * price / 1e6, abs=1e-6)
+        assert reports == [(pytest.approx(percent, abs=5.1e-5), C._format_currency_short(held * price))] * 2
+        seen.append((answer.model_dump(), reports))
+    assert seen[0] == seen[-1]
+
+
+@pytest.mark.parametrize("ratio", [2, 3, 5, 10, 25, 100, 2000, 1, 1 / 2, 1 / 4])
+def test_the_page_and_the_report_count_in_the_shares_that_were_filed(monkeypatch, ratio):
+    fmp = _Adr([(ago, 100.0 / ratio, 100.0) for ago in (20, 50, 90)])
+    page, reports, degraded, answer = _pat_everywhere(monkeypatch, fmp)
+    assert page == (pytest.approx(8.0 / ratio, abs=1e-4), pytest.approx(800.0 / ratio, abs=1e-6))
+    assert reports == [(pytest.approx(8.0 / ratio, abs=1e-6), C._format_currency_short(800e6 / ratio))] * 2
+    assert answer.ownership_detail.percent_base == pytest.approx(100e6 * ratio) and degraded == []
+
+
+def test_an_adr_whose_filings_do_not_tell_shows_no_amount(monkeypatch, caplog):
+    """Grants and options only. The app prints a 0 as "$0.0M"; for an empty list it says that it has
+    no figures. One sale is enough, so not every ADR goes blank."""
+    unknown = _Adr()
+    unknown.trades += _lines([(40, 10.0, 0)], "M-Exempt")
+    with caplog.at_level("INFO"):
+        page, reports, degraded, answer = _pat_everywhere(monkeypatch, unknown)
+    assert page is None and reports == [(None, "—")] * 2 and degraded == []
+    assert "[insider-ads-ratio] ACME: one US share is an unknown number of ordinary share(s)" in caplog.text
+    assert answer.ownership_detail.percent_base is None and answer.ownership_detail.ads_ratio is None
+    assert _in_the_report(_report(monkeypatch, unknown, answer, adr=True))["Pat"][0] == "8.0M"
+    assert "8,000,000" in str(cot._insiders_block(answer.ownership_detail))
+    # Nothing but the list is missing.
+    other = _with_the_real_looks(monkeypatch, _Adr(adr=False))[-1].shareholder_breakdown.model_dump()
+    told = answer.shareholder_breakdown.model_dump()
+    assert other["top_10_owners"].pop("insiders") and told["top_10_owners"].pop("insiders") == []
+    assert told == other
+    assert _pat_everywhere(monkeypatch, _Adr([(40, 101.0, 100.0)]))[0] == (8.0, 800.0)
+
+
+def _anchor(people):
+    """What the paid report's insight is told about the largest holder."""
+    prompt = np_._key_management_insight_prompt(
+        get_persona_config("warren_buffett"), "EV", {"key_management": people})
+    return next(line for line in prompt.splitlines() if line.startswith("DOMINANT HOLDER"))
+
+
+@pytest.mark.parametrize("lines,told,never", [
+    ([(40, 10.0, 100.0)], "Pat Founder holds 8.0% ($800.0M).", "not established"),
+    ([], "What share of the company the PEOPLE listed hold is not known", "none holds 5%+")])
+def test_the_report_is_not_told_that_nobody_holds_five_percent(monkeypatch, lines, told, never):
+    """The founder has 8%. While nobody knows that, the insight must not be written from "none holds
+    5%+". For a company whose people hold no share at all it still is."""
+    people = _report(monkeypatch, _Adr(lines, held=80_000_000), None, adr=True).key_management_partial
+    assert told in _anchor(people) and never not in _anchor(people)
+    assert "none holds 5%+" in _anchor({"officers": [
+        {"name": "Data unavailable", "ownership": "—", "percent_owned": None}, {"ownership": "0"}, None]})
+
+
+def _ratio(*lines, splits=(), symbol="ACME", kind="S-Sale", expected=None):
+    """The rule on lines of (days ago, close of the US share, filed price)."""
+    lines = [(ago, filed, close) for ago, close, filed in lines]
+    closes = {_day(ago): close for ago, _, close in lines}
+    return common.read_ads_ratio(
+        _lines(lines, kind), common.close_lookup(closes.items()), splits, symbol, expected)
+
+
+@pytest.mark.parametrize("seen,ratio", [
+    *((n, n) for n in (1, 2, 3, 4, 5, 6, 7, 8, 10, 13, 15, 20, 25, 50, 100, 200, 400, 2000)),
+    (9.6, 10), (10.4, 10), (1.96, 2), (3.1, 3), (0.85, 1), (1.17, 1), (0.5, 0.5), (0.25, 0.25), (0.2, 0.2),
+    # Between two of them, or off one by what a US share can cost more than its shares at home.
+    (1.3, None), (1.6, None), (2.5, None), (5.5, None), (9.0, None), (11.0, None), (12.0, None), (0.6, None),
+    (0.47, None),
+    # One share each, filed in Hong Kong dollars, reais, kronor, yen and won.
+    (1 / 7.8, None), (1 / 5.3, None), (1 / 9.9, None), (1 / 155, None), (1 / 1400, None)])
+def test_the_ratio_is_a_number_of_shares_or_nothing(seen, ratio):
+    assert _ratio(*((ago, 100.0 * seen, 100.0) for ago in (10, 40, 90))) == ratio
+
+
+@pytest.mark.parametrize("kind,told", [
+    ("S-Sale", True), ("P-Purchase", True), ("F-InKind", True), ("S-Sale+OE", True), ("S-Sale+DIS", True),
+    ("M-Exempt", False), ("A-Award", False), ("G-Gift", False), ("X-InTheMoney", False), ("C-Conversion", False)])
+def test_only_a_market_price_tells_the_ratio(kind, told):
+    assert _ratio((10, 100.0, 10.0), (40, 100.0, 10.0), kind=kind) == (10.0 if told else None)
+
+
+def test_every_trade_day_has_one_vote():
+    days = [(ago, 100.0, 10.0) for ago in (30, 60, 90)]
+    assert _ratio(*[(50, 100.0, 20.0)] * 30, *days) == 10.0, "thirty tax lines of one day"
+    assert _ratio(*[(10, 100.0, 10.0)] * 2, (10, 100.0, 1000.0)) == 10.0, "a typing error"
+    # Two kinds of line side by side, some priced like the US share: nobody knows which counts what.
+    assert _ratio(*days, (40, 100.0, 100.0), (50, 100.0, 100.0)) is None
+    assert _ratio(*[(ago, 100.0, 100.0) for ago in (30, 60, 90)], (40, 100.0, 10.0), (50, 100.0, 10.0)) is None
+
+
+@pytest.mark.parametrize("old,new", [(1, 3), (2, 10), (1, 8), (10, 50), (10, 1)])
+def test_a_split_at_home_that_the_us_share_does_not_follow_is_seen_at_the_first_sale(monkeypatch, old, new):
+    """Japanese and Hong Kong companies split their shares and let the US share stand for more of them
+    (Toyota in 2021: two, then ten). No price of FMP's shows it. Twenty sale days said two and the next
+    six said ten: for months the chairman's new shares read five times too high."""
+    before = [(40 + 10 * n, 100.0 / old, 100.0) for n in range(20)]
+    for after in (1, 2, 6):         # the newest line first, as FMP sends them
+        fmp = _Adr([*((3 * n + 1, 100.0 / new, 100.0) for n in range(after)), *before])
+        page, reports, degraded, _ = _pat_everywhere(monkeypatch, fmp)
+        assert page is None and reports == [(None, "—")] * 2 and degraded == []
+    # The same odd day among the older ones is somebody's mistake.
+    assert _ratio(*((ago, 100.0, filed) for ago, filed, _ in before), (35, 100.0, 100.0 / new),
+                  (30, 100.0, 100.0 / old)) == old
+
+
+@pytest.mark.parametrize("jump,ratio", [(1.25, 10.0), (0.8, 10.0), (4 / 3, None), (0.75, None)])
+def test_the_newest_sale_may_be_of_a_day_the_stock_jumped(jump, ratio):
+    """Shares withheld at the close before a day of +25% emptied the whole list until the next sale. A
+    4-for-3 split at home still shows."""
+    newest = (5, 100.0 * jump, 10.0)
+    assert _ratio(newest, *((ago, 100.0, 10.0) for ago in (30, 60))) == ratio
+    # It is the only day with that much room.
+    assert _ratio((5, 100.0, 10.0), (30, *newest[1:]), (60, 100.0, 10.0)) is None
+    # Two in a row are no jump: for a year of sales after a 5-for-4 at home, 12.5 would have read ten.
+    older = [(ago, 100.0, 10.0) for ago in range(30, 330, 15)]
+    assert _ratio(newest, *older) == ratio and _ratio(newest, (12, *newest[1:]), *older) is None
+
+
+def test_an_earlier_reading_holds_until_a_line_says_otherwise():
+    lines = [(ago, 100.0, 10.0) for ago in (10, 40, 90)]
+    assert [_ratio(*lines, expected=was) for was in (10.0, 1.0, 2.0, None)] == [10.0, None, None, 10.0]
+    assert [_ratio(expected=was) for was in (10.0, 1.0, None)] == [10.0, 1.0, None]
+    assert _ratio((10, 100.0, 62.0), expected=10.0) is None
+
+
+def test_a_part_of_a_share_needs_three_trade_days():
+    """A price in another currency can look like a half or a fifth, and the amounts would be too high."""
+    days = [(ago, 50.0, 100.0) for ago in (10, 40, 90)]
+    assert (_ratio(*days), _ratio(*days[:2]), _ratio(*days[:2] * 9)) == (0.5, None, None)
+    assert _ratio(*((ago, 51.5, 100.0) for ago in (10, 40, 90))) is None
+
+
+def test_a_line_from_before_the_last_year_tells_nothing():
+    assert _ratio((400, 100.0, 10.0)) is None and _ratio((400, 100.0, 50.0), (10, 100.0, 10.0)) == 10.0
+
+
+@pytest.mark.parametrize("junk", [None, "", 0.0, -5.0, NAN, INF, "x", True])
+def test_a_price_that_is_none_tells_nothing(junk):
+    assert _ratio((10, 100.0, junk)) is None and _ratio((10, junk, 10.0)) is None
+    assert _ratio((10, 100.0, junk), (20, 100.0, 10.0)) == 10.0
+    assert common.read_ads_ratio(junk, common.close_lookup(()), None, None) is None
+
+
+@pytest.mark.parametrize("premium", [0.97, 1.03, 1.09, 1.2, 1.25, 1 / 31])
+def test_tsmcs_us_share_is_five_shares_whatever_it_costs(premium):
+    """It cost 3% to over 20% more than five shares in Taipei during 2026: read from the prices it
+    would be five, six or nothing. Nor do Taiwan dollars change it."""
+    lines = [(ago, 500.0 * premium, 100.0) for ago in (10, 40, 90)]
+    assert _ratio(*lines, symbol="TSM") == _ratio(*lines, symbol=" tsm ") == 5.0
+    assert _ratio(symbol="TSM") == 5.0
+    # Somebody whose lines are priced like the US share may have counted US shares.
+    assert _ratio(*((ago, 100.0, 100.0) for ago in (10, 40)), symbol="TSM") is None
+    assert _ratio(*lines, (50, 100.0, 100.0), symbol="TSM") == 5.0
+    assert _ratio(*lines, (50, 100.0, 100.0), (60, 100.0, 100.0), symbol="TSM") is None
+    # The number written down ends with a split in Taipei, or of the US share alone.
+    for now in (50.0, 10.0, 2.5):
+        assert _ratio(*lines, (5, 500.0 * max(premium, 0.97), 500.0 / now), symbol="TSM") is None
+
+
+@pytest.mark.parametrize("split", [2.0, 5.0, 10.0])
+def test_tsmcs_five_ends_with_a_split_of_its_us_share(monkeypatch, split):
+    """After a 5-for-1 the US share is one share. With the old five the founder's $160M read $32M."""
+    written = _day(100)
+    monkeypatch.setitem(common._ADS_KNOWN, "ACME", (5.0, written))
+    after = [(ago, 500.0 / split, 100.0) for ago in (10, 40, 90)]
+    for day, told in ((_day(95), None if split == 2.0 else 5.0 / split), (written, None), (_day(200), None)):
+        assert _ratio(*after, splits=[_split_row(day, split)], symbol="ACME") == told, "a number in use, or none"
+        assert _ratio(splits=[_split_row(day, split)], symbol="ACME") == (None if day > written else 5.0)
+    # On the morning of the split a stored page knows nothing of it. The lines do.
+    assert _ratio(*after, symbol="ACME", expected=5.0) is None
+    people, *_ = _with_the_real_looks(monkeypatch, _Unusual(split, adr=True))
+    assert people == {}
+    # A number written down needs no price. Without a history nobody looks for that split either.
+    async def down(*a, **k): raise FMPUnavailableException("503")
+
+    fmp = _Unusual(split, adr=True)
+    fmp.get_historical_prices = down
+    assert _with_the_real_looks(monkeypatch, fmp)[0] == {}
+
+
+def test_the_page_and_the_report_both_say_whose_ratio_they_ask_for(monkeypatch):
+    monkeypatch.setitem(common._ADS_KNOWN, "ACME", (5.0, _day(0)))
+    fmp = _Adr()
+    page, reports, *_ = _pat_everywhere(monkeypatch, fmp)
+    assert page == (1.6, 160.0) and reports == [(1.6, "$160.0M")] * 2
+    # Without a quote nobody knows that it is an ADR, but of one written down here.
+    async def down(t): raise FMPUnavailableException("503")
+
+    fmp.get_stock_price_quote = down
+    assert _with_the_real_looks(monkeypatch, fmp)[0] == {"Pat": (1.6, 0.0)}
+    monkeypatch.delitem(common._ADS_KNOWN, "ACME")
+    assert _with_the_real_looks(monkeypatch, fmp)[0] == {"Pat": (8.0, 0.0)}
+
+
+@pytest.mark.parametrize("ratio", [10.0, 2.0, 0.5, 0.1])
+def test_a_split_is_no_ratio_of_an_adr(monkeypatch, ratio):
+    """Sue sold before it at the old price, which is off its close as at an ADR. Here it is a split:
+    the old shares are restated, and nobody asks what a US share stands for."""
+    def never(*a, **k): raise AssertionError("not an ADR")
+
+    monkeypatch.setattr(hs, "read_ads_ratio", never)
+    monkeypatch.setattr(C, "read_ads_ratio", never)
+    fmp = _Unusual(ratio)
+    people, *_, degraded, page = _with_the_real_looks(monkeypatch, fmp)
+    assert people == {"Pat": (8.0, 800.0), "Ann": (8.0, 800.0), "Sue": (1.0, 100.0)} and degraded == []
+    assert (page.ownership_detail.is_adr, page.ownership_detail.ads_ratio) == (False, 1.0)
+    for held in (page, None):
+        told = _in_the_report(_report(monkeypatch, fmp, held))
+        assert {who: told[who][1:] for who in told} == {
+            "Pat": (pytest.approx(8.0), "$800.0M"), "Ann": (pytest.approx(8.0), "$800.0M"),
+            "Sue": (pytest.approx(1.0), "$100.0M")}
+
+
+@pytest.mark.parametrize("grown", [1.0, 1.25])
+@pytest.mark.parametrize("ratio", [10.0, 2.0, 0.5, 0.1])
+def test_a_split_of_an_adr_is_no_ratio_either(monkeypatch, ratio, grown):
+    """One US share is one share, and both split. Sue's old price beside today's closes reads like ten
+    shares each after a 1-for-10. The split is known, so her line says nothing; one from after it does,
+    be it of the split's own day."""
+    fmp = _Unusual(ratio, grown=grown, adr=True)
+    people, inst, largest, degraded, page = _with_the_real_looks(monkeypatch, fmp)
+    assert people == {} and page.ownership_detail.ads_ratio is None and degraded == []
+    # The report reads the ratio again. It knows that split from the page, and nothing to restate for it.
+    assert page.ownership_detail.share_splits == [] and page.ownership_detail.ads_splits
+    told = _in_the_report(_report(monkeypatch, fmp, page, adr=True))
+    assert told["Pat"] == ("8.0M", None, "—") and told["Ann"][1:] == (None, "—")
+    fmp.trades.append(_filed("Later Lou", str(fmp.first), 1_000_000 * ratio, fmp.now, "General Counsel"))
+    people, *also, degraded, page = _with_the_real_looks(monkeypatch, fmp)
+    assert (people["Ann"], people["Lou"]) == ((8.0 / grown, 800.0), (1.0 / grown, 100.0)) and degraded == []
+    # Nobody's ordinary shares are restated: Pat's stay those of before the split, as they were filed.
+    assert people.get("Pat", (0.8 / grown, 80.0)) == (
+        pytest.approx(8.0 / ratio / grown), pytest.approx(800.0 / ratio))
+    # FMP's percentages of its 13F holders stay around a split of an ADR, as they did.
+    assert (inst, largest) == tuple(also) == (70.0, 9.0)
+    ann = [_in_the_report(_report(monkeypatch, fmp, held, adr=True))["Ann"][1:] for held in (page, None)]
+    # A report never looks for an ADR's splits. Without the page's answer it has two prices, and no ratio.
+    assert ann == [(pytest.approx(8.0 / grown), "$800.0M"), (None, "—")]
+
+
+def test_an_adrs_split_of_today_that_no_second_figure_confirms_is_not_kept(monkeypatch):
+    """The company's count is still the old one and no 13F holder is listed: the insiders' count may not
+    have split yet. As at any other company, the next opening asks again."""
+    for adr in (True, False):
+        fmp = _Unusual(10.0, days=0, filers=0, adr=adr, late=("count",))
+        assert _with_the_real_looks(monkeypatch, fmp)[3] == ["Insider share basis"], adr
+
+
+@pytest.mark.parametrize("ratio", [10, 4])
+def test_a_us_share_that_becomes_more_shares_changes_nobodys_stake(monkeypatch, ratio):
+    """A company whose US share got too cheap makes it stand for ten shares instead of one. FMP shows
+    a 1-for-10 split, and the 13F day's count is ten times today's: nobody at home has fewer shares."""
+    fmp = _Unusual(1 / ratio, adr=True)
+    fmp.trades = [t for t in fmp.trades if "Ann" not in t["reportingName"]]
+    fmp.trades.append(_filed("Later Lou", str(fmp.session), 1_000_000, 100.0, "General Counsel"))
+    for page, reports, degraded, answer in [_pat_everywhere(monkeypatch, fmp)]:
+        assert page == (8.0, 800.0) and reports == [(pytest.approx(8.0), "$800.0M")] * 2 and degraded == []
+        assert answer.ownership_detail.ads_ratio == ratio
+        assert answer.ownership_detail.percent_base == pytest.approx(100e6)
+
+
+@pytest.mark.parametrize("unpriced", [False, True])
+@pytest.mark.parametrize("ratio", [10.0, 1.0, None])
+def test_a_ratio_read_while_the_look_for_a_split_failed_is_not_kept(monkeypatch, ratio, unpriced):
+    """A split nobody could look for reads like a ratio of ten, or hides it. The page is shown, and the
+    next opening asks again."""
+    async def lost(*a): return None
+
+    monkeypatch.setattr(CorporateActionsService, "get_running_split_rows", lost)
+    fmp = _Adr([(20, 100.0 / ratio, 100.0)] if ratio else [])
+    fmp.trades += _lines([(10, 0.0, 0)], who="Nopriced Ned") if unpriced else []
+    people, *_, degraded, page = _with_the_real_looks(monkeypatch, fmp)
+    assert people.get("Pat") == ((8.0 / ratio, 800.0 / ratio) if ratio else None)
+    assert degraded == ["Insider share basis"]
+
+
+def _look_lost(fmp):
+    """FMP does not send the closes as they traded: nobody can look for a split."""
+    async def down(*a, **k): raise FMPUnavailableException("503")
+
+    fmp.get_historical_prices_non_split_adjusted = down
+    return fmp
+
+
+def _held_back(out):
+    return "share_splits:unconfirmed" in out.degraded_sections
+
+
+@pytest.mark.parametrize("sign", ["both", "count", "price", "neither"])
+@pytest.mark.parametrize("stood,ratio,home,sold", [
+    (1, 0.1, False, False), (1, 0.25, False, True), (10, 5.0, False, False), (1, 0.1, True, False),
+    (10, 5.0, True, False)])
+def test_a_split_nobody_could_look_for_gives_no_figure(monkeypatch, stood, ratio, home, sold, sign):
+    """The US share, which ``stood`` for one share, comes to stand for ten, or both split 1-for-10
+    (``home``), and FMP does not answer the look for it. Filed prices from before read ten to one either
+    way: 8% of the company stood at 0.8% in the paid report, for every buyer of the day. The company's
+    count gives it away, or the price its 13F filers used. Either can be missing or days late, and
+    with ``neither`` nobody can say that there was none."""
+    fmp = _look_lost(_Unusual(ratio, adr=True, filers=0 if sign in ("count", "neither") else 4,
+                              late=("count",) if sign in ("price", "neither") else ()))
+    fmp.trades = [{**t, "price": t["price"] / stood} for t in fmp.trades if "Ann" not in t["reportingName"] or home]
+    if sold:
+        fmp.trades.append(_filed("Later Lou", str(fmp.session), 1_000_000, 100.0, "General Counsel"))
+    people, *_, degraded, page = _with_the_real_looks(monkeypatch, fmp)
+    assert people == {} and "Insider share basis" in degraded
+    assert page.ownership_detail.ads_ratio is page.ownership_detail.percent_base is None
+    out = _report(monkeypatch, fmp, page, adr=True)
+    assert _in_the_report(out)["Pat"] == ("8.0M", None, "—")
+    # A dash is right for every buyer. At some stocks the look may fail on every build, and a report
+    # that is its buyer's alone is written and paid for anew each time.
+    assert not _held_back(out)
+
+
+@pytest.mark.parametrize("stored", [False, True])
+@pytest.mark.parametrize("lost", ["get_historical_prices", "get_insider_trades_since"])
+def test_a_page_that_lost_more_than_the_look_hands_no_all_clear_to_the_report(monkeypatch, lost, stored):
+    """One outage took its price history too, or its insiders' rows. It had no ratio of its own to doubt,
+    and told the report that nothing had split. That one read ten to one from a price of before both
+    shares split 1-for-10: Ann's 8% stood at 0.8%. Without a history nobody looks at the running quarter
+    at all, whatever is ``stored`` of the quarters before it."""
+    async def down(*a, **k): raise FMPUnavailableException("503")
+    async def none_found(*a, **k): return []
+
+    if stored:
+        monkeypatch.setattr(CorporateActionsService, "get_split_rows", none_found)
+    fmp = _look_lost(_Unusual(0.1, adr=True))
+    setattr(fmp, lost, down)
+    people, *_, page = _with_the_real_looks(monkeypatch, fmp)
+    told = _in_the_report(_report(monkeypatch, _Unusual(0.1, adr=True), page, adr=True))
+    assert people == {} and (told["Pat"], told["Ann"]) == (("8.0M", None, "—"), ("800K", None, "—"))
+
+
+@pytest.mark.parametrize("lines,price,count,held,told", [
+    (TOYOTA, 222.43, 1_178_887_740, 24_459_830, (0.2075, 544.059999)), (SONY, 26.39, 5_872_000_000, 663_130, (0.0113, 17.500001))])
+def test_a_failed_look_alone_blanks_no_adr(monkeypatch, lines, price, count, held, told):
+    """It can fail for a moment, and at some stocks on every build."""
+    fmp = _look_lost(_Adr(lines, price, count, held))
+    people, *_, degraded, page = _with_the_real_looks(monkeypatch, fmp)
+    assert people["Pat"] == told and "Insider share basis" in degraded
+    out = _report(monkeypatch, fmp, page, adr=True)
+    assert _in_the_report(out)["Pat"][1] == pytest.approx(told[0], abs=5.1e-5) and not _held_back(out)
+    # But where the quote counts other shares than the history, by no split with a name.
+    fmp.quote.update(price=price * 1.37, previousClose=price * 1.37, marketCap=price * 1.37 * count)
+    assert _with_the_real_looks(monkeypatch, fmp)[0] == {}
+
+
+def test_a_split_that_one_look_found_explains_the_count(monkeypatch):
+    """The look at the two years before failed. The one at the running quarter found the 1-for-10, and
+    beside it the company's count and the filers' price say that there was no other."""
+    async def lost(*a, **k): return None
+
+    monkeypatch.setattr(CorporateActionsService, "get_split_rows", lost)
+    fmp = _Unusual(0.1, adr=True, days=3)
+    fmp.trades.append(_filed("Later Lou", str(fmp.session), 100_000, 1000.0, "General Counsel"))
+    people, *_, degraded, page = _with_the_real_looks(monkeypatch, fmp)
+    assert page.ownership_detail.ads_splits and "Insider share basis" in degraded
+    assert (people["Ann"], people["Lou"]) == ((8.0, 800.0), (1.0, 100.0))
+
+
+def test_a_split_from_before_the_13f_day_is_in_both_counts(monkeypatch):
+    """The look at the two years before found it, the one at the running quarter failed. The 13F
+    filers and the company both count the shares of after it: nothing is left to explain."""
+    async def older(*a, **k): return [{"date": _day(200), "numerator": 5, "denominator": 1}]
+
+    monkeypatch.setattr(CorporateActionsService, "get_split_rows", older)
+    fmp = _look_lost(_Adr(TOYOTA, price=222.43, count=1_178_887_740, held=24_459_830))
+    people, *_, degraded, page = _with_the_real_looks(monkeypatch, fmp)
+    assert page.ownership_detail.ads_splits and "Insider share basis" in degraded
+    assert people["Pat"] == (0.2075, 544.059999)
+
+
+def test_a_report_beside_a_page_without_a_quote_reads_the_ratio_itself(monkeypatch):
+    """The quote says whether it is an ADR. Without one the page does not know, and is not kept."""
+    async def down(t): raise FMPUnavailableException("503")
+
+    fmp = _Adr(TOYOTA, price=222.43, count=1_178_887_740, held=24_459_830)
+    fmp.get_stock_price_quote = down
+    people, *_, degraded, page = _with_the_real_looks(monkeypatch, fmp)
+    assert page.ownership_detail.is_adr is None and "Quote" in degraded
+    assert people == {}, "it read 2.0748%: filed prices a tenth of the closes are no US company's"
+    assert _in_the_report(_report(monkeypatch, fmp, page, adr=True))["Pat"] == (
+        "24.5M", pytest.approx(0.207482, abs=1e-6), "$544.1M")
+    # No filed price speaks against it: as before, whether it is an ADR or not.
+    for lines in (SONY, []):
+        other = _Adr(lines, price=26.39, count=5_872_000_000, held=663_130)
+        other.get_stock_price_quote = down
+        people, *_, page = _with_the_real_looks(monkeypatch, other)
+        assert people["Pat"] == (0.0113, 0.0)
+        # The report's own profile knows that it is one, and no sale tells its ratio.
+        told = _in_the_report(_report(monkeypatch, other, page, adr=True))["Pat"]
+        assert told == (("663K", pytest.approx(0.011293, abs=1e-6), "$17.5M") if lines else ("663K", None, "—"))
+    # Sue's sale of before a split that the looks found says nothing either.
+    split = _Unusual(10.0)
+    split.get_stock_price_quote = down
+    assert _with_the_real_looks(monkeypatch, split)[0]["Pat"] == (8.0, 0.0)
+
+
+@pytest.mark.parametrize("look", [True, False])
+@pytest.mark.parametrize("lines,price,count,held,told", [
+    (TOYOTA, 222.43, 1_178_887_740, 24_459_830, ("24.5M", pytest.approx(0.207482, abs=1e-6), "$544.1M")),
+    (SONY, 26.39, 5_872_000_000, 663_130, ("663K", pytest.approx(0.011293, abs=1e-6), "$17.5M"))])
+def test_a_report_beside_a_page_without_prices_reads_the_ratio_itself(
+        monkeypatch, lines, price, count, held, told, look):
+    """A page whose price history did not load can read no ratio, nor ask the price of the 13F day. That
+    says nothing about the company, whose count is still that of the 13F day."""
+    async def down(*a, **k): raise FMPUnavailableException("503")
+
+    fmp = _Adr(lines, price, count, held) if look else _look_lost(_Adr(lines, price, count, held))
+    fmp.get_historical_prices = down
+    people, *_, degraded, page = _with_the_real_looks(monkeypatch, fmp)
+    assert people == {} and "Historical prices" in degraded
+    assert _in_the_report(_report(monkeypatch, _Adr(lines, price, count, held), page, adr=True))["Pat"] == told
+
+
+@pytest.mark.parametrize("old,new,split", [
+    (1, 10, 0.1), (1, 4, 0.25), (10, 2, 5.0), (5, 1, 5.0),      # the US share stands for another number
+    (1, 1, 10.0), (10, 10, 10.0), (10, 10, 0.5)])               # it still does not: both shares split
+def test_a_page_of_the_evening_before_gives_no_old_ratio_to_the_report(monkeypatch, old, new, split):
+    """Overnight a US share of $100 comes to stand for ten shares instead of one, and costs $1,000. With
+    the stored page's "one" the founder's $800M read $8.0B in the paid report, for every buyer of the
+    day. Or both shares split: then the old number is right and his old count is not."""
+    filed = [(ago, 100.0 / old, 100.0) for ago in (20, 50, 90)]
+    page = _with_the_real_looks(monkeypatch, _Adr(filed))[-1]
+    assert page.ownership_detail.ads_ratio == old
+    same_day = _in_the_report(_report(monkeypatch, _Adr(filed), page, adr=True))["Pat"]
+    assert same_day == ("8.0M", pytest.approx(8.0 / old), C._format_currency_short(800e6 / old))
+    morning = _Adr([(ago, price, 100.0 / split) for ago, price, _ in filed], 100.0 / split, 100e6 * split)
+    out = _report(monkeypatch, morning, page, adr=True)
+    assert _in_the_report(out)["Pat"] == ("8.0M", None, "—") and _held_back(out)
+    # No line of its own says otherwise: the stored number stands, for this buyer alone.
+    morning.trades = morning.trades[:1]
+    assert _held_back(_report(monkeypatch, morning, page, adr=True))
+    assert not _held_back(_report(monkeypatch, _Adr(filed), page, adr=True))
+
+
+def test_a_stored_page_hands_its_ratio_to_the_report(monkeypatch):
+    """The detail is not sent to the app, so the row of the 24 hours carries it beside the answer. The
+    day's filings have changed since; page and report still agree."""
+    fmp = _Adr([(ago, 10.0, 100.0) for ago in (20, 50, 90)])
+    page = _with_the_real_looks(monkeypatch, fmp)[-1]
+    store = _FakeSupabase()
+    _wired(fmp, store)._upsert_supabase_cache_safe("ACME", page)
+    row = {"response_json": json.loads(json.dumps(store.upserts[0]["response_json"])),
+           "cached_at": datetime.now(timezone.utc).isoformat()}
+    stored = _wired(fmp, _FakeSupabase(row))._check_supabase_cache("ACME")
+    assert (stored.ownership_detail.is_adr, stored.ownership_detail.ads_ratio) == (True, 10.0)
+    fmp.trades = fmp.trades[:1]
+    assert _in_the_report(_report(monkeypatch, fmp, stored, adr=True))["Pat"][1:] == (pytest.approx(0.8), "$80.0M")
+
+
+@pytest.mark.parametrize("filed,percent,ratio,told", [
+    (60_000_000, 6.0, 10.0, ("5%+ Owner", "60.0M", 6.0, 6.0, "$600.0M")),
+    # 6% if it counted US shares. Or 6% of a share class with a tenth of the company.
+    (6_000_000, 6.0, 10.0, ("Shareholder", "6.0M", None, None, "—")),
+    # At two to one a class of half the company is nothing rare: this read 120.0M, 12% and $6.0B.
+    (12_000_000, 12.0, 2.0, ("5%+ Owner", "12.0M", None, None, "—")),
+    # The founder holds all of class B, a fifth of the company: this read 100% of it.
+    (100_000_000, 100.0, 5.0, ("10% Owner", "100.0M", None, None, "—")),
+    (8_000_000, 8.0, 0.5, ("5%+ Owner", "8.0M", None, None, "—")),
+    # More than the 50M shares there are, but not when it counts US shares, of half a share each.
+    (60_000_000, 60.0, 0.5, ("10% Owner", "60.0M", None, None, "—")),
+    # A percent that fits neither is an old one, or a class's. 30M US shares filed as 48% read 3% and
+    # $300M for the 30% and $3.0B they are. Nor is a filing without one a proof of what it counts.
+    (30_000_000, 48.0, 10.0, ("Shareholder", "30.0M", None, None, "—")),
+    (60_000_000, 25.0, 10.0, ("5%+ Owner", "60.0M", None, None, "—")),
+    (60_000_000, None, 10.0, ("5%+ Owner", "60.0M", None, None, "—")),
+    # At one to one there is nothing to mistake, as at any other company.
+    (12_000_000, 24.0, 1.0, ("10% Owner", "12.0M", None, 12.0, "$1.2B")),
+    # Nobody knows the ratio: what the filing itself says, and no value.
+    (6_000_000, 6.0, None, ("5%+ Owner", "6.0M", 6.0, None, "—"))])
+@pytest.mark.parametrize("listed", [False, True])
+def test_a_13g_whose_percent_fits_only_us_shares_gives_no_figure(filed, percent, ratio, told, listed):
+    """100M US shares at $100. Nothing in such a filing says which shares it counts, or that its percent
+    is that of one class: the count stands as filed. Also for the founder the officers' list knows with a
+    small balance of their own."""
+    roster = [_r("Ann Lee", "officer: Chief Executive Officer", 2_000_000)]
+    roster += [_r("Pat Founder", "director", 1_000)] if listed else []
+    people = C._build_key_management(
+        roster, {"ceo": "Ann Lee"}, 100.0, beneficial_owners=[_f("Pat Founder", filed, percent)],
+        shares_outstanding=100e6, symbol="ACME", today=date(2026, 12, 31), company_shares=100e6,
+        ads_ratio=ratio)
+    (pat,) = people["top_holders"]
+    figures = ("ownership", "percent_ownership", "percent_owned", "ownership_value")
+    assert tuple(pat[name] for name in figures) == told[1:]
+    assert pat["title"] == ("director" if listed else told[0])
+    # Nor is the insight handed a dash for a figure.
+    unsure = f"Pat Founder holds ({told[1]} shares), but the share of the company is not certain"
+    assert (unsure in _anchor(people)) == (told[2:4] == (None, None)) and "(—)" not in _anchor(people)
+
+
+@pytest.mark.parametrize("own", [None, 1_000, 40_000_000])
+@pytest.mark.parametrize("pat,count", [((30_000_000, 30.0), "30.0M"), ((51_000_000, None), "51.0M")])
+def test_beside_a_filing_that_does_not_show_what_it_counts_nobody_leads(pat, count, own):
+    """Pat's 30M US shares are 30% of the company. Read as ordinary ones, 3%. Without a figure the
+    founder fell off the card behind three holders of 5% to 6%, and one of those was introduced to the
+    insight as the dominant holder. So did one whose ``own`` balance, in ordinary shares, is a larger
+    number: 40M of them are 4%."""
+    roster = [_r("Ann Lee", "officer: Chief Executive Officer", 2_000_000)]
+    roster += [_r("Pat Founder", "director", own)] if own else []
+    people = C._build_key_management(
+        roster, {"ceo": "Ann Lee"}, 100.0,
+        beneficial_owners=[_f("Bob Smaller", 60_000_000, 6.0), _f("Cat Third", 55_000_000, 5.5),
+                           _f("Dan Fourth", 52_000_000, 5.2), _f("Pat Founder", *pat),
+                           # At most 0.3% in US shares: not listed, as at any other company.
+                           _f("Eve Tiny", 300_000, 7.0)],
+        shares_outstanding=100e6, symbol="ACME", today=date(2026, 12, 31), company_shares=100e6, ads_ratio=10.0)
+    assert [(p["name"], p["percent_owned"]) for p in people["top_holders"]] == [
+        ("Pat Founder", None), ("Bob Smaller", 6.0), ("Cat Third", 5.5)]
+    assert {frozenset(p) for p in people["top_holders"]} == {frozenset(people["officers"][0])}
+    told = _anchor(people)
+    assert f"Pat Founder holds ({count} shares), but" in told and "Bob" not in told
+    assert "Nor call anybody else the largest or dominant holder." in told
+
+
+def _leaders(owners, own=None, count=100e6, **adr):
+    """Key Management at $100 per US share, beside Ann's 2M shares and an ``own`` balance of Pat's."""
+    return C._build_key_management(
+        [_r("Ann Lee", "officer: Chief Executive Officer", 2_000_000), _r("Pat Founder", "director", own),
+         _r("Gus Seventh", "director", 0)], {"ceo": "Ann Lee"}, 100.0, beneficial_owners=owners,
+        shares_outstanding=count, symbol="ACME", today=date(2026, 12, 31), company_shares=count, **adr)
+
+
+def test_a_filing_that_is_too_small_or_too_large_in_either_count_is_an_old_one():
+    """30M shares, 300M if they are US shares, beside Pat's own 400M. And 120M of a company that has 50M,
+    or 60M if they are US shares."""
+    people = _leaders([_f("Pat Founder", 30_000_000, 30.0)], own=400_000_000, ads_ratio=10.0)
+    assert people["top_holders"] == [] and [
+        (p["percent_owned"], p["ownership_value"]) for p in people["officers"] if "Pat" in p["name"]] == [(40.0, "$4.0B")]
+    assert _leaders([_f("Pat Founder", 120_000_000, 60.0)], ads_ratio=0.5)["top_holders"] == []
+
+
+def test_a_larger_stake_that_shows_what_it_counts_keeps_the_lead():
+    """Eve's 1.5M shares are 1.5% at the most, whatever part of a class the form says. They silenced Pat's
+    30%."""
+    people = _leaders([_f("Eve Tiny", 1_500_000, 5.5), _f("Pat Founder", 300_000_000, 30.0)], ads_ratio=10.0)
+    assert [(p["name"], p["percent_ownership"]) for p in people["top_holders"]] == [
+        ("Pat Founder", 30.0), ("Eve Tiny", None)]
+    assert "Pat Founder holds 30.0% ($3.0B)" in _anchor(people) and "Eve" not in _anchor(people)
+
+
+@pytest.mark.parametrize("shares,value,place", [(30_000_000, "$3.0B", 1), (80_000_000, "$8.0B", 0)])
+def test_at_any_other_company_a_holder_of_one_class_takes_nobodys_lead(shares, value, place):
+    """Pat files 30M or 80M shares as 30% of one class. Everybody can count them, 3% or 8% of the company:
+    its card and its insight stay as they were. Nor does Gus go first, whose form says 9.9% and four
+    shares."""
+    people = _leaders([_f("Gus Seventh", 4, 9.9), _f("Pat Founder", shares, 30.0),
+                       _f("Bob Smaller", 60_000_000, 6.0)], count=1e9)
+    expected = [("Bob Smaller", 6.0, "$6.0B"), ("Gus Seventh", None, "$400")]
+    expected.insert(place, ("Pat Founder", None, value))
+    assert [(p["name"], p["percent_ownership"], p["ownership_value"]) for p in people["top_holders"]] == expected
+    assert "Bob Smaller holds 6.0% ($6.0B)" in _anchor(people)
 
 
 # ── a split of the running quarter: one look per stock and trading day ─────────────────

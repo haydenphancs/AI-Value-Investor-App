@@ -511,7 +511,8 @@ def test_rows_land_as_rows():
     ((object(), ["Insider trading"]), "holders_response:Insider trading"),
     (ValueError("Invalid ticker symbol: 'BRK.B'"), None),   # repeats on every rebuild
     (FMPNotEntitledException("not on the plan"), None),
-    ((object(), ["Historical prices", "Quote"]), "holders_response:Historical prices"),
+    ((object(), ["Historical prices", "Inst ownership summary"]), "holders_response:Historical prices"),
+    ((object(), ["Quote"]), "holders_response:Quote"),   # the largest holder's percentage needs it
     ((object(), "garbage"), "holders_response:status_malformed"),
     (object(), "holders_response:status_unknown"),
     (RuntimeError("boom"), "holders_response:RuntimeError"),
@@ -610,6 +611,8 @@ class _FMP:
 
 class _CA:
     async def get_split_rows(self, *a, **k): return []
+    async def get_running_split_rows(self, *a, **k): return []
+    async def get_unusual_split_rows(self, *a, **k): return [], []
     async def has_unclassified_adjustment(self, *a, **k): return False
 
 
@@ -672,7 +675,7 @@ async def test_holders_counts_nyax_through_the_real_build_and_persists_it():
     # the Top 10 Insiders from those holdings (one roster with chat and the report); v9
     # (2026-12-21) the breakdown carries `insiders_unknown`; v10 (2026-12-27) the Congress total
     # and chart count the same 365 days; v12 (2026-12-31) one kind of share after a split.
-    assert svc.supabase.upserts and svc.supabase.upserts[0]["response_json"]["payload_version"] == 12
+    assert svc.supabase.upserts and svc.supabase.upserts[0]["response_json"]["payload_version"] == 13
     # a 5-minute hit reports the same (clean) status
     assert (await svc.get_holders_with_status("NYAX"))[1] == []
 

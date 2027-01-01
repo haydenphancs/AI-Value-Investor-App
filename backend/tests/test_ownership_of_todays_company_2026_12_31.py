@@ -1,0 +1,2197 @@
+"""An ownership percentage is a share of the company as it is today (all but the insiders' total,
+which is 100% minus FMP's free float), and a stock split of the running quarter is known the day it
+takes effect. Both decided by the owner, 2026-12-31.
+
+* FMP divides a 13F holding by a share count of its own. For 11 of 84 companies that count was far
+  below the company's: NuScale's institutions read 152%, so "unknown", and its largest holder 17.1%
+  on 6.8% of the shares. Tesla, Scotiabank, IonQ, Archer and Devon read 20% to 39% too much.
+* After a split the filed shares AND FMP's count are from before it. Sandisk's percentages need no
+  repair although its count reads an eighth of today's: the old shares over today's count would be
+  ten times too small.
+* Only a filed price could make a look-up reach the running quarter: a director whose last filing
+  was an award from before a split of last month stood with a tenth of the shares.
+* In a split's first days FMP changes its prices, its history and the company's count at different
+  times. No figure may be off by the split, whichever comes first.
+
+The figures are FMP's own answers of December 31, 2026.
+"""
+from __future__ import annotations
+
+import ast
+import asyncio
+import dataclasses
+import inspect
+import json
+import math
+from datetime import date, datetime, timedelta, timezone
+from fractions import Fraction
+
+import pytest
+
+from app.integrations.fmp import FMPUnavailableException
+from app.services import _insider_common as common
+from app.services import chat_ownership_tool as cot
+from app.services import corporate_actions_service as cas
+from app.services import free_float as ff
+from app.services import holders_service as hs
+from app.services import ownership_snapshot_service as oss
+from app.services import price_service as prices
+from app.services.agents import ticker_report_data_collector as C
+from app.services.corporate_actions_service import (
+    CorporateActionsService, effective_window_for_quarter,
+)
+from app.services.free_float import ownership_count, ownership_scale
+from app.services.holders_service import HoldersService, _institutions_of_today
+from app.utils.market_hours import previous_trading_day, session_trading_date
+from app.utils.period_labels import latest_filed_13f_quarter
+from test_app_check_2026_12_31_ownership import (
+    _Actions, _Split, _cold, _day, _filed, _AS_FILED, _IN_TODAYS_SHARES, _NUSCALE,  # noqa: F401
+)
+from test_app_check_fixes_2026_12_27 import _freeze
+from test_chat_ownership_blocks import _serve
+from test_holders_institutional_plausibility import _FMP, _wired
+from test_price_alert_splits import MEASURED
+from test_report_key_management_2026_12_20 import _f, _r
+
+
+@pytest.fixture(autouse=True)
+def _no_split_memory(monkeypatch):
+    monkeypatch.setattr(cas, "_cache", {})
+    monkeypatch.setattr(cas, "_inflight", {})
+
+
+NAN, INF = float("nan"), float("inf")
+SMR_COMPANY = 410_568_229.0
+#: symbol → (FMP's percentage, the 13F shares behind it, the company's own count, the right one)
+SHORT = {
+    "SMR": (152.0494, 248_953_018, SMR_COMPANY, 60.6),
+    "TSLA": (51.9395, 1_681_282_650, 3_952_757_946, 42.5),
+    "BNS": (61.7798, 538_643_564, 1_210_212_001, 44.5),
+    "IONQ": (49.3332, 181_378_622, 462_881_896, 39.2),
+    "ACHR": (49.9019, 390_083_250, 937_864_000, 41.6),
+    "DVN": (107.2843, 1_005_253_971, 1_139_710_000, 88.2),
+}
+
+
+# ── the rule ───────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("symbol", SHORT)
+def test_a_percentage_of_too_few_shares_becomes_a_share_of_the_company(symbol):
+    percent, shares, company, right = SHORT[symbol]
+    scale = ownership_scale(ownership_count(shares, percent), company)
+    assert percent * scale == pytest.approx(shares / company * 100)
+    assert round(percent * scale, 1) == right
+
+
+@pytest.mark.parametrize("percent,shares,company", [
+    (42.585, 917_563_463, 2_122_649_350),     # Berkshire: the whole company, not the listed class
+    (124.4, 66_655_856, 53_581_878),          # Wolfspeed: a wrong total on the RIGHT count
+    (70.0, 70e6, 96e6),                       # 4% off: a quarter's average is never today's count
+    (50.0, 60e6, 100e6),                      # Lucid's way round: a little too low is left alone
+    (60.0, 216e6, 100e6),                     # a reverse split the company's count already has
+])
+def test_a_percentage_that_fits_the_company_stays_as_sent(percent, shares, company):
+    assert ownership_scale(ownership_count(shares, percent), company) is None
+
+
+@pytest.mark.parametrize("counted,company,factor,scale", [
+    (90.0, 100.0, 1.0, None), (89.9, 100.0, 1.0, 0.899),        # the limit
+    (13.0, 100.0, 10.0, None),     # Sandisk: shares and count both from before a 10-for-1 split
+    (4.0, 100.0, 10.0, 0.4),       # NuScale, had it split since
+    (100.0, 100.0, 10.0, None),    # the split is not in the company's count yet
+    (100.0, 100.0, 0.1, None),     # nor a reverse one
+    (100.0, 10.0, 0.1, None),      # a reverse split known to both
+    (40.0, 10.0, 0.1, 0.4),        # NuScale after a 1-for-10
+])
+def test_a_split_is_no_growth_of_the_company(counted, company, factor, scale):
+    assert ownership_scale(counted, company, factor) == (
+        None if scale is None else pytest.approx(scale))
+
+
+@pytest.mark.parametrize("bad", [None, 0, -1, NAN, INF, "x", "", True, [], 10 ** 400])
+def test_anything_unknown_changes_nothing(bad):
+    assert ownership_count(bad, 5.0) is None and ownership_count(5.0, bad) is None
+    assert ownership_scale(bad, 100.0) is None
+    assert ownership_scale(10.0, bad) is None
+    assert ownership_scale(10.0, 100.0, bad) is None
+
+
+# ── the 13F rows ───────────────────────────────────────────────────────────────────────
+
+def _holders(shares_of_fmp, price, *named):
+    """13F rows as FMP sends them: whole shares, four decimals, sorted by percentage."""
+    return [{"investorName": name, "ownership": percent, "sharesNumber": round(percent * shares_of_fmp / 100),
+             "marketValue": round(percent * shares_of_fmp / 100) * price} for name, percent in named]
+
+
+def _nuscale_holders():
+    """NuScale's Top 10, on the 163.7M shares FMP divided by, at $7.90 on September 30."""
+    return _holders(163_731_693, 7.90, ("VAN ECK", 17.1295), ("BLACKROCK", 16.9131), ("MIRAE", 14.395),
+                    ("VANGUARD CAPITAL", 11.2881), ("VANGUARD PORTFOLIO", 10.5402),
+                    ("MORGAN STANLEY", 8.5075), ("GEODE", 5.6314), ("STATE STREET", 5.088),
+                    ("UBS", 4.828), ("MAREX", 4.7939))
+
+
+def _summary(symbol="SMR", **more):
+    percent, shares, _, _ = SHORT[symbol]
+    return {"cik": "0000320193", "ownershipPercent": percent, "numberOf13Fshares": shares, **more}
+
+
+def test_every_holder_of_nuscale_is_a_share_of_the_company():
+    sent = _nuscale_holders()
+    kept = json.dumps(sent)
+    rows, short = _institutions_of_today(sent, _summary(), SMR_COMPANY, 1.0)
+    assert short is True and json.dumps(sent) == kept, "FMP's rows are shared: never changed"
+    for row in rows:
+        assert row["ownership"] == pytest.approx(row["sharesNumber"] / SMR_COMPANY * 100, abs=1e-3)
+    assert round(rows[0]["ownership"], 1) == 6.8
+
+
+@pytest.mark.parametrize("factor,company", [(1.0, None), (1.0, 0.0), (None, SMR_COMPANY)])
+def test_without_a_count_or_a_split_answer_the_rows_stay_as_sent(factor, company):
+    sent = _nuscale_holders()
+    rows, short = _institutions_of_today(sent, _summary(), company, factor)
+    assert short is False and all(a is b for a, b in zip(rows, sent))
+
+
+def _sandisk_holders():
+    """Before a 10-for-1 split: FMP's count and the shares agree, but for one row."""
+    rows = _holders(146_000_000, 1_739.9, ("BLACKROCK", 8.669), ("VANGUARD", 7.2), ("STATE STREET", 4.1),
+                    ("FMR", 3.3), ("GEODE", 2.2))
+    return [*rows, {"investorName": "MORGAN STANLEY", "ownership": 14.42, "sharesNumber": 2_649_332,
+                    "marketValue": 2_649_332 * 1_739.9}]
+
+
+@pytest.mark.parametrize("factor", [10.0, None])
+def test_sandisk_stays_and_its_one_impossible_row_is_repaired(factor):
+    sent = _sandisk_holders()
+    rows, short = _institutions_of_today(
+        sent, {"ownershipPercent": 75.0, "numberOf13Fshares": 109_500_000}, 1_138_300_000.0, factor)
+    assert short is False and all(a is b for a, b in zip(rows[:-1], sent))
+    assert rows[-1]["ownership"] == pytest.approx(2_649_332 / 146e6 * 100, rel=1e-3)
+    out = _card(_NUSCALE_LIKE, rows=sent, summary={}, company=1_138_300_000.0, factor=factor)
+    assert C._ownership_base(_answer(out))["largest_13f"] == ["BLACKROCK", 8.67]
+
+
+def test_a_row_whose_shares_are_the_mistake_keeps_its_percentage():
+    """Ten times too many shares on the right percentage: its value a share is not the others'."""
+    sent = [*_sandisk_holders()[:5], {"investorName": "TYPO", "ownership": 1.0, "sharesNumber": 14_600_000,
+                                      "marketValue": 1_460_000 * 1_739.9}]
+    rows, _ = _institutions_of_today(sent, {}, 146e6, 1.0)
+    assert rows[-1] is sent[-1]
+
+
+def test_odd_rows_neither_vote_nor_break_the_list():
+    odd = [None, "x", {}, {"ownership": None}, {"ownership": NAN, "sharesNumber": 5},
+           {"ownership": 5.0, "sharesNumber": 0}, {"ownership": 0.0, "sharesNumber": 9e9},
+           {"ownership": 0.0001, "sharesNumber": 1}, {"percentOfSharesHeld": 10.0}]
+    rows, short = _institutions_of_today([*odd, *_nuscale_holders()], _summary(), SMR_COMPANY, 1.0)
+    assert short is True and len(rows) == len(odd) - 2 + 10
+    by_name = {r.get("investorName"): r["ownership"] for r in rows if r.get("investorName")}
+    assert round(by_name["VAN ECK"], 1) == 6.8
+    # A row that states no shares is on the count the others agree on.
+    assert rows[6]["ownership"] == pytest.approx(10.0 * 163_731_693 / SMR_COMPANY, rel=1e-3)
+    assert rows[3] == {"ownership": pytest.approx(5.0 * 0.39879, rel=1e-3), "sharesNumber": 0}
+    json.dumps([r for r in rows if r.get("ownership") == r.get("ownership")], allow_nan=False)
+
+
+def test_tiny_rows_do_not_vote_and_are_not_repaired():
+    """FMP rounds a percentage to four decimals: 900 shares at "0.0004" say 225M, not 164M."""
+    tiny = [{"investorName": f"T{i}", "ownership": 0.0004, "sharesNumber": 900, "marketValue": 7_110}
+            for i in range(9)]
+    rows, short = _institutions_of_today([*_nuscale_holders()[:4], *tiny], {}, SMR_COMPANY, 1.0)
+    assert short is True and round(rows[0]["ownership"], 1) == 6.8
+    assert rows[-1]["ownership"] == pytest.approx(0.0004 * 0.39879, rel=1e-3)
+
+
+@pytest.mark.parametrize("counts", [(40e6, 90e6, 164e6, 300e6, 700e6), (SMR_COMPANY,), (164e6, SMR_COMPANY)])
+def test_rows_that_agree_on_no_count_stay_as_sent(counts):
+    """Also beside a total that stands on too few shares: it says nothing about rows on another count."""
+    sent = [{"investorName": str(count), "ownership": 5.0, "sharesNumber": count * 0.05,
+             "marketValue": count * 0.05 * 7.9} for count in counts]
+    for summary in ({}, _summary()):
+        rows, short = _institutions_of_today(sent, summary, SMR_COMPANY, 1.0)
+        assert short is bool(summary) and all(a is b for a, b in zip(rows, sent))
+
+
+@pytest.mark.parametrize("rows", [[], None, _nuscale_holders()[:1], _nuscale_holders()[:2]])
+def test_with_too_few_rows_the_total_speaks_for_them(rows):
+    """A small company with two filers: a total over the whole company and a largest holder over
+    FMP's old count would stand on one card."""
+    seen, short = _institutions_of_today(rows, _summary(), SMR_COMPANY, 1.0)
+    assert short is True and [round(h["ownership"], 1) for h in seen] == [6.8, 6.7][:len(rows or [])]
+    kept, short = _institutions_of_today(rows, {}, SMR_COMPANY, 1.0)
+    assert short is False and kept == (rows or []), "neither count is known"
+
+
+def test_a_total_on_another_count_does_not_move_the_rows():
+    sent = _holders(SMR_COMPANY, 7.90, ("VAN ECK", 6.8), ("BLACKROCK", 6.7), ("MIRAE", 5.7), ("UBS", 1.9))
+    rows, short = _institutions_of_today(sent, _summary(), SMR_COMPANY, 1.0)
+    assert short is True and all(a is b for a, b in zip(rows, sent))
+
+
+# ── in which shares a build counts ─────────────────────────────────────────────────────
+
+END = "2026-09-30"
+
+
+def _bars(end_close, *last):
+    """The quarter's end and the last days, oldest close first, the newest on December 31."""
+    days = [(date(2026, 12, 31) - timedelta(days=len(last) - 1 - i)).isoformat() for i in range(len(last))]
+    return [{"date": END, "close": end_close}, *({"date": d, "close": c} for d, c in zip(days, last))]
+
+
+def _basis(price, history, company, splits=(), now=0.0, holders=None, summary=None, **k):
+    """`_share_basis` of a company FMP divides by 100M shares for."""
+    rows = _holders(100e6, price, ("A", 9.0), ("B", 8.0), ("C", 7.0), ("D", 6.0)) if holders is None else holders
+    return HoldersService._share_basis(rows, summary or {}, history, END, now, company, [
+        {"date": d, "numerator": n, "denominator": m} for d, n, m in splits], **k)
+
+
+@pytest.mark.parametrize("price,close,split,since", [
+    (7.90, 7.90, (), 1.0), (71.0, 70.92, (), 1.0),       # Scotiabank: 0.11% off
+    (1_739.9, 173.99, (10, 1), 10.0),                    # Sandisk
+    (30.0, 20.0, (3, 2), 1.5), (2.0, 20.0, (1, 10), 0.1), (1.0, 30.0, (1, 30), pytest.approx(1 / 30)),
+    (0.0512, 0.05, (), 1.0),                             # a penny stock's rounded close
+])
+def test_a_company_that_grew_is_counted_in_todays_shares(monkeypatch, price, close, split, since):
+    """2.5 times as many shares as FMP counts, and the filers' own price agrees with the splits found."""
+    _freeze(monkeypatch, "2026-12-31")
+    splits = [("2026-11-20", *split)] if split else []
+    company = 250e6 * (split[0] / split[1] if split else 1)
+    assert _basis(price, _bars(close, close, close), company, splits) == (since, None, True)
+
+
+@pytest.mark.parametrize("price,close,split", [
+    (1_739.9, 173.99, ()),        # a split no look-up found
+    (100.0, 100.0, (10, 1)), (106.0, 100.0, (10, 1)),   # or one that has not taken place
+    (125.0, 100.0, ()),           # 5-for-4 is a ratio no look-up names
+    (150.0, 100.0, ()), (200.0, 100.0, ()), (210.0, 100.0, ()), (70.0, 100.0, ()),   # no spin-off's
+])
+def test_a_price_no_found_split_explains_keeps_fmps_percentages(monkeypatch, price, close, split):
+    _freeze(monkeypatch, "2026-12-31")
+    splits = [("2026-11-20", *split)] if split else []
+    since = split[0] / split[1] if split else 1.0
+    assert _basis(price, _bars(close, close, close), 5e9, splits) == (None, 100e6 * since, True)
+
+
+@pytest.mark.parametrize("history,holders", [
+    ([], None), ([{"date": END}], None), ([{"date": END, "close": 0}], None),
+    ([{"date": "2026-09-01", "close": 7.9}], None),       # halted for a month
+    ([{"date": "2026-10-01", "close": 7.9}], None),       # not yet listed
+    (_bars(7.9, 7.9), [{"sharesNumber": s, "ownership": s / 1e6, "marketValue": s * p}
+                       for s, p in ((9e6, 1.0), (8e6, 2.0), (7e6, 4.0), (6e6, 8.0))]),
+])
+def test_without_a_filed_price_the_splits_found_decide(monkeypatch, history, holders):
+    _freeze(monkeypatch, "2026-12-31")
+    assert _basis(7.90, history, 250e6, holders=holders) == (1.0, None, True)
+
+
+@pytest.mark.parametrize("company,holders", [
+    (None, None), (0.0, None), (250e6, []), (250e6, _nuscale_holders()[:2]), (250e6, [None, "x", {}]),
+])
+def test_with_no_count_to_compare_nothing_is_decided(monkeypatch, company, holders):
+    _freeze(monkeypatch, "2026-12-31")
+    assert _basis(7.90, _bars(100.0, 100.0, 10.0), company, holders=holders) == (1.0, None, True)
+
+
+@pytest.mark.parametrize("ratio", [10.0, 1 / 10, 2.0, 1 / 2])
+@pytest.mark.parametrize("last,now", [((1.0, 1.0), 0), ((1.0, 0, 0, 0), 0), ((1.0,), 0)])
+def test_a_history_still_in_the_old_shares_is_seen_by_the_step_in_it(monkeypatch, ratio, last, now):
+    """The company's count reads ten times as many shares (or a tenth), FMP's history still shows the
+    old closes: every percentage of the card would be ten times off for a day."""
+    _freeze(monkeypatch, "2026-12-31")
+    closes = [100.0 if day else 100.0 / ratio for day in last]
+    basis = _basis(100.0, _bars(100.0, *closes), 100e6 * ratio, now=100.0 / ratio)
+    assert basis == (None, 100e6, False), "FMP's own percentages, and not kept for a day"
+
+
+@pytest.mark.parametrize("company,fall", [
+    (250e6, 0.65), (240e6, 0.56), (112e6, 0.6), (250e6, 1.8), (112e6, 1.5),
+    (125.9e6, 0.61), (141e6, 0.7),         # IonQ on January 8, 2025: the count alone explains it
+])
+def test_a_bad_day_is_no_split(monkeypatch, company, fall):
+    """The price fell, and the company has more shares than FMP counts: NuScale's figures do not go
+    back to three times too much for a week after a bad day."""
+    _freeze(monkeypatch, "2026-12-31")
+    fell = 10.0 * fall
+    for last in ((10.0, fell), (10.0, 10.0), (10.0, fell, fell, fell)):
+        assert _basis(10.0, _bars(10.0, *last), company, now=fell) == (1.0, None, True)
+
+
+@pytest.mark.parametrize("change", [0.5, 0.29, 0.02, 2.0, 10.0])
+def test_a_price_that_halved_or_doubled_overnight_waits_a_week(monkeypatch, change):
+    """Whatever the count says: this company also grew, so the step does not explain it."""
+    _freeze(monkeypatch, "2026-12-31")
+    basis = _basis(10.0, _bars(10.0, 10.0, 10.0 * change), 1e9 * change, now=10.0 * change)
+    assert basis == (None, 100e6, False)
+
+
+def test_a_step_of_two_weeks_ago_is_no_split_under_way(monkeypatch):
+    _freeze(monkeypatch, "2026-12-31")
+    history = [{"date": END, "close": 100.0}, {"date": "2026-12-16", "close": 100.0},
+               {"date": "2026-12-17", "close": 40.0}, {"date": "2026-12-31", "close": 40.0}]
+    assert _basis(100.0, history, 250e6, now=40.0) == (1.0, None, True)
+
+
+@pytest.mark.parametrize("day,kept", [("2026-12-30", False), ("2026-11-20", True)])
+def test_a_split_the_filed_price_knows_nothing_of_is_not_kept_in_its_first_week(monkeypatch, day, kept):
+    """The filers' $100 is the close of the quarter's end: nothing has split since. Two months later
+    an answer that is never kept would cost twenty requests with every opening."""
+    _freeze(monkeypatch, "2026-12-31")
+    basis = _basis(100.0, _bars(100.0, 100.0, 100.0), 125e6, [(day, 1, 10)], now=100.0)
+    assert basis == (None, 10e6, kept)
+
+
+@pytest.mark.parametrize("day,kept", [("2026-12-24", True), ("2026-12-25", False), ("2026-12-31", False)])
+def test_for_a_week_after_a_split_the_companys_count_can_be_the_old_one(monkeypatch, day, kept):
+    """NuScale after a 1-for-10: 411M shares can be the old count or 25 times the new one."""
+    _freeze(monkeypatch, "2026-12-31")
+    basis = _basis(1.0, _bars(10.0, 10.0, 10.0), 250e6, [(day, 1, 10)], now=10.0)
+    assert basis == ((0.1, None, True) if kept else (None, 10e6, True))
+
+
+@pytest.mark.parametrize("day", ["2026-10-20", "2026-12-31"])
+def test_a_count_that_never_heard_of_the_split_is_not_used(monkeypatch, day):
+    """Two months later too: it says what FMP's count said before the split."""
+    _freeze(monkeypatch, "2026-12-31")
+    basis = _basis(100.0, _bars(10.0, 10.0, 10.0), 104e6, [(day, 10, 1)], now=10.0)
+    assert basis == (None, 1e9, True)
+
+
+@pytest.mark.parametrize("company", [None, 104e6])
+@pytest.mark.parametrize("day,filed,kept", [
+    ("2026-12-31", 100.0, True), ("2026-12-31", None, False), ("2026-12-25", None, False),
+    ("2026-12-24", None, True), ("2026-12-31", 10.0, False)])
+def test_a_split_of_this_week_is_kept_only_when_a_second_figure_tells_it(monkeypatch, company, day, filed, kept):
+    """The evening before a split FMP can divide its older closes twice, which reads like the split
+    itself: with no 13F price to compare, the CEO's $800M were stored as $8,000M for a day."""
+    _freeze(monkeypatch, "2026-12-31")
+    total = {"numberOf13Fshares": 70_000_000, "ownershipPercent": 70.0}
+    holders = [] if filed is None else _holders(100e6, filed, ("A", 9.0), ("B", 8.0), ("C", 7.0))
+    basis = _basis(None, _bars(10.0, 10.0, 10.0), company, [(day, 10, 1)], now=10.0, holders=holders, summary=total)
+    assert basis == ((10.0, None, kept) if company is None else (None, 1e9, kept))
+
+
+def test_two_counts_that_agree_need_no_more_questions(monkeypatch):
+    """The split of this morning is in the company's count already. Only a split nobody could name
+    keeps the build from being stored: its dollars can still be wrong."""
+    _freeze(monkeypatch, "2026-12-31")
+    history, split = _bars(10.0, 10.0, 10.0), [("2026-12-31", 10, 1)]
+    assert _basis(100.0, history, 0.95e9, split, now=10.0) == (10.0, None, True)
+    assert _basis(100.0, history, 0.95e9, split, now=10.0, one_kind_of_share=False) == (10.0, None, False)
+
+
+def test_a_split_before_the_filing_day_is_in_the_filed_shares_already(monkeypatch):
+    _freeze(monkeypatch, "2026-12-31")
+    for day in ("2026-08-03", END):
+        assert _basis(7.9, _bars(7.9, 7.9, 7.9), 250e6, [(day, 10, 1)]) == (1.0, None, True)
+
+
+def test_the_filers_total_says_which_count_fmp_used_when_no_holder_is_listed(monkeypatch):
+    """And it goes before the listed holders' percentages, which are rounded."""
+    _freeze(monkeypatch, "2026-12-31")
+    total = {"numberOf13Fshares": 70_000_000, "ownershipPercent": 70.0}
+    for holders in ([], _holders(103e6, 100.0, ("A", 9.0), ("B", 8.0), ("C", 7.0))):
+        assert _basis(100.0, _bars(100.0, 100.0, 10.0), 1e9, holders=holders, summary=total) == (
+            None, pytest.approx(100e6), False)
+
+
+# ── the history in the shares of the live price ────────────────────────────────────────
+
+_THU = date(2026, 12, 31)
+
+
+def _history(*closes, **more):
+    """Newest first, as FMP sends it; the last close is December 30's."""
+    days = ["2026-12-30", "2026-12-29", "2026-12-28", "2026-12-24", "2026-12-23", "2026-12-22", "2026-12-21"]
+    return [{"date": d, "close": c, **more} for d, c in zip(days, reversed(closes))]
+
+
+@pytest.mark.parametrize("ratio", [10.0, 20.0, 1.5, 2.0, 1 / 10, 1 / 80])
+def test_on_the_day_of_a_split_the_history_is_restated(ratio):
+    rows = _history(90.0, 95.0, 100.0)
+    kept = json.dumps(rows)
+    out, current = hs.history_in_todays_shares(
+        rows, {"price": 100 / ratio * 1.04, "previousClose": round(100 / ratio, 4)}, _THU)
+    assert current is True and json.dumps(rows) == kept, "FMP's rows are shared: never changed"
+    assert [(r["date"], round(r["close"] * ratio, 6)) for r in out[1:]] == [
+        ("2026-12-30", 100.0), ("2026-12-29", 95.0), ("2026-12-28", 90.0)]
+    live = 100 / ratio * 1.04
+    assert out[0] == {"date": "2026-12-31", "close": live, "traded": live}, "the running session"
+
+
+def test_a_bar_of_the_running_session_stays_and_every_close_is_restated():
+    rows = [{"date": "2026-12-31", "close": 10.2}, *_history(95.0, 100.0, adjClose=50.0, volume=7)]
+    out, _ = hs.history_in_todays_shares(rows, {"price": 10.3, "previousClose": 10.0}, _THU)
+    assert out[0] == {"date": "2026-12-31", "close": 10.2, "traded": 10.3} and "traded" not in rows[0]
+    assert out[1] == {"date": "2026-12-30", "close": 10.0, "adjClose": 5.0, "volume": 7}
+
+
+@pytest.mark.parametrize("before,last,ratio", [
+    (99.0, 101.0, 10.0), (2.0, 2.1, 1 / 20), (2.1, 2.0, 1 / 20), (101.0, 89.8, 9.0),
+])
+def test_before_the_open_the_quote_measures_from_the_day_before(before, last, ratio):
+    """And the last session's own move is no part of the split: with 5% it named a 1-for-19."""
+    out, current = hs.history_in_todays_shares(
+        _history(before, last), {"price": last / ratio, "previousClose": before / ratio}, _THU)
+    assert current is True
+    assert [r["close"] for r in out] == pytest.approx([last / ratio, last / ratio, before / ratio])
+
+
+@pytest.mark.parametrize("before,last,now", [
+    (95.0, 100.0, 95.0), (105.0, 100.0, 105.0), (100.0, 95.0, 95.0),
+    (95.0, 100.0, 105.2),                  # up 5% on both days: a 19-for-1, almost
+])
+@pytest.mark.parametrize("ratio", [20.0, 1 / 20, 10.0])
+def test_in_the_session_the_last_close_names_the_split(before, last, now, ratio):
+    """Whatever moved before and since, by whatever other ratio that would fit."""
+    out, current = hs.history_in_todays_shares(
+        _history(before, last), {"price": now / ratio, "previousClose": last / ratio}, _THU)
+    assert current is True
+    assert [r["close"] for r in out] == pytest.approx([now / ratio, last / ratio, before / ratio])
+
+
+@pytest.mark.parametrize("ratio", [10.0, 1 / 10])
+def test_a_history_divided_the_evening_before_comes_back_to_the_quotes_shares(ratio):
+    """The last session's bar as well: left alone, the chart ended with a tenfold jump."""
+    rows = [{"date": "2026-12-31", "close": 98.0 / ratio}, *_history(99.0 / ratio, 100.0 / ratio)]
+    out, current = hs.history_in_todays_shares(rows, {"price": 98.0, "previousClose": 100.0}, _THU)
+    assert current is True and [r["close"] for r in out] == pytest.approx([98.0, 100.0, 99.0])
+
+
+@pytest.mark.parametrize("quote", [
+    {"price": 55.0, "previousClose": 99.0}, {"price": 160.0, "previousClose": 86.0},   # real moves
+    {"price": 10.0, "previousClose": 80.5},            # four days old: near one of the last five
+    {"price": 10.0}, {"price": 10.0, "previousClose": None}, {"price": None, "previousClose": 10.0},
+    {"price": 0, "previousClose": 10.0}, {"price": 10.0, "previousClose": 0}, {}, None, "x",
+    {"price": NAN, "previousClose": 10.0}, {"price": 10.0, "previousClose": -10.0},
+])
+def test_without_a_split_the_history_is_the_same_object(quote):
+    rows = _history(80.0, 90.0, 95.0, 98.0, 100.0)
+    out, current = hs.history_in_todays_shares(rows, quote, _THU)
+    assert out is rows and current is True
+
+
+@pytest.mark.parametrize("rows", [[], [{}], [{"date": None, "close": 1.0}], [{"date": "2026-12-31", "close": 9.0}]])
+def test_a_history_with_no_earlier_close_is_left_alone(rows):
+    assert hs.history_in_todays_shares(rows, {"price": 10.0, "previousClose": 10.0}, _THU) == (rows, True)
+
+
+@pytest.mark.parametrize("previous,price,rows", [
+    (80.0, 80.0, _history(95.0, 100.0)),               # 5-for-4 is a ratio nobody names
+    (80.0, 81.0, _history(83.0, 87.0, 95.0, 100.0)),   # also after a good week: 83 is not 80
+    (80.0, 50.0, _history(120.0, 100.0)),              # the two closes name a split each, not the same
+    (25_000.0, 25_000.0, _history(95.0, 100.0)),       # nor is 1-for-250
+    (10.0, 10.0, _history(95.0, 100.0)[1:]),           # the close it is measured from is missing
+])
+def test_other_shares_by_no_split_that_can_be_named(caplog, previous, price, rows):
+    with caplog.at_level("WARNING"):
+        out, current = hs.history_in_todays_shares(rows, {"price": price, "previousClose": previous}, _THU)
+    assert out is rows and current is False and "no split that can be named" in caplog.text
+
+
+# ── the card ───────────────────────────────────────────────────────────────────────────
+
+_NUSCALE_LIKE = {"freeFloat": 95.0, "outstandingShares": 1e9}
+
+
+def _card(row, rows, summary, company, factor=1.0, prior=None, insiders=()):
+    return HoldersService._build_shareholder_breakdown(
+        object.__new__(HoldersService), profile=row, inst_holders=rows, top_insiders=list(insiders),
+        current_price=2.85, inst_summary=summary, prior_summary=prior, ticker="T",
+        company_shares=company, split_factor=factor)
+
+
+def _answer(breakdown):
+    return type("H", (), {"shareholder_breakdown": breakdown})()
+
+
+@pytest.mark.parametrize("symbol", [s for s in SHORT if s != "SMR"])
+def test_the_institutions_total_is_a_share_of_the_company(symbol):
+    _, shares, company, right = SHORT[symbol]
+    out = _card({"freeFloat": 95.0, "outstandingShares": company}, [], _summary(symbol), company)
+    assert (out.institutions_percent, out.institutions_unknown) == (right, False)
+    assert out.institutions_source == "recomputed" and out.insiders_percent == 5.0
+    assert out.public_other_percent == pytest.approx(95.0 - right, abs=0.1)
+
+
+def test_neither_fmps_percentage_nor_last_quarters_comes_back():
+    """Without the filers' share count nothing but the list itself is left: a lower bound."""
+    summary = {"ownershipPercent": 99.0, "lastOwnershipPercent": 61.4}
+    out = _card(_NUSCALE_LIKE, _nuscale_holders()[3:], summary, SMR_COMPANY, prior={"ownershipPercent": 63.9})
+    assert out.institutions_source == "top_holders_sum"
+    assert out.institutions_percent == pytest.approx(
+        sum(h["sharesNumber"] for h in _nuscale_holders()[3:]) / SMR_COMPANY * 100, abs=0.06)
+
+
+def test_a_company_that_split_and_grew_is_counted_in_one_kind_of_share():
+    """NuScale, had it also split 10-for-1 since September."""
+    after = SMR_COMPANY * 10
+    out = _card({**_NUSCALE, "outstandingShares": 1_339_102_430}, _nuscale_holders(), _summary(), after, 10.0)
+    assert out.institutions_percent == 60.6
+    assert [round(i.percent_ownership, 1) for i in out.top_10_owners.institutions[:2]] == [6.8, 6.7]
+
+
+def test_a_wrong_total_on_the_right_count_keeps_its_old_way_out():
+    out = _card({"freeFloat": 66.35, "outstandingShares": 53_581_878}, [],
+                {"ownershipPercent": 124.4, "numberOf13Fshares": 66_655_856, "lastOwnershipPercent": 61.4},
+                53_581_878)
+    assert (out.institutions_percent, out.institutions_source) == (61.4, "last_quarter")
+
+
+def test_a_split_nobody_can_rule_out_is_said_in_the_log(caplog):
+    with caplog.at_level("WARNING"):
+        out = _card(_NUSCALE_LIKE, _nuscale_holders(), _summary("TSLA"), 3_952_757_946.0, None)
+    assert out.institutions_percent == 51.9 and out.institutions_source == "summary"
+    assert "[holders-inst-count] T:" in caplog.text
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        _card(_NUSCALE_LIKE, [], {"ownershipPercent": 60.0, "numberOf13Fshares": 6e8}, 1e9, None)
+    assert "[holders-inst-count]" not in caplog.text, "a count that fits needs no word"
+
+
+# ── NuScale from the filings to every place that prints it ─────────────────────────────
+
+class _NuScale(_FMP):
+    """FMP's answers for NuScale on December 31, 2026."""
+
+    price, held = 2.85, None
+
+    def __init__(self, summary=None, prior=None):
+        super().__init__(summary or _summary(lastOwnershipPercent=137.4381), prior)
+        self.end = effective_window_for_quarter(*latest_filed_13f_quarter())[1]
+
+    async def get_shares_float(self, t): return dict(_NUSCALE)
+    async def get_institutional_holder(self, t, limit=20): return self.held or _nuscale_holders()
+
+    async def get_stock_price_quote(self, t):
+        return {"price": self.price, "marketCap": self.price * SMR_COMPANY}
+
+    async def get_historical_prices(self, t, from_date=None, to_date=None):
+        return [{"date": _day(), "close": 2.85}, {"date": _day(1), "close": 2.9}, {"date": self.end, "close": 7.90}]
+
+    async def get_insider_trades_since(self, since, **k):
+        return [_filed("Scott Clayton", _day(9), 132_843, 2.9, "Chief Commercial Officer")]
+
+
+def _built(fmp, running=()):
+    svc = _wired(fmp)
+    svc.corporate_actions = _Actions([], running=running)
+    out, degraded = asyncio.run(svc._build_holders("SMR"))
+    json.dumps(out.model_dump(), allow_nan=False)
+    return out, degraded
+
+
+def test_nuscale_on_the_holders_tab():
+    fmp = _NuScale(prior={"ownershipPercent": 63.9})
+    out, degraded = _built(fmp)
+    card = out.shareholder_breakdown
+    assert (card.institutions_percent, card.institutions_unknown, card.institutions_source) == (
+        60.6, False, "recomputed")
+    assert (card.insiders_unknown, card.insiders_percent) == (True, 0.0), "2.8% of the old count"
+    assert card.public_other_percent == pytest.approx(39.4), "App Store's 1.05 draws all three"
+    top = card.top_10_owners
+    assert [(i.name, round(i.percent_ownership, 1)) for i in top.institutions[:3]] == [
+        ("VAN ECK", 6.8), ("BLACKROCK", 6.7), ("MIRAE", 5.7)]
+    assert sum(i.percent_ownership for i in top.institutions) < card.institutions_percent
+    assert [round(i.percent_ownership, 4) for i in top.insiders] == [0.0324], "it read 0.0992"
+    assert [h.percent_ownership for h in card.top_holders[:2]] == [6.83, 6.74]
+    # The eight quarters' chart reads the quarter before once; the total does not ask again.
+    y, q = latest_filed_13f_quarter()
+    assert fmp.prior_calls.count((y, q - 1) if q > 1 else (y - 1, 4)) == 1 and degraded == []
+
+
+@pytest.mark.parametrize("again,institutions,degraded", [
+    (FMPUnavailableException("503"), 63.9, ["Quote"]),        # an outage: served, not kept
+    ({"price": 2.85, "marketCap": 2.85 * SMR_COMPANY}, 60.6, []),
+    ({}, 63.9, []),                                           # FMP has no price for it at all
+])
+def test_a_failed_price_read_is_not_kept_for_a_day(monkeypatch, again, institutions, degraded):
+    """`get_quote` answers {} for a failed read too. Without the price nobody knows the company's own
+    count, and Van Eck's 17.1% stood for 24 hours."""
+    class Blip:
+        async def get_quote(self, t): return {}
+
+        async def get_quote_strict(self, t):
+            if isinstance(again, Exception):
+                raise again
+            return again
+
+    monkeypatch.setattr(hs, "price_source", lambda owner: Blip())
+    out, seen = _built(_NuScale(prior={"ownershipPercent": 63.9}))
+    assert (out.shareholder_breakdown.institutions_percent, seen) == (institutions, degraded)
+
+
+def test_nuscale_on_the_overview_in_the_report_and_in_the_chat(monkeypatch):
+    out, _ = _built(_NuScale())
+    item = object.__new__(oss.OwnershipSnapshotService)._compute_from_holders(out)
+    shown = {m.name: m.value for m in item.metrics}
+    assert shown["Institutional Ownership"] == "60.6%" and shown["Insider Ownership"] == "—"
+    assert C._ownership_base(out) == {"outside_float_pct": None, "largest_13f": ["VAN ECK", 6.83]}
+
+    async def nothing(sym): return None
+
+    monkeypatch.setattr(cot, "_load_short_interest", nothing)
+    monkeypatch.setattr(cot, "_issuer_profile_flags", nothing)
+    _serve(monkeypatch, out)
+    said = asyncio.run(cot.fetch_ownership("SMR"))["institutions"]
+    assert said["institutions_percent"] == 60.6
+    assert "divided by the company's share count" in said["institutions_basis"]
+    assert said["largest_institutions"][0].startswith("VAN ECK: 6.83% of shares")
+    assert "insiders_percent" not in said and "public_and_other_percent" not in said
+
+
+class _OldFloat(_NuScale):
+    """A float row that counts fewer shares than the company has, as FMP sent it on December 31."""
+
+    def __init__(self, free, listed, price, company, percent):
+        self.price, self.company = price, company
+        self.row = {"freeFloat": free / listed * 100, "floatShares": free, "outstandingShares": listed,
+                    "date": "2026-12-30 02:00:00"}
+        super().__init__({"cik": "0000320193", "ownershipPercent": percent,
+                          "numberOf13Fshares": percent / 100 * self.fmp_count})
+
+    async def get_institutional_holder(self, t, limit=20): return []
+    async def get_shares_float(self, t): return dict(self.row)
+    async def get_stock_price_quote(self, t): return {"price": self.price, "marketCap": self.price * self.company}
+
+    async def get_historical_prices(self, t, from_date=None, to_date=None):
+        return [{"date": day, "close": self.price} for day in (_day(), _day(1), self.end)]
+
+
+class _Asts(_OldFloat):      # 300M of AST SpaceMobile's 424M shares, in both of FMP's counts
+    fmp_count = 300_100_000
+
+    def __init__(self): super().__init__(266_491_707, 299_789_000, 24.13, 424_112_803, 60.06)
+
+
+class _Brcc(_OldFloat):      # Black Rifle Coffee: a third of its 31.8M
+    fmp_count = 11_831_000
+
+    def __init__(self): super().__init__(7_307_820, 11_700_400, 10.43, 31_755_420, 54.5)
+
+
+@pytest.mark.parametrize("company,institutions,free", [(_Asts, 42.5, 88.89), (_Brcc, 20.3, None)])
+def test_insiders_of_an_older_company_do_not_stand_beside_todays_institutions(
+        monkeypatch, company, institutions, free):
+    """11.1% of 300M shares, 42.5% of 424M and "46.4% public" described two companies."""
+    out, degraded = _built(company())
+    card = out.shareholder_breakdown
+    assert (card.institutions_percent, card.institutions_source) == (institutions, "recomputed")
+    assert (card.insiders_unknown, card.insiders_percent) == (True, 0.0) and degraded == []
+    assert card.public_other_percent == pytest.approx(100 - institutions, abs=0.06)
+    shown = {m.name: m.value for m in
+             object.__new__(oss.OwnershipSnapshotService)._compute_from_holders(out).metrics}
+    assert shown["Insider Ownership"] == "—" and shown["Institutional Ownership"] == f"{institutions}%"
+
+    async def nothing(sym): return None
+
+    monkeypatch.setattr(cot, "_load_short_interest", nothing)
+    monkeypatch.setattr(cot, "_issuer_profile_flags", nothing)
+    _serve(monkeypatch, out)
+    said = asyncio.run(cot.fetch_ownership("SMR"))
+    assert said["institutions"]["institutions_percent"] == institutions
+    assert not {"insiders_percent", "public_and_other_percent"} & set(said["institutions"])
+    # The float itself is stated while it may be right: under two thirds of the company it is not.
+    assert said["float"].get("free_float_percent") == (free and pytest.approx(free, abs=0.01))
+    assert "100 minus" not in json.dumps(said), "11.1% by way of the float"
+
+
+@pytest.mark.parametrize("symbol,free", [("TSLA", 71.5), ("BNS", 99.9)])
+def test_a_float_row_of_the_whole_company_keeps_its_insiders(symbol, free):
+    _, _, company, right = SHORT[symbol]
+    out = _card({"freeFloat": free, "outstandingShares": company * 0.95}, [], _summary(symbol), company)
+    assert (out.insiders_unknown, out.insiders_percent) == (False, pytest.approx(100 - free))
+    assert out.public_other_percent == pytest.approx(free - right, abs=0.11)
+
+
+def test_a_newer_float_row_answers_for_the_insiders_again(monkeypatch):
+    """Another screen has read a row of today's company since the build refused the old one."""
+    out, _ = _built(_Asts())
+    ff.newest_float_row("SMR", {"freeFloat": 92.0, "floatShares": 390e6, "outstandingShares": 424e6,
+                                "date": "2026-12-31 02:00:00"})
+    seen = cot._with_newest_float("SMR", out, None)
+    said = cot._institutions_block(seen, [])
+    assert said["insiders_percent"] == 8.0 and said["public_and_other_percent"] == pytest.approx(49.5)
+    assert "100 minus" in cot._float_block(seen)["basis"]
+    assert out.shareholder_breakdown.insiders_unknown is True, "the stored answer is not changed"
+
+
+@pytest.mark.parametrize("company,counted,free", [
+    (_Asts, 299_800_000, 88.89),      # the next day's row: 11,000 shares more
+    (_Asts, 345_000_000, 88.89),      # new shares, still a fifth short of the company
+    (_Brcc, 11_710_400, None),
+    (_NuScale, 134_010_243, None),
+    (_NuScale, 300_000_000, 88.89),   # no longer far fewer: stated, as on the Overview
+])
+def test_a_newer_float_row_as_short_as_the_refused_one_changes_nothing(company, counted, free):
+    """Cay AI said "insiders 11.11%, public 46.39%" the next morning, beside a "—" in the app."""
+    out, _ = _built(company())
+    ff.newest_float_row("SMR", {"freeFloat": 88.89, "floatShares": counted * 0.8889,
+                                "outstandingShares": counted, "date": "2026-12-31 02:00:00"})
+    seen = cot._with_newest_float("SMR", out, None)
+    assert not {"insiders_percent", "public_and_other_percent"} & set(cot._institutions_block(seen, []))
+    assert (seen.shareholder_breakdown.insiders_unknown, seen.ownership_detail.free_float_percent) == (
+        True, free)
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_sandisk_stays_as_fmp_sent_it(monkeypatch, caplog, found):
+    """Its 10-for-1 split through the whole build. Not found by any look-up, the filers' price of the
+    13F quarter's last session still tells that the shares are not today's, and the log says so."""
+    class _Sandisk(_NuScale):
+        price = 230.0
+        held = _sandisk_holders()
+
+        async def get_stock_price_quote(self, t): return {"price": 230.0, "marketCap": 230.0 * 1_138_300_000}
+
+        async def get_historical_prices(self, t, from_date=None, to_date=None):
+            return [{"date": _day(), "close": 230.0}, {"date": self.end, "close": 173.99}]
+
+    split = {"symbol": "SMR", "date": _day(30), "numerator": 10, "denominator": 1}
+    with caplog.at_level("WARNING"):
+        out, _ = _built(_Sandisk({"ownershipPercent": 75.0, "numberOf13Fshares": 109_500_000}),
+                        [split] if found else [])
+    assert ("[holders-inst-count]" in caplog.text) is not found
+    card = out.shareholder_breakdown
+    assert (card.institutions_percent, card.institutions_source) == (75.0, "summary")
+    assert {i.name: round(i.percent_ownership, 1) for i in card.top_10_owners.institutions} == {
+        "BLACKROCK": 8.7, "VANGUARD": 7.2, "STATE STREET": 4.1, "FMR": 3.3, "GEODE": 2.2,
+        "MORGAN STANLEY": 1.8}
+
+
+# ── the days around a split, through the whole build ───────────────────────────────────
+
+class _Around(_FMP):
+    """Institutions hold 70% and the founder 8% of 100M shares on the 13F day, at $100. Then the
+    company grows by ``grown`` and splits by ``ratio``, ``days`` sessions ago. The live price and its
+    previous close are in the new shares, as FMP's are; ``late`` says what is not yet: the price
+    "history", the company's "count". Without ``bell`` the session has not begun: the quote tells the
+    last one, and no price series has a bar of today."""
+
+    def __init__(self, ratio, late=(), grown=1.0, move=1.0, days=0, previous=True, bell=True):
+        self.session = session_trading_date()
+        self.first = self.session
+        for _ in range(days):
+            self.first = previous_trading_day(self.first)
+        super().__init__({"cik": "0000320193", "ownershipPercent": 70.0, "numberOf13Fshares": 70_000_000})
+        self.ratio, self.late, self.now = ratio, late, 100.0 / ratio * move
+        self.count = 100e6 * grown * (1.0 if "count" in late else ratio)
+        self.before = self.now if days else 100.0 / ratio
+        self.quote = {"price": self.now, "marketCap": self.now * self.count,
+                      **({"previousClose": self.before} if previous else {})}
+        days_back, day = [], self.session
+        for _ in range(9):
+            days_back.append(day)
+            day = previous_trading_day(day)
+        self.end = effective_window_for_quarter(*latest_filed_13f_quarter())[1]
+        started = _quarter_start()
+        self.traded = {str(d): self.now if d >= self.first else 100.0
+                       for d in (*days_back[not bell:], started, date.fromisoformat(self.end))}
+        self.trades = [_filed("Founder Pat", (self.first - timedelta(days=30)).isoformat(), 8_000_000, 0.0,
+                              "Chief Executive Officer", "A-Award")]
+
+    async def get_shares_float(self, t): return {"freeFloat": 90.0, "outstandingShares": 1e8}
+    async def get_stock_price_quote(self, t): return dict(self.quote)
+
+    async def get_institutional_holder(self, t, limit=20):
+        return _holders(100e6, 100.0, ("A", 9.0), ("B", 8.0), ("C", 7.0), ("D", 6.0))
+
+    async def get_historical_prices(self, t, from_date=None, to_date=None):
+        by = 1.0 if "history" in self.late else self.ratio
+        return [{"date": d, "close": p if d >= str(self.first) else p / by}
+                for d, p in sorted(self.traded.items(), reverse=True)]
+
+    async def get_historical_prices_non_split_adjusted(self, t, since=None, until=None):
+        return [{"symbol": t, "date": d, "adjClose": p} for d, p in self.traded.items()]
+
+    async def get_insider_trades_since(self, since, **k): return self.trades
+
+
+def _split_row(day, ratio):
+    return {"date": str(day), "numerator": max(ratio, 1.0), "denominator": max(1 / ratio, 1.0)}
+
+
+def _quarter_start():
+    """A session just before the running quarter, so that the daily look has one to compare."""
+    ended = effective_window_for_quarter(*cas.recent_quarters(1)[0])[1]
+    return previous_trading_day(date.fromisoformat(ended))
+
+
+class _DailyLook(_Actions):
+    """The finished quarters' look-ups, and the running quarter through the real look."""
+
+    async def get_running_split_rows(self, symbol, history):
+        return await CorporateActionsService().get_running_split_rows(symbol, history)
+
+
+def _around(monkeypatch, *a, **k):
+    """`_seen` of an `_Around` company."""
+    return _seen(monkeypatch, _Around(*a, **k))
+
+
+def _seen(monkeypatch, fmp):
+    """(institutions %, their largest %, the founder's %, his $M, what degraded, the answer)"""
+    monkeypatch.setattr(cas, "get_fmp_client", lambda: fmp)
+    cas._cache.clear()
+    svc = _wired(fmp)
+    # In the first days of a quarter a split of last week lies in a finished one.
+    svc.corporate_actions = _DailyLook([] if "history" in fmp.late or fmp.first == fmp.session else [
+        _split_row(fmp.first, fmp.ratio)])
+    out, degraded = asyncio.run(svc._build_holders("ACME"))
+    card = out.shareholder_breakdown
+    pat = next(i for i in card.top_10_owners.insiders if i.name == "Pat Founder")
+    return (card.institutions_percent, card.top_10_owners.institutions[0].percent_ownership,
+            pat.percent_ownership, pat.value_in_millions, degraded, out)
+
+
+LATE = [(), ("history",), ("count",), ("history", "count")]
+#: Tesla after its growth, Scotiabank's, NuScale's.
+GROWN = [1.0, 1.22, 1.39, 2.5]
+
+
+@pytest.mark.parametrize("grown", GROWN)
+@pytest.mark.parametrize("late", LATE)
+@pytest.mark.parametrize("ratio,move", [(10.0, 1.0), (3.0, 1.126), (1.5, 0.93), (2.0, 1.0), (0.1, 0.8), (0.05, 1.3)])
+def test_on_a_splits_first_day_no_figure_is_off_by_the_split(monkeypatch, ratio, move, late, grown):
+    """Whatever FMP has not changed yet. A company that also grew reads as FMP counts it for a week:
+    the split and the growth cannot be told apart before."""
+    inst, largest, pat, dollars, degraded, _ = _around(monkeypatch, ratio, late, grown, move)
+    assert dollars == pytest.approx(800.0 * move, abs=0.1) and degraded == []
+    assert (inst, largest) == (70.0, 9.0)
+    # A tenth: 1.39 times the old count is by chance almost the new count of a 3-for-2.
+    assert pat == pytest.approx(8.0, rel=0.1 if grown > 1 else 1e-9)
+
+
+@pytest.mark.parametrize("late", LATE)
+@pytest.mark.parametrize("ratio", [10.0, 3.0, 1.5, 0.1, 0.05])
+def test_before_the_first_bell_of_a_split_too(monkeypatch, ratio, late):
+    """The quote still tells the last session, in the new shares. With the history divided as well
+    no day stands out: the founder's $800M read $80M, or $8,000M, until the next day."""
+    inst, largest, pat, dollars, degraded, _ = _around(monkeypatch, ratio, late, bell=False)
+    assert (inst, largest, pat, dollars, degraded) == (70.0, 9.0, pytest.approx(8.0), 800.0, [])
+
+
+def _with_the_real_looks_of(monkeypatch, fmp):
+    people, inst, _, degraded, _ = _with_the_real_looks(monkeypatch, fmp)
+    return inst, people["Pat"][0], degraded
+
+
+class _EveningBefore(_Around):
+    """A split of ``coming`` begins tomorrow. FMP has divided its whole price history already; the
+    quote and everything else are still in the old shares."""
+
+    def __init__(self, coming, filers=4, twice=False):
+        super().__init__(1.0)
+        self.coming, self.filers, self.twice = coming, filers, twice
+
+    async def get_institutional_holder(self, t, limit=20):
+        return (await super().get_institutional_holder(t))[:self.filers]
+
+    async def get_historical_prices(self, t, from_date=None, to_date=None):
+        rows = await super().get_historical_prices(t, from_date, to_date)
+        return [{**r, "close": r["close"] / self.coming} for r in rows]
+
+    async def get_historical_prices_non_split_adjusted(self, t, since=None, until=None):
+        rows = await super().get_historical_prices_non_split_adjusted(t)
+        return [{**r, "adjClose": r["adjClose"] * (
+            self.coming if self.twice and r["date"] < str(self.session) else 1.0)} for r in rows]
+
+
+@pytest.mark.parametrize("coming", [10.0, 1.5, 0.1, 0.025])
+def test_the_evening_before_a_split_nothing_has_changed(monkeypatch, coming):
+    """The chart ended with a tenfold jump, and the jump read as a split of its own."""
+    inst, largest, pat, dollars, degraded, out = _seen(monkeypatch, _EveningBefore(coming))
+    assert (inst, largest, pat, dollars, degraded) == (70.0, 9.0, 8.0, 800.0, [])
+    assert {round(bar.price, 2) for bar in out.insider_data.daily_prices} == {100.0}
+
+
+@pytest.mark.parametrize("filers", [0, 2, 4])
+@pytest.mark.parametrize("coming", [10.0, 2.0, 0.1])
+def test_the_evening_before_with_the_closes_divided_twice_is_not_kept(monkeypatch, coming, filers):
+    """The split reads like one of today. The percentages are right, the founder's dollars are not."""
+    fmp = _EveningBefore(coming, filers, twice=True)
+    inst, pat, degraded = _with_the_real_looks_of(monkeypatch, fmp)
+    assert (inst, pat, degraded) == (70.0, 8.0, ["Insider share basis"])
+
+
+@pytest.mark.parametrize("late", LATE)
+@pytest.mark.parametrize("ratio", [10.0, 1.5, 0.1])
+def test_a_trade_without_a_price_from_before_the_split_has_none(monkeypatch, ratio, late):
+    """Its shares are the old ones and its day's close is in the new ones: a sale of $50M read $5M,
+    or $500M, and so did the year's total."""
+    fmp = _Around(ratio, late)
+    day = previous_trading_day(previous_trading_day(fmp.first)).isoformat()
+    fmp.trades.append({**_filed("Seller Sue", day, 300_000, 0.0, "Chief Financial Officer"),
+                       "securitiesTransacted": 500_000})
+    out = _seen(monkeypatch, fmp)[-1]
+    (sale,) = [a for a in out.recent_activities.insider_activities.activities if a.name == "Sue Seller"]
+    assert (sale.price_at_transaction, sale.price_estimated) == (0.0, None)
+    # Without a split that day's close stands in, and says so.
+    fmp = _Around(1.0)
+    fmp.trades.append({**_filed("Seller Sue", day, 300_000, 0.0, "Chief Financial Officer"),
+                       "securitiesTransacted": 500_000})
+    out = _seen(monkeypatch, fmp)[-1]
+    (sale,) = [a for a in out.recent_activities.insider_activities.activities if a.name == "Sue Seller"]
+    assert (sale.price_at_transaction, sale.price_estimated) == (100.0, True)
+
+
+@pytest.mark.parametrize("days", [0, 3, 6])
+@pytest.mark.parametrize("grown,move", [(1.259, 0.61), (1.22, 0.7), (1.39, 0.68), (2.5, 0.6)])
+def test_a_bad_day_of_a_company_that_grew_is_no_split(monkeypatch, grown, move, days):
+    """IonQ fell 39% in one day and has 1.26 times the shares FMP counts: the fall "explains" the
+    count, and its holders read a quarter too much for a week."""
+    inst, largest, pat, _, degraded, _ = _around(monkeypatch, 1.0, (), grown, move, days)
+    assert inst == pytest.approx(70 / grown, abs=0.06) and largest == pytest.approx(9 / grown, abs=1e-4)
+    assert pat == pytest.approx(8 / grown, abs=1e-4) and degraded == []
+
+
+@pytest.mark.parametrize("grown", GROWN)
+@pytest.mark.parametrize("ratio", [10.0, 1.5, 0.1])
+def test_two_weeks_after_a_split_the_growth_counts_again(monkeypatch, ratio, grown):
+    inst, largest, pat, dollars, degraded, out = _around(monkeypatch, ratio, (), grown, days=8)
+    assert inst == pytest.approx(70 / grown, abs=0.06) and largest == pytest.approx(9 / grown, abs=1e-4)
+    assert pat == pytest.approx(8 / grown, abs=1e-4) and dollars == 800.0 and degraded == []
+    assert out.ownership_detail.percent_base == pytest.approx(100e6 * grown * ratio)
+
+
+@pytest.mark.parametrize("late", [("history",), ("history", "count")])
+@pytest.mark.parametrize("ratio,previous", [(10.0, False), (0.1, False), (1.25, True), (1 / 250, True)])
+def test_a_split_nobody_can_name_yet_is_shown_but_not_kept(monkeypatch, ratio, previous, late):
+    """Without the quote's previous close, or at 5-for-4: the percentages are right, the founder's
+    dollars are not, so the next opening asks again."""
+    inst, largest, pat, _, degraded, _ = _around(monkeypatch, ratio, late, previous=previous)
+    assert (inst, largest, pat) == (70.0, 9.0, 8.0)
+    if previous or "count" not in late:
+        assert degraded == ["Insider share basis"]
+
+
+@pytest.mark.parametrize("grown", GROWN)
+@pytest.mark.parametrize("ratio,move", [(10.0, 1.0), (10.0, 1.5), (3.0, 0.65), (0.1, 0.6), (0.05, 1.4), (2.0, 0.9)])
+def test_the_next_morning_a_late_history_still_shows_the_step(monkeypatch, ratio, move, grown):
+    """The quote measures from the first day's close by then. FMP was never seen to be this late;
+    if it ever is, no percentage is ten times off and the next opening asks again."""
+    inst, largest, pat, _, degraded, _ = _around(monkeypatch, ratio, ("history",), grown, move, days=1)
+    assert (inst, largest, pat) == (70.0, 9.0, 8.0) and degraded == ["Insider share basis"]
+
+
+class _Unusual(_Around):
+    """`_Around` with Ann, who filed after the split, and Sue, who sold at the market price before
+    it. Pat's shares are the old ones, Ann's the new ones; each held 8% on the 13F day. ``filers``
+    of the 13F holders are listed. ``twice``: FMP has divided the closes older than the last one
+    before the split a second time (ZYN, WFF)."""
+
+    def __init__(self, ratio, days=8, company=None, adr=False, filers=4, twice=False, **k):
+        super().__init__(ratio, days=days, **k)
+        self.filers, self.twice = filers, twice
+        if company:
+            self.quote["marketCap"] = self.now * company
+        if adr:
+            self.quote["isAdr"] = True
+        before = (self.first - timedelta(days=30)).isoformat()
+        self.trades += [
+            _filed("Officer Ann", str(self.session), 8_000_000 * ratio, 0.0, "President", "A-Award"),
+            _filed("Seller Sue", before, 1_000_000, 100.0, "Chief Financial Officer")]
+        for day in (before, *(str(self.first - timedelta(days=n)) for n in range(45, 800, 25))):
+            self.traded.setdefault(day, 100.0)
+
+    async def get_company_profile(self, t): raise AssertionError("the quote says it is an ADR")
+
+    async def get_institutional_holder(self, t, limit=20):
+        return (await super().get_institutional_holder(t))[:self.filers]
+
+    async def get_historical_prices(self, t, from_date=None, to_date=None):
+        rows = await super().get_historical_prices(t)
+        return [r for r in rows if (from_date or "") <= r["date"] <= (to_date or "9")]
+
+    async def get_historical_prices_non_split_adjusted(self, t, since=None, until=None):
+        last_old = str(previous_trading_day(self.first))
+        rows = await super().get_historical_prices_non_split_adjusted(t)
+        return [{**r, "adjClose": r["adjClose"] * (self.ratio if self.twice and r["date"] < last_old else 1.0)}
+                for r in rows if (since or "") <= r["date"] <= (until or "9")]
+
+
+def _with_the_real_looks(monkeypatch, fmp):
+    """({insider: (%, $M)}, institutions %, the largest one's %, what degraded, the answer)"""
+    async def nothing(*a, **k): return None
+
+    monkeypatch.setattr(cas, "get_fmp_client", lambda: fmp)
+    monkeypatch.setattr(CorporateActionsService, "_db_get", nothing)
+    monkeypatch.setattr(CorporateActionsService, "_db_put", nothing)
+    cas._cache.clear()
+    svc = _wired(fmp)
+    svc.corporate_actions = CorporateActionsService()
+    out, degraded = asyncio.run(svc._build_holders("ACME"))
+    card = out.shareholder_breakdown
+    people = {i.name.split()[0]: (i.percent_ownership, i.value_in_millions) for i in card.top_10_owners.insiders}
+    largest = next((i.percent_ownership for i in card.top_10_owners.institutions), None)
+    return people, card.institutions_percent, largest, degraded, out
+
+
+def _splits_of(out):
+    return {(r["date"], r["numerator"], r["denominator"]) for r in out.ownership_detail.share_splits}
+
+
+@pytest.mark.parametrize("days,filers,twice", [(1, 4, False), (1, 0, True), (3, 2, True), (8, 1, False), (8, 4, False)])
+@pytest.mark.parametrize("grown", [0.94, 1.0, 1.08])
+@pytest.mark.parametrize("ratio,name", [
+    (1.25, (5, 4)), (4 / 3, (4, 3)), (5 / 3, (5, 3)), (1.2, (6, 5)), (0.8, (4, 5)), (1 / 150, (1, 150)),
+    (1 / 401, (1, 401)), (1 / 5000, (1, 5000)), (10.0, (10, 1))])
+def test_an_unusual_split_counts_like_any_other(monkeypatch, ratio, name, grown, days, filers, twice):
+    """A step of 1.25 in the prices has no name, it could be a spin-off. Left out, Ann read 10%
+    after a 5-for-4 and 0.05% after a 1-for-150 until the next 13F deadline, and Pat's $800M were
+    $120,000M. The company's count tells it, some percent off as counts are; the filers' price does
+    not, a spin-off moves it too."""
+    fmp = _Unusual(ratio, days, grown=grown, filers=filers, twice=twice)
+    people, inst, _, degraded, out = _with_the_real_looks(monkeypatch, fmp)
+    # Past a hundred, the look-up of Sue's sale has no name for the second date of the split: right,
+    # and asked again until FMP has settled.
+    assert (inst, degraded) == (70.0, ["Insider share basis"] if twice and ratio < 0.01 else [])
+    assert people == {who: (pytest.approx(8.0 / grown, abs=1e-3), 800.0) for who in ("Pat", "Ann")} | {
+        "Sue": (pytest.approx(1.0 / grown, abs=1e-3), 100.0)}
+    # With its older closes doubled, a split of a quarter's first session has a second date in the
+    # finished quarter: one split all the same.
+    told = _splits_of(out)
+    assert (str(fmp.first), *name) in told and {split[1:] for split in told} == {name}
+    assert len(told) == 1 or twice
+    assert len(common.split_steps(out.ownership_detail.share_splits)) == 1
+    (pat,) = [p for p in cot._insiders_block(out.ownership_detail)["people"] if p["name"] == "Pat Founder"]
+    assert any(f"after the {name[0]}-for-{name[1]} split of {day}" in pat["holdings"][0] for day, *_ in told)
+
+
+def test_a_six_for_five_beside_a_smaller_count_stays_untold(monkeypatch):
+    """1.2 times the shares and 8% bought back: the count fits the old number too, and a spin-off
+    of a sixth would look the same. The old shares stay, as before 2026-12-31."""
+    fmp = _Unusual(1.2, grown=0.92)
+    people, inst, *_, out = _with_the_real_looks(monkeypatch, fmp)
+    assert _splits_of(out) == set() and inst == 70.0
+    assert people["Pat"][0] == pytest.approx(8.0 / 0.92 / 1.2, abs=1e-3)
+
+
+@pytest.mark.parametrize("grown", [0.95, 1.0, 1.02, 1.04, 1.1])
+@pytest.mark.parametrize("step", [1.056091, 1.047968, 1.128001, 1.252967, 1.06, 1.1, 1.25, 0.8])
+def test_a_spin_off_is_no_split(monkeypatch, step, grown):
+    """Sylvamo left International Paper, Veralto Danaher, GE Vernova GE. The price fell and nobody
+    has more shares, whatever the company issued: 1.056091 was told as a "19-for-18"."""
+    people, inst, largest, degraded, out = _with_the_real_looks(
+        monkeypatch, _Unusual(step, company=100e6 * grown))
+    assert _splits_of(out) == set() and degraded == []
+    assert (inst, largest, people["Pat"][0]) == (70.0, 9.0, pytest.approx(8.0 / grown, abs=1e-3))
+
+
+def test_a_spin_off_of_a_fifth_at_a_company_that_grew_keeps_fmps_percentages(monkeypatch):
+    """1.25 to a thousandth: more likely a 5-for-4 that the company's count does not show."""
+    people, inst, largest, degraded, out = _with_the_real_looks(monkeypatch, _Unusual(1.25, company=112e6))
+    assert _splits_of(out) == set() and degraded == []
+    assert (inst, largest, people["Pat"][0]) == (70.0, 9.0, 8.0)
+
+
+@pytest.mark.parametrize("grown", [0.8, 1.39, 1.6, 2.5])
+@pytest.mark.parametrize("step", [1.056091, 1.128001, 1.18, 1.252967, 1.2808, 1.72])
+def test_after_a_spin_off_a_company_of_another_size_keeps_its_own_count(monkeypatch, step, grown):
+    """The filers' price falls in a spin-off as it does in a split, and until the next 13F deadline
+    the company stood on FMP's count again: an insider's 3.2% read 8%. Nobody's shares change."""
+    people, inst, largest, degraded, out = _with_the_real_looks(
+        monkeypatch, _Unusual(step, company=100e6 * grown, days=12))
+    assert _splits_of(out) == set() and degraded == []
+    assert people["Pat"][0] == pytest.approx(8.0 / grown, abs=1e-3)
+    assert inst == pytest.approx(70.0 / max(grown, 1.0), abs=0.1), "never corrected upward"
+
+
+@pytest.mark.parametrize("ratio", [1.15, 1.18, 7 / 5, 8 / 5, 7 / 4])
+@pytest.mark.parametrize("grown", [0.97, 1.0, 1.04])
+def test_a_stock_dividend_nobody_names_keeps_fmps_percentages(monkeypatch, ratio, grown):
+    """Here the company's count moved with the price, so the filed shares and FMP's count are the
+    old ones together. Taken for a spin-off, 70% of the company read 61%."""
+    people, inst, largest, degraded, out = _with_the_real_looks(
+        monkeypatch, _Unusual(ratio, company=100e6 * ratio * grown, days=12))
+    assert _splits_of(out) == set() and degraded == []
+    assert (inst, largest, people["Pat"][0]) == (70.0, 9.0, 8.0)
+
+
+@pytest.mark.parametrize("ratio", [1.25, 10.0])
+def test_a_split_of_an_adr_changes_no_insider(monkeypatch, ratio):
+    """Its price series counts the American shares, a Form 4 the ordinary ones."""
+    *_, degraded, out = _with_the_real_looks(monkeypatch, _Unusual(ratio, adr=True))
+    assert _splits_of(out) == set() and "Insider share basis" not in degraded
+
+
+def test_the_look_for_unusual_splits_asks_for_nothing_of_its_own(monkeypatch):
+    class _Counted(_Unusual):
+        async def get_historical_prices_non_split_adjusted(self, t, since=None, until=None):
+            asked.append((since, until))
+            return await super().get_historical_prices_non_split_adjusted(t, since, until)
+
+    windows = []
+    for ratio in (1.25, 1 / 150, 10.0):
+        asked = []
+        assert _splits_of(_with_the_real_looks(monkeypatch, _Counted(ratio))[-1])
+        windows.append(asked)
+    assert windows[0] == windows[1] == windows[2], "as for a split with a name"
+    assert len(set(windows[0])) == len(windows[0])
+
+
+@pytest.mark.parametrize("x,name", [
+    (1.25, "5/4"), (1.2504, "5/4"), (4 / 3, "4/3"), (5 / 3, "5/3"), (1.2, "6/5"),
+    (0.8, "4/5"), (0.75, "3/4"), (0.6, "3/5"), (5 / 6, "5/6"),
+    (1 / 101, "1/101"), (1 / 150, "1/150"), (1 / 401, "1/401"), (1 / 5000, "1/5000"), (150.0, "150"),
+    (1.2486, None), (1.252967, None), (1.056091, None), (1.047968, None), (1.128001, None),
+    (1.1, None), (1.05, None), (1.4, None), (7 / 6, None), (0.0, None), (-1.0, None)])
+def test_what_a_step_without_a_name_can_be(x, name):
+    split = cas.possible_split(x)
+    assert (str(split) if split else None) == name
+
+
+def test_every_reverse_split_past_a_hundred_has_its_exact_name():
+    """1-for-500 was told as "1-for-499", 1-for-5000 as "0-for-1"."""
+    for k in range(101, 5001, 7):
+        split = cas.possible_split(1 / k)
+        assert (split.numerator, split.denominator) == (1, k)
+        assert common.splits_since("2026-10-01", [{"date": "2026-12-18", "numerator": 1, "denominator": k}]) == (
+            f"1-for-{k} split of 2026-12-18")
+
+
+def test_a_damaged_price_goes_there_and_back(monkeypatch):
+    """One bar of the traded series at a five-hundredth of its price, between two trades."""
+    fmp = _Unusual(1.0)
+    bad = str(fmp.first - timedelta(days=20))
+    fmp.traded[bad] = 100.0
+    rows = fmp.get_historical_prices_non_split_adjusted
+
+    async def damaged(t, since=None, until=None):
+        return [{**r, "adjClose": 0.2} if r["date"] == bad else r for r in await rows(t, since, until)]
+
+    fmp.get_historical_prices_non_split_adjusted = damaged
+    people, inst, largest, degraded, _ = _with_the_real_looks(monkeypatch, fmp)
+    assert (inst, largest, degraded) == (70.0, 9.0, [])
+    assert people["Pat"] == (pytest.approx(8.0, abs=1e-3), 800.0) == people["Ann"]
+
+
+def test_the_steps_without_a_name_come_from_both_looks(monkeypatch):
+    """A spin-off, a stock dividend of a tenth, a 4-for-3, a 1-for-150 in the finished quarters; in
+    the running one a 2-for-1, which has a name, and a 5-for-4 dated on two sessions."""
+    class _Now(date):
+        @classmethod
+        def today(cls): return cls(2026, 12, 31)
+
+    monkeypatch.setattr(cas, "date", _Now)
+    steps = {"2026-03-10": 1.22, "2026-05-12": 1.1, "2026-08-20": 4 / 3, "2026-09-10": 1 / 150,
+             "2026-10-20": 2.0, "2026-11-20": 1.25, "2026-11-23": 1.25}
+    days = sorted([*steps, "2026-02-02", "2026-04-01", "2026-06-30", "2026-07-01", "2026-09-21", "2026-10-01",
+                   "2026-12-30", "2026-12-31"])
+    raw = {day: 100.0 * math.prod(by for first, by in steps.items() if first > day) for day in days}
+    adjusted = {day: 100.0 for day in days}
+    monkeypatch.setattr(cas, "get_fmp_client", lambda: _TwoSeries(raw, adjusted))
+
+    async def nothing(*a, **k): return None
+
+    monkeypatch.setattr(CorporateActionsService, "_db_get", nothing)
+    monkeypatch.setattr(CorporateActionsService, "_db_put", nothing)
+    history = [{"date": d, "close": c} for d, c in adjusted.items()]
+    sure, possible = asyncio.run(CorporateActionsService().get_unusual_split_rows("acme", history))
+    assert sure == [{"symbol": "ACME", "date": "2026-09-10", "numerator": 1, "denominator": 150}]
+    assert [(r["date"], r["numerator"], r["denominator"]) for r in possible] == [
+        ("2026-11-23", 5, 4), ("2026-08-20", 4, 3)]
+
+
+def _in_hand(grown, named=(), sure=(), possible=(), *, running=True, finished=True):
+    """What a build holds of what its look-ups name (``named``) and leave without a name."""
+    def rows(ratios):
+        return [{"symbol": "ACME", "date": d, "numerator": n, "denominator": m} for d, n, m in ratios]
+
+    class _Looks(_Actions):
+        async def get_unusual_split_rows(self, symbol, history):
+            assert running and finished, "a failed look is not asked a second time"
+            return rows(sure), rows(possible)
+
+    svc = _wired(_FMP({}))
+    svc.corporate_actions = _Looks([], running=rows(named) if running else None)
+    found, _ = asyncio.run(svc._splits_in_hand(
+        "ACME", [], [] if finished else None, [{"date": _day(), "close": 9.0}], "2026-09-30", grown))
+    return [(r["date"], r["numerator"], r["denominator"]) for r in found]
+
+
+_FIVE_FOR_FOUR, _FOUR_FOR_THREE = ("2026-11-20", 5, 4), ("2026-10-20", 4, 3)
+_TEN, _HUGE = ("2026-10-22", 10, 1), ("2026-11-02", 1, 150)
+
+
+@pytest.mark.parametrize("grown,named,possible,taken", [
+    (1.25, [], [_FIVE_FOR_FOUR], True), (1.13, [], [_FIVE_FOR_FOUR], True), (1.38, [], [_FIVE_FOR_FOUR], True),
+    # It fits without the split, or with neither, or nobody knows the count.
+    (1.0, [], [_FIVE_FOR_FOUR], False), (1.1, [], [_FIVE_FOR_FOUR], False), (1.12, [], [_FIVE_FOR_FOUR], False),
+    (1.6, [], [_FIVE_FOR_FOUR], False), (None, [], [_FIVE_FOR_FOUR], False),
+    # Beside a split that has a name: one of before the 13F day is in FMP's count already.
+    (12.5, [_TEN], [_FIVE_FOR_FOUR], True), (1.25, [_TEN], [_FIVE_FOR_FOUR], False),
+    (10.0, [_TEN], [_FIVE_FOR_FOUR], False), (1.25, [("2026-09-30", 10, 1)], [_FIVE_FOR_FOUR], True),
+    # Two of them count together or not at all.
+    (5 / 3, [], [_FIVE_FOR_FOUR, _FOUR_FOR_THREE], True), (1.25, [], [_FIVE_FOR_FOUR, _FOUR_FOR_THREE], False),
+])
+def test_only_the_companys_count_tells_a_small_split_from_a_spin_off(grown, named, possible, taken):
+    assert _in_hand(grown, named, [], possible) == [*named, *(possible if taken else [])]
+
+
+def test_a_step_of_before_the_13f_day_is_never_told_by_the_count():
+    """The count of the 13F day has it already, so the count of today says nothing about it."""
+    old = [("2026-09-30", 5, 4), ("2026-05-20", 4, 3)]
+    assert _in_hand(1.25, [], [], old) == [] == _in_hand(1.0, [], [], old)
+    assert _in_hand(1.25, [], [], [*old, _FIVE_FOR_FOUR]) == [_FIVE_FOR_FOUR]
+
+
+def test_a_split_past_a_hundred_needs_no_count():
+    for grown in (None, 1.0, 1 / 150, 1 / 120):
+        assert _in_hand(grown, [], [_HUGE]) == [_HUGE]
+        assert _in_hand(grown, [], [("2026-03-02", 1, 150)]) == [("2026-03-02", 1, 150)]
+    assert _in_hand(1.25 / 150, [], [_HUGE], [_FIVE_FOR_FOUR]) == [_HUGE, _FIVE_FOR_FOUR]
+    assert _in_hand(1 / 150, [], [_HUGE], [_FIVE_FOR_FOUR]) == [_HUGE]
+
+
+def test_a_failed_look_is_not_asked_a_second_time():
+    assert _in_hand(1.25, [_TEN], [_HUGE], [_FIVE_FOR_FOUR], finished=False) == [_TEN]
+    assert _in_hand(1.25, [], [_HUGE], [_FIVE_FOR_FOUR], running=False) == []
+
+
+def test_a_build_knows_the_13f_day_of_its_count(monkeypatch):
+    """A 2-for-1 of before it, and a 5-for-4 after it."""
+    class _Older(_Unusual):
+        def __init__(self):
+            super().__init__(1.25)
+            self.older = previous_trading_day(date.fromisoformat(self.end) - timedelta(days=30))
+            self.traded = {d: 200.0 if d < str(self.older) else p for d, p in self.traded.items()}
+
+        async def get_historical_prices(self, t, from_date=None, to_date=None):
+            rows = await super().get_historical_prices(t, from_date, to_date)
+            return [{**r, "close": r["close"] / (2 if r["date"] < str(self.older) else 1)} for r in rows]
+
+    fmp = _Older()
+    people, inst, _, degraded, out = _with_the_real_looks(monkeypatch, fmp)
+    told = _splits_of(out)
+    assert {t[1:] for t in told} == {(5, 4), (2, 1)} and (str(fmp.first), 5, 4) in told
+    assert people["Pat"] == (pytest.approx(8.0, abs=1e-3), 800.0) == people["Ann"] and (inst, degraded) == (70.0, [])
+
+
+@pytest.mark.parametrize("unnamed,known,answer", [
+    ([41], [(41, 5, 4)], []), ([41, 21], [(41, 5, 4)], None),
+    ([41], [(21, 5, 4)], None), ([41], [], None), (None, [(41, 5, 4)], None),
+])
+def test_a_named_step_no_longer_hides_a_trades_basis(unnamed, known, answer):
+    """A sale at 150 times that day's close, and a 1-for-150 after it. The figures are days ago."""
+    def day(ago):
+        return str(date.today() - timedelta(days=ago))
+
+    class _Looks(_Actions):
+        async def unclassified_adjustment_dates_or_none(self, *a, **k):
+            return unnamed and [day(ago) for ago in unnamed]
+
+    rows = [{"date": day(ago), "numerator": n, "denominator": m} for ago, n, m in known]
+    sale = _filed("Seller Sue", day(59), 1_000, 15_000.0, "Chief Financial Officer")
+    assert asyncio.run(common.insider_split_rows(
+        _Looks([]), "ACME", [sale], [(day(59), 100.0), (day(1), 100.0)], known=rows)) == answer
+
+
+def test_a_wrong_total_and_a_late_count_give_last_quarters_figure(monkeypatch):
+    """Wolfspeed's 124.4% stood on the right count. After a 1-for-10 its 66.7M filed shares over ten
+    times the old count read 12.4%."""
+    async def summary(self, t):
+        return {"cik": "0000320193", "ownershipPercent": 124.4, "numberOf13Fshares": 124_400_000,
+                "lastOwnershipPercent": 61.4}
+
+    monkeypatch.setattr(_Around, "get_institutional_ownership_summary", summary)
+    for late in LATE:
+        out = _around(monkeypatch, 0.1, late)[-1].shareholder_breakdown
+        assert (out.institutions_percent, out.institutions_source) == (61.4, "last_quarter"), late
+
+
+@pytest.mark.parametrize("late", [(), ("count",)])
+@pytest.mark.parametrize("ratio", [10.0, 0.1])
+@pytest.mark.parametrize("own", [False, True])
+def test_the_report_counts_on_the_day_of_a_split_as_the_tab_did(monkeypatch, own, ratio, late):
+    """The Holders answer is from the evening before, the report's quote from the first session, and
+    its own look-up, asked where a filed price gives the split away, knows the split."""
+    fmp = _Around(ratio, late)
+    old = _Around(1.0)
+    monkeypatch.setattr(cas, "get_fmp_client", lambda: old)
+    svc = _wired(old)
+    svc.corporate_actions = _DailyLook([])
+    out, _ = asyncio.run(svc._build_holders("ACME"))
+    held = type("Out", (), {"holders_response": out, "running_split_rows": [], "insider_split_rows":
+                            [_split_row(fmp.first, ratio)] if own else None})()
+    roster = C.roster_from_holdings(out.ownership_detail.insider_holdings, include_unknown=True, symbol="ACME")
+    people = C._build_key_management(
+        roster, {"ceo": "Pat Founder"}, fmp.now, shares_outstanding=1e9, symbol="ACME",
+        company_shares=ff.company_count(fmp.quote), splits=C._known_splits(held),
+        percent_base=C._holders_percent_base(held))
+    (pat,) = people["officers"] or people["top_holders"]
+    assert pat["percent_owned"] == pytest.approx(8.0), "it read 80, or 0.8"
+
+
+@pytest.mark.parametrize("days", [0, 3, 6, 15])
+@pytest.mark.parametrize("ratio", [10.0, 0.1])
+def test_the_report_beside_a_tab_that_could_not_restate(monkeypatch, ratio, days):
+    """The tab's price read failed, and with it the word on whether these are ADR shares: every
+    balance stays in the old ones and counts with FMP's old count, which is right and not kept. The
+    report has found the split itself."""
+    async def down(t): raise FMPUnavailableException("503")
+
+    fmp = _Around(ratio, days=days)
+    fmp.get_stock_price_quote = down
+    *_, pat, _, degraded, out = _seen(monkeypatch, fmp)
+    assert pat == 8.0 and {"Quote", "Insider share basis"} <= set(degraded)
+    held = type("Out", (), {"holders_response": out, "insider_split_rows": None,
+                            "running_split_rows": [_split_row(fmp.first, ratio)]})()
+    people = C._build_key_management(
+        C.roster_from_holdings(out.ownership_detail.insider_holdings, include_unknown=True, symbol="ACME"),
+        {"ceo": "Pat Founder"}, fmp.now, shares_outstanding=1e8, symbol="ACME",
+        company_shares=ff.company_count(fmp.quote), splits=C._known_splits(held),
+        percent_base=C._holders_percent_base(held))
+    (pat,) = people["officers"] or people["top_holders"]
+    assert pat["percent_owned"] == pytest.approx(8.0)
+
+
+def _report(monkeypatch, fmp, held=None, adr=False, evening=False, **more):
+    """The paid report on ``fmp``'s own rows and prices, with the Holders answer it was handed.
+    The last settled close is that of the session before, or in the ``evening`` today's."""
+    from test_report_collector_data_2026_12_20 import _pass_two
+    from test_report_score_bugs_2026_11_05 import _NoLookup
+
+    settled = fmp.session if evening else previous_trading_day(fmp.session)
+    monkeypatch.setattr("app.services.ticker_report_cache.current_close_cycle_start", lambda now=None: datetime(
+        settled.year, settled.month, settled.day, 23, tzinfo=timezone.utc))
+    monkeypatch.setattr("app.services.sector_benchmark_lookup.get_sector_benchmark_lookup", lambda: _NoLookup())
+    monkeypatch.setattr(cas, "get_fmp_client", lambda: fmp)
+    out = _pass_two(
+        monkeypatch, peers=0, ticker="ACME", insider_trades=list(fmp.trades), quote=dict(fmp.quote),
+        holders_response=held, historical={"historical": asyncio.run(fmp.get_historical_prices("ACME"))},
+        profile={"price": fmp.now, "marketCap": fmp.quote.get("marketCap"), "cik": "0000320193",
+                 "isAdr": adr, "ceo": "Pat Founder"},
+        **{"split_rows": common.insider_split_rows, "short_interest": None, **more})
+    collector = C.TickerReportDataCollector.__new__(C.TickerReportDataCollector)
+    collector._compute_metrics(out)
+    collector._build_sections(out)
+    return out
+
+
+def _pat(out):
+    people = out.key_management_partial["officers"] + out.key_management_partial["top_holders"]
+    (pat,) = [p for p in people if p["name"] == "Pat Founder"]
+    return pat["ownership"], pat["percent_owned"], pat["ownership_value"]
+
+
+@pytest.mark.parametrize("bell,evening", [(True, False), (False, False), (True, True)])
+@pytest.mark.parametrize("late", [(), ("history",)])
+@pytest.mark.parametrize("ratio,shares", [(10.0, "80.0M"), (2.0, "16.0M"), (0.1, "800K")])
+def test_a_report_on_a_splits_first_day_knows_it_without_a_filed_price(monkeypatch, ratio, shares, late, bell, evening):
+    """Pat was only ever granted shares, so no price of his gives the split away, and the Holders
+    answer is of the evening before: his 8M old shares stood beside the new price. With FMP's
+    history still in the old ones it was the other way round, and $800M read as $8B."""
+    *_, held = _seen(monkeypatch, _Around(1.0))
+    assert held.ownership_detail.share_splits == []
+    cas._cache.clear()   # the next day
+    out = _report(monkeypatch, _Around(ratio, late, bell=bell), held, evening=evening)
+    assert _pat(out) == (shares, pytest.approx(8.0), "$800.0M")
+
+
+@pytest.mark.parametrize("late", [(), ("history",)])
+@pytest.mark.parametrize("ratio,holds,sold", [(10.0, "30.0M", "300K"), (0.1, "300K", "3K")])
+def test_that_morning_a_filing_in_the_new_shares_is_not_restated_again(monkeypatch, ratio, holds, sold, late):
+    """Larry sold before the split and filed after it, in the new shares. Beside FMP's close of that
+    day, still the old one, his price looked like one from before it: 3% of the company read 30%."""
+    fmp = _Around(ratio, late)
+    fmp.trades.append({
+        **_filed("Lately Larry", str(previous_trading_day(fmp.first)), 3_000_000 * ratio, 100.0 / ratio, "President"),
+        "securitiesTransacted": 30_000 * ratio, "filingDate": str(fmp.first)})
+    out = _report(monkeypatch, fmp)
+    (larry,) = [p for p in out.key_management_partial["officers"] if p["name"] == "Larry Lately"]
+    assert (larry["ownership"], larry["percent_owned"], larry["ownership_value"]) == (
+        holds, pytest.approx(3.0), "$300.0M")
+    _, sells = out.insider_data_partial["transactions"]
+    assert (sells["shares"], sells["value"]) == (sold, "$3.0M")
+
+
+def test_the_evening_before_a_split_the_report_stays_in_todays_shares(monkeypatch):
+    """FMP has divided its whole history already, and nobody holds the new shares yet."""
+    assert _pat(_report(monkeypatch, _EveningBefore(10.0))) == ("8.0M", pytest.approx(8.0), "$800.0M")
+
+
+def test_only_the_ownership_part_reads_the_converted_closes(monkeypatch):
+    """The earnings beside the report's own price are in FMP's old shares too, that morning."""
+    out = _report(monkeypatch, _Around(10.0, ("history",), bell=False))
+    assert out.computed["current_price"] == 100.0
+    assert [p["price"] for p in out.computed["monthly_prices"]][-1] == 100.0
+    assert {row["close"] for row in C._hist_list(out.historical)} == {100.0}
+
+
+def _later_that_day(fmp, move):
+    """(the Holders answer once the price has moved, what degraded): the day's look is kept."""
+    fmp.now *= move
+    fmp.traded[str(fmp.session)] = fmp.now
+    fmp.quote.update(price=fmp.now, marketCap=fmp.now * fmp.count)
+    svc = _wired(fmp)
+    svc.corporate_actions = CorporateActionsService()
+    return asyncio.run(svc._build_holders("ACME"))
+
+
+def _pats_dollars(out):
+    (pat,) = [i for i in out.shareholder_breakdown.top_10_owners.insiders if i.name == "Pat Founder"]
+    return pat.value_in_millions
+
+
+@pytest.mark.parametrize("move", [1.4985, 1.5, 2.0, 2.5, 3.0, 2 / 3, 0.5, 0.4])
+def test_a_stock_that_doubled_since_the_days_look_did_not_split(monkeypatch, move):
+    """The look is kept for the day. Its price of 9:45 beside the live one of 2 pm read as a 2-for-1
+    of today: the tab kept nothing of it, a report for good."""
+    fmp = _Around(1.0)
+    morning = _with_the_real_looks(monkeypatch, fmp)[-1]
+    tab, degraded = _later_that_day(fmp, move)
+    assert (tab.ownership_detail.share_splits, degraded) == ([], [])
+    assert _pats_dollars(tab) == pytest.approx(800.0 * move, abs=0.1)
+    out = _report(monkeypatch, fmp, morning)
+    assert (out.running_split_rows, out.degraded_sections) == ([], [])
+    assert _pat(out) == ("8.0M", pytest.approx(8.0), "$800.0M"), "at the last settled close"
+
+
+@pytest.mark.parametrize("move", [0.5, 0.7, 0.8, 1.25, 1.4])
+@pytest.mark.parametrize("ratio", [10.0, 2.0, 0.1, 0.04])
+def test_a_split_keeps_its_ratio_when_the_price_moves_after_the_days_look(monkeypatch, ratio, move):
+    """A 2-for-1 that rose by a quarter since the first look read as a 5-for-2, by 1.4 as no split."""
+    fmp = _Around(ratio)
+    split = {(str(fmp.session), *Fraction(ratio).limit_denominator(100).as_integer_ratio())}
+    *_, degraded, out = _with_the_real_looks(monkeypatch, fmp)
+    assert (_splits_of(out), degraded) == (split, [])
+    out, degraded = _later_that_day(fmp, move)
+    assert (_splits_of(out), degraded) == (split, [])
+    assert _pats_dollars(out) == pytest.approx(800.0 * move, abs=0.1)
+
+
+def test_the_report_and_the_tab_ask_once_for_the_running_quarter(monkeypatch):
+    class _Counted(_Unusual):
+        async def get_historical_prices_non_split_adjusted(self, t, since=None, until=None):
+            asked.append((since, until))
+            return await super().get_historical_prices_non_split_adjusted(t, since, until)
+
+    asked, fmp = [], _Counted(10.0)
+    out = _with_the_real_looks(monkeypatch, fmp)[-1]
+    by_the_tab = list(asked)
+    _report(monkeypatch, fmp, out)
+    assert asked == by_the_tab and len(set(asked)) == len(asked)
+
+
+def test_a_report_on_an_adr_restates_nothing(monkeypatch):
+    out = _report(monkeypatch, _Around(10.0), adr=True)
+    assert (out.insider_split_rows, out.running_split_rows) == ([], []) and _pat(out)[0] == "8.0M"
+
+
+def _without_traded_prices(monkeypatch, hangs, ratio=1.0):
+    """`_Around` while FMP's series of traded prices fails, or answers nobody."""
+    class _Lost(_Around):
+        async def get_historical_prices_non_split_adjusted(self, t, since=None, until=None):
+            await asyncio.sleep(60 if hangs else 0)
+            raise FMPUnavailableException("503")
+
+    assert cas._RUNNING_TIMEOUT == 5.0
+    monkeypatch.setattr(cas, "_RUNNING_TIMEOUT", 0.05)
+    return _Lost(ratio)
+
+
+@pytest.mark.parametrize("hangs", [True, False])
+def test_the_holders_page_does_not_wait_for_a_lost_daily_look(monkeypatch, hangs):
+    """FMP's client gives a hanging read 90 seconds. The page is shown, not kept for a day."""
+    fmp = _without_traded_prices(monkeypatch, hangs)
+    monkeypatch.setattr(cas, "get_fmp_client", lambda: fmp)
+    cas._cache.clear()
+    svc = _wired(fmp)
+    svc.corporate_actions = _DailyLook([])
+    out, degraded = asyncio.run(asyncio.wait_for(svc._build_holders("ACME"), 10))
+    assert degraded == ["Insider share basis"]
+    assert out.shareholder_breakdown.institutions_percent == pytest.approx(70.0)
+
+
+@pytest.mark.parametrize("ratio", [10.0, 0.1, 1 / 150])
+@pytest.mark.parametrize("known", [True, False])
+def test_a_report_whose_daily_look_failed_on_a_splits_day_is_its_buyers_alone(monkeypatch, ratio, known):
+    """With yesterday's Holders answer and no look, nobody names the split: Pat's 8.0M shares stood
+    there for 80.0M until the close. The company's own count says that something happened."""
+    held = _with_the_real_looks(monkeypatch, _Around(1.0))[-1]
+    fmp = _without_traded_prices(monkeypatch, hangs=False, ratio=ratio)
+    if not known:   # a company without a market value: nothing to compare, as before the look
+        fmp.quote["marketCap"] = None
+    cas._cache.clear()
+    out = _report(monkeypatch, fmp, held)
+    assert out.running_split_rows == []
+    assert ("share_splits:unconfirmed" in out.degraded_sections) is known
+
+
+@pytest.mark.parametrize("lost", ["raises", "hangs", "cannot look"])
+def test_a_lost_daily_look_costs_the_report_no_time_and_no_other_split(monkeypatch, lost):
+    """One time limit held both looks: a hanging request took 20 seconds of every report, and with
+    it what the filings had told."""
+    async def look(self, symbol, rows): raise RuntimeError("a defect of the look")
+    async def filed(*a, **k): return [_split_row("2026-08-03", 2.0)]
+
+    if lost == "raises":
+        monkeypatch.setattr(CorporateActionsService, "get_running_split_rows", look)
+    cas._cache.clear()
+    out = _report(monkeypatch, _without_traded_prices(monkeypatch, hangs=lost == "hangs"), split_rows=filed)
+    assert (out.insider_split_rows, out.running_split_rows) == ([_split_row("2026-08-03", 2.0)], [])
+    assert out.degraded_sections == [] and _pat(out)[0] == "8.0M"
+
+
+@pytest.mark.parametrize("fmp,shared", [
+    (lambda: _Around(10.0), True), (lambda: _Around(0.1, ("history",)), True),
+    (lambda: _Around(1.0), True), (lambda: _Around(1.0, grown=2.5), None),
+    (lambda: _Around(10.0, ("count",)), False), (lambda: _Around(0.1, ("count",), days=3), False),
+    (lambda: _EveningBefore(10.0), True), (lambda: _EveningBefore(10.0, twice=True), False),
+    (lambda: _Around(10.0, ("count",), days=12), False), (lambda: _Around(1.0, grown=2.5, move=0.5), False),
+    (lambda: _Unusual(1.25, days=0), None), (lambda: _Unusual(0.8, days=0), None),
+    (lambda: _Unusual(10.0, adr=True), True)])   # nothing of an ADR's insiders is restated
+@pytest.mark.parametrize("old_answer", [True, False])
+def test_a_report_on_a_split_nothing_confirms_is_its_buyers_alone(monkeypatch, fmp, shared, old_answer):
+    """The evening before a split FMP can divide its older closes twice, which reads like a split of
+    today: the tab shows that and does not keep it, the report was sold to everybody until the
+    close. A count that is days late reads the same, and so does one that no split explains: a
+    merger of last night beside yesterday's Holders answer, or a day that halved the price."""
+    fmp = fmp()
+    before = _Around(1.0) if fmp.first == fmp.session else fmp   # yesterday's answer knew an older one
+    held = _with_the_real_looks(monkeypatch, before if old_answer else fmp)[-1]
+    cas._cache.clear()
+    shared = not old_answer if shared is None else shared   # None: an answer of now knows it
+    out = _report(monkeypatch, fmp, held, adr=fmp.quote.get("isAdr") is True)
+    assert ("share_splits:unconfirmed" not in out.degraded_sections) is shared
+
+
+@pytest.mark.parametrize("days,marked", [(0, True), (3, True), (12, False)])
+def test_without_a_market_value_only_a_split_of_the_last_week_is_its_buyers_alone(monkeypatch, days, marked):
+    fmp = _Around(10.0, days=days)
+    fmp.quote["marketCap"] = None
+    held = _with_the_real_looks(monkeypatch, fmp)[-1]
+    cas._cache.clear()
+    assert ("share_splits:unconfirmed" in _report(monkeypatch, fmp, held).degraded_sections) is marked
+
+
+def test_the_daily_look_is_stored_with_the_collection():
+    from app.services.ticker_data_cache import _deserialize, _serialize
+    from test_ticker_data_cache import _sample
+
+    out = _sample()
+    out.running_split_rows = [_split_row("2026-12-31", 10.0)]
+    payload, names = json.loads(json.dumps(_serialize(out))), {f.name for f in dataclasses.fields(out)}
+    assert _deserialize(payload, names).running_split_rows == out.running_split_rows
+    payload.pop("running_split_rows")
+    assert _deserialize(payload, names).running_split_rows == [], "one stored before the field"
+
+
+@pytest.mark.parametrize("ratio,shares", [(1 / 150, "53K"), (150.0, "1200.0M"), (1 / 401, "20K")])
+def test_a_report_of_a_very_large_splits_first_day(monkeypatch, ratio, shares):
+    """The Holders answer is of the evening before. Past 1-for-100 no other look names the split."""
+    held = _with_the_real_looks(monkeypatch, _Around(1.0))[-1]
+    cas._cache.clear()
+    out = _report(monkeypatch, _Around(ratio), held)
+    assert _pat(out) == (shares, pytest.approx(8.0), "$800.0M")
+
+
+def test_short_interest_asks_for_no_look_of_its_own_after_a_split(monkeypatch):
+    """One request per stock and trading day (owner, 2026-12-31). The daily look told the short
+    interest's step of a split, and it read a year of both price series for it."""
+    from app.services.short_interest_basis import restate_short_interest_for_splits
+
+    asked = []
+
+    class _Counted(_Around):
+        async def get_historical_prices(self, t, from_date=None, to_date=None):
+            asked.append("adjusted")
+            return await super().get_historical_prices(t, from_date, to_date)
+
+        async def get_historical_prices_non_split_adjusted(self, t, since=None, until=None):
+            asked.append("traded")
+            return await super().get_historical_prices_non_split_adjusted(t, since, until)
+
+    fmp = _Counted(10.0)
+    held = _with_the_real_looks(monkeypatch, _Around(1.0))[-1]
+    cas._cache.clear()
+    out = _report(monkeypatch, fmp, held, restate=restate_short_interest_for_splits, short_interest={
+        "shares_short": 2_000_000, "short_change_3m": 8.1, "settlement_date": str(fmp.first - timedelta(days=16)),
+        "history": [{"settlement_date": str(fmp.first - timedelta(days=d)), "shares_short": n}
+                    for d, n in ((106, 1_850_000), (16, 2_000_000))]})
+    assert out.running_split_rows and asked == ["adjusted", "traded"], "the first is the report's own history"
+
+
+@pytest.mark.parametrize("ratio,shares", [(1.25, "1.2M"), (4 / 3, "1.3M"), (1 / 150, "7K"), (10.0, "10.0M")])
+def test_the_reports_insider_table_counts_in_the_shares_of_its_bars(monkeypatch, ratio, shares):
+    """Its monthly bars and its list are the tab's. The table beside them read a 5-for-4 as none:
+    1.0M shares sold beside a bar of 1.25M. Sam's sale was filed without a price, and that day's
+    close is one of a new share."""
+    fmp = _Unusual(ratio)
+    (sue,) = [t for t in fmp.trades if t["reportingName"] == "Seller Sue"]
+    sue["securitiesTransacted"] = 1_000_000
+    out = _with_the_real_looks(monkeypatch, fmp)[-1]
+    bars = sum(p.sell_volume for p in out.insider_data.flow_data)
+    assert bars == pytest.approx(ratio)
+    report = _report(monkeypatch, fmp, out)
+    _, sells = report.insider_data_partial["transactions"]
+    assert (sells["type"], sells["shares"], sells["value"]) == ("Sells", shares, "$100.0M")
+    fmp.trades.append({**_filed("Seller Sam", str(fmp.first - timedelta(days=30)), 300_000, 0.0, "Chief Financial Officer"),
+                       "securitiesTransacted": 500_000})
+    assert _report(monkeypatch, fmp, out).insider_vital_partial["unpriced_rows"] == 1
+
+
+def test_a_tab_without_the_companys_count_leaves_the_base_to_the_report(monkeypatch):
+    """Its own quote had failed; the report's has not."""
+    fmp = _Around(1.0, grown=2.5)
+    fmp.quote.pop("marketCap")
+    *_, out = _seen(monkeypatch, fmp)
+    assert out.ownership_detail.percent_base is None and out.ownership_detail.company_shares is None
+    assert C._holders_percent_base(type("Out", (), {"holders_response": out})()) is None
+
+
+@pytest.mark.parametrize("held,own,times", [
+    ([], [], 1.0),
+    ([], [("2026-12-31", 10.0)], 10.0),
+    ([], [("2026-12-31", 0.1)], 0.1),
+    ([("2026-12-31", 10.0)], [("2026-12-31", 10.0)], 1.0),
+    ([("2026-12-31", 10.0)], [], 1.0),
+    ([("2026-12-31", 10.0)], [("2026-12-30", 10.0)], 1.0),      # dated a session earlier
+    ([("2026-12-31", 9.5)], [("2026-12-31", 10.0)], 1.0),       # another name for it
+    ([("2026-09-30", 10.0)], [("2026-10-01", 10.0)], 1.0),      # on both sides of the 13F day
+    ([], [("2026-09-01", 10.0)], 1.0),                          # the 13F day counts it already
+    ([], [("2026-09-30", 10.0)], 1.0),                          # so does its own first session
+    ([("2025-06-10", 3.0)], [("2025-06-10", 3.0), ("2026-12-31", 10.0)], 10.0),
+])
+def test_the_tabs_count_in_the_reports_shares(held, own, times):
+    detail = type("Detail", (), {"percent_base": 1e8, "percent_base_day": "2026-09-30",
+                                 "share_splits": [_split_row(*s) for s in held]})()
+    found = [_split_row(*s) for s in own]
+    for by_filings, by_the_day in ((found, []), (None, found), (found, found)):
+        out = type("Out", (), {"holders_response": type("R", (), {"ownership_detail": detail})(),
+                               "insider_split_rows": by_filings, "running_split_rows": by_the_day})()
+        assert C._holders_percent_base(out) == pytest.approx(1e8 * times)
+    detail.percent_base_day = None
+    assert C._holders_percent_base(out) is None, "a stored answer without the day: its own count"
+
+
+def test_the_collector_hands_that_count_over():
+    (call,) = [node for node in ast.walk(ast.parse(inspect.getsource(C)))
+               if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "_build_key_management"]
+    given = {k.arg: ast.unparse(k.value) for k in call.keywords}
+    assert given["percent_base"] == "_holders_percent_base(out)"
+    assert C._holders_percent_base(type("Out", (), {})()) is None
+
+
+def test_the_page_that_stands_in_for_the_overview_leaves_the_figure_out():
+    from app.api.v1.endpoints.stocks import _plausible_percent_institutional as shown
+    percent, shares, company, _ = SHORT["TSLA"]
+    row = {"ownershipPercent": percent, "numberOf13Fshares": shares}
+    assert shown([row], 5.0, "TSLA", company) is None
+    assert shown([row], 5.0, "TSLA") == shown([row], 5.0, "TSLA", None) == percent, "count not known"
+    assert shown([row], 5.0, "TSLA", shares / percent * 100) == percent
+    assert shown([{"ownershipPercent": 60.0}], 5.0, "X", 1e9) == 60.0, "no 13F count to check it with"
+
+
+def test_that_page_hands_the_companys_own_count_over():
+    from app.api.v1.endpoints import stocks
+    (call,) = [node for node in ast.walk(ast.parse(inspect.getsource(stocks.get_stock_details)))
+               if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "_plausible_percent_institutional"]
+    assert [ast.unparse(arg) for arg in call.args][-1] == "company_shares"
+
+
+# ── the paid report's people ───────────────────────────────────────────────────────────
+
+def _people(roster, filings, **k):
+    return C._build_key_management(roster, {"ceo": "Ann Lee"}, 2.85, beneficial_owners=filings,
+                                   shares_outstanding=_NUSCALE["outstandingShares"], symbol="SMR",
+                                   today=date(2026, 12, 31), **k)
+
+
+def test_the_reports_people_are_a_share_of_the_company_too():
+    """40.2M shares were 30% when they were filed and are 9.8% now: no "30% owner" beside it."""
+    roster = [_r("Ann Lee", "officer: Chief Executive Officer", 132_843)]
+    filing = _f("Pat Founder", 40_173_072, 30.0)
+    now = _people(roster, [filing], company_shares=SMR_COMPANY)
+    assert now["officers"][0]["percent_owned"] == pytest.approx(0.032356, abs=1e-6)
+    (founder,) = now["top_holders"]
+    assert founder["percent_owned"] == pytest.approx(9.7847, abs=1e-3)
+    assert founder["percent_ownership"] is None
+    # The company's count not known: FMP's stands in, as before.
+    before = _people(roster, [filing])
+    assert before["officers"][0]["percent_owned"] == pytest.approx(0.0992, abs=1e-4)
+    assert before["top_holders"][0]["percent_ownership"] == 30.0
+
+
+# ── a split of the running quarter: one look per stock and trading day ─────────────────
+
+class _Prices:
+    """FMP's raw price series. ``raw``: {day: price as it traded} or an exception."""
+
+    def __init__(self, raw, symbol="ACME"):
+        self.raw, self.symbol, self.asked = raw, symbol, []
+
+    async def get_historical_prices_non_split_adjusted(self, symbol, since=None, until=None):
+        self.asked.append((symbol, since, until))
+        if isinstance(self.raw, Exception):
+            raise self.raw
+        return [{"symbol": self.symbol, "date": d, "adjClose": p} for d, p in self.raw.items()]
+
+    async def get_historical_prices(self, *a, **k):
+        raise AssertionError("the caller holds these closes already: one request, not two")
+
+
+def test_a_slow_answer_serves_the_next_page_and_is_asked_for_once(monkeypatch):
+    """Five seconds, then thrown away: a provider that took six was asked by every build of the
+    day, and no page was kept (owner, 2026-12-31: "just one call per day each stock")."""
+    class _Slow(_Prices):
+        async def get_historical_prices_non_split_adjusted(self, *a, **k):
+            rows = await super().get_historical_prices_non_split_adjusted(*a, **k)
+            await asyncio.sleep(0.1)
+            return rows
+
+    async def day():
+        rows = [{"date": d, "close": c} for d, c in _ADJUSTED.items()]
+        look = lambda: CorporateActionsService().get_running_split_rows("ACME", rows)   # noqa: E731
+        early = [*await asyncio.gather(look(), look()), await look()]
+        await asyncio.sleep(0.15)
+        return early, await look()
+
+    prices = _Slow(_TRADED)
+    monkeypatch.setattr(cas, "_RUNNING_TIMEOUT", 0.02)
+    monkeypatch.setattr(cas, "session_trading_date", lambda: date(2026, 12, 31))
+    monkeypatch.setattr(cas, "recent_quarters", lambda n: [(2026, 3)])
+    monkeypatch.setattr(cas, "get_fmp_client", lambda: prices)
+    cas._cache.clear()
+    early, late = asyncio.run(day())
+    assert early == [None, None, None] and late == _SPLIT
+    assert len(prices.asked) == 1
+
+
+def _look(monkeypatch, prices, adjusted, today=date(2026, 12, 31), symbol="ACME", svc=None):
+    class _Today(date):
+        @classmethod
+        def today(cls): return cls(today.year, today.month, today.day)
+
+    monkeypatch.setattr(cas, "date", _Today)
+    monkeypatch.setattr(cas, "session_trading_date", lambda: today)
+    monkeypatch.setattr(cas, "get_fmp_client", lambda: prices)
+    rows = [{"date": d, "close": c} for d, c in adjusted.items()]
+    return asyncio.run((svc or CorporateActionsService()).get_running_split_rows(symbol, rows))
+
+
+#: A 10-for-1 split on November 20: the closes before it, restated and as they traded.
+_ADJUSTED = {"2026-09-21": 9.0, "2026-10-01": 9.5, "2026-11-19": 10.0, "2026-11-20": 10.2, "2026-12-31": 11.0}
+_TRADED = {"2026-09-21": 90.0, "2026-10-01": 95.0, "2026-11-19": 100.0, "2026-11-20": 10.2, "2026-12-31": 11.0}
+_SPLIT = [{"symbol": "ACME", "date": "2026-11-20", "numerator": 10, "denominator": 1}]
+
+
+def test_a_split_of_the_running_quarter_is_found_with_one_request_a_day(monkeypatch):
+    prices, svc = _Prices(_TRADED), CorporateActionsService()
+    older = {"2025-01-02": 5.0, **_ADJUSTED}
+    for _ in range(3):
+        assert _look(monkeypatch, prices, older, symbol="acme ", svc=svc) == _SPLIT
+    assert prices.asked == [("ACME", "2026-09-20", "2026-12-31")], "ten days before September 30"
+    # Another stock is another question, and so is a new session: the split may have come overnight.
+    assert _look(monkeypatch, _Prices(_ADJUSTED, "OTHER"), _ADJUSTED, symbol="OTHER", svc=svc) == []
+    assert _look(monkeypatch, prices, {**older, "2027-01-04": 11.1}, svc=svc) == _SPLIT
+    assert len(prices.asked) == 2
+
+
+def test_no_split_is_remembered_for_the_day_too(monkeypatch):
+    prices = _Prices(_ADJUSTED)
+    assert _look(monkeypatch, prices, _ADJUSTED) == [] == _look(monkeypatch, prices, _ADJUSTED)
+    assert len(prices.asked) == 1
+
+
+def test_a_failed_look_is_no_answer_and_asked_again_with_the_next_build(monkeypatch):
+    """Not kept, such a build costs some twenty requests when it is made again: it must ask then."""
+    prices = _Prices(FMPUnavailableException("503"))
+    assert _look(monkeypatch, prices, _ADJUSTED) is None is _look(monkeypatch, prices, _ADJUSTED)
+    assert len(prices.asked) == 1, "two readers of one build ask once"
+    assert 0 < cas._RUNNING_RETRY < hs._CACHE_TTL
+    prices.raw = _TRADED
+    clock = cas.time.time() + cas._RUNNING_RETRY + 1
+    monkeypatch.setattr(cas.time, "time", lambda: clock)
+    assert _look(monkeypatch, prices, _ADJUSTED) == _SPLIT and len(prices.asked) == 2
+
+
+@pytest.mark.parametrize("raw,symbol", [
+    ({}, "ACME"), ({"2026-12-31": 11.0}, "ACME"), (_TRADED, "OTHER"),
+    ({"2026-09-22": 90.0, "2026-10-02": 95.0}, "ACME"),       # no day in common
+    ({"2026-09-21": 0.0, "2026-10-01": NAN, "2026-11-19": None, "2026-12-31": 11.0}, "ACME"),
+])
+def test_an_answer_that_cannot_be_compared_is_no_answer(monkeypatch, raw, symbol):
+    assert _look(monkeypatch, _Prices(raw, symbol), _ADJUSTED) is None
+
+
+@pytest.mark.parametrize("symbol,adjusted", [
+    ("^GSPC", _ADJUSTED), ("", _ADJUSTED), ("ACME", {}), ("ACME", {"2026-12-31": 11.0}),
+    ("ACME", {"2025-03-03": 5.0, "2026-09-18": 5.1}),        # taken over in September
+])
+def test_where_no_split_can_be_nothing_is_asked(monkeypatch, symbol, adjusted):
+    prices = _Prices(_TRADED)
+    assert _look(monkeypatch, prices, adjusted, symbol=symbol) == [] and prices.asked == []
+
+
+@pytest.mark.parametrize("today_raw", [11.02, 10.8, 12.6, 9.4, None])
+def test_the_running_sessions_two_live_prices_are_no_split(monkeypatch, today_raw):
+    """Each series has its own live price for the running session, or none yet."""
+    raw = {**_ADJUSTED, "2026-12-31": today_raw}
+    if today_raw is None:
+        del raw["2026-12-31"]
+    assert _look(monkeypatch, _Prices(raw), _ADJUSTED) == []
+
+
+@pytest.mark.parametrize("live", [None, 10.25, 10.5575, 11.124, 9.2])
+def test_a_split_of_this_morning_is_found_whatever_the_raw_series_says_of_today(monkeypatch, live):
+    """No price yet, or one up to 11% from the other series' (the stock moves 20% on such a day)."""
+    adjusted = {"2026-12-29": 10.0, "2026-12-30": 10.1, "2026-12-31": 10.3}
+    raw = {"2026-12-29": 100.0, "2026-12-30": 101.0, **({"2026-12-31": live} if live else {})}
+    (row,) = _look(monkeypatch, _Prices(raw), adjusted)
+    assert (row["date"], row["numerator"], row["denominator"]) == ("2026-12-31", 10, 1)
+
+
+def test_a_split_is_found_as_soon_as_fmp_restates_its_history(monkeypatch):
+    """The traded closes are kept, not the answer: no second request, and no day of waiting."""
+    prices, svc = _Prices({"2026-12-29": 100.0, "2026-12-30": 101.0, "2026-12-31": 10.3}), CorporateActionsService()
+    late = {"2026-12-29": 100.0, "2026-12-30": 101.0, "2026-12-31": 10.2}
+    assert _look(monkeypatch, prices, late, svc=svc) == []
+    (row,) = _look(monkeypatch, prices, {"2026-12-29": 10.0, "2026-12-30": 10.1, "2026-12-31": 10.4}, svc=svc)
+    assert (row["date"], row["numerator"], row["denominator"]) == ("2026-12-31", 10, 1)
+    assert len(prices.asked) == 1
+
+
+@pytest.mark.parametrize("ratio", [10, 1.5, 0.1])
+def test_a_split_after_the_last_session_waits_for_its_first_one(monkeypatch, ratio):
+    """The evening before, FMP may divide the whole history already; the price is still the old one."""
+    raw = {day: close * ratio for day, close in _ADJUSTED.items()}
+    assert _look(monkeypatch, _Prices(raw), _ADJUSTED) == []
+
+
+def test_one_split_seen_on_two_days_counts_once(monkeypatch):
+    """FMP can divide the older closes twice in the days around a split (ZYN, WFF)."""
+    adjusted = {"2026-12-01": 100.0, "2026-12-15": 100.0, "2026-12-16": 100.0, "2026-12-17": 100.0,
+                "2026-12-31": 100.0}
+    raw = {"2026-12-01": 10.0 / 10, "2026-12-15": 10.0, "2026-12-16": 10.0, "2026-12-17": 100.0, "2026-12-31": 100.0}
+    (row,) = _look(monkeypatch, _Prices(raw), adjusted)
+    assert (row["date"], row["numerator"], row["denominator"]) == ("2026-12-17", 1, 10)
+
+
+@pytest.mark.parametrize("names", [((2, 81), (1, 40)), ((1, 40), (2, 81)), ((1, 40), (1, 40), (2, 79))])
+def test_one_split_read_twice_on_its_first_day_counts_once(names):
+    """Two look-ups named a 1-for-40 as 1-for-40 and as 2-for-81, and a holding stood with a
+    sixteen-hundredth of its shares."""
+    rows = [{"date": "2026-12-31", "numerator": n, "denominator": m} for n, m in names]
+    assert common.split_steps(rows) == [("2026-12-31", 1 / 40)]
+    assert common.restated_share_count(4_000, "2026-12-01", rows) == 100
+    two = [*rows, {"date": "2026-11-02", "numerator": 2, "denominator": 1}]
+    assert common.split_steps(two) == [("2026-11-02", 2.0), ("2026-12-31", 1 / 40)]
+
+
+class _TwoSeries(_Prices):
+    """Both of FMP's price series, each cut to the window asked for."""
+
+    def __init__(self, raw, adjusted, symbol="ACME"):
+        super().__init__(raw, symbol)
+        self.adjusted = adjusted
+
+    async def get_historical_prices(self, symbol, since=None, until=None):
+        return [{"date": d, "close": c} for d, c in self.adjusted.items() if (since or "") <= d <= (until or "9")]
+
+    async def get_historical_prices_non_split_adjusted(self, symbol, since=None, until=None):
+        rows = await super().get_historical_prices_non_split_adjusted(symbol, since, until)
+        return [r for r in rows if (since or "") <= r["date"] <= (until or "9")]
+
+
+def _windowed(monkeypatch, raw, adjusted, since, until, symbol="ACME"):
+    async def nothing(*a, **k): return None
+
+    monkeypatch.setattr(cas, "get_fmp_client", lambda: _TwoSeries(raw, adjusted, symbol))
+    monkeypatch.setattr(CorporateActionsService, "_db_get", nothing)
+    monkeypatch.setattr(CorporateActionsService, "_db_put", nothing)
+    cas._cache.clear()
+    return asyncio.run(CorporateActionsService().get_split_rows(symbol, since, until))
+
+
+@pytest.mark.parametrize("twice", [False, True])
+@pytest.mark.parametrize("gap", [0.9, 0.952, 0.98, 1.0, 1.02, 1.048, 1.11])
+@pytest.mark.parametrize("ratio", [10.0, 1.5, 1 / 10, 1 / 20, 1 / 25, 1 / 40, 1 / 80, 1 / 100])
+def test_every_look_that_reaches_today_names_the_split_of_this_morning(monkeypatch, ratio, gap, twice):
+    """FMP's two series have a live price each, some percent apart: the trades' look-up read 1-for-19
+    beside the daily look's 1-for-20, dated a day later, and the founder's $719M stood at $38M. And
+    the closes older than the last one before a split can carry its factor twice (ZYN, WFF)."""
+    day, before, older = (_day(n) for n in (0, 1, 2))
+    adjusted = {older: 100.0 / ratio, before: 101.0 / ratio, day: 102.0 / ratio}
+    raw = {older: 100.0 * (ratio if twice else 1.0), before: 101.0, day: 102.0 / ratio * gap}
+    (row,) = _windowed(monkeypatch, raw, adjusted, older, day)
+    assert row["numerator"] / row["denominator"] == pytest.approx(ratio, abs=1e-12) and row["date"] == day
+
+
+def _steps(adjusted, traded, session="2026-12-31"):
+    days = ["2026-12-29", "2026-12-30", "2026-12-31"]
+    return [round(ev.observed, 4) for ev in cas.derive_adjustment_events(
+        [{"date": d, "close": c} for d, c in zip(days, adjusted)],
+        [{"date": d, "adjClose": c} for d, c in zip(days, traded)], session=session)]
+
+
+@pytest.mark.parametrize("apart", [0.89, 0.97, 1.02, 1.11, 1.19])
+def test_the_two_live_prices_of_a_session_are_no_step(apart):
+    """Read as one, it was a spin-off for the payout card and a step without a name for Cay AI. The
+    close before can be off by a hair too. Once the session is over, both are real closes."""
+    for off in (1.0, 1.0003, 0.9997):
+        assert _steps((100, 100, 100), (100 * off, 100 * off, 100 * apart)) == []
+    assert _steps((100, 100, 100), (100, 100, 100 * apart), session="2027-01-04") == [round(1 / apart, 4)]
+
+
+@pytest.mark.parametrize("step", [1.2, 1.1, 1.03, 1 / 1.1])
+def test_a_small_step_known_the_evening_before_is_not_todays(step):
+    assert _steps((100 / step,) * 3, (100, 100, 100)) == []
+
+
+def _measured(monkeypatch, symbol, cut, today):
+    """({day: traded close}, {day: adjusted close}) up to ``cut``, as they stood on ``today``."""
+    class _Now(date):
+        @classmethod
+        def today(cls): return cls(*today)
+
+    monkeypatch.setattr(cas, "date", _Now)
+    monkeypatch.setattr(cas, "session_trading_date", lambda: date(2026, 12, 18))
+    bars = [b for b in MEASURED[symbol][1] if b[0] <= cut]
+    return {d: traded for d, traded, _ in bars}, {d: adjusted for d, _, adjusted in bars}
+
+
+@pytest.mark.parametrize("symbol", MEASURED)
+@pytest.mark.parametrize("cut,today,until", [
+    ("2026-12-17", (2026, 12, 18), "2026-12-18"),     # the first morning, before a bar of the day
+    ("2026-12-18", (2026, 12, 18), "2026-12-18"), ("2026-12-18", (2026, 12, 19), "2026-12-19"),
+    ("2026-12-17", (2026, 12, 18), "2026-12-17"), ("2026-12-17", (2026, 12, 20), "2026-12-17"),
+])
+def test_the_four_measured_splits_are_told_once_in_every_look(monkeypatch, symbol, cut, today, until):
+    """FMP's own closes. Older ones carried the ratio twice for two of them, and with no bar of the
+    first session yet the last old close was taken for a live price: 1-for-100 for a 1-for-10."""
+    ratio = MEASURED[symbol][0]
+    traded, adjusted = _measured(monkeypatch, symbol, cut, today)
+    looks = [_windowed(monkeypatch, traded, adjusted, "2026-12-01", until, symbol)]
+    if until == "2026-12-18":
+        live = {**adjusted, "2026-12-18": MEASURED[symbol][1][-1][2]}
+        rows = [{"date": d, "close": c} for d, c in live.items()]
+        looks.append(asyncio.run(CorporateActionsService().get_running_split_rows(symbol, rows)))
+    for rows in looks:
+        told = [r for _, r in common.split_steps(rows)]
+        assert told in ([], [pytest.approx(ratio)]), "nothing yet, or the split"
+        if cut == "2026-12-18":
+            assert [(r["date"], r["denominator"]) for r in rows] == [("2026-12-18", round(1 / ratio))]
+
+
+@pytest.mark.parametrize("spun", [1.25, 1.056091, 1.02])
+def test_a_spin_off_on_the_morning_after_a_split_does_not_change_its_name(monkeypatch, spun):
+    """The closes are divided by both, the traded ones by none, and today has no bar yet."""
+    adjusted = {"2026-12-28": 10 / spun, "2026-12-29": 10 / spun, "2026-12-30": 10 / spun, "2026-12-31": 10 / spun}
+    traded = {"2026-12-28": 100.0, "2026-12-29": 100.0, "2026-12-30": 10.0}
+    for (row,) in (_look(monkeypatch, _Prices(traded), adjusted),
+                   _windowed(monkeypatch, traded, adjusted, "2026-12-01", "2026-12-31")):
+        assert (row["date"], row["numerator"], row["denominator"]) == ("2026-12-30", 10, 1)
+
+
+@pytest.mark.parametrize("coming,twice,told", [
+    (10.0, True, [(10, 1)]), (0.1, True, [(1, 10)]), (2.0, True, [(2, 1)]),
+    (10.0, False, []), (1.2, False, []), (1.1, False, []), (1.03, False, [])])
+def test_the_evening_before_a_split_never_makes_it_a_bigger_one(monkeypatch, coming, twice, told):
+    """The adjusted closes are in tomorrow's shares and today's traded one is not. A split told a day
+    early keeps its ratio, and one told by nothing yet stays unknown."""
+    days = ["2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31"]
+    traded = {d: 100.0 * (coming if twice and d < "2026-12-31" else 1.0) for d in days}
+    rows = _look(monkeypatch, _Prices(traded), {d: 100.0 / coming for d in days})
+    assert [(r["numerator"], r["denominator"]) for r in rows] == told
+
+
+@pytest.mark.parametrize("year,today,first,stored", [
+    (2026, (2027, 1, 5), "2026-12-31", False), (2026, (2027, 1, 13), "2026-12-31", False),
+    (2026, (2027, 1, 14), "2026-12-31", True), (2026, (2027, 1, 5), "2026-12-30", True),
+    (2026, (2027, 1, 5), None, True),
+    (2023, (2024, 1, 5), "2023-12-29", False), (2023, (2024, 1, 5), "2023-12-28", True)])   # ended on a Sunday
+def test_a_split_on_a_quarters_last_session_is_stored_two_weeks_later(monkeypatch, year, today, first, stored):
+    """A stored answer never expires. With the older closes divided twice, a split of January 4 reads
+    as one of December 31, and stood in the finished quarter for good."""
+    class _Now(date):
+        @classmethod
+        def today(cls): return cls(*today)
+
+    async def put(self, sym, kind, since, until, events): kept.append((kind, len(events)))
+
+    kept, days = [], [f"{year}-10-02", *(f"{year}-12-{d}" for d in (27, 28, 29, *((30, 31) if year == 2026 else ())))]
+    traded = {d: 100.0 * (10 if first and d < first else 1) for d in days}
+    monkeypatch.setattr(cas, "get_fmp_client", lambda: _TwoSeries(traded, {d: 100.0 for d in days}))
+    monkeypatch.setattr(cas, "date", _Now)
+
+    async def nothing(*a, **k): return None
+
+    monkeypatch.setattr(CorporateActionsService, "_db_get", nothing)
+    monkeypatch.setattr(CorporateActionsService, "_db_put", put)
+    rows = asyncio.run(CorporateActionsService().get_split_rows("ACME", f"{year}-10-01", f"{year}-12-31"))
+    assert [r["date"] for r in rows] == ([first] if first else [])
+    assert kept == ([("split", len(rows))] if stored else [])
+
+
+def test_a_dividend_on_a_quarters_last_session_is_stored_at_once(monkeypatch):
+    """Its price series carries no split twice."""
+    class _Now(date):
+        @classmethod
+        def today(cls): return cls(2027, 1, 5)
+
+    class _Paid(_TwoSeries):
+        async def get_historical_prices_dividend_adjusted(self, symbol, since=None, until=None):
+            return [{"symbol": symbol, "date": d, "adjClose": 99.0 if d < "2026-12-31" else 100.0} for d in self.adjusted]
+
+    async def nothing(*a, **k): return None
+    async def put(self, sym, kind, since, until, events): kept.append((kind, [e.date for e in events]))
+
+    kept, days = [], ["2026-10-01", "2026-12-29", "2026-12-30", "2026-12-31"]
+    monkeypatch.setattr(cas, "get_fmp_client", lambda: _Paid({}, {d: 100.0 for d in days}))
+    monkeypatch.setattr(cas, "date", _Now)
+    monkeypatch.setattr(CorporateActionsService, "_db_get", nothing)
+    monkeypatch.setattr(CorporateActionsService, "_db_put", put)
+    asyncio.run(CorporateActionsService().get_adjustment_events("ACME", "2026-10-01", "2026-12-31", kind="dividend"))
+    assert kept == [("dividend", ["2026-12-31"])]
+
+
+def test_a_finished_window_is_read_as_it_stands(monkeypatch):
+    """Its last day has no live price. Here a 10-for-1 begins on it and a 2-for-1 follows later: the
+    newest factor is 2, and taking it for 1 made the first split a 20-for-1."""
+    adjusted = {"2025-06-26": 5.0, "2025-06-27": 5.0, "2025-06-30": 5.0}
+    raw = {"2025-06-26": 100.0, "2025-06-27": 100.0, "2025-06-30": 10.0}
+    (row,) = _windowed(monkeypatch, raw, adjusted, "2025-06-01", "2025-06-30")
+    assert (row["numerator"], row["denominator"]) == (10, 1)
+
+
+@pytest.mark.parametrize("days", [
+    ("2026-12-30", "2026-12-31"), ("2026-12-31", "2026-12-30"), ("2026-12-28", "2026-12-31", "2026-12-29")])
+def test_one_split_dated_on_two_days_counts_on_the_later(days):
+    rows = [{"date": day, "numerator": 1, "denominator": 40} for day in days]
+    assert common.split_steps(rows) == [("2026-12-31", 1 / 40)]
+    weeks = [{**rows[0], "date": day} for day in ("2026-12-10", "2026-12-31")]
+    assert common.split_steps(weeks) == [("2026-12-10", 1 / 40), ("2026-12-31", 1 / 40)]
+
+
+def test_two_splits_of_one_week_are_two():
+    rows = [{"date": "2026-12-28", "numerator": 1, "denominator": 10},
+            {"date": "2026-12-31", "numerator": 2, "denominator": 1}]
+    assert common.split_steps(rows) == [("2026-12-28", 0.1), ("2026-12-31", 2.0)]
+
+
+def test_a_company_that_spun_off_a_part_did_not_split(monkeypatch):
+    raw = {d: (c * 1.280866 if d < "2026-11-20" else c) for d, c in _ADJUSTED.items()}
+    assert _look(monkeypatch, _Prices(raw), _ADJUSTED) == []
+
+
+def test_a_stock_listed_yesterday_has_nothing_to_compare(monkeypatch):
+    """One close and today's live price: the look had no traded close of today to set beside it and
+    answered "could not look", so the page was built again at every opening before the bell."""
+    fmp = _Around(1.0, bell=False)
+    listed = previous_trading_day(fmp.session)
+    fmp.traded = {str(listed): 100.0}
+    fmp.trades = [dict(t, transactionDate=min(fmp.traded), filingDate=min(fmp.traded)) for t in fmp.trades]
+    *_, degraded, _ = _with_the_real_looks(monkeypatch, fmp)
+    # Its one price in a quarter that is over by now: that could be an answer cut short, too.
+    over = listed <= cas._quarter_bounds(*cas.recent_quarters(1)[0])[1]
+    assert degraded == (["Insider share basis"] if over else [])
+    alone = [{"date": "2026-12-30", "close": 100.0}]
+    assert cas.with_live_bar(alone, 101.0, _THU) is alone and cas.with_live_bar([], 101.0, _THU) == []
+    assert cas.with_live_bar([*alone, *alone], 101.0, _THU)[0] == {
+        "date": "2026-12-31", "close": 101.0, "traded": 101.0}
+    for unread in (None, 0.0):
+        assert cas.with_live_bar([*alone, *alone], unread, _THU) == [*alone, *alone]
+
+
+@pytest.mark.parametrize("last,asked", [("2026-12-30", 1), ("2026-12-24", 1), ("2026-12-23", 0), ("2026-09-21", 0)])
+def test_a_stock_that_stopped_trading_is_not_asked_for_again_and_again(monkeypatch, last, asked):
+    """Its quote repeats the last close. Beside the one close of the running window, a bar of today
+    made two of it: FMP was asked with every build, had nothing to compare, and nothing was kept."""
+    closes = {last: 100.0, "2026-09-18": 90.0}
+    prices = _Prices(closes)
+    rows = cas.with_live_bar([{"date": d, "close": c} for d, c in closes.items()], 100.0, _THU)
+    found = _look(monkeypatch, prices, {r["date"]: r["close"] for r in rows})
+    assert (len(prices.asked), found) == (asked, None if asked else [])
+
+
+def test_a_stock_halted_for_weeks_resumes_with_its_split(monkeypatch):
+    """Before the bell FMP has no bar of that day. Without the live price as that bar no step shows,
+    and 8% of the company read 0.8% for a day."""
+    closes = {"2026-11-18": 10.1, "2026-11-19": 10.0}
+    rows = cas.with_live_bar([{"date": d, "close": c} for d, c in closes.items()], 10.0, _THU)
+    found = _look(monkeypatch, _Prices({d: c * 10 for d, c in closes.items()}), {r["date"]: r["close"] for r in rows})
+    assert [(r["date"], r["numerator"], r["denominator"]) for r in found] == [("2026-12-31", 10, 1)]
+
+
+@pytest.mark.parametrize("flag,carried", [(True, True), (False, None), (None, None), ("true", None), (1, None)])
+def test_the_quote_says_whose_shares_an_adr_counts(monkeypatch, flag, carried):
+    class _Profiles:
+        async def get_company_profile(self, t): return [{"symbol": t, "price": 200.0, "change": 1.0, "isAdr": flag}]
+
+    monkeypatch.setattr(prices, "get_fmp_client", lambda: _Profiles())
+    for read in ("get_quote", "get_quote_strict"):
+        prices._cache.clear()
+        quote = asyncio.run(getattr(prices.PriceService(), read)("TM"))
+        assert quote["price"] == 200.0 and quote.get("isAdr") is carried
+    prices._cache.clear()
+
+
+def test_after_new_year_the_look_begins_before_december_31(monkeypatch):
+    prices = _Prices({**_ADJUSTED, "2027-01-04": 1.1})
+    adjusted = {**{d: c / 10 for d, c in _ADJUSTED.items()}, "2027-01-04": 1.1}
+    (row,) = _look(monkeypatch, prices, adjusted, today=date(2027, 1, 4))
+    assert row["date"] == "2027-01-04" and prices.asked == [("ACME", "2026-12-21", "2027-01-04")]
+
+
+# ── ...and the Holders tab counts in it ────────────────────────────────────────────────
+
+def _director(running, filed=40):
+    """An award from before a split of 20 days ago, and no trade whose price gives it away."""
+    svc = _wired(_Split(_day(filed), "A-Award", 0.0))
+    svc.corporate_actions = _Actions([], running=running)
+    out, degraded = asyncio.run(svc._build_holders("ACME"))
+    sheet = [(i.name, i.value_in_millions, i.percent_ownership)
+             for i in out.shareholder_breakdown.top_10_owners.insiders]
+    return sheet, degraded, out
+
+
+def test_an_award_from_before_a_split_of_this_quarter_is_in_todays_shares():
+    split = {"symbol": "ACME", "date": _day(20), "numerator": 10, "denominator": 1}
+    sheet, degraded, out = _director([split])
+    assert sheet == _IN_TODAYS_SHARES and degraded == []
+    # The chat and the paid report read the same splits.
+    assert out.ownership_detail.share_splits == [split]
+    held = {p["name"]: p["holdings"] for p in cot._insiders_block(out.ownership_detail)["people"]}
+    assert "(2,000,000 in today's shares, after the 10-for-1 split" in held["Ann Before"][0]
+    # Filed after it: the shares are the new ones already.
+    assert _director([split], filed=10)[0] == _AS_FILED
+
+
+def test_a_look_that_failed_is_served_but_not_kept_for_a_day():
+    sheet, degraded, _ = _director(None)
+    assert sheet == _AS_FILED and degraded == ["Insider share basis"]
+
+
+def test_the_build_hands_its_own_unrounded_prices_over():
+    """The card's closes are rounded to the cent: a $0.0149 stock reads $0.01, a "split"."""
+    class _Asked(_Actions):
+        async def get_running_split_rows(self, symbol, history):
+            self.seen = (symbol, list(history))
+            return []
+
+    fmp = _Split(_day(40), "A-Award", 0.0)
+
+    async def history(t, from_date=None, to_date=None):
+        return {"symbol": t, "historical": [{"date": _day(), "close": 0.0149}, None, {"date": _day(1), "close": 0.0151}]}
+
+    fmp.get_historical_prices = history
+    svc = _wired(fmp)
+    svc.corporate_actions = _Asked([])
+    asyncio.run(svc._build_holders("ACME"))
+    symbol, rows = svc.corporate_actions.seen
+    assert symbol == "ACME"
+    assert {r["date"]: r["close"] for r in rows if r["date"] in (_day(), _day(1))} == {
+        _day(): 0.0149, _day(1): 0.0151}
+
+
+def test_every_figure_of_the_card_is_a_number():
+    for company in (None, 0.0, NAN, INF, 1.0, 1e18):
+        for factor in (None, 1.0, 10.0, 0.0):
+            out = _card(_NUSCALE, _nuscale_holders(), _summary(), company, factor)
+            for figure in (out.institutions_percent, out.insiders_percent, out.public_other_percent):
+                assert math.isfinite(figure) and 0.0 <= figure <= 100.0
+            assert all(math.isfinite(i.percent_ownership) for i in out.top_10_owners.institutions)

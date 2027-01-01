@@ -237,6 +237,12 @@ def _holders_sheet(monkeypatch, rows, issuer="0000050863"):
         async def get_split_rows(self, *a, **k):
             return []
 
+        async def get_running_split_rows(self, *a, **k):
+            return []
+
+        async def get_unusual_split_rows(self, *a, **k):
+            return [], []
+
         async def has_unclassified_adjustment(self, *a, **k):
             return False
 

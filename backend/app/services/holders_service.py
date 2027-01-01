@@ -18,7 +18,9 @@ import math
 import re
 import time
 from datetime import date, datetime, timezone, timedelta
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import (
+    Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple,
+)
 
 from app.services._stale_while_revalidate import (
     KIND_HOLDERS,
@@ -66,18 +68,23 @@ from app.services._insider_common import (
     share_class_multiple,
     split_days_of,
     split_lookup_needed,
+    split_steps,
 )
 from app.services._insider_holdings import (
     in_todays_shares, insider_holdings_from_rows, roster_from_holdings, without_former_insiders,
 )
 from app.services.free_float import (
-    company_count, counts_far_fewer, float_row_problem, newest_float_row,
+    company_count, counts_far_fewer, float_row_problem, newest_float_row, ownership_count,
+    ownership_scale, same_count,
 )
 from app.services.corporate_actions_service import (
     effective_window_for_quarter,
     corporate_actions_source,
+    history_in_todays_shares,
+    possible_split,
     recent_quarters,
     window_for_quarters,
+    with_live_bar,
 )
 from app.services._whale_common import (
     parse_congress_amount_dollars,
@@ -86,6 +93,7 @@ from app.services._whale_common import (
     restate_prev_shares_for_split,
     SPLIT_SUPPRESS,
 )
+from app.utils.market_hours import session_trading_date
 from app.utils.period_labels import latest_filed_13f_quarter
 from app.services.entitlements import (
     TIER_PRO,
@@ -472,7 +480,10 @@ _SUPABASE_CACHE_TTL_HOURS = 24
 #: 12 → (2026-12-31) after a stock split the eight institution quarters are counted in one kind of
 #:     share and the quarter's dollars use the filed price; the Congress trades its card counts
 #:     are listed first; an insider figure from a float row that cannot be right is unknown.
-_HOLDERS_PAYLOAD_VERSION = 12
+#: 13 → (2026-12-31) every percentage but the insiders' total (100 − free float) is a share of the
+#:     company's own count of today: where FMP divided by far fewer shares, NuScale's largest
+#:     holder read 17.1% instead of 6.8%. Holdings are in today's shares from a split's first day.
+_HOLDERS_PAYLOAD_VERSION = 13
 _VERSION_KEY = "payload_version"
 
 #: Degraded reasons of the Institutions 2-year flow (`_build_hedge_fund_smart_money`): a quarter
@@ -512,6 +523,7 @@ def _resolve_institutional_pct(
     outstanding_shares: float,
     inst_holders: List[Dict[str, Any]],
     prior_summary: Optional[Dict[str, Any]] = None,
+    count_short: bool = False,
 ) -> Tuple[Optional[float], str]:
     """``(institutional %, source)`` down a numeric-first fallback chain, or ``(None,
     "unknown")`` when nothing plausible survives.
@@ -520,7 +532,9 @@ def _resolve_institutional_pct(
     over shares outstanding (rescues a stale denominator; NOT inflated share counts) →
     ``lastOwnershipPercent`` on the same row, else the prior settled quarter (fetched only
     when the gate trips) → the top-holder sum (a lower bound; partial by construction).
-    Every candidate passes the same plausibility gate.
+    Every candidate passes the same plausibility gate. ``count_short``: FMP divided by far fewer
+    shares than the company has (`_institutions_of_today`), so neither its percentage nor an
+    earlier quarter's is used.
     """
     def ok(v: Optional[float]) -> bool:
         return _institutional_pct_plausible(v, insiders_pct)
@@ -531,7 +545,7 @@ def _resolve_institutional_pct(
         v = _safe_float(rec, key, float("nan"))
         return v if math.isfinite(v) else None
 
-    raw = num(inst_summary, "ownershipPercent")
+    raw = None if count_short else num(inst_summary, "ownershipPercent")
     if ok(raw):
         return raw, "summary"
 
@@ -541,10 +555,10 @@ def _resolve_institutional_pct(
         if ok(recomputed):
             return recomputed, "recomputed"
 
-    last = num(inst_summary, "lastOwnershipPercent")
+    last = None if count_short else num(inst_summary, "lastOwnershipPercent")
     if ok(last):
         return last, "last_quarter"
-    prior = num(prior_summary, "ownershipPercent")
+    prior = None if count_short else num(prior_summary, "ownershipPercent")
     if ok(prior):
         return prior, "last_quarter"
 
@@ -562,6 +576,107 @@ def _resolve_institutional_pct(
             return total, "top_holders_sum"
 
     return None, "unknown"
+
+
+#: A 13F percentage below this says only roughly how many shares FMP divided by: it sends four
+#: decimals.
+_COUNTING_PCT = 0.01
+#: A price that falls to this, or rises to its inverse, from one day to the next can be a split of
+#: 2-for-1 or more whose figures FMP is late with. Ten times too much is worse than a week of FMP's
+#: own percentages after such a day (25 in two years of 466 companies). A smaller fall says nothing:
+#: a company with 1.3 times the shares FMP counts and a bad day of 30% reads like a 4-for-3.
+_HALVED = 0.55
+#: FMP has settled everything after a split by then.
+_SPLIT_SETTLES_DAYS = 7
+
+
+def _holder_pct(holder: Dict[str, Any]) -> float:
+    """FMP's percentage of one 13F row, 0-100; 0.0 when it sent none."""
+    return _safe_float(holder, "ownership", _safe_float(holder, "percentOfSharesHeld", 0.0))
+
+
+def _counted_by_fmp(holder: Dict[str, Any]) -> Optional[float]:
+    """How many shares FMP divided by for one 13F row; None when the row does not say."""
+    pct = _holder_pct(holder)
+    return ownership_count(holder.get("sharesNumber"), pct) if pct >= _COUNTING_PCT else None
+
+
+def _history_rows(historical: Any) -> List[Dict[str, Any]]:
+    """The rows of FMP's daily price history, whichever shape it came in."""
+    rows = historical.get("historical") if isinstance(historical, dict) else historical
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def _filed_price(holder: Dict[str, Any]) -> Optional[float]:
+    """What one 13F row valued a share at, None without shares or a value."""
+    shares = _safe_float(holder, "sharesNumber", 0.0)
+    value = _safe_float(holder, "marketValue", _safe_float(holder, "value", 0.0))
+    return value / shares if shares > 0 and value > 0 else None
+
+
+class _ShareBasis(NamedTuple):
+    """In which shares a build counts its percentages (`HoldersService._share_basis`)."""
+
+    per_filed: Optional[float]   # today's shares per share of the 13F day; None = keep FMP's percentages
+    insiders_of: Optional[float]   # what an insider's balance is a share of; None = the company's count
+    known: bool   # False = a split seems to be under way that nothing confirms: do not keep the build
+
+
+def _near(value: float, other: float) -> bool:
+    return abs(value / other - 1.0) <= 0.05
+
+
+def _closes_of(history: Iterable[Dict[str, Any]]) -> Callable[[str], Optional[float]]:
+    """`close_lookup` over FMP's daily price rows."""
+    return close_lookup(
+        (r.get("date"), _safe_float(r, "close", _safe_float(r, "price", 0.0))) for r in history)
+
+
+def _agreed(values: Iterable[Optional[float]]) -> Optional[float]:
+    """The middle one of three or more positive values when most of them are near it."""
+    ordered = sorted(v for v in values if v is not None)
+    if len(ordered) < 3:
+        return None
+    middle = ordered[len(ordered) // 2]
+    return middle if 2 * sum(_near(v, middle) for v in ordered) > len(ordered) else None
+
+
+def _filed_count(rows: Iterable[Dict[str, Any]], summary: Dict[str, Any]) -> Optional[float]:
+    """The company's shares on the 13F day as FMP counts them: by the filers' total, or by most of
+    the listed holders."""
+    return (ownership_count(summary.get("numberOf13Fshares"), summary.get("ownershipPercent"))
+            or _agreed(map(_counted_by_fmp, rows)))
+
+
+def _institutions_of_today(
+    holders: Optional[List[Dict[str, Any]]], summary: Dict[str, Any],
+    company: Optional[float], split_factor: Optional[float],
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """The 13F rows with each percentage as a share of today's company (a copy where one
+    changes), and whether FMP's percentage for their total counts too few shares as well.
+
+    FMP divides a quarter's holdings by a share count of its own. For 11 of 84 companies that was
+    far below the company's count of today (`free_float.ownership_scale`): NuScale's institutions
+    read 152%, its largest holder 17.1% instead of 6.8%. All rows of a company stand on one count,
+    so a percentage that contradicts shares valued like everybody else's gets the count the others
+    agree on: Morgan Stanley read 14.42% of Sandisk on 1.8% of the shares, and as its largest
+    holder in the paid report. ``split_factor``: `_ShareBasis.per_filed`."""
+    rows = [h for h in holders or [] if isinstance(h, dict)]
+    counted, price = _agreed(map(_counted_by_fmp, rows)), _agreed(map(_filed_price, rows))
+    total = ownership_count(summary.get("numberOf13Fshares"), summary.get("ownershipPercent"))
+    if counted is None and total and all(_near(c, total) for c in map(_counted_by_fmp, rows) if c):
+        counted = total   # one or two rows are no majority, but these say what the total says
+    scale = ownership_scale(counted, company, split_factor)
+    out: List[Dict[str, Any]] = []
+    for h in rows:
+        pct, count, valued = _holder_pct(h), _counted_by_fmp(h), _filed_price(h)
+        if (counted and price and count and valued
+                and not _near(count, counted) and _near(valued, price)):
+            pct *= count / counted
+        if scale is not None:
+            pct *= scale
+        out.append(h if pct == _holder_pct(h) else {**h, "ownership": pct})
+    return out, ownership_scale(total or counted, company, split_factor) is not None
 
 
 def _insiders_pct_from_profile(profile: Dict[str, Any]) -> float:
@@ -1005,6 +1120,13 @@ class HoldersService:
 
     # ── Build holders data from FMP ───────────────────────────────
 
+    async def _quote(self, ticker: str) -> Dict[str, Any]:
+        """The quote, or an error when it could not be read. `get_quote` answers {} for that as for
+        a symbol without a price, and a tab without a price, or without the company's own share
+        count, was kept for a day."""
+        source = price_source(self)
+        return await source.get_quote(ticker) or await source.get_quote_strict(ticker)
+
     async def _build_holders(
         self, ticker: str
     ) -> Tuple[HoldersResponse, List[str]]:
@@ -1048,7 +1170,7 @@ class HoldersService:
             stock_splits,
         ) = await asyncio.gather(
             self.fmp.get_shares_float(ticker),
-            price_source(self).get_quote(ticker),
+            self._quote(ticker),
             self.fmp.get_institutional_holder(ticker, limit=20),
             self.fmp.get_institutional_ownership_summary(ticker),
             self.fmp.get_institutional_ownership_for_quarter(ticker, data_year, data_quarter),
@@ -1145,6 +1267,9 @@ class HoldersService:
         )
 
         current_price = _safe_float(quote_data, "price", 0.0)
+        session = session_trading_date(now)
+        historical_prices, one_kind_of_share = history_in_todays_shares(
+            _history_rows(historical_prices), quote_data, session)
         # One float reading and one rule for every screen (`free_float`): a row that cannot be
         # right says nothing about the insiders either (BRK-B read "insiders 99.9%").
         shares_float = newest_float_row(ticker, shares_float)
@@ -1218,7 +1343,29 @@ class HoldersService:
         # the current aggregate fails the plausibility gate (zero steady-state cost) —
         # it is the third rung of `_resolve_institutional_pct`'s fallback chain.
         prior_summary: Optional[Dict[str, Any]] = None
-        if not _institutional_pct_plausible(
+        # One lookup for the sheet's balances, the chart and the list, so they count the same
+        # shares and value a row with no price the same way.
+        # The look for a split gets the live price where today has no bar yet: before the first bell
+        # FMP's whole history can count the new shares already, and then no step shows.
+        filed_on = effective_window_for_quarter(data_year, data_quarter)[1]
+        counted = _filed_count(
+            [h for h in institutional_holders or [] if isinstance(h, dict)], inst_ownership_summary or {})
+        close_on, insider_splits, every_split_read = await self._insider_basis(
+            ticker, insider_trading, daily_prices, stock_splits,
+            None if "Quote" in degraded else quote_data.get("isAdr") is True,
+            with_live_bar(historical_prices, current_price, session), filed_on,
+            company_shares / counted if company_shares and counted else None)
+        basis = self._share_basis(
+            institutional_holders, inst_ownership_summary or {}, historical_prices, filed_on,
+            current_price, company_shares, insider_splits, one_kind_of_share)
+        if not (every_split_read and basis.known):
+            # The bars may add two share counts: fit to serve, not to pin for 24 hours.
+            degraded.append(INSIDER_SPLITS_UNREAD)
+        percent_base = basis.insiders_of or insider_percent_base(
+            _safe_float(company_profile, "outstandingShares", 0.0), company_shares)
+        _, count_short = _institutions_of_today(
+            institutional_holders, inst_ownership_summary or {}, company_shares, basis.per_filed)
+        if not count_short and not _institutional_pct_plausible(
             _safe_float(inst_ownership_summary or {}, "ownershipPercent", float("nan")),
             _insiders_pct_from_profile(company_profile),
         ):
@@ -1247,20 +1394,14 @@ class HoldersService:
             without_former_insiders, self._top_insider_roster(ticker, ownership_detail),
             raw_insider_rows, issuer_cik, symbol=ticker,
         )
-        # One lookup for the sheet's balances, the chart and the list, so they count the same
-        # shares and value a row with no price the same way.
-        close_on, insider_splits, every_split_read = await self._insider_basis(
-            ticker, insider_trading, daily_prices, stock_splits)
-        if not every_split_read:
-            # The bars may add two share counts: fit to serve, not to pin for 24 hours.
-            degraded.append(INSIDER_SPLITS_UNREAD)
         top_insiders = in_todays_shares(top_insiders, insider_splits)
         ownership_detail = ownership_detail.model_copy(
-            update={"share_splits": insider_splits})
+            update={"share_splits": insider_splits, "percent_base_day": filed_on,
+                    "percent_base": percent_base if company_shares and percent_base else None})
         breakdown = self._build_shareholder_breakdown(
             company_profile, institutional_holders, top_insiders, current_price,
             inst_ownership_summary, prior_summary=prior_summary, ticker=ticker,
-            company_shares=company_shares,
+            company_shares=company_shares, split_factor=basis.per_filed, insider_base=percent_base,
         )
         # Split ratio for the 13F data quarter. A split multiplies the share count
         # mechanically, so `changeInSharesNumber` / `numberOf13FsharesChange` report the
@@ -1619,6 +1760,8 @@ class HoldersService:
         prior_summary: Optional[Dict[str, Any]] = None,
         ticker: str = "",
         company_shares: Optional[float] = None,
+        split_factor: Optional[float] = 1.0,
+        insider_base: float = 0.0,
     ) -> ShareholderBreakdownSchema:
         # ── Derive ownership percentages ──────────────────────────
         # Insiders: from shares-float endpoint (freeFloat %)
@@ -1643,8 +1786,22 @@ class HoldersService:
         # never `100 − insiders` for Public (that would fabricate the third number too).
         inst_summary = inst_summary or {}
         outstanding_shares = _safe_float(profile, "outstandingShares", 0.0)
+        # The institutions are a share of the company's own count of today; the 13F share counts
+        # are from the quarter's end, so the total is divided by that day's shares.
+        filed_holders = inst_holders
+        inst_holders, count_short = _institutions_of_today(
+            filed_holders, inst_summary, company_shares, split_factor)
+        if split_factor is None and _institutions_of_today(
+                filed_holders, inst_summary, company_shares, 1.0)[1]:
+            logger.warning(
+                "[holders-inst-count] %s: FMP's 13F percentages count far fewer shares than the "
+                "company's %.0f, but a split since the quarter cannot be ruled out — kept as sent",
+                ticker or "?", company_shares,
+            )
         institutions_val, institutions_source = _resolve_institutional_pct(
-            inst_summary, insiders_pct, outstanding_shares, inst_holders, prior_summary,
+            inst_summary, insiders_pct,
+            company_shares / split_factor if company_shares and split_factor else outstanding_shares,
+            inst_holders, prior_summary, count_short=count_short,
         )
         raw_pct = inst_summary.get("ownershipPercent")
         institutions_unknown = institutions_val is None
@@ -1661,8 +1818,9 @@ class HoldersService:
             if institutions_source != "summary":
                 logger.warning(
                     "[holders-inst-fallback] %s: ownershipPercent=%r rejected "
-                    "(insiders=%.2f%%) → %.2f%% via %s",
-                    ticker or "?", raw_pct, insiders_pct, institutions_pct, institutions_source,
+                    "(insiders=%.2f%%, too few shares counted=%s) → %.2f%% via %s",
+                    ticker or "?", raw_pct, insiders_pct, count_short, institutions_pct,
+                    institutions_source,
                 )
             # Do NOT clamp institutions to `100 - insiders`. Insider % (derived from
             # shares-float `freeFloat`) and institutional % (13F `ownershipPercent`)
@@ -1688,19 +1846,24 @@ class HoldersService:
 
         # The insiders' percent is a share of the float row's OWN count. NuScale's row counted
         # 134M of 411M shares, fewer than the 13F filers alone held: it is from before new shares
-        # were issued, and its "2.8% insiders" is about another company size.
-        if (
-            institutions_unknown and not insiders_unknown
-            and counts_far_fewer(outstanding_shares, company_shares)
+        # were issued, and its "2.8% insiders" is about another company size. Where the
+        # institutions are counted on the company's shares because FMP's count was too small, a
+        # float row that is too small as well has no place beside them: AST SpaceMobile's 11.1%
+        # insiders of 300M shares stood beside 42.5% institutions of 424M.
+        if not insiders_unknown and (
+            count_short and ownership_scale(outstanding_shares, company_shares) is not None
+            or institutions_unknown and counts_far_fewer(outstanding_shares, company_shares)
             and (_safe_float(inst_summary, "numberOf13Fshares", 0.0) > outstanding_shares
                  or _safe_float(inst_summary, "ownershipPercent", 0.0) + insiders_pct > 100.0)
         ):
             logger.warning(
                 "[holders-insiders-unknown] %s: the shares-float row counts %.0f of the company's "
-                "%.0f shares and the 13F filers hold more — insider %% unknown (0.0 placeholder)",
-                ticker or "?", outstanding_shares, company_shares,
+                "%.0f shares, too few to stand beside the 13F figures — insider %% unknown (0.0 "
+                "placeholder)", ticker or "?", outstanding_shares, company_shares,
             )
             insiders_pct, insiders_unknown = 0.0, True
+            if not institutions_unknown:
+                public_other_pct = max(0.0, 100.0 - institutions_pct)
 
         # Build top holders (legacy list)
         top_holders = self._build_top_holders(inst_holders[:10])
@@ -1713,10 +1876,8 @@ class HoldersService:
         # where Ameriprise ($375.1M) was dropped at index 10 while FMR LLC
         # ($366.8M) was shown at rank #10.
         top_10_institutions = self._build_top_institutions(inst_holders)
-        outstanding_shares = _safe_float(profile, "outstandingShares", 0.0)
         top_10_insiders = self._build_top_insiders(
-            top_insiders, current_price,
-            insider_percent_base(ticker, outstanding_shares, company_shares), symbol=ticker,
+            top_insiders, current_price, insider_base, symbol=ticker,
         )
 
         return ShareholderBreakdownSchema(
@@ -1739,9 +1900,7 @@ class HoldersService:
         """Build legacy top holders list from analytics data."""
         result = []
         for h in holders:
-            # Analytics endpoint uses "ownership" field (already 0-100 scale)
-            pct = _safe_float(h, "ownership",
-                    _safe_float(h, "percentOfSharesHeld", 0.0))
+            pct = _holder_pct(h)
             change = _safe_float(h, "changeInSharesNumberPercentage",
                         _safe_float(h, "changeInSharesPercentage", 0.0))
 
@@ -1769,8 +1928,7 @@ class HoldersService:
         for rank, h in enumerate(sorted_holders, 1):
             value = _safe_float(h, "marketValue",
                         _safe_float(h, "value", 0.0))
-            pct = _safe_float(h, "ownership",
-                    _safe_float(h, "percentOfSharesHeld", 0.0))
+            pct = _holder_pct(h)
 
             name = _holder_name(h)
             result.append(TopInstitutionSchema(
@@ -1800,41 +1958,47 @@ class HoldersService:
         trades: List[Dict[str, Any]],
         daily_prices: List[DailyPricePointSchema],
         stock_splits: Optional[List[Dict[str, Any]]],
+        is_adr: Optional[bool],
+        history: Sequence[Dict[str, Any]] = (),
+        filed_on: str = "",
+        grown: Optional[float] = None,
     ) -> Tuple[Optional[Callable[[str], Optional[float]]], List[Dict[str, Any]], bool]:
         """(`close_on` for a row with no price, the splits found to restate the share counts for,
         whether every look-up for them was answered).
 
-        `close_on` is None when no row needs one (`priced_close_lookup`). The profile and split
-        reads happen only for a ticker that needs them (`split_lookup_needed`), and a failed read
-        never values a row on the wrong share basis. One failed look-up leaves what the others
-        found: thrown away, a holding stood in old shares for a day in the chat.
+        `close_on` is None when no row needs one (`priced_close_lookup`). The filings' own split
+        look-up is made only for a ticker that needs it (`split_lookup_needed`), and a failed read
+        never values a row on the wrong share basis; ``is_adr`` None: the quote, which says it,
+        could not be read. One failed look-up leaves what the others found: thrown away, a holding
+        stood in old shares for a day in the chat.
 
         A filed price gives a split away only when the person bought or sold: whoever had just an
         award before it stood with the old count (a Netflix director, 2026-12-31). So the splits
-        the institutions' part has read (`_splits_in_hand`) count too."""
+        the institutions' part has read and one look at the running quarter (`_splits_in_hand`)
+        count too."""
         pairs = [(dp.date, dp.price) for dp in daily_prices]
         asked = split_lookup_needed(trades, pairs, ticker)
-        held, all_read = await self._splits_in_hand(ticker, daily_prices, stock_splits)
+        held, all_read = await self._splits_in_hand(
+            ticker, daily_prices, stock_splits, history, filed_on, grown)
         if not asked and not held:
             return None, held, all_read
-        try:
-            profile = await self.fmp.get_company_profile(ticker)
-        except Exception as e:  # noqa: BLE001 — degrades to unvalued rows, stated as unknown
+        if is_adr is None:
             logger.warning(
-                "[holders-insider-close] %s: profile read failed, %s: %s — rows with no price "
-                "stay unvalued and share counts stay as filed", ticker, type(e).__name__, e,
+                "[holders-insider-close] %s: without the quote nobody knows whether this is an ADR "
+                "— rows with no price stay unvalued and share counts stay as filed", ticker,
             )
             return None, [], False
-        row = profile[0] if isinstance(profile, list) and profile else profile
-        if isinstance(row, dict) and row.get("isAdr") is True:
+        if is_adr:
             # An ADS split says nothing about the ordinary shares a Form 4 counts.
             return None, [], True
         if not asked:
             return None, held, all_read
-        splits = await insider_split_rows(corporate_actions_source(self), ticker, trades, pairs)
+        splits = await insider_split_rows(
+            corporate_actions_source(self), ticker, trades, pairs, known=held)
         close_on = None
         if needs_close(trades):
-            close_on = priced_close_lookup(pairs, None if splits is None else split_days_of(splits))
+            close_on = priced_close_lookup(
+                pairs, None if splits is None else split_days_of([*splits, *held]))
         if splits is None:
             return close_on, held, False
         return close_on, [*splits, *held], all_read
@@ -1844,6 +2008,9 @@ class HoldersService:
         ticker: str,
         daily_prices: List[DailyPricePointSchema],
         stock_splits: Optional[List[Dict[str, Any]]],
+        history: Sequence[Dict[str, Any]] = (),
+        filed_on: str = "",
+        grown: Optional[float] = None,
     ) -> Tuple[List[Dict[str, Any]], bool]:
         """The splits this build reads for the 13F share counts anyway: the last four quarters'
         (`stock_splits`) and those of the Institutions chart's two years, which it asks for again
@@ -1851,20 +2018,39 @@ class HoldersService:
         for the six weeks after a quarter's end, when the chart's last quarter is still one behind:
         then the newest quarter counts too, if the stock traded in it (one that stopped a year ago
         answers None for the four quarters on every build).
-        A stock that began trading later has no split to know of in them (`_no_split_to_miss`)."""
+        A stock that began trading later has no split to know of in them (`_no_split_to_miss`).
+        Neither window reaches the running quarter: that one is looked at once per trading day,
+        against the daily ``history`` of this build.
+
+        A 1-for-150 or a 5-for-4 has no name in them (`get_unusual_split_rows`). The step of a
+        5-for-4 could be a spin-off's too: it counts when the company's share count moved with it.
+        ``grown`` is how many shares one of the 13F day ``filed_on`` has become by that count, None
+        when unknown."""
         charted = window_for_quarters(self._generate_quarter_keys(8))
         newest = window_for_quarters(recent_quarters(4))
-        older = (
-            await corporate_actions_source(self).get_split_rows(ticker, *charted)
-            if charted else None
-        )
+        actions = corporate_actions_source(self)
+        older = await actions.get_split_rows(ticker, *charted) if charted else None
+        running = await actions.get_running_split_rows(ticker, history) if history else []
         every_read = older is not None or bool(
             charted and self._no_split_to_miss(daily_prices, charted[1]))
         if stock_splits is None and charted and newest and newest[1] > charted[1] and (
                 not daily_prices
                 or any(charted[1] < bar.date[:10] <= newest[1] for bar in daily_prices)):
             every_read = self._no_split_to_miss(daily_prices, newest[1])
-        return [*(stock_splits or []), *(older or [])], every_read
+        found = [*(running or []), *(stock_splits or []), *(older or [])]
+        if history and running is not None and stock_splits is not None:   # both looks answered
+            unusual, possible = await actions.get_unusual_split_rows(ticker, history)
+            possible = [row for row in possible if row["date"] > filed_on]
+            since, moved = (
+                math.prod(ratio for day, ratio in split_steps(rows) if day > filed_on)
+                for rows in ([*found, *unusual], possible))
+            if possible and same_count(since * moved, grown) and not same_count(since, grown):
+                unusual = [*unusual, *possible]
+            if unusual:
+                logger.info("[holders-unusual-split] %s: %s", ticker, [
+                    (row["date"], row["numerator"], row["denominator"]) for row in unusual])
+            found += unusual
+        return found, every_read and running is not None
 
     def _build_top_insiders(
         self,
@@ -2038,18 +2224,58 @@ class HoldersService:
         """The quarter-end price the 13F filers used: value / shares, when most of the listed
         holders agree on one; None otherwise. On the share basis of the filings, unlike the
         price series, which is restated for every later split."""
-        prices = sorted(
-            value / shares
-            for h in (holders or [])[:15]
-            if isinstance(h, dict)
-            and (shares := _safe_float(h, "sharesNumber", 0.0)) > 0
-            and (value := _safe_float(h, "marketValue", _safe_float(h, "value", 0.0))) > 0
-        )
-        if len(prices) < 3:
-            return None
-        middle = prices[len(prices) // 2]
-        near = sum(abs(price / middle - 1) <= 0.05 for price in prices)
-        return middle if 2 * near > len(prices) else None
+        return _agreed(_filed_price(h) for h in (holders or [])[:15] if isinstance(h, dict))
+
+    @classmethod
+    def _share_basis(
+        cls, holders: Optional[List[Dict[str, Any]]], summary: Dict[str, Any],
+        history: List[Dict[str, Any]], quarter_end: str, current_price: float,
+        company: Optional[float], splits: Sequence[Dict[str, Any]], one_kind_of_share: bool = True,
+    ) -> _ShareBasis:
+        """In which shares this build counts its percentages.
+
+        Around a split FMP's price history, the company's count and its own 13F figures change to
+        the new shares on different days, and 40M shares over the wrong count are ten times too
+        much or too little. The splits found since the 13F day (``splits``) say what FMP's count of
+        that day is in today's shares. When the company's own count agrees, or differs with no sign
+        of a split under way (NuScale has 2.5 times as many shares), it is the company's. With a
+        sign, FMP's own percentages stay, and an insider's balance, which stands in the shares of
+        the same ``splits``, is a share of FMP's count."""
+        rows = [h for h in holders or [] if isinstance(h, dict)]
+        counted = _filed_count(rows, summary)
+        steps = [(day, ratio) for day, ratio in split_steps(splits) if day > quarter_end]
+        since = math.prod(ratio for _, ratio in steps)
+        if company and counted and same_count(counted * since, company):
+            return _ShareBasis(since, None, one_kind_of_share)
+
+        # The price the filers valued a share at, over that day's close in today's shares, is the
+        # split since then, or a spin-off.
+        close_on = _closes_of(history)
+        filed, close = cls._filed_share_price(rows), close_on(quarter_end)
+        told = filed / close if filed and close else None
+        agrees = told is None or _near(told, since)
+        today = datetime.now(timezone.utc).date()
+        week_ago = (today - timedelta(days=_SPLIT_SETTLES_DAYS)).isoformat()
+        fresh = any(day > week_ago for day, _ in steps)
+        # A split of this week that no second figure confirms may not have begun: FMP divides its
+        # older closes twice in the days around one, and that reads like a split of its own.
+        sure = one_kind_of_share and (not fresh or (told is not None and agrees))
+        if not company or not counted:
+            return _ShareBasis(since, None, sure)
+
+        days = [close_on((today - timedelta(days=n)).isoformat())
+                for n in range(_SPLIT_SETTLES_DAYS, -1, -1)]
+        recent = [p for p in (*days, current_price) if p and p > 0]
+        step = any(not _HALVED < after / before < 1 / _HALVED
+                   for before, after in zip(recent, recent[1:]))
+        late = same_count(counted, company)   # its count is still that of before the split
+        # A spin-off lowers the price by a ratio no split has, and nobody has more or fewer shares.
+        # When the company's count moved with the price, it was a stock dividend.
+        spun_off = (since == 1 and told is not None and 1 < told < 2
+                    and not possible_split(told) and not _near(company, counted * told))
+        if one_kind_of_share and (agrees or spun_off) and not (step or fresh or late):
+            return _ShareBasis(since, None, True)
+        return _ShareBasis(None, counted * since, sure and not step)
 
     def _build_institutional_activities(
         self,

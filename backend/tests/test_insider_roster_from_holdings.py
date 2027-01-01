@@ -342,10 +342,9 @@ async def test_holdings_unavailable_gives_an_empty_sheet_never_the_raw_roster():
     assert resp.shareholder_breakdown.top_10_owners.insiders == []
 
 
-def test_the_payload_version_is_12():
-    # 12 (2026-12-31): after a split everything is counted in one kind of share, and a float row
-    # that cannot be right says nothing about the insiders.
-    assert hs._HOLDERS_PAYLOAD_VERSION == 12
+def test_the_payload_version_is_13():
+    # 13 (2026-12-31): every percentage but the insiders' total is a share of the company of today.
+    assert hs._HOLDERS_PAYLOAD_VERSION == 13
 
 
 # ── source guards: neither builder reads the raw roster for holdings ──────────────────

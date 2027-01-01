@@ -2275,10 +2275,9 @@ filing to the next, so nothing keeps a list of companies. The rule is pure
   the Altman Z, the payout card's trailing buyback yield (and its dividend yield where that is still
   counted in cash), the Shares Outstanding row and the fair value estimate's own checks. **What
   stays on FMP's rows:** P/E, P/B, the earnings and dividend yields (per share in FMP's trailing
-  rows and on the payout card, so right already), `outstandingShares` wherever it divides an
-  ownership percentage, the payout card's quarter ends (FMP's market-cap history counts every class),
-  and the caps of peers, rivals and theme candidates, which choose and order them or are one of many
-  behind a median.
+  rows and on the payout card, so right already), the payout card's quarter ends (FMP's market-cap
+  history counts every class), and the caps of peers, rivals and theme candidates, which choose and
+  order them or are one of many behind a median.
 - **A filing that could not be read changes no figure.** FMP's stands, the failure is logged, the
   card is served but not stored (`CALENDAR_UNKNOWN`, never a `degraded` reason: every value is
   there), the overview names `share_count` as incomplete, and a report stays out of every shared
@@ -2308,10 +2307,75 @@ old count "2.8%". A refused row leaves the figure unknown (`insiders_unknown`), 
 Insiders, the report's people and Ask Cay AI give a balance from before a split in today's shares
 (`in_todays_shares`; the splits are the build's `share_splits`: the ones a filed price gives away and
 the ones read for the 13F counts). A Form 4 filed after the split may count the new shares already:
-its market price beside that day's close tells (`price_to_close`). Where the balances count every
-class in one unit (BRK, BH, ERIE) they are divided by the whole company's count
-(`insider_percent_base`).
+its market price beside that day's close tells (`price_to_close`).
 Pinned by `tests/test_app_check_2026_12_31_ownership.py`.
+
+**An ownership percentage is a share of the company as it is today (2026-12-31, the owner's decision);
+only the insiders' total stays 100 minus FMP's free float.** The count is the company's own
+(`free_float.company_count`, the one behind its market cap): for the insiders and the report's people
+(`insider_percent_base`; FMP's listed count stands in only while the company's is unknown) and for the
+13F filers. FMP divides a 13F holding by a share count of its own, and for 11 of 84 companies that
+count was far below the company's: NuScale's institutions read 152%, so "unknown", and its largest
+holder 17.1% on 6.8% of the shares; USA Rare Earth read 91% too much, Tesla, Scotiabank, IonQ, Archer,
+Devon, X-Energy and Rivian 13% to 40%. `_institutions_of_today` (`holders_service.py`) works out FMP's
+count from its own rows (shares ÷ percentage) and replaces it only when it is under 0.9 of the
+company's (`ownership_scale`): a quarter's average is never exactly today's count, and a percentage
+that is a little too LOW stays. Where it is replaced and the float row counts under 0.9 of the company
+too, the insiders' total is unknown ("—"): 11% of 300M shares and 42% of 424M are two companies (AST
+SpaceMobile). `GET /stocks/{ticker}` checks no split and leaves its institutions' figure out instead.
+
+**Around a stock split nothing may be off by the split.** The filed 13F shares AND FMP's count stay
+the ones of the 13F day, so their percentage is on one kind of share and stays as sent (Sandisk,
+10:1). The live price is in the new shares on the first session, with its previous close (4 of 4 on
+2026-12-19), while FMP's price history and the company's count can change hours or days later. So a
+Holders build restates the history by the quote's previous close when that is far from the last close
+and none of the last five itself (`history_in_todays_shares`), and decides once
+(`HoldersService._share_basis`): the splits found since the 13F day say what FMP's count is in today's
+shares. The company's own count is used when it agrees, or differs with no sign of a split under way.
+The signs: a split found in the last seven days, a filers' price no found split explains, a day of the
+last week that halved or doubled the price, a count that still fits the old shares. (A smaller fall is
+no sign: IonQ has 1.26 times the shares FMP counts, and one bad day read like a 5-for-4. Nor is a
+filers' price above the close by a ratio no split has, unless the company's count moved with it: that
+is a spin-off, and nobody's shares change.) Then FMP's
+percentages stay (`[holders-inst-count]` in the log when they count too few shares) and an insider's
+balance is a share of FMP's count, in the shares of the splits found. The report divides by the count
+the Holders build used (`ownership_detail.percent_base`), times the splits it has found since then: the
+stored build can be from the evening before one. Its insider table and its people read the closes
+restated the same way (`_closes_in_todays_shares`); the rest of the report keeps FMP's, like the
+earnings per share beside them. While that count is not the company's own (a count that is late, a
+split nobody could name or still to come, a failed look), the report is delivered and shared with
+nobody (`_share_count_not_confirmed`, the mark `share_splits:unconfirmed`).
+
+**A split of the running quarter is looked for once per stock and trading day (2026-12-31, the owner's
+decision).** The two split look-ups of a Holders build end with the last finished quarter, so somebody
+whose last filing was an award from before a split of last month stood with the old number of shares.
+`CorporateActionsService.get_running_split_rows` makes ONE raw-price call per stock and day (a second
+one on the evening a quarter ends) and compares it with the daily history the build holds already. The
+look keeps the traded closes, not the answer, so
+a split is found as soon as FMP restates its history. Only the running session's price is never the
+kept one but the live quote's (`with_live_bar`): a stock that had doubled since the morning read as a
+2-for-1, and a real split lost its ratio. A look that failed, or a split of the last week that neither
+the filers' price nor the company's count confirms, is served but not stored for a day; the next build
+asks again. Nobody waits for it longer than five seconds (`_RUNNING_TIMEOUT`); an answer that comes
+later serves the next build. The report makes the same look, in the same one call: the Holders answer
+it holds can be of the evening before a split. Its short-interest step is not told of that look: it
+would read a year of prices again. All stocks together: 2 to 20 calls a day in December 2026. An ADR's
+insiders are never restated (the quote carries `isAdr` from the profile behind it).
+
+**Two traps in FMP's price series around a split.** Each series has a live price of its own, so a
+1-for-25 of this morning read as 1-for-24: the bar of the running session is settled first, and only
+that one (`_settle_live_factor`). And the older traded closes can carry the ratio twice for some days
+(ZYN, WFF), which dates the split one session early, across a quarter's end too. A stored split window
+never expires, so a finished one whose newest split falls on its last session is stored only two weeks
+after it ended (`_can_be_the_next_mornings`).
+
+**A step the prices cannot name** (`possible_split`, `get_unusual_split_rows`; no FMP call of its own)
+is a split past 1-for-100 or 100-for-1, because no spin-off moves the factor that far (the daily look
+names that one itself, once FMP has divided its history). A step of
+5-for-4, 4-for-3, 5-for-3 or 6-for-5 to a thousandth can be a spin-off's by chance: it counts only
+after the 13F day, and only when the company's share count fits with it and not without it
+(`HoldersService._splits_in_hand`). Any other one (a stock dividend of a tenth, GE Vernova's 1.252967)
+stays a spin-off. All pinned by `tests/test_ownership_of_todays_company_2026_12_31.py`.
 
 **Institutions: the net, never what was bought and sold (2026-12-28).** A 13F shows positions at the
 quarter's end, so over all filers only the NET change in shares is known, and how many filers added

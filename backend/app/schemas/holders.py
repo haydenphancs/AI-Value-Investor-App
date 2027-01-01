@@ -364,6 +364,11 @@ class OwnershipDetailSchema(BaseModel):
     # The company's own share count at the build (`free_float.company_count`), which the float
     # figures above are checked against before the chat tool states them.
     company_shares: Optional[float] = None
+    # What the insiders' percentages of this build are a share of, in the shares of `share_splits`
+    # since the 13F day (`percent_base_day`). The report divides by it too: its own quote can already
+    # stand on the other side of a split. None when the company's count was not known.
+    percent_base: Optional[float] = None
+    percent_base_day: Optional[str] = None
 
 
 # ── Top-level response ───────────────────────────────────────────

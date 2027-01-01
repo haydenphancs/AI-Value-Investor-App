@@ -76,7 +76,8 @@ from app.services.valuation_snapshot_service import gate_caydex_estimate
 from app.services.analyst_service import get_analyst_service
 from app.services.company_shares_service import get_company_shares_service
 from app.services.free_float import (
-    company_count, float_row_problem, newest_float_row, short_percent_of_float,
+    company_count, float_row_problem, newest_float_row, ownership_count, ownership_scale,
+    short_percent_of_float,
 )
 from app.services.earnings_service import get_earnings_service
 from app.schemas.earnings import EarningsResponse
@@ -737,7 +738,8 @@ async def get_stock_details(ticker: str):
         # when the 13F roll-up is implausible beside the insider block, the same gate the
         # Holders tab applies, so "% Held Inst." can never read 100.0% one tab away from
         # a corrected breakdown.
-        own_val = _plausible_percent_institutional(inst_summary, response.get("percent_insiders"), ticker)
+        own_val = _plausible_percent_institutional(
+            inst_summary, response.get("percent_insiders"), ticker, company_shares)
         if own_val is not None:
             response["percent_institutional"] = own_val
 
@@ -1641,14 +1643,16 @@ def _soc_for_old_app(resp: Any, ticker: str) -> Any:
 
 
 def _plausible_percent_institutional(
-    inst_summary: Any, percent_insiders: Any, ticker: str = ""
+    inst_summary: Any, percent_insiders: Any, ticker: str = "", company_shares: Any = None,
 ) -> Optional[float]:
     """The detail card's "% Held Inst.", or None when the 13F roll-up is implausible.
 
     Accepts the summary as FMP returns it (a one-row list) or already unwrapped (a dict).
     None (omitted from the payload → iOS renders "--") is the honest answer for an
     aggregate above 100% beside a near-zero insider block — the same gate the Holders tab
-    applies, so the two tabs can never disagree by "100.0%".
+    applies, so the two tabs can never disagree by "100.0%". Also for one that FMP divided by far
+    fewer shares than the company has (`ownership_scale`): the Holders tab states it over the
+    company's own count, which takes the price history this route does not read.
     """
     inst_row: Dict[str, Any] = {}
     if isinstance(inst_summary, list) and inst_summary:
@@ -1663,11 +1667,14 @@ def _plausible_percent_institutional(
     except (TypeError, ValueError):
         own_val = float("nan")
     insiders_val = float(percent_insiders) if isinstance(percent_insiders, (int, float)) else 0.0
-    if _institutional_pct_plausible(own_val, insiders_val):
+    counted = ownership_count(inst_row.get("numberOf13Fshares"), own_val)
+    if (_institutional_pct_plausible(own_val, insiders_val)
+            and ownership_scale(counted, company_shares) is None):
         return own_val
     logger.warning(
-        "[holders-inst-implausible] %s: percent_institutional=%r omitted (insiders=%.2f%%)",
-        ticker, own_pct, insiders_val,
+        "[holders-inst-implausible] %s: percent_institutional=%r omitted (insiders=%.2f%%, "
+        "a share of %r shares, the company has %r)",
+        ticker, own_pct, insiders_val, counted, company_shares,
     )
     return None
 

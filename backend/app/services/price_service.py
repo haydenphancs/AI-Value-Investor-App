@@ -750,6 +750,10 @@ class PriceService:
                 else currency_code(raw_code))
         if code is not None:
             out["currency"] = code
+        # Carried only for an ADR, like the two around it: the Holders tab must not restate an
+        # insider's ordinary shares for a split of the ADS, and asked the same profile again for it.
+        if row.get("isAdr") is True:
+            out["isAdr"] = True
         # FMP's "not actively trading" flag, carried ONLY for a profile that says so (absent
         # otherwise, so the fixed key set of every live quote is unchanged, like `currency`).
         # `listing_status_service` reads it from the quote a surface already holds: the

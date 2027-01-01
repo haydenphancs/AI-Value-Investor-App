@@ -67,7 +67,9 @@ _CACHE_TTL = 300  # 5 minutes
 #:     (a v5 row read "Soft" 2/5 over four "—" rows); stars round a half UP (`star_rating`).
 #: 7 → (2026-12-31, Holders v12) a float row that cannot be right leaves the insider stake
 #:     unknown: BRK-B printed "99.9%" insiders, NuScale's was a share of an old share count.
-_SNAPSHOT_PAYLOAD_VERSION = 7
+#: 8 → (2026-12-31, Holders v13) the institutions' percentage is a share of the company's own
+#:     count: Tesla printed 51.9% for 42.5%, NuScale "—" for 60.6%.
+_SNAPSHOT_PAYLOAD_VERSION = 8
 _VERSION_KEY = "_schema_v"
 
 

@@ -98,7 +98,7 @@ _HOW_TO_READ = (
     "that period; if they are named under not_shown or older_filers_not_shown, say their "
     "figures were not loaded in this answer — never that they own nothing. Institutional "
     "figures come from quarterly 13F reports, filed up to 45 days after the quarter ends; "
-    "percentages are of shares outstanding. "
+    "percentages are of all the company's shares. "
     "A sale's dollar figure is its PROCEEDS, never a tax; withholding for taxes (code F) is "
     "not a sale, and filings report no tax amount. People are listed even with no trade in "
     "the insider_activity windows. An unavailable block means not loaded, never zero."
@@ -209,7 +209,7 @@ _INSIDERS_UNAVAILABLE = {
 
 # How the institutional percentage was arrived at (`holders_service._resolve_institutional_pct`).
 _INSTITUTION_BASIS = {
-    "recomputed": "13F shares divided by shares outstanding",
+    "recomputed": "13F shares divided by the company's share count",
     "last_quarter": "from the previous quarter's 13F filings (the latest total was not usable)",
     "top_holders_sum": "a LOWER BOUND: the sum of the largest holders only",
 }
@@ -591,7 +591,8 @@ def _with_newest_float(sym: str, resp: Any, short_interest: Any) -> Any:
     four figures come from that one reading. A reading that cannot be right (a float from before
     new shares were issued) is left out here as it is there, and with it the insiders' percent
     worked out on it: the float block then says so."""
-    from app.services.free_float import float_row_problem, newest_float_row
+    from app.services.free_float import (
+        counts_far_fewer, float_row_problem, newest_float_row, same_count)
     from app.services.holders_service import _float_stamps
 
     detail = getattr(resp, "ownership_detail", None)
@@ -605,12 +606,17 @@ def _with_newest_float(sym: str, resp: Any, short_interest: Any) -> Any:
         stamps = _float_stamps(row)
         problem = float_row_problem(row, short_interest, detail.company_shares)
         breakdown = getattr(resp, "shareholder_breakdown", None)
-        if problem is None and getattr(breakdown, "insiders_unknown", False) and (
-                _finite(row.get("outstandingShares")) == _finite(detail.outstanding_shares)):
-            # The build refused this count for another sign than the short interest, which can be
-            # missing here: the 13F filers alone hold more (NuScale's 134M of 411M shares).
-            problem = "refused by the Holders build"
         changed: Dict[str, Any] = {}
+        if problem is None and getattr(breakdown, "insiders_unknown", False):
+            counted = row.get("outstandingShares")
+            if same_count(counted, detail.company_shares):
+                # A newer reading, of today's company: the build refused an older one.
+                changed["shareholder_breakdown"] = breakdown.model_copy(
+                    update={"insiders_unknown": False})
+            elif counts_far_fewer(counted, detail.company_shares):
+                # Refused there for another sign than the short interest, which can be missing
+                # here: the 13F filers alone hold more (NuScale's 134M of 411M shares).
+                problem = "refused by the Holders build"
         if problem is not None:
             logger.info("chat tool check_ownership_filings: %s float left out (%s)", sym, problem)
             stamps = dict.fromkeys(stamps)
@@ -646,7 +652,11 @@ def _float_block(resp: Any) -> Dict[str, Any]:
         block["public_float"] = _big_count_text(float_shares)
     if free_pct is not None:
         block["free_float_percent"] = _percent(free_pct)
-    block["basis"] = "one share-count reading; insiders_percent is 100 minus free_float_percent"
+    # With the insiders withheld, "100 minus" would hand the model the very figure left out.
+    withheld = getattr(getattr(resp, "shareholder_breakdown", None), "insiders_unknown", False)
+    block["basis"] = "one share-count reading; " + (
+        "the insiders' share of the company is not known: work out none from these figures"
+        if withheld else "insiders_percent is 100 minus free_float_percent")
     return block
 
 
@@ -796,7 +806,11 @@ def _institutions_block(resp: Any, degraded: List[str]) -> Dict[str, Any]:
     # — never a second read taken at another time. A build without that reading (a pre-v6
     # row) falls back to the breakdown's own figure; a failed float read leaves a 0.0
     # placeholder there, which is not a figure.
+    # None either where the tab shows "—": the float row counts another company size than the
+    # institutions' percentage beside it.
     free_pct = _finite(getattr(detail, "free_float_percent", None)) if detail is not None else None
+    if getattr(breakdown, "insiders_unknown", False):
+        free_pct = None
     if "Shares float" not in degraded and free_pct is not None and 0 < free_pct <= 100:
         block["insiders_percent"] = _percent(max(0.0, min(100.0, 100.0 - free_pct)))
         block["insiders_percent_basis"] = (

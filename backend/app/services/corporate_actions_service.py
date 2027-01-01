@@ -104,6 +104,8 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from app.integrations.fmp import get_fmp_client
 from app.utils.inflight import fail_shared_future
 from app.integrations.fmp_entitlements import is_blocked_symbol
+from app.services._shared_reads import SharedReadPool
+from app.utils.market_hours import previous_trading_day, session_trading_date
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +188,33 @@ _WINDOW_LEAD_DAYS = 10
 
 _EVENTS_TTL_OPEN = 900.0      # window touches today — a new action could still appear
 _EVENTS_TTL_CLOSED = 21600.0  # window fully in the past — immutable, see below
+#: The running quarter (`get_running_split_rows`): the key carries the newest session, so a stock is
+#: asked about once per trading day and once per day of a weekend (its closes can have been corrected
+#: by then); on the evening a quarter ends the window moves and it is asked a second time. A failed
+#: read is asked again by the next Holders build (its memory is five minutes): one that waits longer
+#: costs a whole build each time.
+_RUNNING_TTL = 86400.0
+_RUNNING_RETRY = 240.0
+#: Every Holders build and every report waits for it: FMP's client gives a hanging read 90 seconds.
+#: An answer that comes later serves the next build; thrown away, it was asked for all day.
+_RUNNING_TIMEOUT = 5.0
+_RUNNING_READS = SharedReadPool("running-splits")
+#: The quote's previous close and the history's last ones this far apart count different shares:
+#: the smallest common split is 5-for-4 (a fifth). `split_day_closes` uses the same limit.
+_OTHER_SHARES = 0.15
+#: ... unless it is one of the last few closes itself: FMP's own, to the cent. As wide as
+#: `_OTHER_SHARES`, a 5-for-4 after a good week read as the close of the week before.
+_SAME_CLOSE = 0.01
+#: The running session's live prices in two series are at most this far apart: 11% was measured, on
+#: a day the stock moved 20%. Further apart, the newest bar still stands in the old shares.
+_LIVE_APART = 1.2
+#: For this many days a step on the last session of a finished window is answered but not stored
+#: (`_can_be_the_next_mornings`).
+_LAST_STEP_SETTLE_DAYS = 14
+#: The terms of an unusual split, and how exact it is (`possible_split`). FMP's factors of 36 real
+#: splits were off by 2.8e-4 at most; GE Vernova's spin-off, 1.252967, is 2.4e-3 from 5-for-4.
+_UNUSUAL_MAX_TERM = 6
+_UNUSUAL_REL_TOL = 1e-3
 
 _CACHE_MAX_ENTRIES = 2048
 
@@ -294,6 +323,24 @@ def snap_to_rational(x: float) -> Optional[Fraction]:
     return None
 
 
+def possible_split(x: float) -> Optional[Fraction]:
+    """The split a step without a name (:func:`snap_to_rational`) can be, None when it is none.
+
+    Past a hundred it is a split: no spin-off moves the factor that far. Both ways, so that a
+    damaged price, which goes there and back, cancels itself. A ratio of small terms, 5-for-4 or
+    4-for-3, can still be a spin-off's by chance: the caller needs a second figure for it, the
+    company's own share count."""
+    if x <= 0:   # a damaged stored row
+        return None
+    if x < 1.0 / _MAX_TERM:
+        return Fraction(1, round(1.0 / x))
+    if x > _MAX_TERM:
+        return Fraction(round(x))
+    ratio = Fraction(x).limit_denominator(_UNUSUAL_MAX_TERM)
+    exact = abs(float(ratio) / x - 1.0) <= _UNUSUAL_REL_TOL
+    return ratio if exact and ratio.numerator <= _UNUSUAL_MAX_TERM else None
+
+
 @dataclass(frozen=True)
 class AdjustmentEvent:
     """One day-over-day change in the split/dividend adjustment factor.
@@ -366,6 +413,20 @@ def _rows_by_date(rows: Optional[Iterable[Dict[str, Any]]], *fields: str) -> Dic
     return out
 
 
+def _settle_live_factor(factors: List[float]) -> List[float]:
+    """The factors of a split series, its newest one settled: that of the running session.
+
+    The session has a live price of its own in each series, some percent apart: a 1-for-25 of this
+    morning read as 1-for-24. Both are in today's shares when their factor is about 1 and nearer to
+    it than to the session before. When not, the split comes after the newest session and every one
+    is still in the old shares."""
+    if len(factors) < 2:
+        return factors
+    now, before = math.log(factors[-1]), math.log(factors[-2])
+    live = abs(now) <= min(math.log(_LIVE_APART), abs(now - before) + _FACTOR_EPS)
+    return [*factors[:-1], 1.0] if live else factors
+
+
 def _hold_newest_factor(factors: List[float]) -> List[float]:
     """``factors`` (dividend-adjusted price over close, oldest first) without a newest one that no
     dividend can have made: a payment raises the factor, and to 1 at most, so it is never above 1,
@@ -391,6 +452,7 @@ def derive_adjustment_events(
     *,
     eps: float = _FACTOR_EPS,
     classify: bool = True,
+    session: Optional[str] = None,
 ) -> List[AdjustmentEvent]:
     """Every adjustment-factor discontinuity between an adjusted and a raw price series.
 
@@ -402,6 +464,10 @@ def derive_adjustment_events(
     practice (measured: zero divergence across large caps, ETFs, recent IPOs, penny stocks,
     international and dash-class symbols) but a single missing bar would otherwise shift
     every subsequent comparison and manufacture events wholesale.
+
+    ``session``: the running one; a bar of it holds a live price (`_settle_live_factor`). A newest
+    bar from before it is a real close: on a split's morning the older ones can carry the ratio
+    twice (ZYN, WFF), and settled there, a 1-for-10 read as 1-for-100.
     """
     adjusted = _rows_by_date(full_rows, "close", "adjClose", "price")
     raw = _rows_by_date(raw_rows, "adjClose", "close", "price")
@@ -417,9 +483,10 @@ def derive_adjustment_events(
         f = raw[d] / adjusted[d]
         if math.isfinite(f) and f > _MIN_PRICE:
             factors.append((d, f))
-    if not classify:  # the dividend series
-        held = _hold_newest_factor([f for _, f in factors])
-        factors = [(d, f) for (d, _), f in zip(factors, held)]
+    running = bool(session and factors and factors[-1][0] >= session)
+    if running or not classify:   # `classify=False` is the dividend series
+        settled = (_settle_live_factor if classify else _hold_newest_factor)([f for _, f in factors])
+        factors = [(d, f) for (d, _), f in zip(factors, settled)]
 
     events: List[AdjustmentEvent] = []
     for i in range(1, len(factors)):
@@ -444,6 +511,109 @@ def derive_adjustment_events(
             )
         )
     return events
+
+
+def _split_rows(symbol: str, events: Iterable[AdjustmentEvent]) -> List[Dict[str, Any]]:
+    """The splits among ``events`` in FMP's row shape, newest first, one row per split: see
+    :meth:`CorporateActionsService.get_split_rows`."""
+    splits = sorted((ev for ev in events if ev.is_split), key=lambda e: e.date, reverse=True)
+    return [
+        {"symbol": (symbol or "").strip().upper(),
+         "date": ev.date,
+         "numerator": ev.numerator,
+         "denominator": ev.denominator}
+        for ev, later in zip(splits, [None, *splits])
+        if later is None or not _same_split(ev, later)
+    ]
+
+
+def _unusual_split_rows(
+    symbol: str, events: Iterable[AdjustmentEvent],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """:meth:`CorporateActionsService.get_unusual_split_rows` of these ``events``."""
+    steps = {ev.date: ev for ev in events if not ev.is_split}
+    rows = _split_rows(symbol, [
+        replace(ev, numerator=split.numerator, denominator=split.denominator)
+        for ev in steps.values() if (split := possible_split(ev.observed))])
+    small = [row for row in rows if row["numerator"] + row["denominator"] <= 2 * _UNUSUAL_MAX_TERM]
+    return [row for row in rows if row not in small], small
+
+
+def _split_between(*closes: Tuple[float, float]) -> Optional[Tuple[float, Fraction]]:
+    """(how far they are off, the split) that every pair of one close in the old and in the new
+    shares tells; None when one tells none, or another."""
+    told = {snap_to_rational(old / new) for old, new in closes}
+    split = told.pop()
+    if told or split is None:
+        return None
+    return max(abs(old / new / float(split) - 1.0) for old, new in closes), split
+
+
+def history_in_todays_shares(
+    rows: List[Dict[str, Any]], quote: Any, session: date,
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """The daily history in the shares the live ``quote`` counts, and whether it is.
+
+    On a split's first session FMP's quote is in the new shares at once, with the close it measures
+    the day's change from (4 of 4 on 2026-12-19), while its history can keep the old closes for
+    hours. A previous close far from each of the last five closes before ``session`` restates them
+    by the split between the two; the running session gets the live price if it has no bar yet.
+    ``False``: the two count different shares and no split can be named, so nothing is restated."""
+    today = session.isoformat()
+    closes = {d: c for d, c in _rows_by_date(rows, "close", "price").items() if d < today}
+    last = [closes[d] for d in sorted(closes)[-5:]]
+    price, previous = (
+        _finite(quote.get(key)) if isinstance(quote, dict) else None
+        for key in ("price", "previousClose"))
+    if (not last or not price or not previous or min(price, previous) <= _MIN_PRICE
+            or abs(previous / last[-1] - 1.0) <= _OTHER_SHARES
+            or any(abs(previous / close - 1.0) <= _SAME_CLOSE for close in last)):
+        return rows, True
+    # Before the open the quote can still tell the last session, measured from the close before it.
+    # The right pairing fits a split to the cent, the other one by chance.
+    fits = [fit for fit in (
+        _split_between((last[-2], previous), (last[-1], price)) if len(last) > 1 else None,
+        _split_between((last[-1], previous))) if fit]
+    if not fits or max(closes) != previous_trading_day(session).isoformat():
+        logger.warning(
+            "corporate_actions: the quote's previous close %.6g counts other shares than the "
+            "history's last closes %s, by no split that can be named", previous, last)
+        return rows, False
+
+    ratio = float(min(fits, key=lambda fit: fit[0])[1])
+
+    def restated(row: Dict[str, Any]) -> Dict[str, Any]:
+        # The session's own bar can stand on either side: on the one nearer to the live price.
+        close = _finite(row.get("close"))
+        if str(row.get("date") or "")[:10] >= today and not (
+                close and close > 0
+                and abs(math.log(close / ratio / price)) < abs(math.log(close / price))):
+            return row
+        return {**row, **{key: value / ratio for key in ("close", "adjClose", "price")
+                          if (value := _finite(row.get(key))) is not None}}
+
+    return with_live_bar([restated(r) for r in rows], price, session), True
+
+
+def with_live_bar(
+    rows: List[Dict[str, Any]], price: Optional[float], session: date,
+) -> List[Dict[str, Any]]:
+    """The daily history with the live price as the running session's bar where it has none, and
+    on that bar as its "traded" price: a look for a split kept since the morning holds the price of
+    then, and a stock that doubled since read as a 2-for-1.
+
+    No bar for a stock listed yesterday, whose one close has no second to be compared with."""
+    today = session.isoformat()
+    if len(rows) < 2 or not price:
+        return rows
+    if not any(str(r.get("date") or "")[:10] >= today for r in rows):
+        rows = [{"date": today, "close": price}, *rows]
+    return [{**r, "traded": price} if str(r.get("date") or "")[:10] == today else r for r in rows]
+
+
+async def _given(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """``rows`` the caller holds, in the place of a read."""
+    return rows
 
 
 def _same_split(ev: AdjustmentEvent, later: AdjustmentEvent) -> bool:
@@ -662,6 +832,18 @@ def _window_is_closed(to_date: Optional[str]) -> bool:
         return False
 
 
+def _can_be_the_next_mornings(events: Iterable[AdjustmentEvent], to_date: str) -> bool:
+    """Is a step dated on the last session of a window that ended in the last two weeks?
+
+    In the days around a split FMP can divide the closes older than the last one before it twice
+    (ZYN, WFF), and then a split of the next quarter's first morning reads as one of this window's
+    last session. A stored answer never expires, so this one waits until those days are over."""
+    ended = date.fromisoformat(to_date[:10])
+    last = previous_trading_day(ended + timedelta(days=1)).isoformat()
+    return (date.today() - ended < timedelta(days=_LAST_STEP_SETTLE_DAYS)
+            and any(ev.date >= last for ev in events))
+
+
 # ── Service ─────────────────────────────────────────────────────────────────────────────
 
 class CorporateActionsService:
@@ -758,7 +940,8 @@ class CorporateActionsService:
                     if not future.done():
                         future.set_result(None)
                     return None
-                if closed:
+                if closed and not (
+                        kind == "split" and _can_be_the_next_mornings(events, to_date)):
                     try:
                         await self._db_put(sym, kind, from_date, to_date, events)
                     except Exception as e:
@@ -806,13 +989,15 @@ class CorporateActionsService:
         legs = await self._price_legs(sym, from_date, to_date, kind)
         if legs is None:
             return None
-        return self._events_from_legs(sym, legs, kind)
+        return self._events_from_legs(sym, legs, kind, session_trading_date().isoformat())
 
     async def _price_legs(
-        self, sym: str, from_date: Optional[str], to_date: Optional[str], kind: str
+        self, sym: str, from_date: Optional[str], to_date: Optional[str], kind: str,
+        adjusted: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]:
         """(adjusted rows, raw or dividend-adjusted rows) for the window, or ``None`` when
-        either one cannot be used (see :meth:`_derive`)."""
+        either one cannot be used (see :meth:`_derive`). ``adjusted``: rows the caller holds, so
+        they are not read."""
         fmp = get_fmp_client()
         is_dividend = kind == "dividend"
         raw_call = (
@@ -821,7 +1006,8 @@ class CorporateActionsService:
             else fmp.get_historical_prices_non_split_adjusted(sym, from_date, to_date)
         )
         full, raw = await asyncio.gather(
-            fmp.get_historical_prices(sym, from_date, to_date),
+            fmp.get_historical_prices(sym, from_date, to_date) if adjusted is None
+            else _given(adjusted),
             raw_call,
             return_exceptions=True,
         )
@@ -871,7 +1057,8 @@ class CorporateActionsService:
 
     @staticmethod
     def _events_from_legs(
-        sym: str, legs: Tuple[List[Dict[str, Any]], List[Dict[str, Any]]], kind: str
+        sym: str, legs: Tuple[List[Dict[str, Any]], List[Dict[str, Any]]], kind: str,
+        session: Optional[str] = None,
     ) -> List[AdjustmentEvent]:
         """The adjustment events of two usable price series, logging each unnameable one."""
         is_dividend = kind == "dividend"
@@ -879,6 +1066,7 @@ class CorporateActionsService:
             *legs,
             eps=_DIVIDEND_FACTOR_EPS if is_dividend else _FACTOR_EPS,
             classify=not is_dividend,
+            session=session,
         )
         if is_dividend:
             return with_dividend_amounts(events, *legs)
@@ -1078,17 +1266,86 @@ class CorporateActionsService:
         session on the new shares.
         """
         events = await self._events_or_none(symbol, from_date, to_date, kind="split")
-        if events is None:
+        return None if events is None else _split_rows(symbol, events)
+
+    async def get_running_split_rows(
+        self, symbol: str, adjusted_rows: Iterable[Dict[str, Any]]
+    ) -> Optional[List[Dict[str, Any]]]:
+        """The splits since the last finished quarter, in :meth:`get_split_rows`' shape and with
+        its ``None`` for "could not look"; also one past 1-for-100 or 100-for-1."""
+        events = await self._running_events(symbol, adjusted_rows)
+        return None if events is None else [
+            *_split_rows(symbol, events), *_unusual_split_rows(symbol, events)[0]]
+
+    async def get_unusual_split_rows(
+        self, symbol: str, adjusted_rows: Iterable[Dict[str, Any]]
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """(the splits past 1-for-100 or 100-for-1, the steps that can be a 5-for-4 or a spin-off)
+        among the adjustments :meth:`get_split_rows` leaves out, in its shape
+        (:func:`possible_split`).
+
+        From the looks behind the last four quarters' :meth:`get_split_rows` and
+        :meth:`get_running_split_rows`: when both have answered, this asks for nothing."""
+        window = window_for_quarters(recent_quarters(4)) or (None, None)
+        return _unusual_split_rows(symbol, [
+            *await self.get_adjustment_events(symbol, *window),
+            *(await self._running_events(symbol, adjusted_rows) or [])])
+
+    async def _running_events(
+        self, symbol: str, adjusted_rows: Iterable[Dict[str, Any]]
+    ) -> Optional[List[AdjustmentEvent]]:
+        """Every adjustment since the last finished quarter, ``None`` for "could not look".
+
+        ONE price-series call per stock and trading day (owner, 2026-12-31): ``adjusted_rows`` is
+        the daily history the caller holds already, and the closes as they traded are kept for the
+        day of its newest bar. The closes, not the answer: FMP restates its history some hours into
+        a split's first session, and the next build finds the split with no further call. A window of
+        its own that ends today costs two calls, every quarter of an hour. Without two sessions
+        since then (a new listing, a delisted stock) nothing is asked, nor for one close older than
+        a week: that stock stopped trading, and the live price beside it only repeats it."""
+        sym, today = (symbol or "").strip().upper(), session_trading_date()
+        ended = _quarter_bounds(*recent_quarters(1)[0])[1]
+        since = (ended - timedelta(days=_WINDOW_LEAD_DAYS)).isoformat()
+        adjusted = {
+            day: close for day, close in
+            _rows_by_date(adjusted_rows, "close", "adjClose", "price").items() if day >= since
+        }
+        closed = [day for day in adjusted if day < today.isoformat()]
+        if not sym or is_blocked_symbol(sym) or len(adjusted) < 2 or (
+                len(closed) == 1 and closed[0] < (today - timedelta(days=7)).isoformat()):
+            return []
+
+        def as_rows(closes: Dict[str, float]) -> List[Dict[str, Any]]:
+            return [{"date": day, "close": close} for day, close in closes.items()]
+
+        newest = max(adjusted)
+        key = f"ca:running:{sym}:{since}:{newest}"
+
+        async def read() -> None:
+            legs = await self._price_legs(sym, since, newest, "split", adjusted=as_rows(adjusted))
+            closes = _rows_by_date(legs[1], "adjClose", "close", "price") if legs else {}
+            if len(set(closes) & set(adjusted)) < 2:
+                _cache_set(f"{key}:failed", True)
+            else:
+                _cache_set(key, closes)
+
+        if _cache_get(key, _RUNNING_TTL) is None and not _cache_get(f"{key}:failed", _RUNNING_RETRY):
+            task = _RUNNING_READS.start(key, read)
+            if task is not None:
+                await asyncio.wait({task}, timeout=_RUNNING_TIMEOUT)
+        traded = _cache_get(key, _RUNNING_TTL)
+        if traded is None:
+            logger.warning(
+                "corporate_actions: could not look for a split of %s since %s — asked again with "
+                "a later build", sym, since,
+            )
             return None
-        splits = sorted((ev for ev in events if ev.is_split), key=lambda e: e.date, reverse=True)
-        return [
-            {"symbol": (symbol or "").strip().upper(),
-             "date": ev.date,
-             "numerator": ev.numerator,
-             "denominator": ev.denominator}
-            for ev, later in zip(splits, [None, *splits])
-            if later is None or not _same_split(ev, later)
-        ]
+        # Without a traded price of the newest session yet, its split still belongs to it.
+        raw = {newest: adjusted[newest],
+               **{day: close for day, close in traded.items() if day in adjusted},
+               **_rows_by_date(adjusted_rows, "traded")}   # the live one, not the kept look's
+        return self._events_from_legs(
+            sym, (as_rows(adjusted), as_rows(raw)), "split", today.isoformat())
 
     async def has_unclassified_adjustment(
         self,

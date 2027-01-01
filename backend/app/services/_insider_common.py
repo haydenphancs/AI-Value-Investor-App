@@ -778,17 +778,14 @@ def share_class_multiple(symbol: object, security_name: object) -> float:
     return units[token] / units[own_class]
 
 
-def insider_percent_base(symbol: object, listed: Any, company: Any) -> float:
-    """The share count an insider's holding is a percent of; 0.0 when it is not known.
+def insider_percent_base(listed: Any, company: Any) -> float:
+    """The share count an insider's holding is a percent of; 0.0 when none is known.
 
-    `listed` is FMP's own count, the one behind every other ownership percent. An issuer whose
-    classes differ is the exception: a holding there is stated in ONE class's terms
-    (`share_class_multiple`) while that count leaves the other class out, so Buffett's estate
-    read 19.5% of Berkshire where it holds 12.8%. There it is the whole `company`'s count."""
-    whole = _finite_number(company) or 0.0
-    if symbol_share_class(symbol) is not None and whole > 0:
-        return whole
-    return max(_finite_number(listed) or 0.0, 0.0)
+    The whole `company`'s own (`free_float.company_count`), the count behind its market cap, as for
+    the 13F holders. FMP's `listed` count stands in only while that is unknown. It can leave a
+    class out (Buffett's estate read 19.5% of Berkshire where it holds 12.8%) or be an old one
+    (NuScale's insiders read three times too much, 2026-12-31)."""
+    return max(_finite_number(company) or 0.0, 0.0) or max(_finite_number(listed) or 0.0, 0.0)
 
 
 #: How `insider_row_value` reached a row's dollars.
@@ -916,9 +913,10 @@ _SAME_SPLIT_DAYS = 7
 
 def split_steps(splits: Any) -> List[Tuple[str, float]]:
     """(first session on the new share count, new shares per old share), oldest first, from
-    `get_split_rows`' rows. A row with no date or no usable ratio is skipped, and one split dated
-    twice counts once, on the later date."""
-    found: List[Tuple[date, float]] = []
+    `get_split_rows`' rows. A row with no date or no usable ratio is skipped, and one split counts
+    once: named twice for one day, by its simplest name, or dated on two sessions, on the later
+    one."""
+    found: Dict[date, Tuple[float, float]] = {}
     for row in splits if isinstance(splits, (list, tuple)) else []:
         if not isinstance(row, dict):
             continue
@@ -928,15 +926,24 @@ def split_steps(splits: Any) -> List[Tuple[str, float]]:
         except ValueError:
             continue
         if num and den and num > 0 and den > 0 and num != den:
-            found.append((day, num / den))
-    found.sort()
+            found[day] = min((num + den, num / den), found.get(day, (math.inf, 1.0)))
     out: List[Tuple[date, float]] = []
-    for day, ratio in found:
+    for day, (_, ratio) in sorted(found.items()):
         if (out and math.isclose(out[-1][1], ratio, rel_tol=1e-9)
                 and (day - out[-1][0]).days <= _SAME_SPLIT_DAYS):
             out.pop()
         out.append((day, ratio))
     return [(day.isoformat(), ratio) for day, ratio in out]
+
+
+def new_split_steps(splits: Any, known: Any) -> List[Tuple[str, float]]:
+    """The `split_steps` of ``splits`` that ``known`` has not heard of. One split can carry another
+    name or the next session's date there, so any of its splits within a week is the same one."""
+    held = [date.fromisoformat(day) for day, _ in split_steps(known)]
+    return [
+        (day, ratio) for day, ratio in split_steps(splits)
+        if all(abs((date.fromisoformat(day) - other).days) > _SAME_SPLIT_DAYS for other in held)
+    ]
 
 
 def splits_since(day: Any, splits: Any) -> str:
@@ -950,7 +957,7 @@ def splits_since(day: Any, splits: Any) -> str:
     named = []
     for on, ratio in split_steps(splits):
         if day < on:
-            shares = Fraction(ratio).limit_denominator(1000)
+            shares = Fraction(ratio).limit_denominator(10 ** 6)
             named.append(f"{shares.numerator}-for-{shares.denominator} split of {on}")
     return " and the ".join(named)
 
@@ -1078,13 +1085,15 @@ async def insider_split_rows(
     closes: Iterable[Tuple[Any, Any]],
     *,
     is_adr: bool = False,
+    known: Iterable[Any] = (),
 ) -> Optional[List[Dict[str, Any]]]:
     """The splits to restate this ticker's Form 4 share counts for (`insider_row_shares`).
 
     `closes` are the (date, split-adjusted close) pairs the caller already holds. [] = nothing to
     restate, with no lookup unless `split_lookup_needed`; None = the lookup was needed and could
     not be made, so a total may mix two share counts. Never raises. Never asked for an ADR: its
-    splits are the ADS's, while its Form 4 lines count ordinary shares."""
+    splits are the ADS's, while its Form 4 lines count ordinary shares. `known`: rows of splits the
+    caller has found another way, which no unnamed adjustment of their days can hide."""
     pairs = list(closes or [])
     if is_adr or not split_lookup_needed(rows, pairs, symbol):
         return []
@@ -1103,7 +1112,9 @@ async def insider_split_rows(
             logger.warning("[insider-split-lookup] %s: %s: %s — share counts stay as filed",
                            symbol, type(e).__name__, e)
             return None
-        if unnamed is None or any(str(d)[:10] > day for d in unnamed):
+        found_days = split_days_of(known)
+        if unnamed is None or any(
+                str(d)[:10] > day and str(d)[:10] not in found_days for d in unnamed):
             logger.warning("[insider-split-lookup] %s: a share adjustment with no nameable ratio "
                            "follows a trade — share counts stay as filed", symbol)
             return None

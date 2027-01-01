@@ -113,7 +113,7 @@ _ROW_TOLERANCE = 0.04
 #: a reader that must pair FMP's own figures find the original. Never sent to the app.
 WHOLE_KEY = "marketCapAsSent"
 #: ...and the shares of every class together (None when the cap is left out). A name of its own:
-#: `sharesOutstanding` is a divisor for ownership percentages, which stay on FMP's count.
+#: FMP's `sharesOutstanding` stays beside it as sent (`free_float.company_count` prefers this one).
 WHOLE_SHARES_KEY = "sharesOfEveryClass"
 
 

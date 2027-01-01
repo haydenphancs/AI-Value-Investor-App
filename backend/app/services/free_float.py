@@ -11,6 +11,7 @@ Another page said 77.44%, on a float row that knew less than half of the company
 * `short_percent_of_float` is the one percentage. It is refused (None, never a wrong number) above
   100%, on a float larger than the company itself or a hundredth of it, and, when it is very high,
   on a float row that counts far fewer shares than the company's market value does.
+* `ownership_scale` keeps the ownership percentages on the company's own count (2026-12-31).
 
 No I/O: the callers read FMP. Process memory only: after a restart the first reader fills it.
 """
@@ -33,7 +34,10 @@ __all__ = [
     "float_problem",
     "float_row_problem",
     "newest_float_row",
+    "ownership_count",
+    "ownership_scale",
     "remembered_float_row",
+    "same_count",
     "short_percent_of_float",
 ]
 
@@ -57,6 +61,10 @@ _FLOAT_LEAST_SHARE = 0.01
 #: of 162 stored bundles both held for two, and both were wrong.
 _COUNT_KNOWN = 2.0 / 3.0
 _HIGH_PERCENT = 40.0
+#: How far the share count behind a source's ownership percentages may lie from the company's. It
+#: is a quarter's average, so a few percent is normal: of 84 stored 13F totals (2026-12-31) 73 lie
+#: within this or above it, and in each of the other 11 FMP counts far fewer shares than there are.
+_OWNERSHIP_COUNT_KNOWN = 0.9
 
 _MAX_ROWS = 5_000
 #: How long a remembered row still stands in for a read that failed.
@@ -160,6 +168,40 @@ def counts_far_fewer(outstanding: Any, company: Any) -> bool:
     second class can be unlisted. A caller needs a second sign that the row is an old one."""
     counted, whole = _positive(outstanding), _positive(company)
     return counted is not None and whole is not None and counted < whole * _COUNT_KNOWN
+
+
+def ownership_count(shares: Any, percent: Any) -> Optional[float]:
+    """The share count behind "``shares`` are ``percent`` % of the company"."""
+    held, share = _positive(shares), _positive(percent)
+    return held / share * 100.0 if held is not None and share is not None else None
+
+
+def same_count(counted: Any, company: Any) -> bool:
+    """Do two share counts say the same about the company's size? A tenth apart is normal."""
+    base, whole = _positive(counted), _positive(company)
+    return base is not None and whole is not None and (
+        whole * _OWNERSHIP_COUNT_KNOWN <= base <= whole / _OWNERSHIP_COUNT_KNOWN)
+
+
+def ownership_scale(counted: Any, company: Any, split_factor: Any = 1.0) -> Optional[float]:
+    """What an ownership percentage of an earlier day is multiplied by to be a share of the
+    company as it is today, or None when it stays as the source states it.
+
+    ``counted`` is the count the source divided by (`ownership_count`), ``company`` the company's
+    own (`company_count`), ``split_factor`` how many of today's shares one share of that day is.
+    FMP divides a 13F holding by a count of its own, now and then a much older one: NuScale's
+    largest holder read 17.1% on 28M of its 411M shares (2026-12-31).
+
+    Only a count that is too SMALL is replaced: a source that states a little too little is left
+    alone. Shares and count from before a split are right together, so they are compared in
+    today's shares. A count that already fits the company's is not touched by a split either: the
+    company's own can be a day behind it. Anything unknown changes nothing."""
+    base, whole, factor = _positive(counted), _positive(company), _positive(split_factor)
+    if base is None or whole is None or factor is None:
+        return None
+    if same_count(base, whole) or base * factor >= whole * _OWNERSHIP_COUNT_KNOWN:
+        return None
+    return base * factor / whole
 
 
 def float_problem(

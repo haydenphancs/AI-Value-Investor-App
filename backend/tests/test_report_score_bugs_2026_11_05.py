@@ -745,6 +745,9 @@ class _NoSplitActions:
         self.asked.append(symbol)
         return []
 
+    async def get_running_split_rows(self, symbol, history):
+        return []
+
     async def unclassified_adjustment_dates_or_none(self, symbol, from_date=None, to_date=None):
         self.asked.append(symbol)
         return []
@@ -913,8 +916,8 @@ def test_the_overview_card_reads_the_holders_flag(monkeypatch):
 
 
 def test_the_ownership_snapshot_version_moved_with_holders():
-    # 7 (2026-12-31) moved with Holders v12 (an impossible float row: insiders unknown).
-    assert snapshot._SNAPSHOT_PAYLOAD_VERSION == 7
+    # 8 (2026-12-31) moved with Holders v13 (institutions as a share of the company's own count).
+    assert snapshot._SNAPSHOT_PAYLOAD_VERSION == 8
 
 
 # ── end to end ───────────────────────────────────────────────────────────────
@@ -948,10 +951,18 @@ class _HoldersFmp:
     async def get_house_latest(self, limit=1000): return []
     async def get_senate_disclosure(self, t): return []
     async def get_house_disclosure(self, t): return []
-    async def get_stock_price_quote(self, t): return {"price": 500.0}
+    async def get_stock_price_quote(self, t):
+        # `PriceService` carries the profile's ADR flag on the quote.
+        return {"price": 500.0, **{k: v for k, v in self.profile.items() if k == "isAdr"}}
 
 
 class _Actions(_Splits):
+    async def get_running_split_rows(self, symbol, history):
+        return []
+
+    async def get_unusual_split_rows(self, symbol, history):
+        return [], []
+
     async def has_unclassified_adjustment(self, *a, **k):
         return False
 

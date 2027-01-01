@@ -387,11 +387,17 @@ def _day(ago=0, before=_TODAY.isoformat()):
 class _Actions:
     """Answers like the real service: the splits inside the window asked for, None for a
     window in ``lost``, None to the first ``down`` questions (an outage of some seconds) and to
-    question number ``hiccup`` alone."""
+    question number ``hiccup`` alone. The daily look at the running quarter answers ``running``."""
 
-    def __init__(self, splits, lost=(), down=0, hiccup=0):
+    def __init__(self, splits, lost=(), down=0, hiccup=0, running=()):
         self.splits, self.lost, self.down, self.asked = splits, lost, down, []
-        self.hiccup = hiccup
+        self.hiccup, self.running = hiccup, running
+
+    async def get_running_split_rows(self, symbol, history):
+        return None if self.running is None else list(self.running)
+
+    async def get_unusual_split_rows(self, symbol, history):
+        return [], []
 
     async def get_split_rows(self, symbol, since=None, until=None):
         self.asked.append((since, until))
@@ -414,9 +420,10 @@ class _Split(_FMP):
                      _filed("Later Bob", _day(5), 1_500_000, 10.0, "Chief Financial Officer")]
 
     async def get_shares_float(self, t): return {"freeFloat": 99.0, "outstandingShares": 1e8}
-    async def get_stock_price_quote(self, t): return {"price": 10.0}
+    async def get_stock_price_quote(self, t):
+        return {"price": 10.0, **({"isAdr": True} if self.adr else {})}
+
     async def get_insider_trades_since(self, since, **k): return self.rows
-    async def get_company_profile(self, t): return {"cik": "0000320193", "isAdr": self.adr}
 
     async def get_historical_prices(self, t, from_date=None, to_date=None):
         """On the market since before the two years, plus the days of the filings."""
@@ -425,7 +432,7 @@ class _Split(_FMP):
 
 
 def _built(split_day, filed, kind="A-Award", price=0.0, adr=False, lost=(), down=0,
-           ratio=(10.0, 1.0), also=(), hiccup=0, **ann):
+           ratio=(10.0, 1.0), also=(), hiccup=0, running=(), **ann):
     """(the Top 10 Insiders sheet, the windows asked, what degraded, the whole answer). ``ann``
     changes fields of the CEO's line, ``also`` adds lines of other people or holdings."""
     fmp = _Split(filed, kind, price, adr)
@@ -433,7 +440,8 @@ def _built(split_day, filed, kind="A-Award", price=0.0, adr=False, lost=(), down
     fmp.rows.extend(also)
     svc = _wired(fmp)
     svc.corporate_actions = _Actions(
-        [{"date": split_day, "numerator": ratio[0], "denominator": ratio[1]}], lost, down, hiccup)
+        [{"date": split_day, "numerator": ratio[0], "denominator": ratio[1]}], lost, down, hiccup,
+        running)
     out, degraded = asyncio.run(svc._build_holders("ACME"))
     sheet = [(i.name, i.value_in_millions, i.percent_ownership)
              for i in out.shareholder_breakdown.top_10_owners.insiders]
@@ -527,12 +535,18 @@ def test_a_split_that_was_found_does_not_vouch_for_the_years_nobody_could_read(k
     assert degraded == [], "an ADR's splits change nothing here"
 
 
-def test_a_failed_profile_read_leaves_the_counts_as_filed_and_is_not_kept():
+def test_without_the_quote_the_counts_stay_as_filed_and_are_not_kept():
+    """The quote says whether the shares are an ADR's. A second read of the profile did, too: asked
+    for again by every build of a stock that had split."""
     svc = _wired(_Split(_day(60), "S-Sale", 100.0))
-    svc.fmp.get_company_profile = AsyncMock(side_effect=RuntimeError("down"))
+    svc.fmp.get_company_profile = AsyncMock(side_effect=AssertionError("the quote knows"))
     prices = [DailyPricePointSchema(date=_day(60), price=10.0)]
     split = {"date": _day(30), "numerator": 10.0, "denominator": 1.0}
-    assert asyncio.run(svc._insider_basis("ACME", svc.fmp.rows, prices, [split])) == (None, [], False)
+
+    def basis(is_adr):
+        return asyncio.run(svc._insider_basis("ACME", svc.fmp.rows, prices, [split], is_adr))[1:]
+
+    assert (basis(None), basis(True), basis(False)) == (([], False), ([], True), ([split], True))
 
 
 def test_a_lost_look_up_of_the_trades_keeps_what_the_other_two_found():
@@ -786,12 +800,17 @@ def test_an_adrs_split_leaves_the_insiders_shares_alone():
     assert sheet == _AS_FILED and degraded == [] and out.ownership_detail.share_splits == []
 
 
-def test_a_lookup_that_failed_is_not_kept_for_a_day():
-    """The split is in the running quarter, which only the trades' own look-up covers."""
-    split_day = max(_day(30), _day(-1, _FOUR_QUARTERS[1]))
+@pytest.mark.parametrize("found", [True, False])
+def test_a_lookup_that_failed_is_not_kept_for_a_day(found):
+    """The split is in the running quarter and the trades' own look-up failed: the daily look can
+    still have found it, and the build is made again either way."""
+    split_day = _day(30) if found else max(_day(30), _day(-1, _FOUR_QUARTERS[1]))
+    split = {"symbol": "ACME", "date": split_day, "numerator": 10, "denominator": 1}
     sheet, _, degraded, _ = _built(split_day, _day(60), "S-Sale", price=100.0,
-                                   lost=((insider_window_cutoff(), _day()),))
-    assert sheet == _AS_FILED and degraded == ["Insider share basis"]
+                                   lost=((insider_window_cutoff(), _day()),),
+                                   running=[split] if found else [])
+    assert sheet == (_IN_TODAYS_SHARES if found else _AS_FILED)
+    assert degraded == ["Insider share basis"]
 
 
 def test_the_chat_gives_a_balance_from_before_a_split_in_todays_shares_too():
@@ -881,12 +900,11 @@ def test_the_percent_of_a_two_class_company_is_of_the_whole_company():
     """The estate's 13.8% of Class A and B together is stated in Class B terms; the listed count
     leaves Class A out."""
     listed, company, estate = 1.396e9, 2.157e9, 2.717e8
-    assert insider_percent_base("BRK-B", listed, company) == company
-    assert insider_percent_base("brk-a", 9.3e5, 1.438e6) == 1.438e6
-    assert insider_percent_base("GOOG", listed, company) == listed, "classes worth the same"
-    for unknown in (None, 0, -1, float("nan"), "x"):
-        assert insider_percent_base("BRK-B", listed, unknown) == listed
-        assert insider_percent_base("AAPL", unknown, company) == 0.0
+    assert insider_percent_base(listed, company) == company
+    for unknown in (None, 0, -1, float("nan"), "x", True):
+        assert insider_percent_base(listed, unknown) == listed, "FMP's count stands in"
+        assert insider_percent_base(unknown, company) == company
+        assert insider_percent_base(unknown, unknown) == 0.0
     roster = [_r("Warren E. Buffett", "10 percent owner", estate)]
     km = C._build_key_management(roster, {}, 495.0, shares_outstanding=listed, symbol="BRK-B",
                                  company_shares=company, today=date(2026, 12, 31))
@@ -940,23 +958,26 @@ async def test_berkshires_insiders_are_unknown_and_its_institutions_stay():
     json.dumps(out.model_dump(), allow_nan=False)
 
 
-def _breakdown(row, company, percent, held=0.0, holders=True):
+def _breakdown(row, company, percent, held=0.0, holders=True, split_factor=1.0):
     return HoldersService._build_shareholder_breakdown(
         object.__new__(HoldersService), profile=row,
-        inst_holders=[{"investorName": name, "ownership": share, "sharesNumber": 2.8e7}
+        inst_holders=[{"investorName": name, "ownership": share, "sharesNumber": share * 1.637e6}
                       for name, share in (("VAN ECK", 17.13), *((f"F{i}", 16.4) for i in range(5))) if holders],
         top_insiders=[], current_price=10.0, ticker="T", company_shares=company,
-        inst_summary={"ownershipPercent": percent, "numberOf13Fshares": held})
+        inst_summary={"ownershipPercent": percent, "numberOf13Fshares": held}, split_factor=split_factor)
 
 
 def test_insiders_are_unknown_beside_more_13f_shares_than_the_row_counts():
     for percent, held in ((170.0, 0.0), (0.0, 2.2e8)):
         out = _breakdown(_NUSCALE, 410_570_000, percent, held)
         assert (out.insiders_unknown, out.insiders_percent) == (True, 0.0)
-    # Neither total fits, so a holder's percent of that count is no fact for the paid report.
-    out = _breakdown(_NUSCALE, 410_570_000, 170.0)
-    holders = type("H", (), {"shareholder_breakdown": out})()
-    assert C._ownership_base(holders) == {"outside_float_pct": None, "largest_13f": None}
+    # Neither total fits and nobody can tell a split from new shares: a holder's percent of FMP's
+    # count is no fact for the paid report. Otherwise it is a share of the company, and one.
+    for factor, largest in ((None, None), (1.0, ["VAN ECK", 6.83])):
+        out = _breakdown(_NUSCALE, 410_570_000, 170.0, split_factor=factor)
+        assert out.institutions_unknown is (factor is None)
+        holders = type("H", (), {"shareholder_breakdown": out})()
+        assert C._ownership_base(holders) == {"outside_float_pct": None, "largest_13f": largest}
 
 
 @pytest.mark.parametrize("row,company,percent", [

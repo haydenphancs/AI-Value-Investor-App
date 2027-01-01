@@ -278,6 +278,9 @@ class _NoSplitsCA(cot_t._CA):
     async def get_split_rows(self, *a, **k):
         return None
 
+    async def get_running_split_rows(self, *a, **k):
+        return []
+
 
 class _PricedFMP(cot_t._FMP):
     def __init__(self, *a, first_bar: date, n: int = 40, **k):

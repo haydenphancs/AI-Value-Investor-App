@@ -463,13 +463,19 @@ def _build(monkeypatch, splits, profile=None, pre_split_price=1000.0):
             return [{"date": d, "close": p} for d, p in _closes()]
 
         async def get_stock_price_quote(self, t):
-            return {"price": 100.0}
+            return {**await super().get_stock_price_quote(t), "price": 100.0}
 
     class _Source(_Actions):
         async def get_split_rows(self, symbol, from_date=None, to_date=None):
             if from_date != ic.insider_window_cutoff():
                 return []                                  # the 13F card's own four quarters
             return await super().get_split_rows(symbol, from_date, to_date)
+
+        async def get_running_split_rows(self, *a, **k):
+            return []                                      # the daily look's own tests: elsewhere
+
+        async def get_unusual_split_rows(self, *a, **k):
+            return [], []
 
         async def has_unclassified_adjustment(self, *a, **k):
             return False

@@ -61,6 +61,7 @@ from app.utils.margins import (
     free_cash_flow_reading, revenue_backed_margin, suspect_newest_gross_margin_date,
 )
 from app.utils.market_cap_currency import currencies_differ, statement_currency_market_cap
+from app.utils.market_hours import session_trading_date
 from app.utils.period_labels import (
     annual_benchmark_key, annual_fiscal_year, calendar_quarter_key, newest_filing_per_date,
 )
@@ -156,18 +157,25 @@ from app.services._insider_common import (
     is_informative,
     merge_same_day_trades,
     needs_close,
+    new_split_steps,
     _display_name,
     normalize_insider_name,
     prepare_insider_rows,
     priced_close_lookup,
     restated_share_count,
     share_class_multiple,
+    split_days_of,
+    split_steps,
     _ENTITY_RE,
     _NOT_SITTING_RE,
     _normalize_cik,
 )
-from app.services.corporate_actions_service import corporate_actions_source
-from app.services.free_float import company_count, newest_float_row, short_percent_of_float
+from app.services.corporate_actions_service import (
+    corporate_actions_source, history_in_todays_shares, with_live_bar,
+)
+from app.services.free_float import (
+    company_count, newest_float_row, same_count, short_percent_of_float,
+)
 from app.services.short_interest_basis import restate_short_interest_for_splits
 from app.services._insider_holdings import (
     holding_value,
@@ -578,6 +586,9 @@ class CollectedTickerData:
     # today's shares, looked up only when a filed price sits far from its day's close. [] =
     # nothing to restate, None = could not check: the counts stay as filed (2026-12-20).
     insider_split_rows: Optional[List[Dict[str, Any]]] = field(default_factory=list)
+    # The splits since the last finished quarter, looked for once per stock and trading day
+    # (2026-12-31). [] also when the look failed: the Holders answer may know them.
+    running_split_rows: List[Dict[str, Any]] = field(default_factory=list)
     sector_aggregates: Optional[SectorAggregates] = None
     # Pre-computed sector-median HISTORY ({period_type: {sector_metric_name:
     # {period_label: value}}}) for the "*" card metrics, read from the
@@ -787,14 +798,16 @@ def _is_transient_fetch_failure(exc: BaseException) -> bool:
 
 # Holders sources whose failure changes what the REPORT shows from `holders_response`: the
 # insider flow chart + recent-transactions list (insider rows, the issuer filter), the
-# chart's price line, and the congressional trades the Hidden Market Signals module copies
-# (a lost congress page truncates that set). A build degraded on one of them is used for
-# this delivery but keeps the collection and the report out of every shared cache.
+# chart's price line, the quote its largest holder's percentage needs (without the company's own
+# share count Van Eck reads 17.1% of NuScale on 6.8%), and the congressional trades the Hidden
+# Market Signals module copies (a lost congress page truncates that set). A build degraded on one
+# of them is used for this delivery but keeps the collection and the report out of every shared
+# cache.
 _HOLDERS_CONGRESS_FEEDS = frozenset({
     "Senate latest", "House latest", "Senate disclosure", "House disclosure",
 })
 _HOLDERS_REPORT_CRITICAL = frozenset({
-    "Insider trading", "Issuer CIK", "Historical prices",
+    "Insider trading", "Issuer CIK", "Historical prices", "Quote",
 }) | _HOLDERS_CONGRESS_FEEDS
 
 
@@ -2479,6 +2492,7 @@ class TickerReportDataCollector:
             sector_bench_task,
             insider_splits_task,
             insider_split_rows_task,
+            self._fetch_running_split_rows(out),
             return_exceptions=True,
         ))
 
@@ -2585,7 +2599,7 @@ class TickerReportDataCollector:
                 )
 
             (
-                sector_agg, industry_tam, sector_bench, insider_splits, split_rows,
+                sector_agg, industry_tam, sector_bench, insider_splits, split_rows, running_splits,
             ) = await independent
         finally:
             if not independent.done():
@@ -2670,6 +2684,20 @@ class TickerReportDataCollector:
         # nobody can name), and then no report on the ticker would ever be shared. The dollars,
         # the sentiment and the score do not use these counts.
         out.insider_split_rows = split_rows
+        if isinstance(running_splits, BaseException):
+            logger.warning(
+                "Collector pass 2: the running quarter's splits failed for %s: %s: %s — the "
+                "Holders answer's are used", ticker, type(running_splits).__name__, running_splits,
+            )
+            running_splits = None
+        out.running_split_rows = running_splits or []
+        if _share_count_not_confirmed(out):
+            logger.warning(
+                "[report-degraded-section] %s: the company's share count is not the one the "
+                "percentages stand on (splits known: %s) — used for this report, kept out of every "
+                "shared cache", ticker, split_steps(_known_splits(out)),
+            )
+            out.degraded_sections.append("share_splits:unconfirmed")
         await self._restate_short_interest(out)
         # The float it is divided by: one reading for the report, Home and the stock page.
         out.shares_float = newest_float_row(out.ticker, out.shares_float)
@@ -2911,6 +2939,19 @@ class TickerReportDataCollector:
             ),
             timeout=_SPLIT_LOOKUP_TIMEOUT_SECONDS,
         )
+
+    async def _fetch_running_split_rows(
+        self, out: CollectedTickerData,
+    ) -> Optional[List[Dict[str, Any]]]:
+        """The splits since the last finished quarter, None when the look failed. The Holders tab's
+        look, one request per stock and trading day for both: the Holders answer this collection
+        holds can be of the evening before a split, and whoever had just an award before it gives
+        no split away."""
+        if (out.profile or {}).get("isAdr") is True:
+            return []   # an ADS split says nothing about the ordinary shares a Form 4 counts
+        history = with_live_bar(
+            _closes_in_todays_shares(out), (out.quote or {}).get("price"), session_trading_date())
+        return await corporate_actions_source(self).get_running_split_rows(out.ticker, history)
 
     async def _restate_short_interest(self, out: CollectedTickerData) -> None:
         """Short interest in today's shares (2026-12-20): SNDK's split read as "+869% vs 3mo" and
@@ -3478,10 +3519,12 @@ class TickerReportDataCollector:
                 "elsewhere, or a CIK change", out.ticker, sum(foreign.values()),
                 sorted(foreign), issuer_cik,
             )
-        closes = _hist_list(out.historical)
+        closes = _closes_in_todays_shares(out)
+        splits = _known_splits(out)
         close_on = priced_close_lookup(
             ((row.get("date"), row.get("close")) for row in closes if isinstance(row, dict)),
-            out.insider_split_days,
+            None if out.insider_split_days is None
+            else [*out.insider_split_days, *split_days_of(splits)],
             is_adr=profile.get("isAdr") is True,
         )
         # Every day's close, the ones before a split included (`insider_row_shares`).
@@ -3491,7 +3534,7 @@ class TickerReportDataCollector:
         insider_data, insider_vital_partial = _build_insider_sections(
             insider_rows, unavailable=bool(getattr(out, "insider_unavailable", False)),
             symbol=out.ticker, close_on=close_on,
-            splits=out.insider_split_rows or (),
+            splits=splits,
             split_close_on=split_close_on,
         )
         out.insider_data_partial = insider_data
@@ -3513,12 +3556,15 @@ class TickerReportDataCollector:
             _key_management_roster(
                 out, insider_rows, issuer_cik, (profile or {}).get("ceo"), split_close_on),
             profile,
-            current_price,
+            # In the shares the balances beside it are restated to: `current_price`, but for a
+            # split's first hours.
+            _latest_completed_close(closes)[1] or current_price,
             beneficial_owners=out.beneficial_owners,
             shares_outstanding=float(_km_shares_out or 0),
             symbol=out.ticker,
             company_shares=company_count(out.quote, profile),
-            splits=_known_splits(out),
+            splits=splits,
+            percent_base=_holders_percent_base(out),
         )
 
         # ── Price action: deterministic earnings + news-catalyst event ──
@@ -8899,12 +8945,54 @@ def _holder_key(name: Any) -> str:
     return " ".join(sorted(tokens))
 
 
-def _known_splits(out: Any) -> List[Dict[str, Any]]:
-    """The splits to restate a balance or a 13D/13G filing for: this collection's own look-up,
-    asked only when a filed price gives a split away, and what the Holders build it holds found
-    (`share_splits`, [] for an ADR). `split_steps` counts one split named by both once."""
+def _holders_detail(out: Any, name: str) -> Any:
+    """One field of the `ownership_detail` of the Holders build this collection holds, or None."""
     detail = getattr(getattr(out, "holders_response", None), "ownership_detail", None)
-    return [*(out.insider_split_rows or ()), *(getattr(detail, "share_splits", None) or ())]
+    return getattr(detail, name, None)
+
+
+def _closes_in_todays_shares(out: Any) -> List[Dict[str, Any]]:
+    """The daily closes in the shares the quote counts. On a split's first morning FMP's history
+    still stands in the old ones: beside such a close a restated holding was ten times its dollars
+    off, and a filing made in the new shares read as one from before the split."""
+    rows = [r for r in _hist_list(out.historical) if isinstance(r, dict)]
+    return history_in_todays_shares(rows, out.quote, session_trading_date())[0]
+
+
+def _known_splits(out: Any) -> List[Dict[str, Any]]:
+    """The splits to restate a balance or a 13D/13G filing for: this collection's own look-ups, the
+    one asked only when a filed price gives a split away and the running quarter's, and what the
+    Holders build it holds found (`share_splits`, [] for an ADR). `split_steps` counts one split
+    named twice once."""
+    return [*(out.insider_split_rows or ()), *(out.running_split_rows or ()),
+            *(_holders_detail(out, "share_splits") or ())]
+
+
+def _holders_percent_base(out: Any) -> Optional[float]:
+    """The count the insiders' percentages of that Holders build are a share of, in the shares
+    `_known_splits` restates a balance to. The build can be a day old: one of the evening before a
+    10-for-1 knows of no split, and with the one this collection found 8% of a company read 80%."""
+    base, day = _holders_detail(out, "percent_base"), _holders_detail(out, "percent_base_day")
+    if not base or not day:
+        return None
+    return base * math.prod(
+        ratio for first, ratio in new_split_steps(
+            _known_splits(out), _holders_detail(out, "share_splits")) if first > day)
+
+
+def _share_count_not_confirmed(out: Any) -> bool:
+    """Do the Holders answer and the company itself count different shares? They do around a split:
+    the company's count can be days late, the split can still be to come (FMP divides its older
+    closes twice in the days around one), or no look could name it. An insider's figures can then
+    be off by the split, and nobody but this buyer gets the report. With one of the two counts
+    missing, a split of the last week is enough. Nothing of an ADR's insiders is restated."""
+    if (out.profile or {}).get("isAdr") is True:
+        return False
+    base, count = _holders_percent_base(out), company_count(out.quote, out.profile)
+    if base and count:
+        return not same_count(base, count)
+    week_ago = (datetime.now(timezone.utc).date() - timedelta(days=7)).isoformat()
+    return any(day > week_ago for day, _ in split_steps(_known_splits(out)))
 
 
 def _key_management_roster(
@@ -9408,6 +9496,7 @@ def _build_key_management(
     today: Optional[date] = None,
     company_shares: Optional[float] = None,
     splits: Sequence[Dict[str, Any]] = (),
+    percent_base: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Split key management into two sub-sections so the UI can render
     them under separate sub-headers:
@@ -9443,13 +9532,16 @@ def _build_key_management(
 
     Everything is counted in today's shares: a balance or a filing from before one of the
     `splits` is restated, or its value and percent would be wrong by the split.
-    `company_shares` is the whole company's count, for `insider_percent_base`.
+    `company_shares` is the whole company's count: every percent is a share of it
+    (`insider_percent_base`), and a filed one that is not (of one class, or of the company before it
+    issued many new shares) gets no chip. `percent_base` is the count the Holders build used, which
+    goes first: on a split's first day the company's own can count the other kind of share.
     """
     insider_roster = in_todays_shares(insider_roster, splits)
-    percent_base = insider_percent_base(symbol, shares_outstanding, company_shares)
+    percent_base = percent_base or insider_percent_base(shares_outstanding, company_shares)
     # Individual (IN-type) filers only: a company's 13G (CO) is not an insider.
     filings = _beneficial_filings(
-        beneficial_owners, shares_outstanding,
+        beneficial_owners, percent_base,
         today or datetime.now(timezone.utc).date(), symbol, splits,
     )
 

@@ -30,6 +30,7 @@ import re
 from bisect import bisect_right
 from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction
+from itertools import groupby
 from statistics import median
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -1173,12 +1174,32 @@ _ADS_AGREE = 0.75
 #: So far off the newest trade day alone can be: the stock jumped. A 4-for-3 split at home is further
 #: off, and after a 5-for-4 the second sale is as far off as the first.
 _ADS_JUMP = 1.3
-#: Where the prices cannot tell: the number and the day it was looked up, which a later split of the
-#: ADS ends. TSMC's ADS is five shares, but traded from 3% to over 20% above them during 2026: its
-#: filings would read five, six or nothing. Further off than this, they count the ADS, or the number
-#: is no longer true. Only a price in Taiwan dollars, thirty to one, says nothing against it.
-_ADS_KNOWN: Dict[str, Tuple[float, str]] = {"TSM": (5.0, "2026-12-31")}
+#: Where the prices cannot tell: the number, and the day it was looked up. A split after that day ends
+#: it, of the ADS or of the shares behind it (`_split_at_home`). TSMC's ADS cost 3% to over 20% more than
+#: its five shares during 2026, so its filings would read five, six or nothing. Those of the others have
+#: no market price of an ordinary share, or one in Taiwan dollars.
+#: A new one needs two proofs: the company's own document of the year, and its count of ordinary shares
+#: over FMP's count of US shares. Not Sumitomo Mitsui (1.2 since October 1, 2026): FMP's count of it is
+#: one of ordinary shares.
+_ADS_KNOWN: Dict[str, Tuple[float, str]] = {
+    "TSM": (5.0, "2026-12-31"),
+    "ASX": (2.0, "2027-01-01"),     # results of Q3 2026 (6-K): NT$6.13 a share, US$0.384 an ADS
+    "HMC": (3.0, "2027-01-01"),     # 20-F of March 2026
+    "ITUB": (1.0, "2027-01-01"),    # 20-F of 2025: one preferred share
+    "MFG": (0.2, "2027-01-01"),     # its investor page. The cover of its 20-F still says two (until 2020)
+    "MUFG": (1.0, "2027-01-01"),    # 20-F of March 2026
+    "NIO": (1.0, "2027-01-01"),     # 20-F of 2025
+    "NTES": (5.0, "2027-01-01"),    # results of Q3 2026 (6-K)
+    "PDD": (4.0, "2027-01-01"),     # 20-F of 2025
+    "TAK": (0.5, "2027-01-01"),     # annual report of March 2026
+    "TCOM": (1.0, "2027-01-01"),    # results of Q3 2026 (6-K)
+    "UMC": (5.0, "2027-01-01"),     # results of Q3 2026 (6-K)
+}
+#: Filed prices further off than this count the ADS, or the number is no longer true. Only one in Taiwan
+#: dollars or yen, thirty to one and more, says nothing against it.
 _ADS_KNOWN_NEAR, _ADS_KNOWN_ABROAD = 1.5, 1 / 20
+#: What a split at home makes of one share.
+_HOME_SPLITS = range(2, 11)
 
 
 def _nearest_ads_ratio(seen: float, days: int) -> Optional[float]:
@@ -1192,6 +1213,39 @@ def _nearest_ads_ratio(seen: float, days: int) -> Optional[float]:
     if days >= _ADS_PART_DAYS and abs(seen * parts - 1) <= _ADS_PART_NEAR:
         return 1.0 / parts
     return None
+
+
+def _split_at_home(rows: Any, looked_up: str) -> bool:
+    """Have the ordinary shares split since that day, and the ADS has not? No price shows it where no line
+    has one. What people hold does: before the first trade of a filing it is exactly two to ten times
+    what the same person's filing before had left. All five who filed at Sumitomo Mitsui after October 1,
+    2026 show its 2-for-1, and none of the other 698 pairs of filings at 31 companies (2027-01-01).
+
+    Direct holdings only: an indirect line does not say whose it is. A split seen before that day is in
+    the number already, also for somebody who files for the first time since."""
+    direct = [row for row in rows if isinstance(row, dict) and insider_reporter_key(row)
+              and _folded(row.get("directOrIndirect")) == "D" and is_equity_line(row.get("securityName"))
+              ] if isinstance(rows, (list, tuple)) else []
+    left: Dict[Tuple[str, str], set] = {}
+    times: Dict[bool, set] = {False: set(), True: set()}
+    for filed, filing in groupby(sorted(direct, key=_filing_date), key=_filing_date):
+        before: Dict[Tuple[str, str], set] = {}
+        after: Dict[Tuple[str, str], set] = {}
+        for row in filing:
+            owned = _finite_number(row.get("securitiesOwned")) or 0.0
+            moved = abs(_finite_number(row.get("securitiesTransacted")) or 0.0)
+            if _folded(row.get("acquisitionOrDisposition")) == "A":
+                moved = -moved
+            holding = insider_reporter_key(row), _share_class_token(row.get("securityName"))
+            before.setdefault(holding, set()).add(owned + moved)
+            after.setdefault(holding, set()).add(owned)
+        for holding, now in before.items():
+            then = left.get(holding, set())
+            if not then & now:
+                times[filed > looked_up].update(
+                    new / old for old in then if old > 0 for new in now if new / old in _HOME_SPLITS)
+        left.update(after)
+    return bool(times[True] - times[False])
 
 
 def read_ads_ratio(
@@ -1215,6 +1269,8 @@ def read_ads_ratio(
     one, and for months the old one would give a wrong stake. So a typing error on the newest day
     leaves None until the next line; on an older one it changes nothing.
 
+    A company in `_ADS_KNOWN` has its number without a price, until a split ends it.
+
     `expected` is what a build of up to a day ago read. It holds where these lines say nothing. When
     they say something else, the ADS has come to stand for another number, or both shares have
     split: nobody knows which, so None."""
@@ -1225,7 +1281,8 @@ def read_ads_ratio(
             by_day.setdefault(day, []).append(close / price)
     votes = [median(by_day[day]) for day in sorted(by_day)]          # the newest trade day last
     known, looked_up = _ADS_KNOWN.get(str(symbol or "").strip().upper(), (None, ""))
-    if since > looked_up:
+    ended = bool(known) and (since > looked_up or _split_at_home(rows, looked_up))
+    if ended:
         known = None
     found = known or (_nearest_ads_ratio(median(votes), len(votes)) if votes else None)
     if found and votes:
@@ -1238,9 +1295,9 @@ def read_ads_ratio(
         if not fits[-1] or sum(fits) < _ADS_AGREE * len(votes):
             found = None
     if expected is not None and not known and found != expected:
-        found = None if votes else expected
+        found = None if votes or ended else expected
     logger.log(
-        logging.WARNING if votes and found is None else logging.INFO,
+        logging.WARNING if (votes or ended) and found is None else logging.INFO,
         "[insider-ads-ratio] %s: one US share is %s ordinary share(s); its close was %s times the "
         "price filed on %d trade day(s), %s on the newest; expected: %s", symbol,
         "an unknown number of" if found is None else f"{found:g}",

@@ -2002,6 +2002,144 @@ def test_the_page_and_the_report_both_say_whose_ratio_they_ask_for(monkeypatch):
     assert _with_the_real_looks(monkeypatch, fmp)[0] == {"Pat": (8.0, 0.0)}
 
 
+#: (ordinary shares, US shares) in millions: the companies' own count in their papers of 2026, beside the one
+#: FMP's market value of January 1, 2027 stands for. UMC's: its profit of Q3 2026 over that per share.
+COUNTED = {
+    "ASX": (4_447.0, 2_207.6), "HMC": (3_892.6, 1_297.7), "ITUB": (11_022.3, 11_022.0),
+    "MFG": (2_489.8, 12_189.8), "MUFG": (11_867.7, 11_349.4), "NIO": (2_501.2, 2_405.5),
+    "NTES": (3_192.1, 638.7), "PDD": (5_693.6, 1_423.4), "TAK": (1_579.8, 3_178.2),
+    "TCOM": (629.7, 656.1), "UMC": (12_447.0, 2_494.4)}
+
+
+def test_every_number_written_down_fits_the_companys_own_count():
+    """The cover of Mizuho's annual report says that its US share is two shares, as it was until
+    October 2020. Two would have made every amount ten times too low: it is a fifth of one."""
+    assert set(common._ADS_KNOWN) == {"TSM", *COUNTED}, "a new one needs its evidence here"
+    for symbol, (ordinary, us) in COUNTED.items():
+        assert _ratio(symbol=symbol) == pytest.approx(ordinary / us, rel=0.06), symbol
+
+
+@pytest.mark.parametrize("symbol,price,count,held,dollars,percent", [
+    # Seiji Imai: at the Tokyo close of December 30, 2026 (7,630 yen, 162.4 a dollar) $2.33M.
+    ("MFG", 9.21, 12_189_811_788, 49_688, 2.288132, 0.002),
+    ("TAK", 21.56, 3_178_170_977, 70_200, 3.027024, 0.0044),
+    ("HMC", 35.50, 1_297_672_335, 487_834, 5.772702, 0.0125),
+    ("ASX", 30.53, 2_207_573_634, 15_598_000, 238.10347, 0.3533),
+    ("MUFG", 18.78, 11_349_423_579, 477_762, 8.97237, 0.0042)])
+def test_the_largest_insiders_of_those_companies(monkeypatch, symbol, price, count, held, dollars, percent):
+    """Nobody there files a market price of an ordinary share: their lists were empty on January 1, 2027."""
+    fmp = _Adr(price=price, count=count, held=held)
+    assert _with_the_real_looks(monkeypatch, fmp)[0] == {}
+    monkeypatch.setitem(common._ADS_KNOWN, "ACME", common._ADS_KNOWN[symbol])
+    page, reports, degraded, _ = _pat_everywhere(monkeypatch, fmp)
+    assert page == (pytest.approx(percent, abs=6e-5), pytest.approx(dollars, abs=2e-6)) and degraded == []
+    assert reports == [(pytest.approx(percent, abs=6e-5), C._format_currency_short(dollars * 1e6))] * 2
+
+
+def _filing(who, ago, before, owned, kind="S-Sale", **more):
+    """A Form 4 of ``ago`` days ago that took ``who`` from ``before`` shares to ``owned``, without a price."""
+    return {**_filed(who, _day(ago), owned, 0.0, "Vice President", kind), "securitiesTransacted": abs(owned - before),
+            "acquisitionOrDisposition": "A" if owned > before else "D", **more}
+
+
+#: Sumitomo Mitsui's shares split 2-for-1 on October 1, 2026, its US share did not. What the five who filed next
+#: had left in July, had before they sold in November, and had after that.
+FIVE = [("Nagata", 55_134, 110_268, 64_268), ("Takamatsu", 59_115, 118_230, 96_230), ("Samejima", 72_384, 144_768, 104_768),
+        ("Kobayashi", 91_989, 183_978, 171_978), ("Ito", 89_752, 179_504, 119_504)]
+
+
+@pytest.mark.parametrize("split", [2, 3, 5, 10])
+def test_a_split_at_home_ends_a_number_written_down(monkeypatch, split):
+    """Nobody files a price, so only what people hold tells that one US share has become more shares. With
+    the old number whoever files next would read so many times too high."""
+    monkeypatch.setitem(common._ADS_KNOWN, "ACME", (5.0, _day(100)))
+    fmp = _Adr()
+    for who, left, before, after in FIVE:
+        fmp.trades.append(_filing(who, 150, left + 9_000, left))
+    people = _with_the_real_looks(monkeypatch, fmp)[0]
+    assert people["Pat"] == (1.6, 160.0) and len(people) == 6
+    yesterday = _with_the_real_looks(monkeypatch, fmp)[-1]
+    # The first of them is enough, whoever it is.
+    for who, left, before, after in FIVE:
+        fmp.trades.insert(0, _filing(who, 5, left * split, left * split - (before - after)))
+        page, reports, degraded, _ = _pat_everywhere(monkeypatch, fmp)
+        assert page is None and reports == [(None, "—")] * 2 and degraded == []
+        # Nor does a report take the number from a page of the evening before.
+        assert _in_the_report(_report(monkeypatch, fmp, yesterday, adr=True))["Pat"][1:] == (None, "—")
+        fmp.trades.pop(0)
+    assert _with_the_real_looks(monkeypatch, fmp)[0] == people
+
+
+def test_who_files_once_a_year_shows_it_too(monkeypatch):
+    """The filing of a year ago has left the page's twelve months, and the split is seen only beside it."""
+    monkeypatch.setitem(common._ADS_KNOWN, "ACME", (5.0, _day(200)))
+    fmp = _Adr()
+    (pat,) = fmp.trades
+    for now, page, report in ((1_000, (1.6, 160.0), "$160.0M"), (3_000, None, "—")):
+        fmp.trades = [_filing("Kudo", 2, now, now + 500, "A-Award"), pat, _filing("Kudo", 370, 400, 1_000, "A-Award")]
+        seen, reports, degraded, _ = _pat_everywhere(monkeypatch, fmp)
+        assert seen == page and [value for _, value in reports] == [report] * 2 and degraded == []
+
+
+@pytest.mark.parametrize("filings,holds", [
+    ([("Ann", 50, 1_000, 900), ("Ann", 20, 900, 700)], True),
+    ([("Ann", 50, 1_000, 900), ("Ann", 20, 2_700, 700)], False),
+    ([("Ann", 150, 1_000, 900), ("Ann", 20, 2_700, 700)], False),
+    # Bought in between, as far as the filing says: 900 and 1,800 more.
+    ([("Ann", 50, 1_000, 900), ("Ann", 20, 900, 2_700)], True),
+    ([("Ann", 50, 1_000, 900), ("Ann", 20, 2_701, 700)], True),
+    ([("Ann", 50, 1_000, 900), ("Ann", 20, 1_350, 700)], True),
+    ([("Ann", 50, 1_000, 900), ("Ann", 20, 9_900, 700)], True),
+    ([("Ann", 50, 1_000, 900), ("Ann", 20, 300, 100)], True),
+    ([("Ann", 50, 1_000, 0), ("Ann", 20, 2_700, 700)], True),
+    # Somebody else's, those of a trust, and another class.
+    ([("Ann", 50, 1_000, 900), ("Bob", 20, 2_700, 700)], True),
+    ([("Ann", 50, 1_000, 900, "I"), ("Ann", 20, 2_700, 700, "I")], True),
+    ([("Ann", 50, 1_000, 900, "D"), ("Ann", 20, 2_700, 700, "I")], True),
+    ([("Ann", 50, 1_000, 900, "D", "Class A Common Stock"), ("Ann", 20, 2_700, 700, "D", "Class B Common Stock")], True),
+    ([("Ann", 50, 1_000, 900, "D", "American Depositary Shares"), ("Ann", 20, 2_700, 700, "D", "American Depositary Shares")], True),
+    # Two lines that name nobody may be two people.
+    ([("", 50, 1_000, 900), ("", 20, 2_700, 700)], True),
+    # The day's lines in any order: one of them goes on from where the last filing ended.
+    ([("Ann", 50, 1_000, 900), ("Ann", 20, 2_700, 700), ("Ann", 20, 900, 2_700)], True),
+    # From before the number was looked up: it is in it. So it is for who files for the first time since.
+    ([("Ann", 190, 1_000, 900), ("Ann", 150, 2_700, 700)], True),
+    ([("Ann", 190, 1_000, 900), ("Ann", 150, 2_700, 700), ("Bob", 180, 500, 400), ("Bob", 20, 1_200, 1_100)], True),
+    ([("Ann", 190, 1_000, 900), ("Ann", 150, 2_700, 700), ("Bob", 180, 500, 400), ("Bob", 20, 800, 700)], False),
+    ([("Ann", 190, 1_000, 900), ("Ann", 150, 2_700, 700), ("Ann", 20, 1_400, 700)], False)])
+def test_only_a_split_makes_a_holding_grow_without_a_trade(monkeypatch, filings, holds):
+    monkeypatch.setitem(common._ADS_KNOWN, "ACME", (5.0, _day(100)))
+    rows = [_filing(who, ago, before, owned, **dict(zip(("directOrIndirect", "securityName"), more)))
+            for who, ago, before, owned, *more in filings]
+    for feed in (rows, rows[::-1]):
+        for expected in (None, 5.0):
+            assert common.read_ads_ratio(feed, common.close_lookup(()), (), "ACME", expected) == (5.0 if holds else None)
+        # Where the prices tell the number, they tell of a split too.
+        assert common.read_ads_ratio(feed, common.close_lookup(()), (), "ELSE", 5.0) == 5.0
+
+
+@pytest.mark.parametrize("junk", [None, "", "x", -5.0, NAN, INF, True, {}, []])
+def test_a_filing_with_gaps_ends_no_number(monkeypatch, junk):
+    monkeypatch.setitem(common._ADS_KNOWN, "ACME", (5.0, _day(100)))
+    good = [_filing("Ann", 50, 1_000, 900), _filing("Ann", 20, 900, 700)]
+    for field in ("securitiesOwned", "securitiesTransacted", "directOrIndirect", "acquisitionOrDisposition",
+                  "reportingName", "securityName", "filingDate"):
+        for rows in ([{**good[0], field: junk}, good[1]], [good[0], {**good[1], field: junk}], [junk, *good], junk):
+            assert common.read_ads_ratio(rows, common.close_lookup(()), (), "ACME") == 5.0, field
+
+
+def test_a_number_that_has_ended_is_not_one_share_each_either(monkeypatch, caplog):
+    """Without the quote nobody knows whether a company is an ADR, and one share each holds unless the filings
+    say otherwise. Of a company written down it is known."""
+    monkeypatch.setitem(common._ADS_KNOWN, "ACME", (5.0, _day(100)))
+    for expected in (None, 1.0, 5.0):
+        caplog.clear()
+        with caplog.at_level("INFO", logger=common.logger.name):
+            assert _ratio(splits=[_split_row(_day(50), 2.0)], symbol="ACME", expected=expected) is None
+        assert [r.levelname for r in caplog.records if "insider-ads-ratio" in r.message] == ["WARNING"]
+    assert _ratio(splits=[_split_row(_day(150), 2.0)], symbol="ACME", expected=1.0) == 5.0
+
+
 @pytest.mark.parametrize("ratio", [10.0, 2.0, 0.5, 0.1])
 def test_a_split_is_no_ratio_of_an_adr(monkeypatch, ratio):
     """Sue sold before it at the old price, which is off its close as at an ADR. Here it is a split:

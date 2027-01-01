@@ -491,7 +491,9 @@ _SUPABASE_CACHE_TTL_HOURS = 24
 #:     2.07% instead of $544M and 0.21%.
 #: 15 → (2027-01-01) an insider with two share classes is listed with both, where the company's count
 #:     holds both. A v14 row had SES AI's CEO at 1.55%, the Class A shares alone, instead of 12.93%.
-_HOLDERS_PAYLOAD_VERSION = 15
+#: 16 → (2027-01-01) eleven more ADRs have their number written down (`_ADS_KNOWN`): a v15 row lists no
+#:     insider for Honda, Takeda or Mizuho.
+_HOLDERS_PAYLOAD_VERSION = 16
 _VERSION_KEY = "payload_version"
 
 #: Degraded reasons of the Institutions 2-year flow (`_build_hedge_fund_smart_money`): a quarter
@@ -1327,6 +1329,7 @@ class HoldersService:
         # page reaches back years, and the old 100-row pager's ~99-row overshoot became up to
         # thousands of out-of-window rows under that label. Supersession has already run.
         insider_cutoff = insider_window_cutoff()
+        every_insider_row = insider_trading
         insider_trading = [r for r in insider_trading if insider_row_date(r) >= insider_cutoff]
         if foreign:
             logger.warning(
@@ -1362,7 +1365,7 @@ class HoldersService:
         bars = with_live_bar(historical_prices, current_price, session)
         close_on, splits, every_split_read, ads_ratio = await self._insider_basis(
             ticker, insider_trading, daily_prices, stock_splits, is_adr, bars, filed_on,
-            company_shares / counted if company_shares and counted else None)
+            company_shares / counted if company_shares and counted else None, every_insider_row)
         # Answered from that same look.
         split_possible = quote_data.get("isAdr") is not True and (not bars or (
             every_split_read and await corporate_actions_source(self).get_running_split_rows(
@@ -1997,11 +2000,13 @@ class HoldersService:
         history: Sequence[Dict[str, Any]] = (),
         filed_on: str = "",
         grown: Optional[float] = None,
+        every_row: Sequence[Dict[str, Any]] = (),
     ) -> Tuple[Optional[Callable[[str], Optional[float]]], List[Dict[str, Any]], bool, Optional[float]]:
         """(`close_on` for a row with no price, the splits found to restate the share counts for (an
         ADR's are the ADS's, and restate nobody's), whether every look-up for them was answered, how
         many of the shares its filings count one share of this company is: 1.0, but for an ADR
-        `read_ads_ratio`, None when they do not tell).
+        `read_ads_ratio`, None when they do not tell). ``every_row``: ``trades`` with those of before the
+        last 12 months. Who files once a year shows a split at home only beside them.
 
         `close_on` is None when no row needs one (`priced_close_lookup`). The filings' own split
         look-up is made only for a ticker that needs it (`split_lookup_needed`), and a failed read
@@ -2020,7 +2025,7 @@ class HoldersService:
         # Without the quote: one for one, unless the filed prices say otherwise. They are an ADR's then, or
         # of before a split nobody found, and nobody knows what these shares are a part of.
         ads_ratio = 1.0 if is_adr is False else read_ads_ratio(
-            trades, close_lookup(pairs), held, ticker, None if is_adr else 1.0)
+            every_row or trades, close_lookup(pairs), held, ticker, None if is_adr else 1.0)
         if not asked and not held:
             return None, held, all_read, ads_ratio
         if is_adr is None:

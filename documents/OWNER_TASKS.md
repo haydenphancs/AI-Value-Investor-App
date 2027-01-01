@@ -117,6 +117,11 @@ admin recomputes, and marketing script generation (Marketing v2 also ships per-p
 
 ### 2.1 Do now / verify once
 
+- [ ] **Insiders of eleven more foreign companies (2027-01-01; PUSHED to `main` the same day, your "Push to main once the full suite passes"; Railway deploys it).** Your "Yes, add them". No migration, no switch, no app update, no new kind of FMP call; each stock's Holders page is built anew once, at its first opening after the deploy.
+  1. What changes: ASE, Honda, Itaú, Mizuho, MUFG, NIO, NetEase, PDD, Takeda, Trip.com and UMC list their insiders again on the Holders page. New reports have their amounts too, but for Itaú and NIO, whose five leaders in the report hold no ordinary shares directly.
+     NetEase, NIO and PDD list one person each: the lists count only ordinary shares held directly. The others there hold US shares or options, and the founders of NetEase and NIO ordinary shares through their own companies.
+  2. When one of them (or TSMC) splits its shares one day, its list goes empty instead of showing wrong amounts. Log line `[insider-ads-ratio] … an unknown number of ordinary share(s)` for one of these twelve = ask Claude to look up its new number.
+
 - [ ] **The 35 "important" points of the whole-app check (2026-12-28 to 12-30; PUSHED to `main` 2026-12-30, your "yes, commit and push").** Your "Work through the 35 "important" points, starting with the ones that show something untrue." No migration, no switch, no new variable, no new kind of FMP or AI call; backend and app can ship in either order.
   1. ✅ Live since 2026-12-30 19:50 MT, for every app version, and mostly seen there: only the real net of the institutions' quarter, a repeated insider filing counted once (Forgent), one newest share count for short selling (Wolfspeed), support and resistance from the last finished trading day, real ages and years, chat sources that name the data, no guessed percentages for politicians, and new reports without people who left or an invented motive for insider trades (the AI is forbidden to give one; a second check removes most that slip through, not every one).
   2. The next iOS build (1.06) brings the rest: price alerts, the unread number on every tab, the welcome and account pages, the book page's top bar, the swipe back, the Wiser search and the chat history.

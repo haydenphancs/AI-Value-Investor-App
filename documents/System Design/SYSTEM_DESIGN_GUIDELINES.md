@@ -2401,17 +2401,37 @@ ten shares each. (Without a price history nobody looks at the running quarter, a
 asked.) If they do not, `ads_splits` is None, and the report, which looks for no split of an ADS itself,
 has no amounts either. It is shared like any other: a dash is right for every buyer, and where the look
 fails on every build each opening would be a new report, to be paid again. A page without a quote, which
-cannot say that it is an ADR, is not kept: one share each, unless the filed prices say otherwise. TSMC's
-five is written down with the day it was looked up (`_ADS_KNOWN`; a later split of the ADS ends it): its
-ADS cost 3% to over 20% more than five shares during 2026.
+cannot say that it is an ADR, is not kept: one share each, unless the filed prices say otherwise.
+
+**Twelve numbers are written down (`_ADS_KNOWN`; eleven of them since 2027-01-01, the owner's "add them").**
+TSMC's five, because its ADS cost 3% to over 20% more than five shares during 2026; and those of companies
+whose filings have no market price of an ordinary share, or one in Taiwan dollars: ASE 2, Honda 3, Itaú 1,
+Mizuho 0.2, MUFG 1, NIO 1, NetEase 5, PDD 4, Takeda 0.5, Trip.com 1, UMC 5. Their lists were empty. A new
+number needs two proofs, and the test has the second one of each: the company's own document of the year,
+and its count of ordinary shares over FMP's count of US shares. One is not enough: the cover of Mizuho's
+20-F of March 2026 still says "two shares", which ended in October 2020. Sumitomo Mitsui (1.2 since October
+1, 2026) is left out, because what FMP counts there is the ordinary shares.
+
+Each has the day it was looked up, and a split after that day ends it. One of the ADS is known
+(`ads_splits`). One at home, which the ADS does not follow, shows in no price there, but in what people
+hold (`_split_at_home`): before the first trade of a filing, a direct holding is then exactly two to ten
+times what the same person's filing before had left. Sumitomo Mitsui's five filers of November 2026 all
+show its 2-for-1; of 698 other pairs of filings at 31 companies none does. The page looks at every row for
+it, not only at those of the last 12 months: many file once a year. The first such filing ends the number,
+for the report too, whatever the page of the evening before had. Then the amounts are left out until
+somebody looks the number up again. Filed prices that do not fit it (by half, one in Hong Kong dollars
+too) have the same effect.
 
 Every reading is in the log (`[insider-ads-ratio]`), because some limits stay. The SEC wants prices in US
 dollars (Form 4, instruction 5), but one filed in the home currency can happen to fit (eight shares in
 Hong Kong dollars read as one). A year's only sale, filed at the price of the ADS, reads as one share
-too. A price ten times off on the newest trade day leaves the amounts out until the next line. After a
-split at home that the ADS does not follow, whoever files a grant reads too high until the next sale. And
-while the look at the finished quarters fails too, a split of both shares from before the 13F day goes
-unseen, as at any other company.
+too. A price ten times off on the newest trade day leaves the amounts out until the next line. Where the
+number is read from the prices, whoever files a grant after a split at home that the ADS does not follow
+reads too high until the next sale. And while the look at the finished quarters fails too, a split of both
+shares from before the 13F day goes unseen, as at any other company. What somebody holds in ADSs is not in
+the list at all (the lines of ordinary shares only, since 2026-10-03): at Takeda that is most of the
+chief executive's stake. Nor, as at any company, is somebody who holds through a company of their own
+alone: NetEase's list is one director, without its founder's 1.4 billion shares, and NIO's one executive.
 
 **Two traps in FMP's price series around a split.** Each series has a live price of its own, so a
 1-for-25 of this morning read as 1-for-24: the bar of the running session is settled first, and only
@@ -12666,6 +12686,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-31 | Weekly Top Movers no longer says whose closes the coins use, and between which days ("Crypto: CoinGecko daily close, Fri, Dec 18 to Fri, Dec 25 (UTC day).", §9c.1c). New summaries are written without it and `current_movers_note` takes it out of the saved ones on read, on every app version; `FACTS_VERSION` stays 14, so no saved summary turns "outdated" and none is rebuilt. The coins' moves are measured as before. CoinGecko stays credited on the app's Data Sources page and in the Support text. | Owner: "i don't think we need the line … so remove it" |
 | 2026-12-31 | After a stock split the page, Ask Cay AI and the report show short interest as the right percentage of the float, or none (§7.1 "Short interest as a percentage of the float after a split"; `short_interest_basis.on_one_share_basis`). The splits come from the one look a day; FMP's float row is held against its count behind the 13F filings | The newest settlement counts the old shares until the next one is published: 0.22% for 2.22% after a 10-for-1 | Restating the short count alone (beside a float row that is late too, a right figure became wrong by the ratio); checking the float against the company's own count (late together, the two agree); a price window of its own (the owner: one call per stock and day) |
 | 2027-01-01 | An insider who holds two share classes is listed with both, on the page, in the report and in Ask Cay AI (§7.1 "Every share class of one insider"; `_insider_holdings.every_class`; Holders payload 15). SES AI's CEO reads 12.93%, not 1.55%, and Sergey Brin 5.91%, not 2.96%. Where the company's count leaves a class out, or SEC could not be asked, the list reads as before | Owner: "Count all classes". Only the class a person trades was listed, so a founder who controls the company stood there with a sliver of it | A note beside the old figure (which stays wrong); adding every line without asking which classes the company's count holds (twice too much where it is of the listed class alone); reading 13D/13G on the page as well (one more FMP request per company and build; open) |
+| 2027-01-01 | Eleven more ADRs have the number of ordinary shares behind one US share written down, with its day and source (§7.1 "Twelve numbers are written down"; `_insider_common._ADS_KNOWN`; Holders payload 16): ASE, Honda, Itaú, Mizuho, MUFG, NIO, NetEase, PDD, Takeda, Trip.com, UMC. A split after that day ends a number: one of the US share, or one at home, seen in what people hold (`_split_at_home`). | Checked on real data of 26 foreign companies: 9 lists were right and 17 empty, because their insiders file no market price. Owner: "Yes, add them". | Ending every number after a year (twelve lists empty on one day, and a split at home unnoticed until then); waiting for a second person to show a split (the first one reads too high meanwhile, and no false one was found); Sumitomo Mitsui's 1.2, whose count at FMP is one of ordinary shares; numbers for five whose lists stay empty with one (ICICI, Petrobras, América Móvil and Telkom file names like "Equity Shares" and "Series B Shares", which these lists do not count; at JD nearly every line counts US shares) |
 
 ---
 

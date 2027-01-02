@@ -1077,6 +1077,8 @@ _FROZEN_FINANCIALS_IGNORABLE: Dict[str, frozenset] = {
     # `buyback_check` stays BLOCKING on purpose: SEC could not answer and no cached filing
     # data was left, so the buybacks are FMP's unchecked figures — INTC's tax withholding
     # would freeze into the report as "Buybacks $617M".
+    # `share_count_check` blocks as well: the quarters of a foreign company may count two kinds of
+    # share, and its own reports could not be read to tell. "4% fewer shares" would freeze as 61% more.
     "signal_of_confidence": frozenset({"cash_flow_row"}),
     # Refusing a breakdown whose SEGMENT feed failed sends the Revenue Engine down the
     # failed-fetch path (rebuild from raw segments) instead of freezing the income-only

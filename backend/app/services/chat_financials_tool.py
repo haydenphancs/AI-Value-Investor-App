@@ -2238,6 +2238,13 @@ def _with_code(value: str, code: Optional[str]) -> str:
     return f"{value} {code}" if code else f"{value} (currency not stated)"
 
 
+#: `share_count_check` (2027-01-01): FMP can count a foreign company's ordinary shares in some quarters
+#: and years and its US shares in others, and the reports that tell which could not be read.
+_SHARES_UNCHECKED = (
+    "could not be checked against the company's own reports in this build - do not state a change in "
+    "the share count, a dividend per share of earlier years or an average yield")
+
+
 def _dividends_block(soc: Any, kf: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     summary = _get(soc, "summary")
     per_share = _get(summary, "dividend_yield_basis") == "per_share"
@@ -2254,10 +2261,12 @@ def _dividends_block(soc: Any, kf: Optional[Dict[str, Any]]) -> Optional[Dict[st
                   "and its yield at the live price)"))
     degraded = _get(soc, "degraded") or []
     legs = [d for d in degraded if isinstance(d, str)] if isinstance(degraded, (list, tuple)) else []
-    # `buyback_check` (the SEC check on FMP's buyback figure could not run) says nothing
-    # about dividends: only the OTHER reasons make the dividend unconfirmed.
+    # `buyback_check` (the SEC check on FMP's buyback figure could not run) and `share_count_check`
+    # (see `_SHARES_UNCHECKED`) say nothing about whether there is a dividend: only the OTHER
+    # reasons make it unconfirmed.
     buyback_unchecked = "buyback_check" in legs
-    dividend_legs = [d for d in legs if d != "buyback_check"]
+    shares_unchecked = "share_count_check" in legs
+    dividend_legs = [d for d in legs if d not in ("buyback_check", "share_count_check")]
     info = _get(soc, "dividend_info")
     half = _six_month_cash_keys(soc)
     if _trailing_year_has_half_years(_get(soc, "data_points"), half):
@@ -2299,17 +2308,17 @@ def _dividends_block(soc: Any, kf: Optional[Dict[str, Any]]) -> Optional[Dict[st
                 years.append(f"{label}: {value}" + (" (none paid)" if _num(raw) == 0 else ""))
             if len(years) >= _DIVIDEND_YEARS:
                 break
-        if years:
+        if years and not shares_unchecked:
             block["per_share_by_year"] = years
         if mixed:
             block["per_share_currency"] = _PER_SHARE_MIXED_NOTE
         growth = _pct(_get(info, "dividend_growth_pct"))
         span = _num(_get(info, "dividend_growth_years"))
-        if growth and span and span > 0:
+        if growth and span and span > 0 and not shares_unchecked:
             block["dividend_growth"] = f"{growth} over {int(span)} years"
         avg = _pct(_get(info, "five_year_avg_yield"), signed=False, digits=2)
         window = _window_text(_get(info, "avg_yield_window"))
-        if avg and window:
+        if avg and window and not shares_unchecked:
             block["average_yield"] = f"{avg} (average over {window})"
         ex_date = _iso_date(_get(info, "ex_dividend_date"))
         if ex_date:
@@ -2325,7 +2334,9 @@ def _dividends_block(soc: Any, kf: Optional[Dict[str, Any]]) -> Optional[Dict[st
                              "build - do not state a buyback figure, and never treat it as zero")
     elif by and _num(_get(summary, "buyback_yield")) != 0:
         block["buyback_yield_ttm"] = by
-    if _get(summary, "share_count_change_known") is True:
+    if shares_unchecked:
+        block["share_count_change"] = _SHARES_UNCHECKED
+    elif _get(summary, "share_count_change_known") is True:
         scc = _pct(_get(summary, "share_count_change"))
         if scc:
             block["share_count_change"] = _share_count_text(

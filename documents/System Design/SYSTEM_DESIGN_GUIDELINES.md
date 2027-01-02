@@ -2328,10 +2328,37 @@ like a class left out:
   percentage on the Holders tab, which asks before it divides (BeOne's CEO: 0.38%, not 0.54%), and the
   payout card, whose history is checked against this count. Its share line is put right for those 19,
   quarter by quarter: RERE's statements read 242M shares, then 362M for the same 242M
-  (`WholeCount.own_count`). Sumitomo Mitsui's count ordinary shares up to 2025 and cannot judge a cap of US
-  shares: one that stands on the very count FMP has wrong today is rebuilt, any other is left alone. The
-  report leaves the 19's past years of P/B, P/S, P/FCF, EV/EBITDA and Altman Z out: FMP's past counts are
-  off as well, and beside today's repaired figures they would show a jump that never was.
+  (`WholeCount.own_count`). The report leaves the 19's past years of P/B, P/S, P/FCF, EV/EBITDA and
+  Altman Z out: FMP's past counts are off as well, and beside today's repaired figures they would show a
+  jump that never was.
+- **A statement can change what it counts (`app/utils/share_count_units.py`).** FMP's count of Sumitomo
+  Mitsui goes from 3,848M to 6,303M in the first quarter of 2026: ordinary shares before, US ones since, 0.6
+  of the one being one of the other. The payout card said "Diluting", +61%, for 4% fewer shares. TAL's count
+  tripled and Silicon Motion's fell by three quarters in 2025, for the same reason. `share_factors` asks the
+  company's own reports. The cover of each says how many ordinary shares there are, and the title or the
+  first page how many of them one US share stands for. A count in a statement is the average of its quarter
+  or year, so it lies between the cover from before that began and the one that closes it: as it stands, as
+  ordinary shares, as ordinary ones converted twice, or the wrong way round.
+  - *What is proven:* a count that fits in there in only ONE of these four ways. With two nobody can tell: a
+    company that doubled its shares looks like one whose ordinary shares, two to a US one, were counted.
+    Counts in a row of about one size count one kind of share, so a proven day speaks for the whole stretch.
+  - *Only a proven change is touched.* A count must be proven to count another share than the one before it,
+    and be less than 25% away from it once both are put right. Then all of them are put on US shares, with the
+    figures FMP gives per share (a dividend of 2024 per US share, not per ordinary one) and the market values
+    that stood on the old count. A jump alone proves nothing: Pony AI's count doubled because it sold shares,
+    and its reports say so. And where the company changes what a US share stands for, nobody can tell about
+    the quarter of the change.
+  - *What no report speaks for* is left blank beside them: the card shows "—" for that quarter and measures
+    its change over the others. Where no change is proven, the card stays as FMP sent it.
+  - *Who is asked.* Foreign companies (`may_be_ads`) whose count makes a step of 1.15 among the ten newest
+    quarters or years, up to five stretches. For the two newest days of each that reports can speak for, the
+    one that closes the quarter or year and the newest one filed before it began, side by side. What a report
+    says is kept until the next restart. A card waits six seconds for it.
+  - *While SEC does not answer* the card is degraded `share_count_check`: served as FMP sent it, kept in
+    memory for a minute, never stored, and a good stored one goes on being shown. The paid report leaves the
+    section out, and the chat says that the counts could not be checked. A market value that stands on the
+    very count FMP has wrong today is rebuilt all the same.
+  - The chat, the report and the PDF read the card.
 - **The trailing rows have a cap of their own, and it can be right (`_us_share_factor`).** FMP takes
   `ratios-ttm` and `key-metrics-ttm` from the company's listing at home where it has one, else from the
   profile. Which cap to expect there follows from what FMP has wrong:
@@ -2379,16 +2406,18 @@ like a class left out:
   years at the three with a small ratio, and two for the price history before a repair.
 - **What stays wrong.** Companies whose paper does not print the ratio (Immutep, Jumia, Andina, Santander
   Brasil), counts that would have to rise by 10% to 15% (17 Education, WeRide), and gaps without a second
-  sign (Silence Therapeutics, Zai Lab). The payout card's share line of Sumitomo Mitsui: ordinary shares up
-  to 2025 beside US ones since read like a rise by two thirds. The earnings per share FMP sends: those of the 19, and BeOne's, 13
-  times too high in three of four quarters. Lists are right once somebody has opened the company; peers,
-  themes and medians keep FMP's cap. One way to a wrong repair is left: a company that reports twice a year
-  and cancelled 13% of its shares or more since, when FMP knows first. Its cover and its newest statement
-  then agree on the old count.
+  sign (Silence Therapeutics, Zai Lab). The payout card's share line of two companies, where a count jumps
+  and no report says which shares it was: Tuniu (FMP has restated the older counts for another US share) and
+  Super Hi (its filing counts shares held for the staff, which FMP leaves out). The earnings per share FMP
+  sends: those of the 19, and BeOne's, 13 times too high in three of four quarters. Lists are right once
+  somebody has opened the company; peers, themes and medians keep FMP's cap. One way to a wrong repair is
+  left: a company that reports twice a year and cancelled 13% of its shares or more since, when FMP knows
+  first. Its cover and its newest statement then agree on the old count.
 
-Pinned by `tests/test_depositary_shares.py` (the rule) and
+Pinned by `tests/test_depositary_shares.py` (the rule),
 `tests/test_us_shares_of_foreign_companies_2027_01_01.py` (the look-up, every reader, and the recorded
-counts of 283 companies, of which exactly these 27 move).
+counts of 283 companies, of which exactly these 27 move) and
+`tests/test_share_count_units_2027_01_01.py` (a statement that changes what it counts).
 
 **One free float, one short-interest percentage (2026-12-28, `app/services/free_float.py`).** Home and
 the stock page divided the same FINRA count by FMP's float, each by its own copy of it, from
@@ -2717,7 +2746,9 @@ it runs only when a row the chart can read carries a buyback. When SEC fails or 
 and no cached filing data of at most 30 days is left — or the cached data ends before a quarter
 it left unchecked — the build keeps FMP's figures and is degraded `buyback_check` (blocking for
 the report, and chat states no buyback figure); a company SEC has no data for, no CIK, or the
-check switched off is a steady state, not degradation. Its share counts are checked as well
+check switched off is a steady state, not degradation. `share_count_check` (2027-01-01) is the same for a
+foreign company whose count makes a step and whose reports could not be read (§7.1 "A statement can change
+what it counts"): chat then states no change in the share count. Its share counts are checked as well
 (2026-12-25): FMP multiplied some counts of the big Canadian banks by the CAD to USD rate, and it
 never corrects its market-cap history (each day's split-adjusted close × the count it held that
 day). Rebuilt from the company's own quarters: a quarterly count that collapsed against its own
@@ -12866,6 +12897,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2027-01-01 | At 43 foreign companies with a large owner the free float's percentage is that of FMP's row of the home listing, and five more have none (§7.1 "What a large owner holds is not free"; `free_float.read_float_row`, `_HOME_LISTING`; Holders payload 18, Overview card 10). NetEase's insiders read 45.2%, not 0.0% | Owner: "Fix those too". FMP's row of the US share calls almost all of it free, whoever holds it | The home listing for everybody with one (wrong at Weibo, ZTO, Kaspi, Cibest and Grifols, and worse than the US row at Bradesco, Cemig and Cresud); the owners' own percentages, written down (old after the next sale, and FMP's row at home moves with it); Honda (shares companies in Japan hold in each other) |
 | 2027-01-01 | A foreign company's market value is built on the US shares its own filing gives: the ordinary shares on the cover ÷ those one US share stands for (§7.1 "The US shares of a foreign company"; `app/utils/depositary_shares.py`; `RULE_VERSION` 4; no migration, no payload bump). Only where FMP's count is a tenth or more off and a second sign agrees, never after a split since the cover. 27 of 352 companies move: YPF $151.1B → $15.1B, Sumitomo Mitsui $165.2B → $139.1B, Telefônica Brasil $39.7B → $19.8B, BeOne $36.8B → $52.3B, and 23 smaller ones. The percentages built on the count, and the free float beside it, move too | Owner: "Yes, build it". Found while the insiders of 26 foreign companies were checked on real data. FMP converts some counts of ordinary shares twice and some not at all | The paper alone (it can be a year old; one page counts its shares ten times too low; FMP knew Toyota's buyback first, hence no repair upward under 1.15 times); FMP's quarterly count alone (it has the same fault at 19 of the 27); a list of companies kept by hand (FMP's mistakes come and go with the filings); FMP's `shares-float` counts (off too, and at four of the 27 its percentage instead); guessing a ratio the paper does not print |
 | 2027-01-01 | The price multiples of those 27 companies rest on the right cap whatever FMP's trailing rows rest on (§7.1 "The trailing rows have a cap of their own", "A multiple of a figure per share can be off by itself"; `share_classes._us_share_factor`, `_per_share_moves`; `market_cap_currency.rough_rate`; Price card payload 16, Health Check payload 15). BeOne: P/E 57.0, P/B 8.99, P/S 7.88, P/FCF 36.4, EV/EBITDA 32.9. Sumitomo Mitsui's stay as FMP sends them (P/E 13.8). The Health Check, Key Statistics and the quote print the repaired P/E, and the payout card's exchange rate comes out of the repaired pair | Seen on the live server the evening the count was repaired. That repair took for granted that the trailing rows have the profile's count: BeOne's P/S, P/FCF and EV/EBITDA went from 15% too low to 21% too high, and Sumitomo Mitsui's right multiples would have read 16% too low | Every row follows the profile (wrong where the company is listed at home); every row that is not converted twice stands (wrong for a company with no other listing); reading the home listing itself (one more FMP request, and FMP does not say which symbol it is); leaving the multiples out (the row shows what it rests on at most of the 27); one fixed tolerance for every exchange rate (the peso moves more in a year, and taking YPF's row on trust would make its P/B ten times too high if it rests on the profile) |
+| 2027-01-01 | The payout card counts one kind of share from its first quarter to its last (§7.1 "A statement can change what it counts"; `app/utils/share_count_units.py`, `company_shares_service.share_factors`; Signal of Confidence payload 27; no migration, no added FMP request). Where a foreign company's own reports prove that FMP's statements count its ordinary shares in some quarters and its US shares in others, all of them are put on US shares, with the figures per share and the market values that stood on the old count. Sumitomo Mitsui reads −3.7% and "Moderate", not +60.5% and "Diluting"; TAL −7.5%, not +178%; Silicon Motion 0.0%, not −75%; Silence Therapeutics +17%, not +251% | Owner: "Repair it". Seen on the live card the evening the market value was repaired: FMP had counted ordinary shares up to 2025 and US shares since | Moving a count wherever its jump looks like the ratio (three times the shares can be three times the shares: an issue, or the quarter of a listing); taking the cover of one report alone (built first and given up after an independent review: a company that really doubled its shares between its quarter and its report looked like a changed unit, and its rise was taken away; the covers from before AND after the quarter tell the two apart); one ratio for the whole card (a split at home changes it: 0.2, 0.6 and now 1.2 at Sumitomo Mitsui); keeping FMP's figures until every quarter is proven (the card could say "Diluting" again from January to June); a list of companies kept by hand (FMP's mistakes come and go with the filings) |
 
 ---
 

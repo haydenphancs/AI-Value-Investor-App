@@ -62,7 +62,7 @@ from app.utils.market_cap_currency import (
     trading_currency,
 )
 from app.utils.period_labels import annual_fiscal_year, quarterly_period_label
-from app.utils.share_classes import WholeCount, as_sent
+from app.utils.share_classes import WholeCount, as_sent, iso_day, newest_statement
 from app.schemas.signal_of_confidence import (
     AnnualDividendSchema,
     DividendInfoSchema,
@@ -246,7 +246,10 @@ logger = logging.getLogger(__name__)
 #:     class (`company_shares_service`): a v24 row of a two-class company could divide its trailing
 #:     year of buybacks, and of dividends where they are counted in cash, by one class alone
 #:     (yields up to 13% too high).
-_PAYLOAD_VERSION = 26
+#: 27 → (2027-01-01) every quarter and year of a foreign company counts the same share
+#:     (`_on_us_shares`): a v26 row of Sumitomo Mitsui shows 61% more shares and "Diluting" for 4%
+#:     fewer, five market caps 40% too low, and a dividend growth of 38% for 129%.
+_PAYLOAD_VERSION = 27
 
 #: A verdict whose yield is unknown (`yields_known` False). Not "Low": that is a reading.
 _VERDICT_UNKNOWN = "N/A"
@@ -256,6 +259,11 @@ _VERDICT_UNKNOWN = "N/A"
 #: line) is the norm, and a ratio a hair under 1.0 from vendor rounding must not move a
 #: payer's figure.
 _COMMON_SHARE_UNCHANGED = 0.995
+#: What the card reads per share, of a quarter and of a year.
+_PER_SHARE_FIGURES = (
+    "eps", "dividendPerShare", "operatingCashFlowPerShare", "netIncomePerShare")
+#: On a row `_on_us_shares` put right, the count FMP sent: its market cap of that day stands on it too.
+_COUNT_AS_SENT = "weightedAverageShsOutAsSent"
 #: The common/preferred split is read only from a row whose two lines add up to its
 #: `netDividendsPaid` — within 1% (or $1,000 of rounding), measured against the live rows
 #: (WFC, MET, CRWV exact; ET FY2023 off by $3M of $4.2B).
@@ -1530,6 +1538,12 @@ class SignalOfConfidenceService:
             logger.warning("[share-classes] sym=%s step=signal_of_confidence: share count not "
                            "checked yet — served from memory, NOT persisted", ticker)
             next_earnings = CALENDAR_UNKNOWN
+        quarterly_income, annual_ratios, counts_checked = await self._on_us_shares(
+            ticker, quarterly_income, annual_ratios, _as_list(annual_cashflow),
+            (quote_data, profile), counted,
+        )
+        if not counts_checked:
+            degraded.append("share_count_check")
         mcap_by_date = _build_market_cap_lookup(hist_mcap_raw, ticker=ticker)
 
         # Both caps above are in the trading currency (USD for an ADR); the cash they divide
@@ -1840,6 +1854,60 @@ class SignalOfConfidenceService:
             degraded=degraded,
             fund_shape=fund_shape,
         )
+
+    async def _on_us_shares(
+        self, ticker: str, income: List[Dict[str, Any]], ratios: List[Dict[str, Any]],
+        annual_cashflow: List[Dict[str, Any]], company: Tuple[Dict[str, Any], ...],
+        counted: Optional[WholeCount],
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], bool]:
+        """(``income``, ``ratios``, checked): the quarterly and the annual rows of a foreign company with
+        every share count, and every figure per share, on its US shares. FMP can count its ordinary
+        shares in some rows and its US shares in others (`share_count_units`).
+
+        The same rows when they count one kind of share, and when nothing proves that they do not. A row
+        nobody can tell about has no count and no figure per share then, except for a zero.
+        ``checked`` False: the company's reports could not be read this time."""
+        own = counted.own_count if counted is not None else float     # a quarter it puts right is right
+        quarters: Dict[Any, Optional[float]] = {}
+        for row in income:
+            count = (_positive_finite(row, "weightedAverageShsOut")
+                     or self._eps_implied_shares(row, _SHARES_EPS_ESTIMATE_MIN))
+            quarters.setdefault(iso_day(row.get("date")), count and own(count))
+        readings = self._annual_count_readings(ratios, annual_cashflow)
+        years: Dict[Any, Optional[float]] = {
+            iso_day(row.get("date")): readings.get(year, [None])[0]
+            for year, row in self._annual_rows_by_year(ratios).items()}
+        for days in (quarters, years):
+            days.pop(None, None)
+        _count, _end, filer = newest_statement(income)
+        (by_quarter, by_year), checked = await get_company_shares_service().share_factors(
+            ticker, company=company, series=(quarters, years),
+            cik=filer or next((row.get("cik") for row in company if row.get("cik")), None),
+        )
+
+        def on_us_shares(row: Dict[str, Any], factors: Dict[Any, Optional[float]]) -> Dict[str, Any]:
+            factor = factors.get(iso_day(row.get("date")), 1.0)
+            if factor == 1.0:
+                return row
+            count = _positive_finite(row, "weightedAverageShsOut")
+            times = factor and factor * (own(count) / count if count else 1.0)
+            per_share = {key: _safe_float(row, key) for key in _PER_SHARE_FIGURES}
+            moved: Dict[str, Optional[float]] = {
+                key: value and (value / times if times else None)
+                for key, value in per_share.items() if value is not None}
+            if count is not None:
+                moved["weightedAverageShsOut"] = times and count * times
+            return {**row, **moved, _COUNT_AS_SENT: count}
+
+        if by_quarter or by_year:
+            logger.warning(
+                "[soc-share-units] ticker=%s step=shares: by the company's own reports FMP's statements "
+                "do not count one kind of share — put on US shares: quarters %s; years %s", ticker,
+                *(", ".join(f"{day} x{factor:.4g}" if factor else f"{day} unknown"
+                            for day, factor in sorted(factors.items()) if factor != 1.0) or "none"
+                  for factors in (by_quarter, by_year)))
+        return ([on_us_shares(row, by_quarter) for row in income],
+                [on_us_shares(row, by_year) for row in ratios], checked)
 
     async def _closes_by_date(
         self, ticker: str, from_date: str, to_date: str
@@ -2664,9 +2732,19 @@ class SignalOfConfidenceService:
 
         A year is left out unless at least one pair is usable and every usable pair agrees
         within 0.5% — never a guess."""
+        return {
+            year: sum(counts) / len(counts)
+            for year, counts in cls._annual_count_readings(annual_ratios, annual_cashflow).items()
+            if max(counts) / min(counts) - 1.0 <= 0.005
+        }
+
+    @classmethod
+    def _annual_count_readings(cls, annual_ratios: Any, annual_cashflow: Any) -> Dict[str, List[float]]:
+        """``{fiscal_year: the count by each usable pair}``, the operating cash flow's first: its total
+        and its figure per share are of one statement, while net income can differ between two."""
         ratios_by_year = cls._annual_rows_by_year(annual_ratios)
         cashflow_by_year = cls._annual_rows_by_year(annual_cashflow)
-        out: Dict[str, float] = {}
+        out: Dict[str, List[float]] = {}
         for year, ratio_row in ratios_by_year.items():
             cash_row = cashflow_by_year.get(year)
             if cash_row is None:
@@ -2685,9 +2763,8 @@ class SignalOfConfidenceService:
                 count = total / per_share
                 if math.isfinite(count) and count > 0:
                     counts.append(count)
-            if not counts or max(counts) / min(counts) - 1.0 > 0.005:
-                continue
-            out[year] = sum(counts) / len(counts)
+            if counts:
+                out[year] = counts
         return out
 
     @classmethod
@@ -2954,6 +3031,7 @@ class SignalOfConfidenceService:
         shares_now: Optional[float],
         ticker: str = "",
         counted: Optional[WholeCount] = None,
+        sent: Optional[Dict[str, Optional[float]]] = None,
     ) -> Dict[str, Optional[float]]:
         """``caps`` (``{period end: market cap}`` of the displayed quarters), with every cap FMP
         struck on a wrong share count replaced by that day's close x the quarter's own count.
@@ -2969,29 +3047,40 @@ class SignalOfConfidenceService:
         an ADR's terms, a second share class or a split that one side has not restated, the two are
         on different bases and neither is wrong. For the same reason a quarter whose counts are
         `_OTHER_TERMS` times apart from the newest is left alone, unless its cap stands on the very
-        count FMP has wrong today (``counted``, a foreign company's US shares): Sumitomo Mitsui's
-        statements count ordinary shares up to 2025, and its US shares since.
+        count FMP has wrong today (``counted``, a foreign company's US shares): so the older quarters
+        of Sumitomo Mitsui, as long as its reports cannot be read (`_on_us_shares`).
+
+        ``sent``: the counts that one put right, as FMP sent them. A cap nearer one of those than the
+        right ones, of its own quarter or of the ones beside it, is wrong whatever else is known.
 
         Measured 2026-12-25 on the eight charted quarters of 322 companies: 12 companies, each a
         vendor error (five Canadian banks x0.72, UBS x1.22, GSK x0.5 for a quarter, BRK-B x1.73,
         and stale or partial counts at GGAL, IREN, CRML and MLGO)."""
         newest = next((c for c in reversed(list(counts.values())) if c), None)
-        if (
-            not closes_by_date or newest is None or shares_now is None
-            or abs(shares_now / newest - 1.0) > _WRONG_COUNT
-        ):
+        of_today = (
+            newest is not None and shares_now is not None
+            and abs(shares_now / newest - 1.0) <= _WRONG_COUNT)
+        if not closes_by_date or not (of_today or sent):
             return caps
         ends = list(counts)
         out = dict(caps)
         rebuilt: List[str] = []
         for end, cap in caps.items():
             i = ends.index(end)
-            near = [c for c in (counts[d] for d in ends[max(0, i - 1): i + 2]) if c]
+            beside = ends[max(0, i - 1): i + 2]
+            near = [c for c in map(counts.get, beside) if c]
             close = _robust_market_cap_on(end, closes_by_date, ticker, what="close")
             if cap is None or close is None or not near:
                 continue
             behind = cap / close
-            if max(near) > newest * _OTHER_TERMS or min(near) * _OTHER_TERMS < newest:
+            wrong = [c for c in map((sent or {}).get, beside) if c]
+            if any(abs(behind / c - 1.0) <= _WRONG_COUNT
+                   and abs(math.log(behind / c)) < math.log(max(min(near) / behind, behind / max(near), 1.0))
+                   for c in wrong):
+                count = counts[end] or sum(near) / len(near)
+            elif not of_today:
+                continue
+            elif max(near) > newest * _OTHER_TERMS or min(near) * _OTHER_TERMS < newest:
                 if counted is None or not counted.us_shares or not counted.describes(behind):
                     continue
                 count = counted.total
@@ -3141,7 +3230,12 @@ class SignalOfConfidenceService:
                 tag, len(share_glitches), "; ".join(g.detail for g in share_glitches.values()),
             )
         # Each quarter's count as judged: reported, a refusal's own estimate, or None.
-        own = counted.own_count if counted is not None else float
+        sent = {d: rec[_COUNT_AS_SENT] for d, _label, rec in quarters if _COUNT_AS_SENT in rec}
+
+        def own(date: str, count: Optional[float]) -> Optional[float]:
+            """``count`` of that quarter in today's shares; `_on_us_shares` has done its rows."""
+            return count if not count or counted is None or date in sent else counted.own_count(count)
+
         counts: Dict[str, Optional[float]] = {}
         for date, _label, rec in quarters:
             reported = _safe_float(rec, "weightedAverageShsOut")
@@ -3363,8 +3457,8 @@ class SignalOfConfidenceService:
         # Market cap AT EACH QUARTER'S PERIOD END (point-in-time).
         caps = self._recounted_market_caps(
             {d: _robust_market_cap_on(d, mcap_by_date, ticker) for d, _lbl, _r in recent},
-            {d: n and own(n) for d, n in counts.items()},
-            closes_by_date or {}, shares_now, tag, counted,
+            {d: own(d, n) for d, n in counts.items()},
+            closes_by_date or {}, shares_now, tag, counted, sent,
         )
         label_by_cf: Dict[str, str] = {}
         results: List[SignalOfConfidenceDataPointSchema] = []
@@ -3385,7 +3479,7 @@ class SignalOfConfidenceService:
                 # A refused newest count, replaced by its own EPS-implied count (above).
                 shares_raw = newest_shares_override[date]
             shares_outstanding = (
-                round(own(shares_raw) / 1_000_000, 2)
+                round(own(date, shares_raw) / 1_000_000, 2)
                 if (shares_raw is not None and shares_raw > 0
                     and (date in newest_shares_override or date not in share_glitches))
                 else None

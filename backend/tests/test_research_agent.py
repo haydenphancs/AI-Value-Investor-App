@@ -675,6 +675,7 @@ async def test_a_missing_build_is_unavailable_not_zero():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("degraded,available", [
     (["buyback_check"], False),          # SEC unreachable: FMP's UNCHECKED buybacks
+    (["share_count_check"], False),      # ...and a foreign company's quarters may count two kinds of share
     (["income", "cash_flow_row"], False),
     (["cash_flow_row"], True),           # a lagging newest quarter: the service trimmed it
     ([], True),

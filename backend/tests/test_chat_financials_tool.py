@@ -537,6 +537,21 @@ async def test_buyback_check_beside_another_reason_still_unconfirms_the_dividend
     assert d["dividend"] == "could not be confirmed in this build" and "buyback_yield_ttm" not in d
 
 
+@pytest.mark.asyncio
+async def test_unchecked_share_counts_are_never_compared(monkeypatch):
+    """`share_count_check` (2027-01-01): a foreign company's quarters and years may count two kinds of
+    share, and its own reports could not be read to tell. So no change of the share count is stated, no
+    dividend per share of earlier years and no average yield. Whether it pays one is not in question."""
+    _install(monkeypatch, {"dividends": _dividends(degraded=["share_count_check"])})
+    d = (await _run("dividends"))["dividends"]
+    assert d["share_count_change"].startswith("could not be checked")
+    assert not {"per_share_by_year", "dividend_growth", "average_yield"} & set(d)
+    assert d["dividend_yield_ttm"] == "0.45%" and d["buyback_yield_ttm"] == "2.45%"
+    _install(monkeypatch, {"dividends": _dividends(dividend_info=None, degraded=["share_count_check"])})
+    d = (await _run("dividends"))["dividends"]
+    assert d["dividend"] == "Caydex's records show no current dividend"
+
+
 # ── outliers: omitted, never zero; negatives keep their sign ─────────────────────
 
 def _pt(period, value, yoy=None, peer=None):

@@ -382,7 +382,8 @@ def test_the_payload_version_was_bumped_for_the_check():
     # 23 (2026-12-25): the same wrong counts out of the yield bars and the dividend per share.
     # 24 (2026-12-25): dividend yields counted per share. 25 belongs to a branch not merged yet.
     # 26 (2026-12-25): today's market cap counts every share class.
-    assert sos._PAYLOAD_VERSION == 26
+    # 27 (2027-01-01): every quarter and year of a foreign company counts the same share.
+    assert sos._PAYLOAD_VERSION == 27
 
 
 def test_the_report_keeps_buyback_check_blocking():

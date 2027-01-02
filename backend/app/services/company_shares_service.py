@@ -74,6 +74,9 @@ from app.utils.depositary_shares import (
     statement_is_recent,
 )
 from app.utils.market_cap_currency import currencies_differ, rough_rate, trading_currency
+from app.utils.share_count_units import (
+    Counts, OwnCount, levels_on_show, reports_wanted, us_share_factors,
+)
 from app.utils.share_classes import (
     OLD_COUNT_WINDOW,
     CountedClass,
@@ -122,6 +125,9 @@ _ASK_AGAIN_AFTER = timedelta(days=1)
 #: on the market cap waits once. A cold verdict takes two SEC reads, well under a second.
 CHECK_WAIT_SECONDS = 3.0
 _LOAD_WAIT_SECONDS = 10.0
+#: ...and for a company's older reports (`share_factors`): up to five covers for Sumitomo Mitsui, and their
+#: first pages, side by side at SEC's pace.
+REPORTS_WAIT_SECONDS = 6.0
 _RETRY_SECONDS = 600.0
 _MAX_RECORDS = 20_000
 
@@ -133,6 +139,11 @@ _MAX_EARLIER_COVERS = 5
 _COUNT_TAG = "EntityCommonStockSharesOutstanding"
 #: Two years of FMP's quarterly statements, for the one of a cover's own quarter.
 _QUARTERS, _SAME_QUARTER = 8, timedelta(days=46)
+#: `share_factors`: more levels on show than this are a company in real motion, whose reports would be
+#: read for nothing.
+_MAX_LEVELS = 5
+#: The verdict of a filing that lists the US share as the ordinary share itself.
+_NOT_AN_ADS = "not_an_ads"
 
 
 def _still_answers(row: Mapping[str, Any]) -> bool:
@@ -161,6 +172,7 @@ class _Filing(NamedTuple):
     form: str
     filed: date
     document: Optional[str] = None  # the report itself
+    period: Optional[date] = None   # the last day of the quarter or year it reports on
 
 
 @dataclass(frozen=True)
@@ -235,16 +247,18 @@ def _cover_filings(submissions: Any) -> List[_Filing]:
         if isinstance(recent, Mapping) else []
     if not columns or any(not isinstance(c, list) for c in columns):
         return []
-    documents = recent.get("primaryDocument")
-    if not isinstance(documents, list) or len(documents) != len(columns[0]):
-        documents = [None] * len(columns[0])
+    documents, periods = (
+        column if isinstance(column, list) and len(column) == len(columns[0])
+        else [None] * len(columns[0])
+        for column in (recent.get("primaryDocument"), recent.get("reportDate")))
     found = []
-    for accession, form, filed, document in zip(*columns, documents):
+    for accession, form, filed, document, period in zip(*columns, documents, periods):
         if form not in _COVER_FORMS:
             continue
         acc, day = normalize_accession(accession), iso_day(filed)
         if acc is not None and day is not None:
-            found.append(_Filing(acc, form, day, document if isinstance(document, str) else None))
+            found.append(_Filing(acc, form, day, document if isinstance(document, str) else None,
+                                 iso_day(period)))
     return sorted(found, key=lambda f: f.filed, reverse=True)
 
 
@@ -346,6 +360,9 @@ class CompanySharesService:
         self._loading: Optional["asyncio.Task[None]"] = None
         self._load_again_at = 0.0
         self._pending_writes: Set["asyncio.Future[None]"] = set()
+        # By ticker and accession number. A filed report never changes.
+        self._own_counts: Dict[Tuple[str, str], OwnCount] = {}
+        self._report_reads: Set["asyncio.Task[Optional[Dict[date, OwnCount]]]"] = set()
         self._told: Dict[str, date] = {}  # the day it was last logged that multiples are left out
 
     def _sec(self) -> SECEdgarClient:
@@ -544,6 +561,70 @@ class CompanySharesService:
                 symbol, filer, type(exc).__name__, exc)
             return None, False
 
+    async def share_factors(
+        self, symbol: Any, *, company: Sequence[Any], cik: Any, series: Sequence[Counts],
+        wait: float = REPORTS_WAIT_SECONDS,
+    ) -> Tuple[List[Dict[date, Optional[float]]], bool]:
+        """(for each of ``series``, the share counts of FMP's statements by day: what the count of a day
+        is multiplied by to count US shares, None where nobody can tell; settled). ``company``: its FMP
+        rows.
+
+        A day stays as FMP sent it unless the company's own reports prove that the series count
+        different shares (`share_count_units`). They are only asked about a foreign company whose count
+        makes a step. ``settled`` False: they could not be read in time. That read goes on without the
+        caller, and what it finds is there for the next one."""
+        nothing: List[Dict[date, Optional[float]]] = [{} for _ in series]
+        sym, filer = _symbol(symbol), normalize_cik(cik)
+        if filer is None or not user_agent_configured() or not may_be_ads(*company):
+            return nothing, True
+        record = self._records.get(sym)
+        if record is not None and record.reason == _NOT_AN_ADS:
+            return nothing, True
+        if not 1 < max(len(levels_on_show(counts)) for counts in series) <= _MAX_LEVELS:
+            return nothing, True
+        task = asyncio.ensure_future(self._read_reports(sym, filer, series))
+        self._report_reads.add(task)
+        task.add_done_callback(self._report_reads.discard)
+        done, _ = await asyncio.wait({task}, timeout=wait)
+        if not done:
+            logger.warning("[share-units] sym=%s its reports were not read within %.0f s — the read "
+                           "goes on", sym, wait)
+        told = task.result() if done and not task.cancelled() else None
+        return (us_share_factors(series, told), True) if told is not None else (nothing, False)
+
+    async def _read_reports(
+        self, sym: str, cik: str, series: Sequence[Counts],
+    ) -> Optional[Dict[date, OwnCount]]:
+        """What the company's reports say about its shares, those that can tell about ``series``, each by
+        the last day of the quarter or year it is on; None when SEC did not answer."""
+        try:
+            filings = {filing.period: filing
+                       for filing in _cover_filings(await self._sec().get_submissions(cik))
+                       if filing.period is not None}
+            filed = {day: filing.filed for day, filing in filings.items()}
+            wanted = sorted(set().union(*(reports_wanted(counts, filed) for counts in series)))
+            told = await asyncio.gather(*(self._own_count(sym, cik, filings[day]) for day in wanted))
+        except Exception as exc:  # noqa: BLE001 — the counts stay as FMP sent them, for now
+            log = logger.warning if isinstance(exc, SECException) else logger.exception
+            log("[share-units] sym=%s CIK%s: its reports could not be read (%s: %s)",
+                sym, cik, type(exc).__name__, exc)
+            return None
+        return {day: own for day, own in zip(wanted, told) if own is not None}
+
+    async def _own_count(self, sym: str, cik: str, filing: _Filing) -> Optional[OwnCount]:
+        """What one report says about the company's shares; None when it does not tell."""
+        key = (sym, filing.accession)
+        if key not in self._own_counts:
+            page = await self._cover(cik, filing)
+            titles = ads_titles(page, sym)
+            ratio = await self._shares_per_ads(cik, filing, titles) if titles else None
+            if page is None or page.as_of is None or page.ordinary is None or ratio is None:
+                return None
+            self._own_counts[key] = OwnCount(page.as_of, page.ordinary, ratio)
+            if len(self._own_counts) > _MAX_RECORDS:
+                self._own_counts.pop(next(iter(self._own_counts)))
+        return self._own_counts[key]
+
     # ── the read ──
 
     def _look_up(
@@ -629,7 +710,7 @@ class CompanySharesService:
                 asked = await self._with_statement(sym, asked)
             verdict = (await self._judge_classes(sym, cik, asked, page, filing, filings)
                        if asked.looks_short
-                       else Verdict(None, "no_ads_ratio" if titles else "not_an_ads"))
+                       else Verdict(None, "no_ads_ratio" if titles else _NOT_AN_ADS))
             if ratio is None or verdict.whole is not None:
                 return verdict, filing, asked
         verdict, asked = await self._judge_us_shares(sym, asked, page, ratio)

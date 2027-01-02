@@ -76,8 +76,8 @@ from app.services.valuation_snapshot_service import gate_caydex_estimate
 from app.services.analyst_service import get_analyst_service
 from app.services.company_shares_service import get_company_shares_service
 from app.services.free_float import (
-    company_count, filed_count, float_row_problem, newest_float_row, ownership_count, ownership_scale,
-    read_float_row, same_count, short_percent_of_float,
+    company_count, counts_in_full, filed_count, filed_percentages, float_row_problem, newest_float_row,
+    ownership_count, ownership_scale, read_float_row, same_count, short_percent_of_float,
 )
 from app.services.earnings_service import get_earnings_service
 from app.schemas.earnings import EarningsResponse
@@ -715,9 +715,9 @@ async def get_stock_details(ticker: str):
 
         # Float, insider % and short % of float: the reading and the rule of every other screen
         # (`free_float`); a row that cannot be right shows none of the three.
-        float_row = newest_float_row(ticker, shares_float)
-        float_shares = float_row.get("floatShares")
         company_shares = company_count(profile)
+        float_row = newest_float_row(ticker, shares_float, company_shares)
+        float_shares = float_row.get("floatShares")
         problem = float_row_problem(float_row, short_data, company_shares)
         if problem:
             logger.warning(
@@ -744,7 +744,7 @@ async def get_stock_details(ticker: str):
         # Holders tab applies, so "% Held Inst." can never read 100.0% one tab away from
         # a corrected breakdown.
         own_val = _plausible_percent_institutional(
-            inst_summary, response.get("percent_insiders"), ticker, company_shares)
+            filed_percentages(ticker, inst_summary), response.get("percent_insiders"), ticker, company_shares)
         if own_val is not None:
             response["percent_institutional"] = own_val
 
@@ -929,7 +929,8 @@ async def get_stock_quote(ticker: str):
                            ticker, type(e).__name__, e, exc_info=True)
 
         if response.get("shares_outstanding") is None and isinstance(shares_float, dict):
-            out = shares_beside_cap(quote, shares_float.get("outstandingShares"))
+            row = counts_in_full(ticker, shares_float, company_count(quote, profile))
+            out = shares_beside_cap(quote, row.get("outstandingShares"))
             if out is not None:
                 response["shares_outstanding"] = float(out)
 

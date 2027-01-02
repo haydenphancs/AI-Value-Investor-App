@@ -1014,7 +1014,7 @@ class _Unusual(_Around):
                 for r in rows if (since or "") <= r["date"] <= (until or "9")]
 
 
-def _with_the_real_looks(monkeypatch, fmp):
+def _with_the_real_looks(monkeypatch, fmp, symbol="ACME"):
     """({insider: (%, $M)}, institutions %, the largest one's %, what degraded, the answer)"""
     async def nothing(*a, **k): return None
 
@@ -1024,7 +1024,7 @@ def _with_the_real_looks(monkeypatch, fmp):
     cas._cache.clear()
     svc = _wired(fmp)
     svc.corporate_actions = CorporateActionsService()
-    out, degraded = asyncio.run(svc._build_holders("ACME"))
+    out, degraded = asyncio.run(svc._build_holders(symbol))
     card = out.shareholder_breakdown
     people = {i.name.split()[0]: (i.percent_ownership, i.value_in_millions) for i in card.top_10_owners.insiders}
     largest = next((i.percent_ownership for i in card.top_10_owners.institutions), None)
@@ -2004,11 +2004,12 @@ def test_the_page_and_the_report_both_say_whose_ratio_they_ask_for(monkeypatch):
 
 #: (ordinary shares, US shares) in millions: the companies' own count in their papers of 2026, beside the one
 #: FMP's market value of January 1, 2027 stands for. UMC's: its profit of Q3 2026 over that per share.
+#: Lufax's: the one in FMP's float row, because its market value still stood for the US shares of before.
 COUNTED = {
     "ASX": (4_447.0, 2_207.6), "HMC": (3_892.6, 1_297.7), "ITUB": (11_022.3, 11_022.0),
     "MFG": (2_489.8, 12_189.8), "MUFG": (11_867.7, 11_349.4), "NIO": (2_501.2, 2_405.5),
     "NTES": (3_192.1, 638.7), "PDD": (5_693.6, 1_423.4), "TAK": (1_579.8, 3_178.2),
-    "TCOM": (629.7, 656.1), "UMC": (12_447.0, 2_494.4)}
+    "TCOM": (629.7, 656.1), "UMC": (12_447.0, 2_494.4), "LU": (1_733.4, 86.67)}
 
 
 def test_every_number_written_down_fits_the_companys_own_count():

@@ -13,7 +13,8 @@ Another page said 77.44%, on a float row that knew less than half of the company
   on a float row that counts far fewer shares than the company's market value does.
 * `ownership_scale` keeps the ownership percentages on the company's own count (2026-12-31).
 * Where FMP counts a foreign company's float in other shares than the company, every reader gets the
-  row in one unit, or without a float (`_in_one_unit`, 2027-01-01).
+  row in one unit, or without a float (`_in_one_unit`, 2027-01-01). Where both of the row's counts are
+  too low by what one US share stands for, every reader gets both right (`counts_in_full`, 2027-01-01).
 * Where FMP's row of the US share overlooks a large owner, the percentage is the home listing's
   (`_as_at_home`, 2027-01-01). Every reader asks FMP through `read_float_row`, which knows them.
 * Where FMP counts a foreign company's US shares wrong, every reader gets the float on the count that
@@ -31,10 +32,12 @@ import math
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from typing import Any, Dict, Mapping, NamedTuple, Optional, Tuple
 
 from app.integrations.fmp import FMPClient
 from app.services.company_shares_service import get_company_shares_service
+from app.utils.depositary_shares import RATIO_CHANGES
 from app.utils.share_classes import row_count, shares_beside_cap
 
 __all__ = [
@@ -43,7 +46,9 @@ __all__ = [
     "OLD_SHARE_COUNT",
     "company_count",
     "counts_far_fewer",
+    "counts_in_full",
     "filed_count",
+    "filed_percentages",
     "float_problem",
     "float_row_problem",
     "newest_float_row",
@@ -113,6 +118,27 @@ _FLOAT_UNITS: Dict[str, Tuple[float, float]] = {
 #: Neither of the two this near, in points: nobody knows, so no float. Zhihu's is 33.3% or 99.9%, and
 #: 58% in Hong Kong.
 _FLOAT_NEAR = 15.0
+#: US shares whose row has the right percentage and two counts that are too low: FMP divided the free shares
+#: and the total by what one US share stands for once more than it should, at TAL twice more. TAL read "Free
+#: Float 51.1M" of its 608.5M US shares, and nine times the short interest there is (2027-01-01).
+#: (too low by this, the US shares there are: by the annual report of 2026 the ordinary shares ÷ those one US
+#: share stands for, the free ones in percent on that day). FMP's count behind the market value agrees with
+#: each, to a tenth. Which of the two a total is, that count tells: it follows a split and new shares, and the
+#: report does not. Whether the free shares have the fault of the total, the percentage of that day tells.
+#: Never add one without the company's own paper: FMP's two counts alone do not tell. At Lufax the row was the
+#: right one, and the market value ten times too high. And a class that is not listed is missing rightly.
+_ROW_COUNTS_TOO_LOW: Dict[str, Tuple[float, float, float]] = {
+    "AMBR": (5.0, 471_376_257 / 5, 19.0),
+    "GMTL": (5.0, 194_807_981 / 5, 41.8),
+    "NBP": (2.3, 265_377_891 / 2.3, 83.8),
+    "NTZ": (5.0, 55_073_045 / 5, 42.4),
+    "TAL": (9.0, 184_478_272 * 3, 75.6),
+}
+#: A total more than this many times off, as it stands and put right, is one nobody knows: neither count is
+#: shown. Far enough from 2.3, the least of the numbers above, that no total can be taken for both. The free
+#: shares are held against the percentage of that day the same way.
+_TOTAL_NEAR = 1.3
+
 #: A US share that trades over the counter: five letters, the last one Y, as only three listed companies
 #: have them. Nothing FMP sends tells its ratio, and most are a part of one ordinary share. Where at
 #: most half of the company is free, only 138 of 365 agree with the row of the ordinary share itself
@@ -291,10 +317,68 @@ def _percent_at_home(key: str) -> Optional[float]:
     return known.percent if 0 <= time.time() - known.read_at < _STANDS_IN_SECONDS else None
 
 
+def _as_count(shares: float) -> Optional[int]:
+    return round(shares) if math.isfinite(shares) else None
+
+
+def _put_right(key: str, row: Dict[str, Any], company: Optional[float] = None) -> Dict[str, Any]:
+    """FMP's ``row`` as every reader gets it: a copy where something in it is wrong, else the same object.
+    Twice changes nothing: a page's stored row comes back here."""
+    row = counts_in_full(key, row, company)
+    for repair in (_in_one_unit, _as_at_home, _in_us_shares):
+        row = repair(key, row)
+    return row
+
+
+def counts_in_full(symbol: Any, row: Dict[str, Any], company: Optional[float] = None) -> Dict[str, Any]:
+    """``row`` of a company in `_ROW_COUNTS_TOO_LOW` with both of its counts in full, as a copy; the same
+    object where FMP has put it right, and at every other company but one whose US share has changed
+    (`_in_us_shares`: its row can be of before). ``company``: as in `newest_float_row`.
+
+    Where the total fits neither, nobody knows what the row counts, and it has no counts. Nor where FMP's
+    count of today is itself so many times the paper's: then that one can be wrong. The free shares
+    are put right with it only where they then are about as much of the company as on that day. Else FMP can
+    have put them right already, and the row has none. Nor has one with the right total whose free shares
+    would fit that day if they were too low still. The percentage tells nothing: FMP works it out of the two."""
+    key = _key(symbol)
+    if key not in _ROW_COUNTS_TOO_LOW:
+        whole = get_company_shares_service().peek(key)
+        return row if whole is None or whole.changed is None else _in_us_shares(key, row)
+    times, by_paper, percent = _ROW_COUNTS_TOO_LOW[key]
+    there = company or get_company_shares_service().last_count(key) or by_paper
+    total, sent = (_positive(row.get(k)) or 0.0 for k in ("outstandingShares", "floatShares"))
+    if not total and not sent:
+        return row
+    factor = next((n for n in (1.0, times) if _about(total * n, there)), None)
+    if factor is None or (factor == times and _about(there, by_paper * times)):
+        _say_unknown(key, str(row.get("outstandingShares")), str(row.get("floatShares")))
+        return {**row, "outstandingShares": None, "floatShares": None}
+    total, free = total * factor, sent * factor
+    usual = total * percent / 100
+    if free > total or (sent and not _about(free, usual) and (factor == times or _about(sent * times, usual))):
+        _say_unknown(key, str(row.get("outstandingShares")), str(row.get("floatShares")))
+        return {**row, "outstandingShares": _as_count(total), "floatShares": None, "freeFloat": None}
+    if factor == 1.0:
+        return row
+    return {**row, "outstandingShares": _as_count(total), "floatShares": _as_count(free) if free else None}
+
+
+def _about(count: float, expected: float) -> bool:
+    return expected / _TOTAL_NEAR < count < expected * _TOTAL_NEAR
+
+
+@lru_cache(maxsize=100)
+def _say_unknown(key: str, total: str, free: str) -> None:
+    """Once for each row: every page that is opened asks."""
+    logger.warning("[float-counts-unknown] %s: FMP's row counts %s shares and %s free ones. Nobody can tell which of "
+                   "the two is right and which %s times too low, so what is not known is not shown. Look the "
+                   "company up again and put _ROW_COUNTS_TOO_LOW right", key, total, free,
+                   _ROW_COUNTS_TOO_LOW[key][0])
+
+
 def _in_one_unit(key: str, row: Dict[str, Any]) -> Dict[str, Any]:
     """``row`` with its float counted in the same shares as the company, as a copy, or without a float
-    where nobody can tell; the same object when nothing speaks against it. Twice changes nothing: a
-    page's stored row comes back here."""
+    where nobody can tell; the same object when nothing speaks against it."""
     percent = _positive(row.get("freeFloat"))
     if percent is None:
         return row
@@ -310,7 +394,7 @@ def _in_one_unit(key: str, row: Dict[str, Any]) -> Dict[str, Any]:
         return row
     free = _positive(row.get("floatShares"))
     return {**row, "freeFloat": min(percent * times, 100.0),
-            "floatShares": round(free * times) if free is not None else None}
+            "floatShares": _as_count(free * times) if free is not None else None}
 
 
 def _as_at_home(key: str, row: Dict[str, Any]) -> Dict[str, Any]:
@@ -332,7 +416,8 @@ def _as_at_home(key: str, row: Dict[str, Any]) -> Dict[str, Any]:
     if told == percent:
         return row
     return {**row, "freeFloat": told,
-            "floatShares": round(free * told / percent) if free is not None and percent is not None else None}
+            "floatShares": (_as_count(free * told / percent)
+                            if free is not None and percent is not None else None)}
 
 
 def _in_us_shares(key: str, row: Dict[str, Any]) -> Dict[str, Any]:
@@ -341,7 +426,7 @@ def _in_us_shares(key: str, row: Dict[str, Any]) -> Dict[str, Any]:
     Sumitomo Mitsui's 99.95% were 3.87B of 7.58B shares, beside the 6.38B there are. Four companies
     are the other way round (`_FLOAT_COUNTS_US_SHARES`)."""
     whole, counted = get_company_shares_service().peek(key), row.get("outstandingShares")
-    if whole is None or not whole.us_shares or not row or (
+    if whole is None or not whole.us_shares or not row or whole.already_in(counted) or (
             same_count(counted, whole.total) and not whole.describes(counted)):
         return row
     free, percent = _positive(row.get("floatShares")), _positive(row.get("freeFloat"))
@@ -351,15 +436,16 @@ def _in_us_shares(key: str, row: Dict[str, Any]) -> Dict[str, Any]:
         round(whole.total * percent / 100) if percent is not None and percent <= 100 else None)}
 
 
-def newest_float_row(symbol: Any, row: Any = None) -> Dict[str, Any]:
+def newest_float_row(symbol: Any, row: Any = None, company: Optional[float] = None) -> Dict[str, Any]:
     """The newest shares-float row known for ``symbol``: the caller's own ``row`` (which can come
-    out of a day-old bundle), or one another screen has read since. Remembers ``row``.
+    out of a day-old bundle), or one another screen has read since. Remembers ``row``. ``company``: its
+    `company_count`, from a caller that has not asked `CompanySharesService` about it.
 
     Another screen's row wins only when both are dated and its date is later, or when the caller
     has no float at all (a failed read). A failed, empty or zero float is never remembered."""
     key = _key(symbol)
     mine = row if isinstance(row, dict) else {}
-    return _in_us_shares(key, _as_at_home(key, _in_one_unit(key, _newest(key, mine)))) if key else mine
+    return _put_right(key, _newest(key, mine), company) if key else mine
 
 
 def _newest(key: str, mine: Dict[str, Any]) -> Dict[str, Any]:
@@ -384,7 +470,7 @@ def remembered_float_row(symbol: Any, max_age_seconds: float) -> Optional[Dict[s
     ``max_age_seconds``; else None, and the caller reads FMP."""
     key = _key(symbol)
     row = _remembered(key, max_age_seconds)
-    return None if row is None else _in_us_shares(key, _as_at_home(key, _in_one_unit(key, row)))
+    return None if row is None else _put_right(key, row)
 
 
 def _remembered(key: str, max_age_seconds: float) -> Optional[Dict[str, Any]]:
@@ -427,6 +513,36 @@ def filed_count(summary: Any) -> Tuple[Optional[float], Optional[str]]:
     row = summary[0] if isinstance(summary, (list, tuple)) and summary else summary
     row = row if isinstance(row, dict) else {}
     return ownership_count(row.get("numberOf13Fshares"), row.get("ownershipPercent")), row.get("date")
+
+
+def filed_percentages(symbol: Any, rows: Any) -> Any:
+    """FMP's 13F ``rows`` (a quarter's summary, its list of holders) of a company whose US share has changed
+    (`RATIO_CHANGES`). FMP divides by a count of its own. Where that is not one of the row's day, the percentage is
+    worked out again: the filed shares over the US shares there were then. Every other company's as they came.
+
+    Lufax's funds held "137.6%" of a twentieth of it, and the page, which divided the shares of September by the
+    tenth there are today, said 68.8% for 6.9% (2027-01-02). While nobody knows how many there are (SEC cannot be
+    read, or FMP's own count is near none it can have) no percentage is known, and there is no total of the filed
+    shares either: a reader would work one out of it."""
+    change = RATIO_CHANGES.get(_key(symbol))
+    if change is None:
+        return rows
+    if isinstance(rows, (list, tuple)):
+        return [filed_percentages(symbol, row) for row in rows]
+    if not isinstance(rows, dict):
+        return rows
+    whole, day = get_company_shares_service().peek(symbol), rows.get("date")
+    # That of the quarter before is FMP's too, and nothing beside it says how many shares it was.
+    right: Dict[str, Optional[float]] = {"lastOwnershipPercent": None}
+    if whole is None or whole.changed is None or not isinstance(day, str):
+        right.update(dict.fromkeys(("ownershipPercent", "ownership", "numberOf13Fshares")))
+    else:
+        then = change.since / change.before if day < change.day.isoformat() else 1.0
+        for percent, shares in (("ownershipPercent", "numberOf13Fshares"), ("ownership", "sharesNumber")):
+            held = _positive(rows.get(shares))
+            if whole.unit(ownership_count(held, rows.get(percent))) != then:
+                right[percent] = round(held / (whole.total * then) * 100, 4) if held else None
+    return {**rows, **{key: value for key, value in right.items() if key in rows}}
 
 
 def same_count(counted: Any, company: Any) -> bool:

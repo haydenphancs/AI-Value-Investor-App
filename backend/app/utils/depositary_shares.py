@@ -17,6 +17,10 @@ low, and FMP can know of a large buyback first. `judge_us_shares` wants a second
 caller must still rule out that the ADS itself was split since the cover (`changed_since`): a ratio
 that really went from 10 to 100 looks exactly like one applied twice.
 
+One more was wrong, and nothing in the two told (Lufax): the ratio had changed since the report, and
+FMP's count was still the one of before, as the report's is. Such a change is written down here, from
+the company's own announcement (`RATIO_CHANGES`).
+
 Pure: stdlib only, no I/O.
 """
 
@@ -27,7 +31,7 @@ import math
 import re
 from datetime import date, timedelta
 from fractions import Fraction
-from typing import Any, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from app.utils.share_classes import (
     CountedClass,
@@ -41,13 +45,18 @@ __all__ = [
     "CONVERTED_TWICE",
     "NO_COUNT_THEN",
     "NO_STATEMENT",
+    "RATIO_CHANGED",
+    "RATIO_CHANGES",
+    "RatioChange",
     "US_SHARE_REPAIRS",
     "ads_titles",
     "changed_since",
+    "history_on_ratio_of_today",
     "judge_us_shares",
     "may_be_ads",
     "one_for_one",
     "ratio_in_document",
+    "ratio_of_today",
     "shares_per_ads",
     "statement_is_recent",
 ]
@@ -263,6 +272,81 @@ def ratio_in_document(document: Any) -> Optional[float]:
     return shares_per_ads(text[:end.start() + _FIRST_PAGE_REST] if end else text)
 
 
+# ── …and since the filing ──────────────────────────────────────────────
+
+
+class RatioChange(NamedTuple):
+    """One ADS stood for ``before`` ordinary shares, and since ``day`` it has stood for ``since`` of them.
+    ``looked_up``: when somebody saw that it still did. A later split of the ADS ends it."""
+
+    before: float
+    since: float
+    day: date
+    looked_up: date
+
+
+#: The companies whose ratio has changed since their newest annual report, each by its own
+#: announcement. For the US share that is a split; the ordinary shares stay. The report prints the
+#: ratio of before until the next one, up to 16 months, and while FMP's count is the one of before as
+#: well, the two agree on a wrong value. Lufax: $6.34B for $634M ten weeks after the change (announced in its
+#: 6-K of 2026-09-30, and its circular of 2026-11-27 says twenty).
+#: Never add one for how its number looks. An entry does no harm once FMP is right. The new ratio belongs
+#: into `_insider_common._ADS_KNOWN` too: the prices insiders filed can still tell the one of before. FMP had
+#: Lufax's dividends per share of 2022 to 2024 on today's US share when they were read (2027-01-02). Look at
+#: another company's first: nothing puts those right.
+#: The rules tell FMP's figures of before and since apart by how far they are from each other: a change of less
+#: than four times, or to fewer ordinary shares, needs others first (a test asks).
+RATIO_CHANGES: Dict[str, RatioChange] = {
+    "LU": RatioChange(2.0, 20.0, date(2026, 10, 23), date(2027, 1, 1)),
+}
+#: How far the price may have moved besides, in a step that is taken for the change (a logarithm): by more
+#: than half. Lufax's earlier change, of December 2023, was one of four times, and is further away than that.
+_STEP_NEAR = math.log(1.6)
+
+
+def ratio_of_today(
+    symbol: Any, printed: Optional[float], day: Optional[date],
+) -> Tuple[Optional[float], Optional[RatioChange]]:
+    """(the ordinary shares one ADS stands for now, the change that made it so) for a filing that prints
+    ``printed`` and counts the shares of ``day``. The next one can still print the number of before
+    (Mizuho's has for years), or none; one that prints the new number has looked it up itself. The change
+    is None where none is known, and beside a third number: then there was another."""
+    change = RATIO_CHANGES.get(symbol_key(symbol))
+    if change is None or printed not in (None, change.before, change.since):
+        return printed, None
+    if printed == change.since and day is not None:
+        change = change._replace(looked_up=max(day, change.looked_up))
+    return change.since, change
+
+
+def history_on_ratio_of_today(
+    whole: Optional[WholeCount], closes: Dict[str, float], caps: Dict[str, float],
+    price: Optional[float],
+) -> Tuple[Dict[str, float], Dict[str, float]]:
+    """FMP's past ``closes`` and market ``caps`` ({yyyy-MM-dd: value}) of a company with ``whole.changed``, as
+    if its US share had always stood for what it does today; every other company's as they came. ``price``:
+    today's, in their currency.
+
+    FMP had restated Lufax's closes ten weeks after the change. It need not have its caps, nor be as quick the
+    next time, or have the change on its day. The closes show it: going back from today's price, a step of as
+    many times as the ratio changed is the change, and is taken out of every close before it. No share moves
+    that far from one day to the next. Cap ÷ close then is the count a cap was struck on. That of a day without
+    a close is left out: nobody can tell."""
+    if whole is None or whole.changed is None:
+        return closes, caps
+    before, since = whole.changed
+    times = since / before
+    right: Dict[str, float] = {}
+    steps, newer = 0, price
+    for day in sorted(closes, reverse=True):
+        moved = math.log(newer / closes[day]) if newer else 0.0
+        steps += next((n for n in (1, -1) if abs(moved - n * math.log(times)) < _STEP_NEAR), 0)
+        right[day], newer = closes[day] * times ** steps, closes[day]
+    return right, {
+        day: cap / times ** round(math.log(cap / right[day] / whole.total) / math.log(times))
+        for day, cap in caps.items() if day in right}
+
+
 # ── The judgement ──────────────────────────────────────────────────────
 
 #: FMP's count stands while it is within a tenth of the paper's: the paper can be a year old.
@@ -290,8 +374,9 @@ _STATEMENT_MAX_AGE = timedelta(days=300)
 CONVERTED_TWICE = "ads_ratio_applied_twice"
 _ORDINARY_COUNTED = "ordinary_shares_counted"
 _US_SHARES_MISSING = "us_shares_missing"
+RATIO_CHANGED = "ads_ratio_changed"
 #: The verdicts that give a company another count of US shares; it can be lower than FMP's.
-US_SHARE_REPAIRS = frozenset({CONVERTED_TWICE, _ORDINARY_COUNTED, _US_SHARES_MISSING})
+US_SHARE_REPAIRS = frozenset({CONVERTED_TWICE, _ORDINARY_COUNTED, _US_SHARES_MISSING, RATIO_CHANGED})
 #: The answer hangs on the newest quarterly count, and the caller had none.
 NO_STATEMENT = "no_statement"
 #: The answer hangs on FMP's count for the quarter the cover was made in.
@@ -334,11 +419,12 @@ def judge_us_shares(
     today: date,
     statement: Optional[float] = None,
     then: Optional[float] = None,
+    change: Optional[RatioChange] = None,
 ) -> Verdict:
     """Whether ``listed``, FMP's count of a company's US shares, is wrong by the company's paper.
 
-    ``ratio``: ordinary shares per ADS. ``statement``: the newest quarterly count, None when nobody
-    has a recent one; `NO_STATEMENT` is the reason when, and only when, the answer hangs on it.
+    ``ratio`` and ``change``: `ratio_of_today`. ``statement``: the newest quarterly count, None when
+    nobody has a recent one; `NO_STATEMENT` is the reason when, and only when, the answer hangs on it.
     ``then``: FMP's count for the cover's own quarter (0: it has none), and `NO_COUNT_THEN` likewise."""
     if page.ordinary is None:
         return Verdict(None, "no_ordinary_count")
@@ -348,7 +434,15 @@ def judge_us_shares(
         return Verdict(None, "cover_too_old")
     paper = page.ordinary / ratio
     short = paper / listed
-    if 1 / _OFF < short < _OFF:
+    agree = 1 / _OFF < short < _OFF
+    if change is not None:
+        # Whichever of its counts FMP has: its other rows can be on another one, so the company keeps a
+        # verdict. Today's count stands where FMP has it, like everywhere.
+        whole = WholeCount(
+            listed=listed, classes=(CountedClass(shares=listed if agree else paper, matched=False),),
+            us_shares=True, eps_off=True, changed=(change.before, change.since))
+        return Verdict(whole, RATIO_CHANGED) if whole.stands_for(listed) else Verdict(None, "no_ratio_fits")
+    if agree:
         return Verdict(None, "us_shares_agree")
 
     def repair(reason: str) -> Verdict:

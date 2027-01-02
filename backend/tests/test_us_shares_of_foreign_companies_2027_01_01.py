@@ -501,7 +501,7 @@ async def test_what_an_earlier_rule_said_of_a_foreign_company_is_asked_again(mon
 
 @pytest.mark.asyncio
 async def test_every_company_measured_reads_as_it_should(monkeypatch):
-    """All the way from FMP's row and the company's cover page: 27 get their own count, and the row
+    """All the way from FMP's row and the company's cover page: 28 get their own count, and the row
     of every other one is handed on untouched, Toyota's and Alibaba's among them."""
     data, moved = recorded("recorded_us_shares_2027_01_01"), {}
     for symbol, (listed, ordinary, ratio, day, stated) in data["companies"].items():
@@ -519,7 +519,7 @@ async def test_every_company_measured_reads_as_it_should(monkeypatch):
         if rows.profile is not sent:
             moved[symbol] = [round(rows.profile["marketCap"] / 8.0), service._records[symbol].reason]
     assert moved == {s: [pytest.approx(count, abs=1), reason] for s, (count, reason) in data["repaired"].items()}
-    assert len(moved) == 27 and not {"TM", "BABA", "PDD", "LEGN", "LI", "NIO", "SONY", "MUFG"} & set(moved)
+    assert len(moved) == 28 and not {"TM", "BABA", "PDD", "LEGN", "LI", "NIO", "SONY", "MUFG"} & set(moved)
 
 
 # ── the first part of a report, by the app's own SEC client ─────────────────

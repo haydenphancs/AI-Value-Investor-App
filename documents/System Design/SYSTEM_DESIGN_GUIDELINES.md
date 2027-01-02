@@ -2321,6 +2321,61 @@ like a class left out:
   FMP can be the one that is up to date: Toyota bought back a tenth of its shares within months of its
   annual report, and a quarterly count is an average that lags. Over 1.5 a real split of the ADS is as
   likely. (The 27th is Hesai, one ADS for one share, where the older rule finds a class left out.)
+- **When the ratio has changed since the filing (`RATIO_CHANGES`, `RULE_VERSION` 5).** For the US share that is
+  a split. The annual report prints the ratio of before until the next one, up to 16 months, and while FMP's
+  count is the one of before as well, the two agree on a wrong value. Lufax, the 28th of the 352, read $6.34B
+  for $634M ten weeks after its US share had become twenty ordinary ones instead of two. Nothing in the two
+  tells. So such a change is written down by hand, from the company's own announcement (Lufax's 6-K of
+  2026-09-30), with its day and the day somebody looked up that it still holds. The ordinary shares of the paper are
+  then divided by the new ratio, also where the next report still prints the old number, none, or no line for
+  the US share (`ratio_of_today`); a third number ends the entry. The second sign is what FMP's count is near
+  to (`WholeCount.unit`, reason `ads_ratio_changed`): the US shares of before, the ordinary shares, today's, or
+  one converted twice, by the new number or by the old and the new (half of today's). It may be a third off, for
+  FMP's price and its market value can be of two moments (5% apart was seen), and the five are at least twice
+  apart. Half of today's only 1.15 times up: what Lufax really had before 2024 is two thirds of today's. A count
+  near to none of them stands, as everywhere.
+  The prices (next point) are judged from the day of the look-up on, or from a report's own day once it prints
+  the new number: the change itself is no split nobody knows of, another one is.
+  Never add one for how a number looks, and write the new ratio down in `_ADS_KNOWN` too, with the same day, or
+  the insiders can be counted in the one of before. A change of less than four times, or to fewer ordinary
+  shares, needs other rules first. (A test asks for both.)
+  *FMP can put its figures right one by one.* So the company keeps its verdict once FMP's own count is right
+  (`WholeCount.changed`, `stands_for`): its market value is FMP's then, and every other figure is measured. Once
+  FMP's own count has become another of the five, the paper and the prices are read again, a day after the last
+  time at the earliest (`_Record.covers`). Mostly that is the correction. But after one more change FMP's right
+  count is one of the five too, and taken for a slip it was $1.27B for $634M, for a month.
+  - *The counts in its statements* are of the same five kinds, and not all of one. Their size tells which. Two
+    pairs are only twice apart: the US shares of before and the ordinary ones, half of today's and today's. There
+    the border is 1.15 times the lower one, for Lufax never had fewer shares than 1.27 times half its most, and
+    the count they are held against can be FMP's own, a tenth off the last report's. (Held to within a tenth of
+    that one, some quarters were put right and some not, and the card read "+106.55%" for +3.27%.) All are
+    brought to today's US shares (`own_count`). So the change does not
+    show on the payout card, and the 587M shares it issued in 2024 do. Ten weeks after the change FMP had them
+    all on today's, but for three of the last eight quarters, which were converted twice: 4.3M for 86.7M, and
+    the card read "share count -94.84%" for +3.28%. They are put right before the card looks for one-quarter
+    slips of FMP's (`_judge_share_counts`), each with its earnings per share. Else a right quarter between two
+    wrong ones is the slip, unless those earnings agree with its count to 2%, and they come in steps of 0.20.
+    A quarter without a count has its earnings put right by the count they say, and the card's estimate of a
+    newest one is worked out of them, as at every company.
+  - *Its past closes and market values*, on that card (`history_on_ratio_of_today`). FMP has restated Lufax's
+    closes. Nobody has read its past market values, or knows how the next change will look. But no share moves
+    tenfold in a day. So going back from today's price (the price itself, never the market value over the
+    shares), each such step is the change, whatever day it is on, and is taken out of every close before it.
+    Over that day's close a past market value counts about as many shares as there are, or ten times as many or
+    as few. One without a close is left out, and the card takes today's. A card built while the prices could not
+    be read is not kept.
+  - *The multiples* in its trailing rows: below.
+  - *What the funds filed*: "A fund's percentage of a company whose US share has changed", further below.
+
+  *While nobody knows how many US shares there are* (SEC could not be read yet, or FMP's count of today is near
+  none of the five) nothing can be measured by them. The market value is FMP's then, as at every company. But no
+  quarter of the payout card has a share count, and the funds have no percentage: FMP's own said "-94.84%" and, by
+  way of the page, 68.8%. A page built while SEC could not be read is not kept.
+
+  The P/E stays with the earnings beside it, and the report leaves the past multiples out (`eps_off`), as at the
+  19 converted twice: Lufax's earnings per share are twenty times too large in the same three quarters. Its
+  dividends per share are right, since FMP works them out from the count of the year. A company whose yearly
+  counts are of before needs that looked at before it gets an entry.
 - **Never after a split.** A ratio that really went from 10 to 100 since the cover looks exactly like one
   applied twice. So the ADS's price history since that day is read before every repair (`changed_since`).
   A split in it, a jump nobody has written down yet, or no history: FMP's figure stands.
@@ -2353,7 +2408,8 @@ like a class left out:
   - *Who is asked.* Foreign companies (`may_be_ads`) whose count makes a step of 1.15 among the ten newest
     quarters or years, up to five stretches. For the two newest days of each that reports can speak for, the
     one that closes the quarter or year and the newest one filed before it began, side by side. What a report
-    says is kept until the next restart. A card waits six seconds for it.
+    says is kept until the next restart. A card waits six seconds for it. Not Lufax: none of its reports says
+    what its US share stands for today, and `own_count` puts its quarters right.
   - *While SEC does not answer* the card is degraded `share_count_check`: served as FMP sent it, kept in
     memory for a minute, never stored, and a good stored one goes on being shown. The paid report leaves the
     section out, and the chat says that the counts could not be checked. A market value that stands on the
@@ -2366,6 +2422,18 @@ like a class left out:
     right. Sumitomo Mitsui's is the price in Tokyo times the shares there; its P/E of 13.8 stands beside the
     wrong profile (moved with it, it would read 11.6).
   - *A count converted twice.* None of those 19 trades at home: the row follows the profile.
+  - *What a US share stood for until lately.* That tells nothing either: Lufax trades in Hong Kong as well, and
+    FMP can put one of its rows right before the other. (On 2027-01-02 its trailing rows were right, in Hong
+    Kong dollars, and the profile ten times too high.) So the market value in the key-metrics row is measured
+    (`_factor_after_change`). It is today's, ten times that or twenty times, far enough apart for a rough
+    exchange rate. A little off one of them, more than that table can be, it is in Hong Kong dollars or of
+    another day, and the rough rate itself puts it right. The multiples are left out without the statements,
+    which name the currency, without a market value in the row, and wherever the two rows do not show that they
+    rest on one (`_one_cap`). They can say it twice: the P/FCF times the free cash flow yield is 1, and the P/S
+    times the sales, which are the enterprise value over its multiple, is that market value. Both are true to
+    the last digit in 115 pairs of FMP's yearly rows, of 23 companies (but for NuScale's sales, beside a value
+    the app had repaired itself), and in the one trailing pair that was read, Lufax's own. FMP sends 0 for a figure it does not have, as a bank's P/FCF, so
+    either is enough, and one that says otherwise is too.
   - *Shares left out.* That tells nothing. BeOne's are missing in Shanghai too, where the share is a fifth
     dearer; Hesai's and Pony AI's are not missing in Hong Kong; and a cap from there can come in Hong Kong
     dollars, as Alibaba's of 2026-10-09. Such a row has to be measured, or its multiples are left out.
@@ -2409,14 +2477,15 @@ like a class left out:
   sign (Silence Therapeutics, Zai Lab). The payout card's share line of two companies, where a count jumps
   and no report says which shares it was: Tuniu (FMP has restated the older counts for another US share) and
   Super Hi (its filing counts shares held for the staff, which FMP leaves out). The earnings per share FMP
-  sends: those of the 19, and BeOne's, 13 times too high in three of four quarters. Lists are right once
-  somebody has opened the company; peers, themes and medians keep FMP's cap. One way to a wrong repair is
-  left: a company that reports twice a year and cancelled 13% of its shares or more since, when FMP knows
-  first. Its cover and its newest statement then agree on the old count.
+  sends: those of the 19, Lufax's in three quarters, and BeOne's, 13 times too high in three of four. Lists
+  are right once somebody has opened the company; peers, themes and medians keep FMP's cap. One way to a
+  wrong repair is left: a company that reports twice a year and cancelled 13% of its shares or more since,
+  when FMP knows first. Its cover and its newest statement then agree on the old count.
 
 Pinned by `tests/test_depositary_shares.py` (the rule),
 `tests/test_us_shares_of_foreign_companies_2027_01_01.py` (the look-up, every reader, and the recorded
-counts of 283 companies, of which exactly these 27 move) and
+counts of 283 companies, of which exactly these 27 and Lufax move),
+`tests/test_lufax_and_tal_2027_01_01.py` (Lufax) and
 `tests/test_share_count_units_2027_01_01.py` (a statement that changes what it counts).
 
 **One free float, one short-interest percentage (2026-12-28, `app/services/free_float.py`).** Home and
@@ -2466,6 +2535,33 @@ nothing. Left as it is: 62 of 7,958 listed rows contradict themselves, their per
 counts. "Insiders" follows the percentage, "Short % of Float" the count (HDFC Bank 99.7% and 33.2%), and the
 row does not say which is right.
 Pinned by `tests/test_share_units_2027_01_01.py`.
+
+**Both counts of a float row can be too low (2027-01-01, `free_float.counts_in_full`).** TAL read "Free Float 51.11M"
+of its 608.5M US shares, and nine times the short interest it has. FMP had divided the free shares and the total
+by what one US share stands for once more than it should, at TAL twice more. Its percentage is right, so nothing
+in the row tells. Found by holding both of FMP's counts, the one behind the market value and the one in the row,
+against the annual reports of 283 foreign companies: at AMBR, GMTL, NBP, NTZ and TAL the first agrees with the
+paper, and the second is the first divided by 5, 5, 2.3, 5 and 9. `_ROW_COUNTS_TOO_LOW` holds that number of
+each, and its US shares by the paper.
+Which of the two a total is, the company's count tells: the one in the caller's own quote (the 15-second poll and
+what stands in for the page ask nobody else), or the one its market value stood on when somebody last asked
+(`CompanySharesService.last_count`), else the paper's, which knows of no reverse split. After one new US share
+for five the right total is the very number that is wrong today. So a row that FMP has put right is left alone.
+FMP can also put only one of the two right. Its percentage does not show that: it is worked out of the two, and
+TAL would be 8.4% free. So the free shares are put right only where they then are about as much of the company as
+on the day the fault was written down (the third number of each). Else FMP can have put them right already, and
+nobody knows them; nor where the total is right and they would fit that day if they were too low still. Then
+"Free Float" and "Insiders" say "—", and "Short % of Float" says "N/A". A total more than 1.3 times off either
+way is one nobody knows, and "Shares Outstanding" says "—" as well. So it does where FMP's count of today is
+itself five or nine times the paper's: the row can be the right one then. The log has each, once for each row:
+`[float-counts-unknown]`. Look the company up again then, and put its entry right.
+The poll takes no other row and puts nothing else in it right, but for the count of a company in
+`RATIO_CHANGES`, whose row can be of before once its market value is right. Every other company's is as it was.
+Never add one without the company's own paper: at Lufax the row was the right one, and the market value ten
+times too high. Left as they are: Petrobras, whose two rows hold a quarter of the count behind its market value,
+and that is one of both classes (what is free of which is a question of its own), and Trinity Biotech (a
+twentieth; its annual report was not read).
+Pinned by `tests/test_lufax_and_tal_2027_01_01.py`.
 
 **What a large owner holds is not free (2027-01-01, `free_float.read_float_row` and `_as_at_home`).** FMP
 counts the US shares of many foreign companies as almost all free, whoever holds them: NetEase read
@@ -2539,6 +2635,24 @@ earnings per share beside them. While that count is not the company's own (a cou
 split nobody could name or still to come, a failed look), the report is delivered and shared with
 nobody (`_share_count_not_confirmed`, the mark `share_splits:unconfirmed`).
 
+**A fund's percentage of a company whose US share has changed (2027-01-02, `free_float.filed_percentages`).**
+What the funds of an ADR filed is restated for no split: the company's count can be the one of before for months,
+and FMP's percentages are right while it is. At Lufax the app's own count was of today by then. The US shares the
+funds held in September stood over a tenth of the number there had been, and the Holders tab said "Institutions
+68.8%" for 6.9%, the largest holder 33.8% for 1.7%. FMP itself said 137.6%, of a twentieth of the US shares there
+were. The day of the change is public and stands in `RATIO_CHANGES`, so nothing has to be guessed: a percentage is
+the filed shares over the US shares there were on the row's own day. FMP's own stands where it has divided by about
+as many (`WholeCount.unit`), for its count can be newer than the company's last report. That comes before any count
+is compared with another, for the largest holders, the quarter's total, the quarter before where that stands in for
+it, and what stands in for the stock page. So it is no matter that the filings of February will count the new US
+shares, or when FMP starts to divide by the right number. A row without shares has no percentage, nor has
+`lastOwnershipPercent`, which does not say of how many shares it is.
+While nobody knows the company's count, or a row does not name its day, its percentages are unknown, and so is the
+total of the filed shares: the tab would work 68.8% out of it again. "Institutions" says "—" then, the chat says
+"percentage of shares unknown", and the list of the largest owners, whose row in the app has no sign for unknown,
+says 0.00% (as it does wherever FMP sends none). The rows of every other company are not touched. Pinned by
+`tests/test_lufax_and_tal_2027_01_01.py`.
+
 **A split of the running quarter is looked for once per stock and trading day (2026-12-31, the owner's
 decision).** The two split look-ups of a Holders build end with the last finished quarter, so somebody
 whose last filing was an award from before a split of last month stood with the old number of shares.
@@ -2602,6 +2716,9 @@ and its count of ordinary shares over FMP's count of US shares. One is not enoug
 20-F of March 2026 still says "two shares", which ended in October 2020. Sumitomo Mitsui (1.2 since October
 1, 2026) is left out, because what FMP counts there is the ordinary shares. (The app's own count is one of
 US shares since the repair in "The US shares of a foreign company", so nothing keeps that number out now.)
+A thirteenth came the same day: Lufax's 20, its ratio since October 23, 2026 (`RATIO_CHANGES`, above). If FMP
+never restates the prices of before, the filed ones of before still say two, and beside the repaired count a
+stake of 0.2% would read 2.0%. Filed prices that do not fit the number leave the amounts out instead.
 
 Each has the day it was looked up, and a split after that day ends it. One of the ADS is known
 (`ads_splits`). One at home, which the ADS does not follow, shows in no price there, but in what people
@@ -12895,6 +13012,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2027-01-01 | Eleven more ADRs have the number of ordinary shares behind one US share written down, with its day and source (§7.1 "Twelve numbers are written down"; `_insider_common._ADS_KNOWN`; Holders payload 16): ASE, Honda, Itaú, Mizuho, MUFG, NIO, NetEase, PDD, Takeda, Trip.com, UMC. A split after that day ends a number: one of the US share, or one at home, seen in what people hold (`_split_at_home`). | Checked on real data of 26 foreign companies: 9 lists were right and 17 empty, because their insiders file no market price. Owner: "Yes, add them". | Ending every number after a year (twelve lists empty on one day, and a split at home unnoticed until then); waiting for a second person to show a split (the first one reads too high meanwhile, and no false one was found); Sumitomo Mitsui's 1.2, whose count at FMP is one of ordinary shares; numbers for five whose lists stay empty with one (ICICI, Petrobras, América Móvil and Telkom file names like "Equity Shares" and "Series B Shares", which these lists do not count; at JD nearly every line counts US shares) |
 | 2027-01-01 | Two figures of foreign companies in the wrong unit (§7.1 "A foreign company's free float is counted in the same shares as the company" and "A line filed with what all its shares were worth gets the price of one"; `free_float._in_one_unit`, `_insider_common.prices_per_share`; Holders payload 17, Overview card 9). "Insiders" and short interest are right for eleven companies whose float FMP counts in other shares (Mizuho reads 0.0%, not 80.0%; CCU 67.4%, not 34.8%), and unknown for Zhihu and for over-the-counter US shares with at most half free. Mizuho's 18 filed lines show $48.16 a share, not $86929.24. | Checked on real data of 26 foreign companies. Owner: "Yes, fix them" | Taking the home listing's row for every company (its percentage can be the wrong one); one factor for all shares traded over the counter (only 138 of 365 agree with the ordinary share's row); leaving the prices as filed |
 | 2027-01-01 | At 43 foreign companies with a large owner the free float's percentage is that of FMP's row of the home listing, and five more have none (§7.1 "What a large owner holds is not free"; `free_float.read_float_row`, `_HOME_LISTING`; Holders payload 18, Overview card 10). NetEase's insiders read 45.2%, not 0.0% | Owner: "Fix those too". FMP's row of the US share calls almost all of it free, whoever holds it | The home listing for everybody with one (wrong at Weibo, ZTO, Kaspi, Cibest and Grifols, and worse than the US row at Bradesco, Cemig and Cresud); the owners' own percentages, written down (old after the next sale, and FMP's row at home moves with it); Honda (shares companies in Japan hold in each other) |
+| 2027-01-01 | Lufax's market value, and the free float of five foreign companies, are no longer off by what one US share stands for (§7.1 "When the ratio has changed since the filing" and "Both counts of a float row can be too low"; `depositary_shares.RATIO_CHANGES`, `RULE_VERSION` 5, `_insider_common._ADS_KNOWN`; `free_float._ROW_COUNTS_TOO_LOW`; no migration, no payload bump: a stored float row is put right on the way out, and a card of Lufax from before lives a day at most). Lufax reads $634M, not $6.34B. TAL's free float is 460.0M shares, not 51.1M, and its short interest a ninth of what it read; AMBR, GMTL, NBP and NTZ had the same fault. Lufax's funds hold 6.9% of it, not 68.8% ("A fund's percentage of a company whose US share has changed"; `free_float.filed_percentages`) | Owner: "Lufax and TAL", and "Yes, check it": its page on FMP's real answers of 2027-01-02, which showed the funds. The rest was seen while the free float of foreign companies was compared with the count behind their market value | Believing one of FMP's two counts wherever they differ by a whole number (at Lufax the float row's is right, at TAL the other); no figure for the two (the companies' own papers give it); dropping Lufax's entry as soon as FMP's own count is right (its multiples, its statements and its past can be of before for longer, each on its own); restating the funds' shares by the split instead (right only while FMP divides by a twentieth or by the shares of before: 68.8% once it divides by today's); working every percentage out again, also FMP's right ones (its count can be newer than the company's last report); FMP's figures while the count could not be confirmed (they are the ones known to be wrong) |
 | 2027-01-01 | A foreign company's market value is built on the US shares its own filing gives: the ordinary shares on the cover ÷ those one US share stands for (§7.1 "The US shares of a foreign company"; `app/utils/depositary_shares.py`; `RULE_VERSION` 4; no migration, no payload bump). Only where FMP's count is a tenth or more off and a second sign agrees, never after a split since the cover. 27 of 352 companies move: YPF $151.1B → $15.1B, Sumitomo Mitsui $165.2B → $139.1B, Telefônica Brasil $39.7B → $19.8B, BeOne $36.8B → $52.3B, and 23 smaller ones. The percentages built on the count, and the free float beside it, move too | Owner: "Yes, build it". Found while the insiders of 26 foreign companies were checked on real data. FMP converts some counts of ordinary shares twice and some not at all | The paper alone (it can be a year old; one page counts its shares ten times too low; FMP knew Toyota's buyback first, hence no repair upward under 1.15 times); FMP's quarterly count alone (it has the same fault at 19 of the 27); a list of companies kept by hand (FMP's mistakes come and go with the filings); FMP's `shares-float` counts (off too, and at four of the 27 its percentage instead); guessing a ratio the paper does not print |
 | 2027-01-01 | The price multiples of those 27 companies rest on the right cap whatever FMP's trailing rows rest on (§7.1 "The trailing rows have a cap of their own", "A multiple of a figure per share can be off by itself"; `share_classes._us_share_factor`, `_per_share_moves`; `market_cap_currency.rough_rate`; Price card payload 16, Health Check payload 15). BeOne: P/E 57.0, P/B 8.99, P/S 7.88, P/FCF 36.4, EV/EBITDA 32.9. Sumitomo Mitsui's stay as FMP sends them (P/E 13.8). The Health Check, Key Statistics and the quote print the repaired P/E, and the payout card's exchange rate comes out of the repaired pair | Seen on the live server the evening the count was repaired. That repair took for granted that the trailing rows have the profile's count: BeOne's P/S, P/FCF and EV/EBITDA went from 15% too low to 21% too high, and Sumitomo Mitsui's right multiples would have read 16% too low | Every row follows the profile (wrong where the company is listed at home); every row that is not converted twice stands (wrong for a company with no other listing); reading the home listing itself (one more FMP request, and FMP does not say which symbol it is); leaving the multiples out (the row shows what it rests on at most of the 27); one fixed tolerance for every exchange rate (the peso moves more in a year, and taking YPF's row on trust would make its P/B ten times too high if it rests on the profile) |
 | 2027-01-01 | The payout card counts one kind of share from its first quarter to its last (§7.1 "A statement can change what it counts"; `app/utils/share_count_units.py`, `company_shares_service.share_factors`; Signal of Confidence payload 27; no migration, no added FMP request). Where a foreign company's own reports prove that FMP's statements count its ordinary shares in some quarters and its US shares in others, all of them are put on US shares, with the figures per share and the market values that stood on the old count. Sumitomo Mitsui reads −3.7% and "Moderate", not +60.5% and "Diluting"; TAL −7.5%, not +178%; Silicon Motion 0.0%, not −75%; Silence Therapeutics +17%, not +251% | Owner: "Repair it". Seen on the live card the evening the market value was repaired: FMP had counted ordinary shares up to 2025 and US shares since | Moving a count wherever its jump looks like the ratio (three times the shares can be three times the shares: an issue, or the quarter of a listing); taking the cover of one report alone (built first and given up after an independent review: a company that really doubled its shares between its quarter and its report looked like a changed unit, and its rise was taken away; the covers from before AND after the quarter tell the two apart); one ratio for the whole card (a split at home changes it: 0.2, 0.6 and now 1.2 at Sumitomo Mitsui); keeping FMP's figures until every quarter is proven (the card could say "Diluting" again from January to June); a list of companies kept by hand (FMP's mistakes come and go with the filings) |

@@ -1135,6 +1135,30 @@ async def test_a_merger_is_still_a_jump(monkeypatch, country):
     assert len(stored) == 1 and (sec.calls == []) is (country == "US")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quarters", [
+    [(866.69, .1)] * 8, [(1_733.38, .05)] * 4 + [(866.69, .1)] * 4, [(866.69, .1)] * 7 + [(86.67, 1)],
+], ids=["US shares of before", "ordinary shares at first", "today's since the change"])
+async def test_a_company_whose_us_share_has_changed_since_its_reports(monkeypatch, quarters):
+    """Lufax: two ordinary shares to a US one in each of its reports, and twenty since October 2026. FMP counts
+    its ordinary shares in one of the years, which the reports prove, and nothing they say fits today's US
+    shares: all eight quarters were blank, which `WholeCount.own_count` has put right already."""
+    reports = tuple(
+        _Report(period, filed, _cover(count, "LU", "two")) for period, filed, count in (
+            ("2025-12-31", "2026-04-20", 1_733_377_784), ("2024-12-31", "2025-04-20", 1_733_377_784),
+            ("2023-12-31", "2024-04-20", 1_146_319_171)))
+    sec = _Reports(*reports, form="20-F")
+    service = install(monkeypatch, sec=sec)
+    card, stored = await _card(monkeypatch, _Company(
+        "LU", "0001816007", "CN", "CNY", 7.0, 7.32, 866_688_892 * 7.32, 1_733_377_784 / 20,
+        tuple((day.isoformat(), *count) for day, count in zip(_ends(2025)[:8], quarters, strict=True)),
+        (("2023-12-31", 573.16, .1, 0.0), ("2024-12-31", 1_440.0, .05, 0.0), ("2025-12-31", 866.69, .1, 0.0)),
+        (.732,) * 7 + (7.32,), reports))
+    assert service.peek("LU").changed == (2.0, 20.0)
+    assert _shares(card) == [86.67] * 8 and card.summary.share_count_change == 0
+    assert card.degraded == [] and len(stored) == 1
+
+
 async def _rows_on_us_shares(symbol, income, ratios, annual, company, counted=None):
     service = payout.SignalOfConfidenceService.__new__(payout.SignalOfConfidenceService)
     return await service._on_us_shares(symbol, income, ratios, annual, company, counted)

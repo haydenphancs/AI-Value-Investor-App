@@ -78,8 +78,8 @@ from app.services._insider_holdings import (
 )
 from app.services.company_shares_service import get_company_shares_service
 from app.services.free_float import (
-    company_count, counts_far_fewer, float_row_problem, newest_float_row, ownership_count,
-    ownership_scale, read_float_row, same_count,
+    company_count, counts_far_fewer, filed_percentages, float_row_problem, newest_float_row,
+    ownership_count, ownership_scale, read_float_row, same_count,
 )
 from app.services.corporate_actions_service import (
     effective_window_for_quarter,
@@ -1268,6 +1268,9 @@ class HoldersService:
             inst_ownership_summary, "Inst ownership summary", {}, critical=True
         )
         inst_quarter_aggregate = _unwrap(inst_quarter_aggregate, "Inst quarter aggregate", None)
+        # Where a US share has changed what it stands for, FMP's percentages are of no number there ever was.
+        institutional_holders, inst_ownership_summary = (
+            filed_percentages(ticker, rows) for rows in (institutional_holders, inst_ownership_summary))
         insider_trading = _settle_insider_window(ticker, insider_trading, degraded)
         insider_roster = _unwrap(insider_roster, "Insider roster", [])
         # `critical=True`: without it a build that got NO price data at all was pinned in
@@ -1418,9 +1421,9 @@ class HoldersService:
         ):
             prior_year, prior_quarter = (data_year, data_quarter - 1) if data_quarter > 1 else (data_year - 1, 4)
             try:
-                prior_summary = await self.fmp.get_institutional_ownership_for_quarter(
+                prior_summary = filed_percentages(ticker, await self.fmp.get_institutional_ownership_for_quarter(
                     ticker, prior_year, prior_quarter, strict=True
-                )
+                ))
             except Exception as e:
                 # A transient failure on the rescue rung leaves the figure at a lower
                 # bound (top-holder sum) or unknown. That is honest to SERVE but not to

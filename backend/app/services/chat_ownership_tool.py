@@ -880,7 +880,10 @@ def _institutions_block(resp: Any, degraded: List[str]) -> Dict[str, Any]:
     if top:
         rows = []
         for inst in top[:8]:
-            text = f"{inst.name}: {_percent(inst.percent_ownership)}% of shares"
+            percent = f"{_percent(inst.percent_ownership)}% of shares"
+            if breakdown.institutions_unknown and not inst.percent_ownership:    # else a true 0.0: a few shares
+                percent = "percentage of shares unknown"
+            text = f"{inst.name}: {percent}"
             value = float(inst.value_in_billions or 0.0)
             if value > 0:
                 text += f", worth {_usd_text(value * 1e9)} at the quarter's end"

@@ -1216,6 +1216,7 @@ _ADS_KNOWN: Dict[str, Tuple[float, str]] = {
     "ASX": (2.0, "2027-01-01"),     # results of Q3 2026 (6-K): NT$6.13 a share, US$0.384 an ADS
     "HMC": (3.0, "2027-01-01"),     # 20-F of March 2026
     "ITUB": (1.0, "2027-01-01"),    # 20-F of 2025: one preferred share
+    "LU": (20.0, "2027-01-01"),     # circular of November 2026. Two until October 23, 2026: its 20-F says so still
     "MFG": (0.2, "2027-01-01"),     # its investor page. The cover of its 20-F still says two (until 2020)
     "MUFG": (1.0, "2027-01-01"),    # 20-F of March 2026
     "NIO": (1.0, "2027-01-01"),     # 20-F of 2025

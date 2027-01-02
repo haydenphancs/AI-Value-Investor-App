@@ -177,24 +177,29 @@ def _page(ordinary, as_of=date(2026, 10, 30)):
     return sc.CoverPage((), frozenset(), as_of, ordinary=ordinary)
 
 
-def _judge(listed, ordinary, ratio, statement=None, as_of=date(2026, 10, 30), then=None):
-    return ads.judge_us_shares(listed=listed, page=_page(ordinary, as_of), ratio=ratio,
-                               today=_TODAY, statement=statement, then=then)
+def _judge(listed, ordinary, ratio, statement=None, as_of=date(2026, 10, 30), then=None, symbol="ONC"):
+    page = _page(ordinary, as_of)
+    ratio, change = ads.ratio_of_today(symbol, ratio, as_of)
+    return ads.judge_us_shares(listed=listed, page=page, ratio=ratio,
+                               today=_TODAY, statement=statement, then=then, change=change)
 
 
 def test_every_company_measured():
-    """27 of the 283 whose paper tells get another count, and every other one keeps FMP's: Toyota,
+    """28 of the 283 whose paper tells get another count, and every other one keeps FMP's: Toyota,
     Alibaba and the rest of the large ones among them."""
     data = recorded("recorded_us_shares_2027_01_01")
     repaired = {}
     for symbol, (listed, ordinary, ratio, day, statement) in data["companies"].items():
         verdict = _judge(listed, ordinary, ratio, statement, date.fromisoformat(day),
-                         data["then"].get(symbol))
+                         data["then"].get(symbol), symbol)
         if verdict.whole is not None:
             repaired[symbol] = [round(verdict.whole.total), verdict.reason]
-    assert repaired == data["repaired"] and (len(repaired), len(data["companies"])) == (27, 283)
+            assert verdict.whole.us_shares, symbol
+            assert verdict.whole.changed == ((2.0, 20.0) if symbol == "LU" else None), symbol
+    assert repaired == data["repaired"] and (len(repaired), len(data["companies"])) == (28, 283)
     assert repaired["ONC"] == [114_226_079, "us_shares_missing"]
     assert repaired["SMFG"] == [6_379_163_567, "ordinary_shares_counted"]
+    assert repaired["LU"] == [86_668_889, "ads_ratio_changed"]
     large = {"TM", "BABA", "SONY", "PDD", "NIO", "LI", "JD", "NTES", "LEGN", "MUFG", "AMX", "UMC"}
     assert large < set(data["companies"]) - set(repaired)
 

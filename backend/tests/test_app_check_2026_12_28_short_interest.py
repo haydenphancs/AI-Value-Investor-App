@@ -383,7 +383,7 @@ async def test_the_ownership_build_uses_the_newest_reading():
 # ── GET /stocks/{ticker}: what the stock page shows while its overview is down ──
 
 
-def _fallback(monkeypatch, profile, row, shares, whole=None):
+def _fallback(monkeypatch, profile, row, shares, whole=None, funds=()):
     from app.api.v1.endpoints import stocks
 
     async def answer(value):
@@ -395,7 +395,7 @@ def _fallback(monkeypatch, profile, row, shares, whole=None):
         get_company_profile = staticmethod(lambda t: answer(dict(profile)))
         get_shares_float = staticmethod(lambda t: answer(row(t) if callable(row) else row))
         get_analyst_estimates = staticmethod(lambda t, **k: answer([]))
-        get_institutional_ownership_summary = staticmethod(lambda t: answer([]))
+        get_institutional_ownership_summary = staticmethod(lambda t: answer(list(funds)))
         get_income_statement = staticmethod(lambda t, **k: answer([]))
 
     class _Plain:

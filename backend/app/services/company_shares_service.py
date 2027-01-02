@@ -63,13 +63,17 @@ from app.utils.depositary_shares import (
     CONVERTED_TWICE,
     NO_COUNT_THEN,
     NO_STATEMENT,
+    RATIO_CHANGED,
+    RATIO_CHANGES,
     US_SHARE_REPAIRS,
+    RatioChange,
     ads_titles,
     changed_since,
     judge_us_shares,
     may_be_ads,
     one_for_one,
     ratio_in_document,
+    ratio_of_today,
     shares_per_ads,
     statement_is_recent,
 )
@@ -108,7 +112,8 @@ _PAGE_ROWS = 1000  # PostgREST's own cap on one answer
 #: 2 (2026-12-28): an old count is also shown for a company with several classes.
 #: 3 (2026-12-30): the listed class is also known when only the page's part about the company names it.
 #: 4 (2027-01-01): the US shares of a foreign company (`depositary_shares`).
-RULE_VERSION = 4
+#: 5 (2027-01-01): what one of them stands for can have changed since the filing (`RATIO_CHANGES`).
+RULE_VERSION = 5
 
 #: A verdict is asked again after this long, or as soon as a newer statement is in hand...
 FRESH_FOR = timedelta(days=30)
@@ -214,9 +219,14 @@ class _Record:
         return -_CLOCK_SKEW <= age < FRESH_FOR and (age < _ASK_AGAIN_AFTER or self.covers(asked))
 
     def covers(self, asked: _Asked) -> bool:
-        """True when the counts it was reached on are those of ``asked``, or newer ones."""
-        same = (self.whole.describes(asked.listed) if self.whole is not None
-                else abs(asked.listed / self.listed - 1) <= _SAME_COUNT)
+        """True when the counts it was reached on are those of ``asked``, or newer ones. Where what a US share
+        stands for has changed FMP can count by another number since. That is looked into once: it is the
+        correction, mostly, or one more change."""
+        if self.whole is None:
+            same = abs(asked.listed / self.listed - 1) <= _SAME_COUNT
+        else:
+            same = self.whole.stands_for(asked.listed) and (
+                self.whole.unit(asked.listed) == self.whole.unit(self.listed))
         dated = asked.period_end is not None and self.period_end is not None
         if asked.foreign:
             # Readers with a statement and without one ask about the same verdict: one newer than its
@@ -311,9 +321,12 @@ def _from_row(row: Any) -> Optional[_Record]:
                 CountedClass(float(c["shares"]), c["matched"] is True, c["symbol"] or None)
                 for c in row["classes"]
             )
+            change = RATIO_CHANGES[_symbol(row["symbol"])] if row["reason"] == RATIO_CHANGED else None
             whole = WholeCount(
                 listed=listed, classes=classes, known=row["known"] is True,
-                us_shares=row["reason"] in US_SHARE_REPAIRS, eps_off=row["reason"] == CONVERTED_TWICE)
+                us_shares=row["reason"] in US_SHARE_REPAIRS,
+                eps_off=row["reason"] in (CONVERTED_TWICE, RATIO_CHANGED),
+                changed=change and (change.before, change.since))
         record = _Record(
             symbol=_symbol(row["symbol"]),
             listed=listed,
@@ -351,6 +364,7 @@ class CompanySharesService:
         self._fmp = fmp
         self.corporate_actions = corporate_actions  # see `corporate_actions_source`
         self._records: Dict[str, _Record] = {}
+        self._listed_last: Dict[str, float] = {}    # FMP's count when each was last asked about
         self._inflight: Dict[str, "asyncio.Task[Optional[_Record]]"] = {}
         self._reading_since: Dict[str, float] = {}
         # Kept apart for the readers that hold a dated statement: what FMP would not say to the
@@ -388,6 +402,18 @@ class CompanySharesService:
         if record is None or record.whole is None or not record.usable(_utcnow()):
             return None
         return record.whole
+
+    def last_count(self, symbol: Any) -> Optional[float]:
+        """The shares ``symbol``'s market cap stood on when somebody last asked: the filing's own where
+        FMP's are wrong, else FMP's. None when nobody has asked yet. No I/O."""
+        sym = _symbol(symbol)
+        record = self._records.get(sym)
+        # Not the verdict's own count: FMP's can have moved since, and the verdict stands for a day.
+        listed = self._listed_last.get(sym)
+        if listed is None and record is not None and record.usable(_utcnow()):
+            listed = record.listed
+        whole = None if listed is None else self._remembered(sym, listed)
+        return listed if whole is None else whole.total
 
     def count_key(self, symbol: Any) -> str:
         """Belongs in the memory key of every answer built on the market cap: it changes once the
@@ -500,6 +526,7 @@ class CompanySharesService:
             return None, True
         if listed is None:
             return self.peek(sym), True  # a row without a price: what is remembered must do
+        self._listed_last[sym] = listed
         record = self._records.get(sym)
         asked = _Asked(listed, statement, period_end,
                        foreign or (record is not None and record.reason in US_SHARE_REPAIRS))
@@ -533,14 +560,14 @@ class CompanySharesService:
                                sym, wait)
             elif not task.cancelled() and task.exception() is None and task.result() is not None:
                 whole = task.result().whole
-                return (whole if whole is not None and whole.describes(listed) else None), True
+                return (whole if whole is not None and whole.stands_for(listed) else None), True
         older, record = self._remembered(sym, listed), self._records.get(sym)
         return older, older is not None or (
             record is not None and record.usable(_utcnow()) and record.covers(asked))
 
     def _remembered(self, sym: str, listed: float) -> Optional[WholeCount]:
         whole = self.peek(sym)
-        return whole if whole is not None and whole.describes(listed) else None
+        return whole if whole is not None and whole.stands_for(listed) else None
 
     async def newest_cover(
         self, symbol: Any, cik: Any, *, wait: float = CHECK_WAIT_SECONDS,
@@ -703,7 +730,8 @@ class CompanySharesService:
         if page is None:
             return Verdict(None, "no_cover_page"), filing, asked
         titles = ads_titles(page, sym)
-        ratio = await self._shares_per_ads(cik, filing, titles) if titles else None
+        printed = await self._shares_per_ads(cik, filing, titles) if titles else None
+        ratio, change = ratio_of_today(sym, printed, page.as_of)
         if ratio is None or one_for_one(ratio):
             # What the page counts is what trades in the US, as far as anyone can tell.
             if asked.foreign:
@@ -713,7 +741,7 @@ class CompanySharesService:
                        else Verdict(None, "no_ads_ratio" if titles else _NOT_AN_ADS))
             if ratio is None or verdict.whole is not None:
                 return verdict, filing, asked
-        verdict, asked = await self._judge_us_shares(sym, asked, page, ratio)
+        verdict, asked = await self._judge_us_shares(sym, asked, page, ratio, change)
         return verdict, filing, asked
 
     async def _judge_classes(
@@ -736,11 +764,13 @@ class CompanySharesService:
                      earlier=history)
 
     async def _judge_us_shares(
-        self, sym: str, asked: _Asked, page: CoverPage, ratio: float,
+        self, sym: str, asked: _Asked, page: CoverPage, ratio: float, change: Optional[RatioChange],
     ) -> Tuple[Verdict, _Asked]:
-        """`depositary_shares.judge_us_shares`, and that the ADS was not split since the cover."""
+        """`depositary_shares.judge_us_shares`, and that the ADS was not split since the cover, or
+        since somebody looked its new ratio up."""
         today = _utcnow().date()
-        rule = partial(judge_us_shares, listed=asked.listed, page=page, ratio=ratio, today=today)
+        rule = partial(judge_us_shares, listed=asked.listed, page=page, ratio=ratio, today=today,
+                       change=change)
         verdict = rule()
         if verdict.reason == NO_COUNT_THEN:
             rule = partial(rule, then=await self._count_of_quarter(sym, page.as_of) or 0.0)
@@ -750,11 +780,12 @@ class CompanySharesService:
             if statement_is_recent(asked.period_end, today):
                 verdict = rule(statement=asked.statement)
         if verdict.whole is not None:
+            since = page.as_of if change is None else change.looked_up
             closes = await corporate_actions_source(self).get_daily_basis_or_none(
-                sym, *window_for_range(page.as_of.isoformat(), today.isoformat()))
+                sym, *window_for_range(since.isoformat(), today.isoformat()))
             if closes is None:
                 raise _NotRead("the price history")
-            changed = changed_since(page.as_of, closes)
+            changed = changed_since(since, closes)
             if changed is not False:
                 verdict = Verdict(None, "split_since_cover" if changed else "no_price_history")
         return verdict, asked

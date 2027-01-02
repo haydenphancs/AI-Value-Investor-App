@@ -53,6 +53,7 @@ from app.integrations.sec_edgar import (
 )
 from app.services.sec_concept_service import get_sec_concept_service
 from app.utils.currency import currency_code
+from app.utils.depositary_shares import RATIO_CHANGES, history_on_ratio_of_today
 from app.utils.inflight import fail_shared_future
 from app.integrations.fmp import FMPNotEntitledException, get_fmp_client
 from app.utils.market_cap_currency import (
@@ -62,7 +63,7 @@ from app.utils.market_cap_currency import (
     trading_currency,
 )
 from app.utils.period_labels import annual_fiscal_year, quarterly_period_label
-from app.utils.share_classes import WholeCount, as_sent, iso_day, newest_statement
+from app.utils.share_classes import WholeCount, as_sent, iso_day, newest_statement, symbol_key
 from app.schemas.signal_of_confidence import (
     AnnualDividendSchema,
     DividendInfoSchema,
@@ -1572,6 +1573,14 @@ class SignalOfConfidenceService:
             )
             mcap_by_date = {d: cap * cap_rate for d, cap in mcap_by_date.items()}
             closes_by_date = {d: close * cap_rate for d, close in closes_by_date.items()}
+        if counted is not None and counted.changed is not None:
+            quarterly_income = [self._on_ratio_of_today(row, counted) for row in quarterly_income]
+            # The price itself, not the cap over the shares: FMP's two can be of two moments.
+            price = _positive_finite(whole.profile, "price")
+            closes_by_date, mcap_by_date = history_on_ratio_of_today(
+                counted, closes_by_date, mcap_by_date, price * cap_rate if price and cap_rate else None)
+            if not traded_closes:
+                degraded.append("market_cap")   # nobody can tell which of its caps are of before
 
         # ONE payer verdict, shared by the bars and the card below, so the two can never
         # disagree again (the card said "no dividend" while the bars charted 1.75%).
@@ -1867,6 +1876,10 @@ class SignalOfConfidenceService:
         The same rows when they count one kind of share, and when nothing proves that they do not. A row
         nobody can tell about has no count and no figure per share then, except for a zero.
         ``checked`` False: the company's reports could not be read this time."""
+        if counted is not None and counted.changed is not None:
+            # None of its reports says what its US share stands for today, so beside years they prove to
+            # differ its quarters would be unknown. `own_count` puts those on today's US shares.
+            return income, ratios, True
         own = counted.own_count if counted is not None else float     # a quarter it puts right is right
         quarters: Dict[Any, Optional[float]] = {}
         for row in income:
@@ -1884,6 +1897,9 @@ class SignalOfConfidenceService:
             ticker, company=company, series=(quarters, years),
             cik=filer or next((row.get("cik") for row in company if row.get("cik")), None),
         )
+        if symbol_key(ticker) in RATIO_CHANGES:
+            # Its size beside the company's count tells which of five a quarter has, and nobody knows that one.
+            by_quarter, by_year = dict.fromkeys(quarters), {}
 
         def on_us_shares(row: Dict[str, Any], factors: Dict[Any, Optional[float]]) -> Dict[str, Any]:
             factor = factors.get(iso_day(row.get("date")), 1.0)
@@ -2585,6 +2601,19 @@ class SignalOfConfidenceService:
             covered += length
             rows.append(dates[i])
         return rows, covered
+
+    @classmethod
+    def _on_ratio_of_today(cls, row: Dict[str, Any], counted: WholeCount) -> Dict[str, Any]:
+        """A quarter's income ``row`` of a company whose US share has changed, its share count and its EPS
+        per US share of today. FMP can divide some quarters once more than others, and `_judge_share_counts`
+        takes such a one, or a right one between two, for an artifact unless the rounded EPS agrees. Without a
+        count the EPS says which it is per: the newest quarter's dot is worked out of it."""
+        sent, eps = _positive_finite(row, "weightedAverageShsOut"), _safe_float(row, "eps")
+        count = sent or cls._eps_implied_shares(row, _SHARES_EPS_ESTIMATE_MIN)
+        if count is None:
+            return row
+        own = counted.own_count(count)
+        return {**row, "weightedAverageShsOut": sent and own, "eps": eps and eps * count / own}
 
     @staticmethod
     def _eps_implied_shares(

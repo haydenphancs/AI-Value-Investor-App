@@ -112,6 +112,16 @@ _DOMESTIC_FORMS = frozenset({"10-Q", "10-K", "10-QT", "10-KT"})
 #: whole count, so a row FMP has already fixed never matches.
 _ROW_TOLERANCE = 0.04
 
+#: Where what a US share stands for has changed, two pairs of the counts FMP can use are only twice apart, by the
+#: old number: the US shares of before and the ordinary ones, and half of today's and today's. There a count this
+#: many times above the lower one is of the higher. Lufax never had more shares than now, and never fewer than 1.27
+#: times half as many (its annual reports since 2020). And the count it is held against can be FMP's, a tenth off.
+_TWICE_APART = 1.15
+#: And there a count of today is taken for the one it is this near to (a logarithm: a third more or less). The
+#: ones FMP can use are at least twice apart. Its price can be 5% away from the one behind its cap, and Hong
+#: Kong dollars read as yuan are 0.16.
+_UNIT_NEAR = 0.3
+
 #: Set on every repaired row: the cap as FMP sent it. It makes a second pass do nothing, and lets
 #: a reader that must pair FMP's own figures find the original. Never sent to the app.
 WHOLE_KEY = "marketCapAsSent"
@@ -492,13 +502,19 @@ class WholeCount:
     ``us_shares``: the count of a foreign company's US shares (`depositary_shares`), one class
     that can be smaller than ``listed``. FMP's figures per share can then be built on the wrong
     count as well, which they never are for a class left out. ``eps_off``: so are the earnings per
-    share in its statements."""
+    share in its statements.
+
+    ``changed``: the ordinary shares one US share stood for before, and since, where that is no longer what
+    the filing says. Then every figure of FMP's can still be of before, one by one, also once its count is
+    right: that the two counts agree ends no such verdict (`stands_for`). Which count a row is built on, its
+    size tells (`unit`)."""
 
     listed: float
     classes: Tuple[CountedClass, ...]
     known: bool = True
     us_shares: bool = False
     eps_off: bool = False
+    changed: Optional[Tuple[float, float]] = None
 
     @property
     def total(self) -> float:
@@ -509,18 +525,51 @@ class WholeCount:
     def own_count(self, count: float) -> float:
         """A share count out of FMP's statements, in this company's US shares. Where the earnings per
         share are off so are these counts, but not in every quarter (RERE: 242M, then 362M for the
-        same 242M): one nearer the right count than the wrong one stands."""
+        same 242M): one nearer the right count than the wrong one stands. Where what a US share stands
+        for has changed there are five kinds, as in `unit`, and its size tells which."""
+        if self.changed is not None:
+            before, since = self.changed
+            old, half = self.total * since / before, self.total / before
+            if count > old * _TWICE_APART:
+                return count / since
+            if count > math.sqrt(old * self.total):
+                return count * before / since
+            if count > half * _TWICE_APART:
+                return count
+            return count * (before if count > math.sqrt(half * self.total / since) else since)
         wrong = self.eps_off and (
             (count < math.sqrt(self.listed * self.total)) == (self.listed < self.total))
         return count * self.total / self.listed if wrong else count
 
+    def unit(self, count: Any) -> Optional[float]:
+        """Where what a US share stands for has changed: what ``count`` counts, as so many times today's US
+        shares. 1.0: those. Else the US shares of before, the ordinary shares, or FMP has divided twice, by the
+        number of today or by both. (Not where a real count of an earlier year can be: see `_TWICE_APART`.) None:
+        nobody knows, and at every other company."""
+        value = _positive(count)
+        if self.changed is None or value is None:
+            return None
+        before, since = self.changed
+        most = math.exp(_UNIT_NEAR)
+        return next((n for n, above in ((1.0, most), (since / before, most), (since, most), (1 / since, most),
+                                        (1 / before, _TWICE_APART))
+                     if 1 / most < value / self.total / n < above), None)
+
     def describes(self, count: Any) -> bool:
         """True when a row built on ``count`` is one FMP left shares out of."""
+        if self.changed is not None:
+            return self.unit(count) not in (None, 1.0)
         return _nearer(count, self.listed, self.total)
 
     def already_in(self, count: Any) -> bool:
         """True when a row built on ``count`` has every class in it already."""
+        if self.changed is not None:
+            return self.unit(count) == 1.0
         return _nearer(count, self.total, self.listed)
+
+    def stands_for(self, count: Any) -> bool:
+        """True while this is the answer for a company that FMP counts ``count`` shares of."""
+        return self.describes(count) or (self.changed is not None and self.already_in(count))
 
     def shares(self, count: float) -> Optional[float]:
         """All the shares, for a row whose own count is ``count`` (`describes` it first)."""
@@ -1028,6 +1077,42 @@ def _us_share_factor(
     return 1.0 if factor is not None and abs(factor - 1) <= _ROW_TOLERANCE else factor
 
 
+def _one_cap(ratios: Any, key_metrics: Any, own: float) -> bool:
+    """Whether both trailing rows rest on ``own``, the cap in the key-metrics row. They say it twice: the price
+    to free cash flow times the yield of it, and the price to sales times the sales, which are the enterprise
+    value over its multiple. Both make one cap to the last digit in FMP's rows: 115 yearly pairs of 23 companies
+    and the trailing one of Lufax. One that says otherwise is enough, and so is none that says anything: 0 is a
+    figure FMP does not have."""
+    if not ratios or not isinstance(ratios, Mapping):
+        return True                                 # its read failed: nothing to restate
+    cash, sales = (_finite(ratios.get(k)) for k in ("priceToFreeCashFlowRatioTTM", "priceToSalesRatioTTM"))
+    yielded, value, multiple = (_finite(key_metrics.get(k)) for k in (
+        "freeCashFlowYieldTTM", "enterpriseValueTTM", "evToSalesTTM"))
+    said = [cash * yielded] if cash and yielded else []
+    if sales and value and multiple:
+        said.append(sales * value / multiple / own)
+    return bool(said) and all(times > 0 and _apart(times, 1.0) < _RATE_DRIFT for times in said)
+
+
+def _factor_after_change(
+    whole: WholeCount, ratios: Any, key_metrics: Any, right: Optional[float], rate: Optional[float],
+) -> Optional[float]:
+    """`_us_share_factor` of a company with ``whole.changed``. Nothing tells beforehand what its two trailing
+    rows rest on: FMP can put them right before its profile or after it, and Lufax trades in Hong Kong as
+    well. So the cap in the key-metrics row is measured: the count it is built on is one of `WholeCount.unit`.
+    A little further off than the table of rates can be, it is in Hong Kong dollars or of another day, and the
+    rough rate itself puts it right.
+
+    None: where it is near no such count, where there is none (the price in the P/B is the same on each), and
+    where the two rows do not rest on one cap, or nobody can tell (`_one_cap`)."""
+    own = _row_cap(None, key_metrics, None)
+    if own is None or right is None or rate is None or not _one_cap(ratios, key_metrics, own):
+        return None
+    times = own / rate / right
+    unit = whole.unit(times * whole.total)
+    return None if unit is None else 1 / (unit if _apart(times, unit) < _RATE_DRIFT else times)
+
+
 def _per_share_moves(
     whole: WholeCount, ratios: Any, factor: Optional[float],
 ) -> Dict[str, Optional[float]]:
@@ -1082,9 +1167,13 @@ def whole_company_rows(
     row = whole_quote_row(profile, whole, price_of)
     if whole.us_shares or not same_money:
         right = _positive(next((row[k] for k in _CAP_KEYS if k in row), None)) if row else None
-        own = _row_cap(ratios, key_metrics, row_count(profile))
-        factor = _us_share_factor(whole, own, _sent_cap(profile), right,
-                                  _newer_rate(ratios, profile, rate), same_money)
+        now = _newer_rate(ratios, profile, rate)
+        if whole.changed is not None:
+            own = _row_cap(None, key_metrics, None)
+            factor = _factor_after_change(whole, ratios, key_metrics, right, now)
+        else:
+            own = _row_cap(ratios, key_metrics, row_count(profile))
+            factor = _us_share_factor(whole, own, _sent_cap(profile), right, now, same_money)
         return (row, *whole_ttm_rows(ratios, key_metrics, factor, cap=own,
                                      moves=_per_share_moves(whole, ratios, factor)))
     price = _positive(profile.get("price")) if isinstance(profile, Mapping) else None

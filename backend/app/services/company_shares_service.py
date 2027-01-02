@@ -73,7 +73,7 @@ from app.utils.depositary_shares import (
     shares_per_ads,
     statement_is_recent,
 )
-from app.utils.market_cap_currency import currencies_differ
+from app.utils.market_cap_currency import currencies_differ, rough_rate, trading_currency
 from app.utils.share_classes import (
     OLD_COUNT_WINDOW,
     CountedClass,
@@ -346,6 +346,7 @@ class CompanySharesService:
         self._loading: Optional["asyncio.Task[None]"] = None
         self._load_again_at = 0.0
         self._pending_writes: Set["asyncio.Future[None]"] = set()
+        self._told: Dict[str, date] = {}  # the day it was last logged that multiples are left out
 
     def _sec(self) -> SECEdgarClient:
         return self._client if self._client is not None else get_sec_edgar_client()
@@ -406,9 +407,9 @@ class CompanySharesService:
 
         ``statements``: the quarterly income statements. Without them the statement's count is read
         out of the trailing-year rows. ``company``: FMP's profile, when ``profile`` is a quote: a
-        quote names no country. ``reported``: any statement rows, which name the currency of the
-        trailing-year rows, from a caller without ``statements``. Never raises; the same objects when
-        FMP's figures stand."""
+        quote names no country, and not always a currency. ``reported``: any statement rows, which
+        name the currency of the trailing-year rows, from a caller without ``statements``. Never
+        raises; the same objects when FMP's figures stand."""
         try:
             raw = as_sent(profile)
             statement, period_end, filed_by = newest_statement(statements)
@@ -426,16 +427,30 @@ class CompanySharesService:
             )
             if whole is None:
                 return CompanyRows(raw, ratios, key_metrics, settled)
+            stated = statements or reported
+            priced = raw if trading_currency(raw) is not None else company     # a live quote names none
             rows = whole_company_rows(
                 whole, await self._class_prices(whole),
                 profile=raw, ratios=ratios, key_metrics=key_metrics,
-                same_money=not currencies_differ(raw, statements or reported),
+                same_money=not currencies_differ(priced, stated), rate=rough_rate(priced, stated),
             )
+            self._log_left_out(_symbol(symbol), (ratios, rows[1]), (key_metrics, rows[2]))
             return CompanyRows(*rows, settled)
         except Exception as exc:  # noqa: BLE001 — one figure, never the page
             logger.exception("[share-classes] sym=%s step=company_rows: %s: %s",
                              symbol, type(exc).__name__, exc)
             return CompanyRows(profile, ratios, key_metrics, False)
+
+    def _log_left_out(self, sym: str, *pairs: Tuple[Any, Any]) -> None:
+        """Says why a screen shows "—" where FMP sent a figure. Once a day: a quote asks every few seconds."""
+        gone = sorted({
+            key for before, after in pairs if isinstance(before, Mapping) and after is not before
+            for key, value in before.items() if value is not None and after.get(key) is None})
+        today = _utcnow().date()
+        if gone and self._told.get(sym) != today:
+            self._told[sym] = today
+            logger.warning("[share-classes] sym=%s left out, because the right market value is not known, or "
+                           "not which shares FMP's trailing rows count: %s", sym, ", ".join(gone))
 
     async def _class_prices(self, whole: WholeCount) -> Callable[[str], Optional[float]]:
         """The price of each class that trades under its own ticker."""

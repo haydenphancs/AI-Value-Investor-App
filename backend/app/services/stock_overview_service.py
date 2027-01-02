@@ -165,17 +165,21 @@ async def _on_every_share_class(
     ticker: str, quote: Dict[str, Any], fund: Dict[str, Any],
 ) -> Tuple[Dict[str, Any], Dict[str, Any], bool]:
     """(the live quote, the fundamentals bundle, settled) with the whole company's market cap when
-    FMP counts the wrong shares (`company_shares_service`). The bundle's profile follows the
-    quote: a fallback to it must not bring FMP's cap back. The bundle is shared by reference with
-    the cache, so a changed one is a copy. Not settled: the filing could not be read in time."""
+    FMP counts the wrong shares (`company_shares_service`), and its P/E for a filer in another
+    currency. The bundle's profile follows the quote: a fallback to it must not bring FMP's cap back.
+    The bundle is shared by reference with the cache, so a changed one is a copy. Not settled: the
+    filing could not be read in time."""
     profile = fund.get("profile") if isinstance(fund.get("profile"), dict) else {}
+    multiples = fund.get("ratios_ttm") or None
     rows = await get_company_shares_service().company_rows(
-        ticker, profile=quote or profile, statements=fund.get("income_quarterly"),
-        company=profile,
+        ticker, profile=quote or profile, ratios=multiples, statements=fund.get("income_quarterly"),
+        company=profile, reported=fund.get("income_annual"),
     )
     whole = with_cap_of(profile, rows.profile)
     if whole is not profile:
         fund = {**fund, "profile": whole}
+    if rows.ratios is not multiples:
+        fund = {**fund, "ratios_ttm": rows.ratios}
     return (rows.profile if quote else quote), fund, rows.settled
 
 
@@ -715,8 +719,15 @@ _HALF_YEAR_GAP_DAYS = (150, 215)
 # or another currency is far outside it (EUR/USD alone is ~10%: the sign and period are what
 # this proves, the currency is FMP's own consistency).
 _PROVIDER_EPS_TOLERANCE = 0.15
-# The `ratios-ttm` fields the bundle keeps (no absolute price — never persist one).
-_PROVIDER_PE_FIELDS = ("priceToEarningsRatioTTM", "netIncomePerShareTTM")
+# The `ratios-ttm` fields the bundle keeps (no absolute price — never persist one). After the first two
+# those that show which shares FMP's multiple is about, where it counts a foreign company's wrong
+# (`share_classes._us_share_factor`).
+_PROVIDER_PE_FIELDS = (
+    "priceToEarningsRatioTTM", "netIncomePerShareTTM",
+    "priceToBookRatioTTM", "shareholdersEquityPerShareTTM",
+    "priceToSalesRatioTTM", "revenuePerShareTTM",
+    "priceToFreeCashFlowRatioTTM", "freeCashFlowPerShareTTM",
+)
 
 
 def _utc_today_iso() -> str:
@@ -1798,6 +1809,12 @@ class StockOverviewService:
         ratios = None
         if basis == PE_BASIS_PROVIDER and eps is not None and eps > 0:
             ratios = await self._quote_pe_ratios(ticker)
+        if ratios:
+            # The multiple of a foreign company whose US shares FMP counts wrong, as in Key Stats. The
+            # price never waits for a filing: one that is not read yet is there for the next poll.
+            ratios = (await get_company_shares_service().company_rows(
+                ticker, profile=quote, ratios=ratios, statements=income_quarterly,
+                company=profile, wait=0.0)).ratios
         out = quote_eps_pe(price, eps, basis, ratios)
         if basis != PE_BASIS_LIVE:
             # INFO, not WARNING: this is the designed outcome for every poll of such a filer
@@ -3116,8 +3133,8 @@ class StockOverviewService:
                     reason = "the price's currency is unknown"
                 elif eps is None:
                     reason = "no TTM EPS to check FMP's multiple against"
-                elif not ratios_ttm:
-                    reason = "no FMP TTM multiple in the bundle"
+                elif not isinstance(ratios_ttm, dict) or ratios_ttm.get("priceToEarningsRatioTTM") is None:
+                    reason = "no FMP TTM multiple, or one on a share count nobody can tell"
                 else:
                     reason = "FMP's TTM EPS does not match ours"
                 logger.warning("[pe-withheld] %s: statements in %s, price in %s — P/E (TTM) and "

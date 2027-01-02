@@ -42,8 +42,9 @@ from app.services import signal_of_confidence_service as payout
 from app.services import stock_overview_service as sos
 from app.services import valuation_snapshot_service as vs
 from app.services.agents import ticker_report_data_collector as col
-from app.utils.market_cap_currency import statement_currency_rate
-from app.utils.share_classes import CountedClass, WholeCount
+from app.utils.depositary_shares import CONVERTED_TWICE
+from app.utils.market_cap_currency import rough_rate, statement_currency_rate
+from app.utils.share_classes import CountedClass, WholeCount, whole_company_rows
 
 import test_share_class_cap_wiring as wiring
 from _share_class_fakes import (
@@ -702,26 +703,39 @@ async def test_a_float_without_a_percentage_is_unknown(monkeypatch, percent):
 
 # ── the Price card ──────────────────────────────────────────────────────────
 
-#: FMP's trailing rows of January 1, 2027: Sumitomo's divide the earnings and the book value by the
-#: ordinary shares as well, BeOne's by the right count. JinkoSolar's are made up.
+#: FMP's own trailing rows of January 1, 2027, as far as anybody reads them. Sumitomo's rest on the price
+#: in Tokyo (2,999 yen) times the shares there, and are right. BeOne's rest on a price a fifth above the
+#: US one, $556 where the US share never cost more than $458, times a count as short as the profile's;
+#: their figures per share are right. JinkoSolar's are made up: everything on FMP's count.
 _TRAILING = {
-    "SMFG": ({"priceToEarningsRatioTTM": 13.82155, "priceToBookRatioTTM": 1.435725,
-              "priceToSalesRatioTTM": 2.147136, "revenuePerShareTTM": 1396.6096,
-              "netIncomePerShareTTM": 218.037},
-             {"marketCap": 22_728_897_374_600, "earningsYieldTTM": 0.0727033}),
-    "ONC": ({"priceToEarningsRatioTTM": 68.2394, "priceToBookRatioTTM": 10.8689,
-             "priceToSalesRatioTTM": 6.744443, "revenuePerShareTTM": 58.37, "netIncomePerShareTTM": 8.07},
-            {"marketCap": 6.744443 * 58.37 * 113_698_030, "earningsYieldTTM": 0.014654}),
-    "JKS": ({"priceToEarningsRatioTTM": 20.0, "priceToBookRatioTTM": 0.05, "priceToSalesRatioTTM": 0.01,
-             "revenuePerShareTTM": 662.0, "netIncomePerShareTTM": 0.33},
-            {"marketCap": 86_672_655, "earningsYieldTTM": 0.05}),
+    "SMFG": ({"priceToEarningsRatioTTM": 13.82155, "netIncomePerShareTTM": 218.0372,
+              "priceToBookRatioTTM": 1.435725, "shareholdersEquityPerShareTTM": 2088.8395,
+              "priceToSalesRatioTTM": 2.147136, "revenuePerShareTTM": 1396.60956,
+              "priceToFreeCashFlowRatioTTM": 0, "freeCashFlowPerShareTTM": 0,
+              "enterpriseValueMultipleTTM": 3.517145},
+             {"marketCap": 22_728_897_374_600, "enterpriseValueTTM": 8_326_537_374_600,
+              "earningsYieldTTM": 0.0727033}),
+    "ONC": ({"priceToEarningsRatioTTM": 68.239385, "netIncomePerShareTTM": 8.07,
+             "priceToBookRatioTTM": 10.868887, "shareholdersEquityPerShareTTM": 51.19,
+             "priceToSalesRatioTTM": 6.744443, "revenuePerShareTTM": 58.37,
+             "priceToFreeCashFlowRatioTTM": 31.155348, "freeCashFlowPerShareTTM": 12.64,
+             "enterpriseValueMultipleTTM": 27.674566},
+            {"marketCap": 44_755_837_771, "enterpriseValueTTM": 40_124_950_578,
+             "earningsYieldTTM": 0.0146543}),
+    "JKS": ({"priceToEarningsRatioTTM": 20.0, "netIncomePerShareTTM": 2.2078,
+             "priceToBookRatioTTM": 0.05, "shareholdersEquityPerShareTTM": 883.1,
+             "priceToSalesRatioTTM": 0.01, "revenuePerShareTTM": 4415.5},
+            {"marketCap": 86_672_655 * 6.67, "earningsYieldTTM": 0.05}),
 }
+_MONEY = {"SMFG": "JPY", "ONC": "USD", "JKS": "CNY"}       # what the statements are in
 
 
 async def _price_card(monkeypatch, co, **answers):
     from test_valuation_snapshot_earnings_stamp_2026_12_20 import _svc
 
     ratios, metrics = _TRAILING[co.symbol]
+    answers.setdefault("get_income_statement",
+                       [{"date": "2025-12-31", "reportedCurrency": _MONEY.get(co.symbol)}])
     svc = _svc(monkeypatch, get_company_profile=co.row(), get_ratios_ttm=[dict(ratios)],
                get_key_metrics_ttm=[dict(metrics)], **answers)
     card, degraded = await svc.get_price_snapshot_with_status(co.symbol)
@@ -731,9 +745,11 @@ async def _price_card(monkeypatch, co, **answers):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("co, moved", [
-    (SUMITOMO, {"P/E": ("13.82", "11.63"), "Earnings Yield": ("7.24%", "8.60%"), "P/B": ("1.44", "1.21"),
-                "P/S": ("2.15", "1.81")}),
-    (BEONE, {"P/S": ("6.74", "9.58")}),
+    (SUMITOMO, {}),
+    # $52.30B over the four quarters' $0.916B, $6.61B and $1.43B, and over a book value of $5.82B, is
+    # 57.1, 7.9, 36.6 and 9.0. FMP's figures per share are rounded to the cent.
+    (BEONE, {"P/E": ("68.24", "57.00"), "Earnings Yield": ("1.47%", "1.75%"), "P/B": ("10.87", "8.99"),
+             "P/S": ("6.74", "7.88"), "P/FCF": ("31.16", "36.41"), "EV/EBITDA": ("27.67", "32.88")}),
     # A P/E stays with the earnings per share beside it, which FMP still gets wrong.
     (JINKO, {"P/B": ("0.05", "0.20"), "P/S": ("0.01", "0.04")}),
 ], ids=lambda v: getattr(v, "symbol", ""))
@@ -743,6 +759,383 @@ async def test_the_price_card(monkeypatch, co, moved):
     _service(monkeypatch, co, fmp=FakeFmp(statement(co.stated)))
     after = await _price_card(monkeypatch, co)
     assert {name: (before[name], after[name]) for name in before if before[name] != after[name]} == moved
+
+
+# ── what FMP's trailing rows rest on ────────────────────────────────────────
+
+#: The companies among the 27 that also trade at home, and the currency of each one's statements (the
+#: others': yuan). Written down by hand, FMP does not say: the app has to tell from the row.
+_AT_HOME = {"SMFG": "JPY", "VIV": "BRL", "YPF": "ARS", "ONC": "USD", "HSAI": "CNY", "PONY": "USD"}
+_MONEY_OF = {**_AT_HOME, "GPCR": "USD", "MSC": "USD", "XNET": "USD", "TKLF": "JPY"}
+_RATES = {"USD": 1.0, "CNY": 6.67, "JPY": 162.6, "BRL": 5.72, "ARS": 1629.0}
+
+
+def _all_27():
+    data = recorded("recorded_us_shares_2027_01_01")
+    for symbol, (right, reason) in data["repaired"].items():
+        wrong, twice = data["companies"][symbol][0], reason == CONVERTED_TWICE
+        for stated in {wrong} if twice else {wrong, right}:
+            yield pytest.param(symbol, wrong, right, twice, stated, id=f"{symbol}-{stated / right:.2f}")
+
+
+def _made_rows(wrong, right, stated, *, rate, home, above=1.0, year="profit", counted=None):
+    """FMP's two rows of a company worth 4 times its sales, 2.5 times its book value and so on, built the
+    way the real ones were on 2027-01-01. Their cap is the profile's, or where the share trades at home the
+    price there (``above``: so many times the US one) times the shares there, without the ones FMP leaves
+    out. P/S divides it by the year's sales. P/B divides it by FMP's count of US shares, and the book value
+    by the statement's. ``year``: a company can also have a loss, and no sales at all (Structure).
+    ``counted``: the shares behind the cap, where it is neither (Hesai's listing at home has them all)."""
+    worth, knows = right * 10.0 * rate, home and wrong > right     # only a US share is counted wrong
+    counted = counted or (right if knows else wrong)
+    cap = counted * 10.0 * rate * above
+    sales, earnings, book, cash, free = (worth / x for x in (4, 16, 2.5, 15, 20))
+    if year != "profit":
+        earnings, cash, free = -earnings, -cash, -free
+    if year == "no sales":
+        sales = 0.0
+    each = cap / wrong
+    at_home = cap / (stated if knows else counted)                  # a P/E is price and earnings there
+    return ({"priceToSalesRatioTTM": cap / sales if sales else 0, "revenuePerShareTTM": sales / stated,
+             "priceToFreeCashFlowRatioTTM": cap / free, "freeCashFlowPerShareTTM": free / stated,
+             "priceToBookRatioTTM": each / (book / stated), "shareholdersEquityPerShareTTM": book / stated,
+             "priceToOperatingCashFlowRatioTTM": each / (cash / stated),
+             "operatingCashFlowPerShareTTM": cash / stated,
+             "priceToEarningsRatioTTM": at_home / (earnings / stated),
+             "netIncomePerShareTTM": earnings / stated,
+             "enterpriseValueMultipleTTM": (cap + worth / 5) / (worth / 8)},
+            {"marketCap": cap, "enterpriseValueTTM": cap + worth / 5,
+             "earningsYieldTTM": (earnings / stated) / at_home, "freeCashFlowYieldTTM": free / cap})
+
+
+def _restated(wrong, right, twice, rows, money):
+    whole = WholeCount(listed=wrong, classes=(CountedClass(right, False),), us_shares=True, eps_off=twice)
+    profile = {"price": 10.0, "marketCap": wrong * 10.0, "currency": "USD"}
+    return whole_company_rows(
+        whole, lambda symbol: None, profile=profile, ratios=rows[0], key_metrics=rows[1],
+        same_money=money in ("USD", None), rate=rough_rate(profile, [{"reportedCurrency": money}]))
+
+
+@pytest.mark.parametrize("year, sign", [("profit", 1), ("loss", -1), ("no sales", -1)])
+@pytest.mark.parametrize("symbol, wrong, right, twice, stated", _all_27())
+def test_every_multiple_is_the_companys_whatever_fmps_row_rests_on(
+        symbol, wrong, right, twice, stated, year, sign):
+    """All 27 companies, and both counts a statement's figures per share can stand on."""
+    money, home = _MONEY_OF.get(symbol, "CNY"), symbol in _AT_HOME
+    # Only in the price's own money does the row show that the share costs more at home.
+    above = 1.3 if home and money == "USD" else 1.0
+    rows = _made_rows(wrong, right, stated, rate=_RATES[money], home=home, above=above, year=year)
+    profile, ratios, metrics = _restated(wrong, right, twice, rows, money)
+    assert profile["marketCap"] == pytest.approx(right * 10.0)
+    close = pytest.approx
+    assert metrics["marketCap"] == close(right * 10.0 * _RATES[money])
+    assert {name: ratios[f"{name}TTM"] for name in (
+        "priceToSalesRatio", "priceToFreeCashFlowRatio", "priceToBookRatio", "priceToOperatingCashFlowRatio",
+        "enterpriseValueMultiple")} == {
+        "priceToSalesRatio": close(4 if year != "no sales" else 0),
+        "priceToFreeCashFlowRatio": close(20 * sign), "priceToBookRatio": close(2.5),
+        "priceToOperatingCashFlowRatio": close(15 * sign), "enterpriseValueMultiple": close(9.6)}
+    assert metrics["freeCashFlowYieldTTM"] == close(0.05 * sign)
+    if twice:                                   # its P/E belongs to the earnings per share FMP sends
+        assert (ratios["priceToEarningsRatioTTM"], metrics["earningsYieldTTM"]) == (
+            rows[0]["priceToEarningsRatioTTM"], rows[1]["earningsYieldTTM"])
+    else:
+        assert (ratios["priceToEarningsRatioTTM"], metrics["earningsYieldTTM"]) == (
+            close(16 * sign), close(sign / 16))
+    # The cap in the statements' money over the one in dollars is the exchange rate, for who needs that.
+    assert metrics["marketCap"] / profile["marketCap"] == close(_RATES[money])
+
+
+#: What FMP can have wrong: its count, the right one, converted twice or not, and what the cap in a row
+#: nobody can measure is multiplied by. A listing at home knows nothing of US shares, so where ordinary
+#: ones were counted as such the row stands. Converted twice: it follows the profile. Shares left out tell
+#: nothing (Hesai's are not missing in Hong Kong): the multiples are left out.
+_LEFT_OUT = (10e6, 14e6, False, None)
+_FAULTS = [(20e6, 10e6, False, 1.0), _LEFT_OUT, (5e6, 10e6, True, 2.0), (1e6, 10e6, True, 10.0),
+           (15e6, 10e6, True, 2 / 3)]
+
+
+@pytest.mark.parametrize("fault, money, rate, has_cap", [
+    pytest.param(fault, *row, id=f"{why}-{fault[0] / 1e6:.0f}M") for why, *row in (
+        ("no cap", "CNY", 6.67, False), ("no currency", None, 6.67, True),
+        ("a currency without a rate", "TRY", 7.0, True),
+        ("one of those, and worth more than a dollar", "JOD", 0.709, True),
+        # The yuan has moved by two fifths since the table was written, towards the other cap or away from it.
+        ("a rate too old", "CNY", 6.67 * 1.4, True), ("too old", "CNY", 6.67 / 1.4, True))
+    for fault in _FAULTS
+    # Nothing but the rate can tell where FMP left shares out, and this one names the wrong cap.
+    if not (fault is _LEFT_OUT and why == "a rate too old")])
+def test_a_row_that_cannot_be_measured_goes_by_what_fmp_had_wrong(fault, money, rate, has_cap):
+    wrong, right, twice, moves = fault
+    ratios, metrics = _made_rows(wrong, right, wrong, rate=rate, home=False)
+    if not has_cap:
+        metrics = {"earningsYieldTTM": metrics["earningsYieldTTM"]}
+        ratios.pop("priceToBookRatioTTM")
+    profile, now, _ = _restated(wrong, right, twice, (ratios, metrics), money)
+    assert profile["marketCap"] == right * 10.0
+    assert now["priceToSalesRatioTTM"] == (
+        pytest.approx(ratios["priceToSalesRatioTTM"] * moves) if moves is not None else None)
+
+
+# Where the two caps are ten times apart, one in Hong Kong dollars lies between them. No such company is there.
+@pytest.mark.parametrize("wrong, right, twice", [fault[:3] for fault in _FAULTS if fault[1] / fault[0] < 7])
+@pytest.mark.parametrize("money, rate", [
+    pytest.param("USD", 7.84, id="Hong Kong dollars for US ones"), pytest.param("USD", 0.15, id="a dear one"),
+    pytest.param("CNY", 1.0, id="still in US dollars"), pytest.param("ARS", 1630.0 * 50, id="a peso gone")])
+def test_a_cap_in_another_currency_leaves_its_multiples_out(wrong, right, twice, money, rate):
+    """Pony AI files in US dollars and trades in Hong Kong as well: a cap from there over its sales would
+    be a P/S of 67, for 8.5. Nobody knows what such a row was divided by."""
+    rows = _made_rows(wrong, right, right, rate=rate, home=False)
+    profile, ratios, metrics = _restated(wrong, right, twice, rows, money)
+    assert profile["marketCap"] == right * 10.0
+    assert {key for key, value in ratios.items() if value is not None} == {
+        key for key in ratios if key.endswith("PerShareTTM")} | ({"priceToEarningsRatioTTM"} if twice else set())
+    assert {key for key, value in metrics.items() if value is not None} == ({"earningsYieldTTM"} if twice else set())
+
+
+def test_without_sales_the_other_multiples_of_an_unknown_cap_are_left_out_too():
+    """A company with no sales and no free cash flow on its record still has a book value."""
+    wrong, right, twice, _ = _LEFT_OUT
+    ratios, metrics = _made_rows(wrong, right, right, rate=7.84, home=False, year="no sales")
+    ratios = {key: value for key, value in ratios.items() if "freecashflow" not in key.lower()}
+    _, now, _ = _restated(wrong, right, twice, (ratios, metrics), "USD")
+    assert (now["priceToBookRatioTTM"], now["priceToOperatingCashFlowRatioTTM"]) == (None, None)
+
+
+@pytest.mark.parametrize("counted", [10e6, 14e6], ids=["missing at home too", "not missing at home"])
+@pytest.mark.parametrize("money, above", [("USD", 1.05), ("USD", 1.3), ("CNY", 1.15), ("CNY", 1.25)])
+def test_a_share_that_costs_more_at_home_is_brought_back_to_its_us_price(money, above, counted):
+    """BeOne's costs a fifth more in Shanghai. In the price's own money a cap shows it to the last digit, in
+    another one only when it is more than the rate can be off."""
+    wrong, right, twice, _ = _LEFT_OUT
+    rows = _made_rows(wrong, right, right, rate=_RATES[money], home=True, above=above, counted=counted)
+    _, now, metrics = _restated(wrong, right, twice, rows, money)
+    assert metrics["marketCap"] == pytest.approx(right * 10.0 * _RATES[money])
+    for name, true in (("priceToSalesRatio", 4), ("priceToFreeCashFlowRatio", 20), ("priceToBookRatio", 2.5),
+                       ("priceToOperatingCashFlowRatio", 15), ("priceToEarningsRatio", 16)):
+        assert now[f"{name}TTM"] == pytest.approx(true), name
+
+
+_HESAI_SHORT, _HESAI_RIGHT = 130_643_363, 156_145_167
+
+
+@pytest.mark.parametrize("times", [1.31, 1.6, 0.6])
+def test_hesais_row_that_fits_neither_cap_is_left_out(times):
+    rows = _made_rows(_HESAI_SHORT, _HESAI_RIGHT, _HESAI_RIGHT, rate=6.67, home=False, counted=_HESAI_RIGHT * times)
+    _, ratios, _ = _restated(_HESAI_SHORT, _HESAI_RIGHT, False, rows, "CNY")
+    assert all(value is None for key, value in ratios.items() if key.startswith("priceTo"))
+
+
+@pytest.mark.parametrize("stated", [_HESAI_SHORT, _HESAI_RIGHT])
+@pytest.mark.parametrize("counted, above, rate, earns, within", [
+    pytest.param(_HESAI_SHORT, 1.0, 6.67 * 1.08, True, 1e-9, id="the US listing, an old rate"),
+    pytest.param(_HESAI_SHORT, 1.0, 6.67 / 1.08, True, 1e-9, id="the US listing, an old rate the other way"),
+    pytest.param(_HESAI_SHORT, 1.0, 6.67 * 1.05, False, 1e-9, id="the US listing, no earnings"),
+    pytest.param(_HESAI_SHORT, 1.0, 6.67 * 1.08, False, 0.081, id="the US listing, no earnings, an old rate"),
+    pytest.param(_HESAI_RIGHT, 1.0, 6.67 * 1.08, True, 1e-9, id="Hong Kong, an old rate"),
+    pytest.param(_HESAI_RIGHT, 1.06, 6.67, True, 0.061, id="Hong Kong, dearer there"),
+    pytest.param(_HESAI_RIGHT, 0.95, 6.67, False, 0.051, id="Hong Kong, no earnings"),
+    pytest.param(_HESAI_RIGHT, 7.84 / 6.67, 6.67, True, 1e-9, id="in Hong Kong dollars"),
+    pytest.param(_HESAI_RIGHT, 7.84 / 6.94, 6.94, False, 0.041, id="in Hong Kong dollars, an old rate"),
+    # A P/E on 131M shares beside sales on 140M: that near, two counts are taken for the same.
+    pytest.param(140e6, 1.0, 6.67 * 1.08, True, 0.07, id="another count")])
+def test_what_hesais_row_rests_on_is_measured_and_not_assumed(counted, above, rate, earns, within, stated):
+    """Its listing in Hong Kong has the shares FMP leaves out of the US one (1,248.4M there are 156M here),
+    and FMP may take the row from either. A price there is not quite the one here: then the multiples are
+    as far off as that. The exchange rate comes from FMP's P/E, where there is one."""
+    ratios, metrics = _made_rows(
+        _HESAI_SHORT, _HESAI_RIGHT, stated, rate=rate, home=False, counted=counted, above=above)
+    if not earns:
+        ratios = {**ratios, "priceToEarningsRatioTTM": 0, "netIncomePerShareTTM": 0}
+    _, ratios, metrics = _restated(_HESAI_SHORT, _HESAI_RIGHT, False, (ratios, metrics), "CNY")
+    for name, true in (("priceToSalesRatio", 4), ("priceToFreeCashFlowRatio", 20), ("priceToBookRatio", 2.5),
+                       ("priceToOperatingCashFlowRatio", 15), ("priceToEarningsRatio", 16 * earns)):
+        assert ratios[f"{name}TTM"] == pytest.approx(true, rel=within), name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at_home", [False, True], ids=["the US listing", "Hong Kong"])
+async def test_hesais_real_cover_is_measured_as_well(monkeypatch, at_home):
+    """It lists the class that FMP leaves out, so the older rule answers, for all companies with two
+    classes. In the price's own money that one reads the row's count; here it cannot."""
+    service, right = _hesai(monkeypatch), _HESAI_SHORT + 26_998_861
+    rows = _made_rows(_HESAI_SHORT, right, right, rate=6.67 * 1.05, home=False,
+                      counted=right if at_home else _HESAI_SHORT)
+    sent = {**_HESAI, "currency": "USD", "price": 10.0, "marketCap": _HESAI_SHORT * 10.0}
+    _, ratios, metrics, settled = await service.company_rows(
+        "HSAI", profile=sent, ratios=rows[0], key_metrics=rows[1],
+        statements=statement(156_214_918, reportedCurrency="CNY"))
+    assert settled and not service.peek("HSAI").us_shares
+    assert [ratios[f"{name}TTM"] for name in (
+        "priceToSalesRatio", "priceToBookRatio", "priceToEarningsRatio")] == [
+        pytest.approx(true) for true in (4, 2.5, 16)]
+    assert metrics["marketCap"] == pytest.approx(right * 10.0 * 6.67 * 1.05)
+
+
+async def _hesais_pe(monkeypatch, rows):
+    """(Key Statistics' two P/Es, the quote's, the Price card's, the page's bundle) for FMP's two rows."""
+    price, eps = 10.0, rows[0]["netIncomePerShareTTM"]
+    sent = {**_HESAI, "companyName": "Hesai", "currency": "USD", "marketCap": _HESAI_SHORT * price}
+    quarters = [{"date": day, "period": name, "reportedCurrency": "CNY", "epsDiluted": eps / 4,
+                 "weightedAverageShsOut": 156_214_918}
+                for day, name in (("2026-09-30", "Q3"), ("2026-06-30", "Q2"), ("2026-03-31", "Q1"), ("2025-12-31", "Q4"))]
+    bundle = wiring._bundle(
+        profile=sent, income_quarterly=quarters, ratios_ttm=sos._provider_pe_fields([rows[0]]),
+        analyst_est=[{"date": "2099-12-31", "epsAvg": eps * 1.6, "numAnalystsEps": 9}])
+    quote = {"symbol": "HSAI", "price": price, "marketCap": sent["marketCap"]}
+    svc = wiring._page_service(monkeypatch, bundle=bundle, live={"quote": quote, "chart_data": []})
+    shown = wiring._stats(await svc.get_overview("HSAI", "3M", "1day", False))
+
+    async def _ratios_ttm(ticker):
+        return [dict(rows[0])]
+
+    monkeypatch.setattr(svc.fmp, "get_ratios_ttm", _ratios_ttm)
+    polled = await svc.quote_valuation("HSAI", price=price, quote={**quote, "currency": "USD"}, profile=sent,
+                                       income_quarterly=quarters)
+
+    from test_valuation_snapshot_earnings_stamp_2026_12_20 import _svc
+
+    card, _ = await _svc(monkeypatch, get_company_profile={**sent, "price": price}, get_ratios_ttm=[dict(rows[0])],
+                         get_key_metrics_ttm=[dict(rows[1])],
+                         get_income_statement=quarters).get_price_snapshot_with_status("HSAI")
+    return (shown["P/E (TTM)"], shown["P/E (FWD)"]), polled, {m.name: m.value for m in card.metrics}, bundle
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("counted, above, pe", [
+    pytest.param(_HESAI_SHORT, 1.0, "16.00", id="the US listing"),
+    pytest.param(_HESAI_SHORT + 26_998_861, 7.84 / 6.67, "16.00", id="in Hong Kong dollars"),
+    pytest.param(_HESAI_SHORT * 2, 1.0, None, id="fits neither cap")])
+async def test_key_statistics_and_the_quote_show_the_price_cards_pe(monkeypatch, caplog, counted, above, pe):
+    """One P/E on one screen: a P/E in Hong Kong dollars over earnings in yuan read 18.81 in two places
+    and 16 in the third."""
+    right = _HESAI_SHORT + 26_998_861
+    rows = _made_rows(_HESAI_SHORT, right, right, rate=6.67, home=False, counted=counted, above=above)
+    _hesai(monkeypatch)
+    with caplog.at_level(logging.WARNING):
+        listed, polled, card, bundle = await _hesais_pe(monkeypatch, rows)
+    assert listed == ((pe, "10.00") if pe else ("—", "—"))
+    assert polled == ({"pe": 16.0} if pe else {})
+    assert card.get("P/E", "—") == (pe or "—")
+    assert bundle["ratios_ttm"] == sos._provider_pe_fields([rows[0]]), "the cache's own row stays"
+    assert ("one on a share count nobody can tell" in caplog.text) is (pe is None)
+    told = [line for line in caplog.messages if "[share-classes] sym=HSAI left out" in line]
+    assert len(told) == (pe is None) and all("priceToEarningsRatioTTM" in line for line in told), "once, of three"
+
+
+@pytest.mark.asyncio
+async def test_a_quote_does_not_wait_for_the_filing(monkeypatch):
+    """It is there for the next one."""
+    right = _HESAI_SHORT + 26_998_861
+    rows = _made_rows(_HESAI_SHORT, right, right, rate=6.67, home=False, counted=right, above=7.84 / 6.67)
+    service, gate = _hesai(monkeypatch), asyncio.Event()
+    service._client.gate = gate
+    svc = sos.StockOverviewService.__new__(sos.StockOverviewService)
+    svc.fmp = SimpleNamespace(get_ratios_ttm=lambda ticker: asyncio.sleep(0, [dict(rows[0])]))
+    eps = rows[0]["netIncomePerShareTTM"] / 4
+    asked = dict(price=10.0, quote={"symbol": "HSAI", "price": 10.0, "marketCap": _HESAI_SHORT * 10.0, "currency": "USD"},
+                 profile={**_HESAI, "currency": "USD"}, income_quarterly=[
+                     {"date": day, "reportedCurrency": "CNY", "epsDiluted": eps, "weightedAverageShsOut": 156_214_918}
+                     for day in ("2026-09-30", "2026-06-30", "2026-03-31", "2025-12-31")])
+    first = await asyncio.wait_for(svc.quote_valuation("HSAI", **asked), 1)
+    assert first == {"pe": pytest.approx(16 * 7.84 / 6.67, abs=0.01)}, "as FMP sent it"
+    gate.set()
+    await asyncio.gather(*service._inflight.values())
+    assert await svc.quote_valuation("HSAI", **asked) == {"pe": 16.0}
+
+
+@pytest.mark.parametrize("symbol, wrong, right, twice, stated", _all_27())
+def test_the_ratios_row_alone_gives_the_same_multiples(symbol, wrong, right, twice, stated):
+    """The key-metrics read can fail, the report does not always ask for it, and Key Statistics never does.
+    FMP's P/B holds the same cap."""
+    money = _MONEY_OF.get(symbol, "CNY")
+    rows = _made_rows(wrong, right, stated, rate=_RATES[money], home=symbol in _AT_HOME)
+    _, both, _ = _restated(wrong, right, twice, rows, money)
+    _, alone, nothing = _restated(wrong, right, twice, (rows[0], None), money)
+    assert nothing is None
+    both, alone = ({k: v for k, v in row.items() if k != "enterpriseValueMultipleTTM"} for row in (both, alone))
+    assert alone == pytest.approx(both)
+    # FMP's own ratios row names the enterprise value as well. Then that multiple is right too.
+    named = {**rows[0], "enterpriseValueTTM": rows[1]["enterpriseValueTTM"]}
+    _, alone, _ = _restated(wrong, right, twice, (named, None), money)
+    assert alone["enterpriseValueMultipleTTM"] == pytest.approx(9.6)
+
+
+@pytest.mark.parametrize("wrong, right, twice", [(20e6, 10e6, False), _LEFT_OUT[:3]])
+def test_a_cap_of_the_right_size_is_in_dollars_when_no_currency_is_named(wrong, right, twice):
+    """Not where the two caps are far enough apart to take yuan for dollars: the rows of a count converted
+    twice follow the profile."""
+    for home in (True, False):
+        rows = _made_rows(wrong, right, right, rate=1.0, home=home, above=1.2)
+        _, now, _ = _restated(wrong, right, twice, rows, None)
+        assert now["priceToSalesRatioTTM"] == pytest.approx(4) and now["priceToBookRatioTTM"] == pytest.approx(2.5)
+
+
+def test_the_price_over_cash_flow_does_not_show_the_statements_count():
+    """It is on FMP's own count. A company without sales and without free cash flow keeps FMP's P/B."""
+    wrong, right = 57_566_666, 71_590_355       # Structure Therapeutics'
+    ratios, metrics = _made_rows(wrong, right, right, rate=1.0, home=False)
+    for name in ("priceToSalesRatioTTM", "priceToFreeCashFlowRatioTTM"):
+        ratios[name] = 0
+    _, now, _ = _restated(wrong, right, False, (ratios, metrics), "USD")
+    assert now["priceToBookRatioTTM"] == ratios["priceToBookRatioTTM"]
+
+
+@pytest.mark.parametrize("money, rate", [("USD", 1.0), ("CNY", 6.67 * 1.1), ("CNY", 6.67 / 1.1)])
+@pytest.mark.parametrize("wrong, right, twice", [fault[:3] for fault in _FAULTS])
+def test_a_row_on_fmps_wrong_count_moves(wrong, right, twice, money, rate):
+    """Also where ordinary shares were counted as US ones, and the company has no listing at home after all."""
+    for stated in (wrong, right):
+        rows = _made_rows(wrong, right, stated, rate=rate, home=False)
+        _, now, _ = _restated(wrong, right, twice, rows, money)
+        assert now["priceToSalesRatioTTM"] == pytest.approx(4) and now["priceToBookRatioTTM"] == pytest.approx(2.5)
+
+
+@pytest.mark.parametrize("stated", [3_932.6e6, 393.26e6])
+@pytest.mark.parametrize("home", [pytest.param(True, id="Buenos Aires"), pytest.param(False, id="the profile")])
+@pytest.mark.parametrize("drift", [1 / 2, 1.0, 2.0])
+def test_even_a_poor_peso_rate_tells_ypfs_two_caps_apart(drift, home, stated):
+    """They are ten times apart. So whichever of the two FMP's row rests on, the multiples are the
+    company's, with the peso at half or at twice the rate in the table."""
+    rows = _made_rows(3_932.6e6, 393.26e6, stated, rate=1630.0 * drift, home=home)
+    _, now, _ = _restated(3_932.6e6, 393.26e6, False, rows, "ARS")
+    assert [now[f"{name}TTM"] for name in (
+        "priceToSalesRatio", "priceToBookRatio", "priceToOperatingCashFlowRatio", "priceToEarningsRatio")] == [
+        pytest.approx(true) for true in (4, 2.5, 15, 16)]
+
+
+@pytest.mark.parametrize("home, price_to_sales", [(True, 4), (False, None)])
+def test_a_peso_three_times_as_weak_tells_nothing(home, price_to_sales):
+    """It is nearer to the one cap than to the other, and not near enough: the row from Buenos Aires is left
+    as it is. One that is three times above both caps is left out."""
+    rows = _made_rows(3_932.6e6, 393.26e6, 393.26e6, rate=1630.0 * 3, home=home)
+    _, now, _ = _restated(3_932.6e6, 393.26e6, False, rows, "ARS")
+    assert now["priceToSalesRatioTTM"] == (pytest.approx(price_to_sales) if price_to_sales else None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("co, left", [
+    (BEONE, {"priceToEarningsRatioTTM": None}), (JINKO, {"priceToEarningsRatioTTM": 20.0})], ids=["ONC", "JKS"])
+async def test_without_fmps_profile_nobody_knows_what_the_multiples_are(monkeypatch, co, left):
+    """No price, no market value. A P/E that belongs to the earnings per share beside it stays."""
+    service = await _known(monkeypatch, co)
+    ratios, metrics = _TRAILING[co.symbol]
+    rows = await service.company_rows(co.symbol, profile=None, ratios=ratios, key_metrics=metrics,
+                                      reported=[{"reportedCurrency": _MONEY[co.symbol]}])
+    assert {key: rows.ratios[key] for key in ratios if key.startswith("priceTo") and rows.ratios[key] != 0} == {
+        **dict.fromkeys((key for key in ratios if key.startswith("priceTo"))), **left}
+    assert rows.key_metrics["marketCap"] is None
+    assert rows.key_metrics["earningsYieldTTM"] == (None if co is BEONE else metrics["earningsYieldTTM"])
+
+
+def test_a_rough_rate_is_known_or_it_is_not_given():
+    def rate(trading, *statements):
+        return rough_rate({"currency": trading}, [{"reportedCurrency": code} for code in statements])
+
+    assert (rate("USD", "USD", "USD"), rate("USD", "JPY"), rate("CNY", "CNY")) == (1.0, 163.0, 1.0)
+    assert rate("USD", "ARS") == 1630.0
+    assert rate("HKD", "CNY") == pytest.approx(0.85, abs=0.01)
+    unknown = rate("USD", "TRY"), rate("USD", "CNY", "HKD"), rate("USD", None), rate(None, "USD"), rate("USD")
+    assert unknown == (None,) * 5
 
 
 @pytest.mark.asyncio
@@ -774,15 +1167,15 @@ async def test_an_exchange_rate_is_not_taken_for_a_share_count(monkeypatch, mone
 
 
 @pytest.mark.asyncio
-async def test_trailing_rows_fmp_has_right_already_stay(monkeypatch):
-    """In the price's own currency their cap does tell which shares FMP counted."""
-    ratios, metrics = {"priceToSalesRatioTTM": 0.04}, {"marketCap": JINKO.right}
-    for reported in ({"reportedCurrency": "USD"}, {}):
-        rows = await _service(monkeypatch, JINKO).company_rows(
-            "JKS", profile=JINKO.row(), ratios=ratios, key_metrics=metrics,
-            statements=statement(JINKO.stated, **reported))
-        assert rows.profile["marketCap"] == pytest.approx(JINKO.right)
-        assert rows.ratios == ratios and rows.key_metrics["marketCap"] == JINKO.right
+@pytest.mark.parametrize("money, rate", [("USD", 1.0), ("CNY", 6.8)])
+async def test_trailing_rows_fmp_has_right_already_stay(monkeypatch, money, rate):
+    """It can put one endpoint right before the other. The row is a day old, and so is its price."""
+    ratios, metrics = {"priceToSalesRatioTTM": 0.04}, {"marketCap": JINKO.right * rate * 0.97}
+    rows = await _service(monkeypatch, JINKO).company_rows(
+        "JKS", profile=JINKO.row(), ratios=ratios, key_metrics=metrics,
+        statements=statement(JINKO.stated, reportedCurrency=money))
+    assert rows.profile["marketCap"] == pytest.approx(JINKO.right)
+    assert rows.ratios is ratios and rows.key_metrics is metrics
 
 
 # ── what a card remembers ───────────────────────────────────────────────────
@@ -847,34 +1240,49 @@ async def test_what_was_built_before_the_filing_was_read_is_not_handed_out_after
 # ── the payout card ─────────────────────────────────────────────────────────
 
 
-async def _payout_card(monkeypatch, co, *, right=False, past_right=None, sound=0):
+async def _payout_card(
+        monkeypatch, co, *, right=False, past_right=None, sound=0,
+        money="USD", rate=1.0, row_right=False, nameless=False, ordinary=0, behind=None, meanwhile=None):
     """Eight quarters of buybacks at one share price. Each day's cap in FMP's history stands on the
     count FMP had, and a count in JinkoSolar's statements is as wrong as the one behind its cap.
     ``right``: as if FMP had it right; ``past_right``: its history too; ``sound``: so many of the
-    oldest statements."""
+    oldest statements; ``money``: theirs, ``rate`` to the dollar. ``row_right``: so is the trailing row,
+    as Sumitomo's always is. ``nameless``: FMP's quote says what the share trades in, its profile not.
+    ``ordinary``: so many of the oldest statements count Sumitomo's ordinary shares, as the real ones up to
+    2025 do. ``behind``: FMP's history stands on so many times the true count instead. ``meanwhile``: what
+    happens while the trailing row is being read."""
     from test_soc_deepcheck import _FMP, _QEND, _CorporateActions, _served, _wire
 
     off = co.cap / co.right                                # FMP's count over the true one
     stated = [co.shares * (off if co is JINKO and not right and n >= sound else 1.0) for n in range(8)]
-    past = co.right * (1.0 if (right if past_right is None else past_right) else off)
-    ends = [{"date": d, "reportedCurrency": "USD", "period": f"Q{int(d[5:7]) // 3}"} for d in _QEND[-8:]]
+    stated = [count * (0.6 if n < ordinary else 1.0) for n, count in enumerate(stated)]
+    past = co.right * (behind or (1.0 if (right if past_right is None else past_right) else off))
+    ends = [{"date": d, "reportedCurrency": money, "period": f"Q{int(d[5:7]) // 3}"} for d in _QEND[-8:]]
     days = [(date.fromisoformat(_QEND[-8]) + timedelta(days=n)).isoformat() for n in range(-30, 700)]
+    profile = co.row(co.right if right else None)
+    quote = {"symbol": co.symbol, "marketCap": profile["marketCap"], "price": co.price}
+    if nameless:
+        quote["currency"] = profile.pop("currency")
     fmp = _FMP(
-        cashflow=[{**end, "commonStockRepurchased": -co.right / 200, "netCommonStockIssuance": -co.right / 200,
-                   "freeCashFlow": 2e9} for end in ends],
+        cashflow=[{**end, "commonStockRepurchased": -co.right * rate / 200,
+                   "netCommonStockIssuance": -co.right * rate / 200, "freeCashFlow": 2e9} for end in ends],
         income=[{**end, "weightedAverageShsOut": count, "weightedAverageShsOutDil": count,
                  "netIncome": 1.5e9} for end, count in zip(ends, stated)],
-        profile=[co.row(co.right if right else None)], ratios=[],
-        quote={"symbol": co.symbol, "marketCap": co.right if right else co.cap, "price": co.price},
+        profile=[profile], ratios=[], quote=quote,
         hist=[{"symbol": co.symbol, "date": d, "marketCap": past} for d in days])
 
     async def _closes(*a, **k):
         return [{"date": d, "close": co.price} for d in days]
 
+    async def _trailing(*a, **k):
+        if meanwhile is not None:
+            await meanwhile()
+        return [{"marketCap": (co.right if right or row_right or co is SUMITOMO else co.cap) * rate}]
+
     async def _nothing_to_correct(*a, **k):                # its own SEC check, not this one
         return {}, False
 
-    fmp.get_historical_prices = _closes
+    fmp.get_historical_prices, fmp.get_key_metrics_ttm = _closes, _trailing
     svc = _wire(fmp, _CorporateActions())
     monkeypatch.setattr(svc, "_verify_buybacks", _nothing_to_correct)
     return await _served(svc, co.symbol, monkeypatch)
@@ -903,6 +1311,50 @@ async def test_the_payout_card_and_its_older_quarters(monkeypatch, co):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("co, money, rate", [(SUMITOMO, "JPY", 162.6), (JINKO, "CNY", 6.67)], ids=["SMFG", "JKS"])
+async def test_the_payout_card_of_a_company_that_reports_in_its_own_currency(monkeypatch, co, money, rate):
+    """The card turns the cap into yen with FMP's two caps, one over the other. That is no exchange rate
+    while one of them alone is on the wrong count: 138 yen to the dollar, and every yield a fifth too high."""
+    wiring._switched_off(monkeypatch)
+    before = await _payout(monkeypatch, co, money=money, rate=rate)
+    assert before[1] == (2.0 if co is SUMITOMO else 8.0), "Sumitomo's two faults cancelled out"
+    _service(monkeypatch, co)
+    for how in ({}, {"nameless": True}, {"row_right": True}, {"right": True}):
+        assert await _payout(monkeypatch, co, money=money, rate=rate, **how) == ([2.0] * 8, 2.0, 1), how
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ordinary", [5, 6])
+async def test_sumitomos_older_quarters_whose_statements_count_ordinary_shares(monkeypatch, ordinary):
+    """Such a count says nothing about a cap of US shares. That FMP struck it on the count it has wrong
+    today does; with any other count behind it the cap stands."""
+    _service(monkeypatch, SUMITOMO)
+    how = dict(money="JPY", rate=162.6, ordinary=ordinary)
+    assert await _payout(monkeypatch, SUMITOMO, **how) == ([2.0] * 8, 2.0, 1)
+    assert await _payout(monkeypatch, SUMITOMO, past_right=True, **how) == ([2.0] * 8, 2.0, 1)
+    bars, now, _ = await _payout(monkeypatch, SUMITOMO, behind=1.4, **how)
+    assert (bars, now) == ([1.4] * (ordinary + 1) + [2.0] * (7 - ordinary), 2.0), "2% of a cap 1.4 times as large"
+
+
+@pytest.mark.asyncio
+async def test_the_payout_card_uses_one_count_from_start_to_end(monkeypatch):
+    """The filing can be read while the card is being built, after its cap was taken from FMP and before
+    the exchange rate: all of it stays on FMP's figures then, and is not stored."""
+    how = dict(money="JPY", rate=162.6)
+    wiring._switched_off(monkeypatch)
+    bars, now, _ = await _payout(monkeypatch, SUMITOMO, **how)
+    service = _service(monkeypatch, SUMITOMO)
+    service._retry_at.update({("SMFG", undated): float("inf") for undated in (True, False)})
+
+    async def _the_filing_is_read():
+        service._retry_at.clear()
+        await _ask(service, SUMITOMO)
+
+    assert await _payout(monkeypatch, SUMITOMO, meanwhile=_the_filing_is_read, **how) == (bars, now, 0)
+    assert service.peek("SMFG") and await _payout(monkeypatch, SUMITOMO, **how) == ([2.0] * 8, 2.0, 1)
+
+
+@pytest.mark.asyncio
 @every_company
 async def test_the_payout_card_once_fmp_has_the_count_right_but_not_its_history(monkeypatch, co):
     """FMP never corrects a day's market cap. The statements are right by then: not multiplied again."""
@@ -921,6 +1373,18 @@ async def test_the_payout_cards_own_share_counts(monkeypatch, co):
         card, _ = await _payout_card(monkeypatch, co, **how)
         assert {point.shares_outstanding for point in card.data_points} == {round(co.shares / 1e6, 2)}, how
         assert card.summary.share_count_change == 0 and card.summary.share_count_change_known, how
+
+
+@pytest.mark.parametrize("us_shares, count", [(True, 1_400), (False, 1_000)])
+def test_a_quarter_in_other_terms_is_rebuilt_for_a_foreign_company_alone(us_shares, count):
+    """A US company whose class FMP leaves out can have split its shares: its old counts are another thing."""
+    from app.services.signal_of_confidence_service import SignalOfConfidenceService as Card
+
+    counted = WholeCount(1_000e6, (CountedClass(1_400e6, False),), us_shares=us_shares)
+    caps = {"2025-12-31": 50.0 * 1_000e6, "2026-12-31": 50.0 * 1_400e6}
+    out = Card._recounted_market_caps(caps, {"2025-12-31": 700e6, "2026-12-31": 1_400e6},
+                                      dict.fromkeys(caps, 50.0), 1_400e6, "TEST", counted)
+    assert out == {"2025-12-31": pytest.approx(50.0 * count * 1e6), "2026-12-31": 50.0 * 1_400e6}
 
 
 @pytest.mark.asyncio
@@ -959,19 +1423,45 @@ async def test_the_altman_z_of_a_company_counted_twice_over(monkeypatch, money):
     assert {name for name in before if before[name] != repaired[name]} == {"altman_z_score"}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("co, pe", [(BEONE, 57.0), (SUMITOMO, 13.8), (JINKO, 20.0)], ids=lambda v: getattr(v, "symbol", ""))
+async def test_the_pe_of_the_health_check_is_the_price_cards(monkeypatch, co, pe):
+    """It printed FMP's own: 68.2 for BeOne, beside 57.0 on the other card."""
+    from test_health_check_deepcheck_altman import _FakeFMP, _Lookup
+
+    await _known(monkeypatch, co)
+    (ratios, metrics), money = _TRAILING[co.symbol], _MONEY[co.symbol]
+    monkeypatch.setitem(wiring._RATE, money, 1.0)
+    svc = hc.HealthCheckService.__new__(hc.HealthCheckService)
+    svc.supabase, svc.fmp = None, _FakeFMP({
+        **wiring._health_answers(co.cap, money), "get_company_profile": co.row(),
+        "get_ratios_ttm": [dict(ratios)], "get_key_metrics_ttm": [dict(metrics)]})
+    monkeypatch.setattr(hc, "get_sector_benchmark_lookup", lambda: _Lookup())
+    response, _ = await svc._build_health_check(co.symbol)
+    assert {m.type: round(m.value, 1) for m in response.metrics}["pe_ratio"] == pe
+
+
 # ── the research report ─────────────────────────────────────────────────────
 
 
-#: What moves with the cap, and against it, beside the cap itself and the P/S.
-_MOVED = {"SMFG": {"priceToEarningsRatioTTM": 1, "priceToBookRatioTTM": 1, "earningsYieldTTM": -1},
-          "ONC": {}, "JKS": {"priceToBookRatioTTM": 1}}
+#: What FMP's trailing figures are multiplied by, beside Sumitomo's, which are right.
+_UP = BEONE.right / 44_755_837_771                # the cap in BeOne's row
+_MOVED = {
+    "SMFG": {},
+    "ONC": {"marketCap": _UP, "priceToSalesRatioTTM": _UP, "priceToFreeCashFlowRatioTTM": _UP,
+            "priceToBookRatioTTM": _UP * 0.70756, "priceToEarningsRatioTTM": _UP * 0.71487,
+            "earningsYieldTTM": 1 / (_UP * 0.71487), "enterpriseValueTTM": 1.18802,
+            "enterpriseValueMultipleTTM": 1.18802},
+    "JKS": dict.fromkeys(("marketCap", "priceToSalesRatioTTM", "priceToBookRatioTTM"),
+                         JINKO.right / JINKO.cap),
+}
 
 
 def _collected(co):
     ratios, metrics = _TRAILING[co.symbol]
     out = col.CollectedTickerData(ticker=co.symbol, persona_key="warren_buffett", profile=co.row())
     out.quote = {"symbol": co.symbol, "price": co.price, "marketCap": co.cap}
-    out.income_q = statement(co.stated)
+    out.income_q = statement(co.stated, reportedCurrency=_MONEY[co.symbol])
     out.ratios_ttm, out.focal_km_ttm = [dict(ratios)], dict(metrics)
     return out
 
@@ -980,14 +1470,14 @@ def _collected(co):
 @every_company
 async def test_the_report(monkeypatch, co):
     _service(monkeypatch, co)
-    out, factor = _collected(co), co.right / co.cap
+    out = _collected(co)
     await col._count_every_share_class(out)
     assert out.profile["marketCap"] == out.quote["marketCap"] == pytest.approx(co.right)
     # Its insiders' percentages divide by this one.
     assert ff.company_count(out.quote, out.profile) == pytest.approx(co.shares)
-    power = {"marketCap": 1, "priceToSalesRatioTTM": 1, **_MOVED[co.symbol]}
     for row, sent in zip((out.ratios_ttm[0], out.focal_km_ttm), _TRAILING[co.symbol]):
-        assert row == {key: pytest.approx(value * factor ** power.get(key, 0)) for key, value in sent.items()}
+        assert row == {key: pytest.approx(value * _MOVED[co.symbol].get(key, 1), rel=1e-4)
+                       for key, value in sent.items()}
     assert out.degraded_sections == []
     (line,) = [x for x in col.build_financial_context(out).splitlines() if "Market Cap" in x]
     right = _collected(co)

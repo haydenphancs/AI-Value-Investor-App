@@ -287,10 +287,14 @@ def test_provider_pe_needed_only_for_two_known_currencies():
     assert provider_pe_needed(None, None, None) is False
 
 
-def test_provider_fields_keep_only_the_two_finite_figures():
-    raw = [{"priceToEarningsRatioTTM": 29.5, "netIncomePerShareTTM": float("nan"),
-            "priceToBookRatioTTM": 8.0, "symbol": "TSM"}]
-    assert _provider_pe_fields(raw) == {"priceToEarningsRatioTTM": 29.5}
+def test_provider_fields_keep_only_finite_figures_and_no_price():
+    """The book value, sales and cash flow beside the P/E show which shares it is about (2027-01-01)."""
+    kept = {"priceToEarningsRatioTTM": 29.5, "priceToBookRatioTTM": 8.0, "shareholdersEquityPerShareTTM": 190.2,
+            "priceToSalesRatioTTM": 12.1, "revenuePerShareTTM": 745.8, "priceToFreeCashFlowRatioTTM": 40.3,
+            "freeCashFlowPerShareTTM": 223.9}
+    raw = [{**kept, "netIncomePerShareTTM": float("nan"), "marketCap": 4.6e13, "enterpriseValueTTM": 4.4e13,
+            "stockPrice": 1775.0, "dividendYieldTTM": 0.01, "symbol": "TSM"}]
+    assert _provider_pe_fields(raw) == kept
     for junk in ([], None, {"x": 1}, ["row"], [None]):
         assert _provider_pe_fields(junk) == {}
 

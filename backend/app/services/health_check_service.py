@@ -149,7 +149,9 @@ _CACHE_TTL = 300  # 5 minutes
 #     with its colour (CR 1.30 read "Healthy" in amber; IC 1.996 "2.0 … Thin" under "2.00").
 # 14 (2026-12-25): the Altman Z's market cap counts every share class (`company_shares_service`);
 #     a v13 row of a two-class company could hold a Z on one class alone.
-_HC_PAYLOAD_VERSION = 14
+# 15 (2027-01-01): the P/E of a foreign company whose US shares FMP counts wrong is the Price card's
+#     again. A v14 row of Sumitomo Mitsui held 11.6, for 13.8.
+_HC_PAYLOAD_VERSION = 15
 _HC_VERSION_KEY = "payload_version"
 
 # ── Fund-shaped empty builds (2026-10-01) ─────────────────────────────────────────
@@ -1880,9 +1882,9 @@ class HealthCheckService:
             ticker, profile=profile_data, ratios=ratios, key_metrics=key_metrics,
             statements=inc_raw,
         )
+        ratios, key_metrics = whole.ratios, whole.key_metrics
         mcap = statement_currency_market_cap(
-            whole.profile, [balance_sheet, *(ttm_rows or [])],
-            whole.key_metrics, ticker=ticker,
+            whole.profile, [balance_sheet, *(ttm_rows or [])], key_metrics, ticker=ticker,
         )
         if not whole.settled:
             logger.warning("[share-classes] sym=%s step=health_check: share count not checked "

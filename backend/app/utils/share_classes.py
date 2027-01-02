@@ -743,13 +743,7 @@ def cover_is_recent(page: CoverPage, today: date) -> bool:
 _CAP_KEYS = ("marketCap", "mktCap")
 # FMP's trailing-twelve-month rows. P/E, P/B, the earnings yield and the dividend yield are
 # built per share there (checked on 13 companies' rows, 2026-12-25), so they are right already:
-# all but those of a foreign company whose figures per share count the wrong US shares too.
-_BOOK_MULTIPLES = ("priceToBookRatio", "priceToFairValue")
-_EARNINGS_MULTIPLES = (
-    "priceToEarningsRatio", "priceToEarningsDilutedRatio", "priceToEarningsGrowthRatio",
-    "priceToEarningsDilutedGrowthRatio", "forwardPriceToEarningsGrowthRatio",
-)
-_EARNINGS_YIELDS = ("earningsYield",)
+# all but those of a foreign company (`_per_share_moves`).
 _CAP_MULTIPLES = (
     "priceToSalesRatio", "priceToFreeCashFlowRatio", "priceToFreeCashFlowsRatio",
     "priceToOperatingCashFlowRatio", "marketCap",
@@ -760,6 +754,32 @@ _EV_MULTIPLES = (
     "enterpriseValueMultiple", "evToSales", "evToEBITDA", "evToFreeCashFlow",
     "evToOperatingCashFlow", "enterpriseValueOverEBITDA",
 )
+#: Each multiple of a figure per share with that figure, and what moves with it.
+_PER_SHARE = (
+    ("shareholdersEquityPerShare", ("priceToBookRatio", "priceToFairValue")),
+    ("operatingCashFlowPerShare", ("priceToOperatingCashFlowRatio",)),
+    ("netIncomePerShare", (
+        "priceToEarningsRatio", "priceToEarningsDilutedRatio", "priceToEarningsGrowthRatio",
+        "priceToEarningsDilutedGrowthRatio", "forwardPriceToEarningsGrowthRatio",
+    )),
+)
+
+#: A company's price at home can be well above its US one (BeOne's in Shanghai: a fifth), but a cap
+#: this many times off is in another currency (Infosys files in dollars, and its row is in rupees).
+_OTHER_MONEY = 2.0
+#: Two caps this far apart (a logarithm: one is 1.57 times the other) are told from each other by a rough
+#: exchange rate. It may be off by a third of the way between them, so that one twice as wrong still
+#: names neither.
+_TOLD_APART = 0.45
+#: How far outside both caps a row in another currency is still put right by the rough rate itself: one in
+#: Hong Kong dollars, read as yuan, is 1.18 times too high.
+_RATE_REACH = 1.3
+#: How far an exchange rate can have moved since the table of rough ones was written (a logarithm): half
+#: the way from a yuan to a Hong Kong dollar, which is the nearest thing to take it for.
+_RATE_DRIFT = 0.08
+#: Two prices of one share this close are the same cap over the same shares: one count is today's and
+#: the other a quarter's average, so they are never quite equal.
+_SAME_SHARES = 0.10
 
 
 def _sent_cap(row: Any) -> Optional[float]:
@@ -874,18 +894,20 @@ def _spellings(names: Iterable[str]) -> Tuple[str, ...]:
 
 def whole_ttm_rows(
     ratios: Any, key_metrics: Any, factor: Optional[float],
-    *, multiples: Sequence[str] = (), yields: Sequence[str] = (),
+    *, moves: Optional[Mapping[str, Optional[float]]] = None, cap: Optional[float] = None,
 ) -> Tuple[Any, Any]:
     """FMP's ratios-ttm and key-metrics-ttm rows on the whole company's cap, as copies.
 
     ``factor``: the whole cap over the one FMP sent for the same row, or None when the whole cap
     is unknown; every figure built on the cap is then left out. Both rows are restated together,
     so a reader that divides one by the other (the currency rate) reads what it did before.
-    ``multiples`` and ``yields``: figures per share that are off by the same factor."""
-    if factor == 1.0:
+    ``moves``: figures with a factor of their own (`_per_share_moves`). ``cap``: the one both rows rest
+    on, where the key-metrics row is not there to say it (`_row_cap`)."""
+    moves = moves or {}
+    if factor == 1.0 and all(move == 1.0 for move in moves.values()):
         return ratios, key_metrics
     metrics = key_metrics if isinstance(key_metrics, Mapping) else {}
-    cap = _positive(metrics.get("marketCap"))
+    cap = _positive(metrics.get("marketCap")) or cap
     added = cap * (factor - 1.0) if cap is not None and factor is not None else None
 
     def enterprise_value(row: Any) -> Optional[float]:
@@ -899,14 +921,19 @@ def whole_ttm_rows(
             out.append(row)
             continue
         new = dict(row)
-        for key in _spellings((*_CAP_MULTIPLES, *multiples)):
+        for key in _spellings(_CAP_MULTIPLES):
             value = _finite(new.get(key))
             if value is not None:
                 new[key] = value * factor if factor is not None else None
-        for key in _spellings((*_CAP_YIELDS, *yields)):
+        for key in _spellings(_CAP_YIELDS):
             value = _finite(new.get(key))
             if value is not None:
                 new[key] = value / factor if factor is not None else None
+        for name, move in moves.items():
+            for key in _spellings((name,)):
+                value = _finite(row.get(key))
+                if value is not None:
+                    new[key] = value * move if move is not None else None
         ev = enterprise_value(row)
         if ev is None:
             ev = enterprise_value(key_metrics if row is ratios else ratios)
@@ -919,6 +946,119 @@ def whole_ttm_rows(
     return out[0], out[1]
 
 
+def _apart(a: float, b: float) -> float:
+    return abs(math.log(a / b))
+
+
+def _price_inside(ratios: Any, multiple: str, figure: str) -> Optional[float]:
+    """The price FMP divided in one multiple of its trailing row: the multiple times that row's own
+    figure per share. A loss gives it as well."""
+    if not isinstance(ratios, Mapping):
+        return None
+    ratio, per_share = (_finite(ratios.get(f"{name}TTM")) for name in (multiple, figure))
+    return _positive(ratio * per_share) if ratio is not None and per_share is not None else None
+
+
+def _row_cap(ratios: Any, key_metrics: Any, listed: Optional[float]) -> Optional[float]:
+    """The cap both of FMP's trailing rows rest on. Without the key-metrics row the P/B has it: there FMP
+    divides the cap by its own count of US shares (``listed``), to the last digit in the rows seen."""
+    cap = _positive(key_metrics.get("marketCap")) if isinstance(key_metrics, Mapping) else None
+    if cap is None and listed is not None:
+        price = _price_inside(ratios, "priceToBookRatio", "shareholdersEquityPerShare")
+        cap = price * listed if price is not None else None
+    return cap
+
+
+def _newer_rate(ratios: Any, profile: Any, rate: Optional[float]) -> Optional[float]:
+    """The rough ``rate`` put right by FMP's own P/E. That is a price in the statements' currency over the
+    earnings per share, so over the price in the profile it is the exchange rate of the row's own day. Only
+    where it is near the rough one: the earnings can be about another share than the US one."""
+    here = _positive(profile.get("price")) if isinstance(profile, Mapping) else None
+    there = _price_inside(ratios, "priceToEarningsRatio", "netIncomePerShare")
+    if rate is None or rate == 1.0 or here is None or there is None:
+        return rate
+    return there / here if _apart(there / here, rate) <= _RATE_DRIFT else rate
+
+
+def _us_share_factor(
+    whole: WholeCount, own: Optional[float], sent: Optional[float], right: Optional[float],
+    rate: Optional[float], same_money: bool,
+) -> Optional[float]:
+    """What the cap in FMP's trailing rows of a foreign company is multiplied by to be the right one.
+    None when nobody knows it: the multiples are left out then.
+
+    FMP takes those rows from the company's listing at home where it has one, else from the profile
+    (2027-01-01). What it has wrong tells which cap to expect there:
+
+    * How many ordinary shares make a US one. A listing at home knows nothing of US shares, so the row is
+      right: Sumitomo Mitsui's is the price in Tokyo times the shares there.
+    * A count converted twice. No such company trades at home: the row follows the profile.
+    * Shares left out. That tells nothing. BeOne's are missing in Shanghai too, Hesai's are not in Hong
+      Kong, and FMP can leave a cap from there in Hong Kong dollars (Alibaba's of 2026-10-09 is HK$107.00
+      times a whole number of shares). Such a row has to be measured.
+
+    ``own`` is the row's cap, and ``rate`` about how many units of its currency make one of the price's:
+    1.0 when they are the same, None when not known. They tell which of the two caps the row rests on, if
+    those are far enough apart for so rough a rate."""
+    if sent is None or right is None:
+        return None
+    follows, apart = right / sent, _apart(sent, right)
+    left_out = whole.total > whole.listed and not whole.eps_off
+    factor = None if left_out else follows if whole.eps_off else 1.0
+
+    def within(cap: float, times: float) -> bool:
+        return min(sent, right) / times < cap < max(sent, right) * times
+
+    if own is None:
+        return factor
+    if rate is None and same_money and not whole.eps_off and within(own, _OTHER_MONEY):
+        rate = 1.0                              # no currency is named, and a cap this size is in the price's
+    if rate == 1.0:
+        factor = right / own if within(own, _OTHER_MONEY) else None
+    elif rate is not None:
+        about, told = own / rate, left_out or apart >= _TOLD_APART
+        if told and _apart(about, sent) < apart / 3:
+            factor = follows
+        elif told and _apart(about, right) < apart / 3:
+            factor = 1.0
+        elif left_out and within(about, _RATE_REACH):
+            factor = right / about
+        elif not within(about, _OTHER_MONEY):
+            factor = None
+    return 1.0 if factor is not None and abs(factor - 1) <= _ROW_TOLERANCE else factor
+
+
+def _per_share_moves(
+    whole: WholeCount, ratios: Any, factor: Optional[float],
+) -> Dict[str, Optional[float]]:
+    """What each multiple of a figure per share is multiplied by, for a foreign company. None, when the
+    cap is not known: it is left out then.
+
+    FMP divides the cap by its own count of US shares, and the book value by the statement's. Where only
+    one of the two is wrong, so is the multiple: BeOne's P/B was a price on 80M shares over a book value
+    on 114M. The cap moves it, and so does the one count over the other. A P/E stays with the earnings
+    per share shown beside it, off or not (``eps_off``)."""
+    # The price on the statement's own count. P/OCF does not give it: that one is on FMP's count.
+    each = _price_inside(ratios, "priceToSalesRatio", "revenuePerShare") or _price_inside(
+        ratios, "priceToFreeCashFlowRatio", "freeCashFlowPerShare")
+    if each is None and factor is not None:
+        return {}
+    moves: Dict[str, Optional[float]] = {}
+    for figure, multiples in _PER_SHARE:
+        price = _price_inside(ratios, multiples[0], figure)
+        earnings = figure == "netIncomePerShare"
+        if price is None or (earnings and whole.eps_off):
+            continue
+        move = factor
+        if factor is not None and each is not None:
+            counts = each / price               # FMP's count over the statement's
+            move = factor if abs(counts - 1) <= _SAME_SHARES else factor * counts
+        moves.update(dict.fromkeys(multiples, move))
+        if earnings:
+            moves["earningsYield"] = 1 / move if move is not None else None
+    return moves
+
+
 def whole_company_rows(
     whole: Optional[WholeCount],
     price_of: Callable[[str], Optional[float]],
@@ -927,23 +1067,30 @@ def whole_company_rows(
     ratios: Any = None,
     key_metrics: Any = None,
     same_money: bool = True,
+    rate: Optional[float] = None,
 ) -> Tuple[Any, Any, Any]:
     """One company's profile (or quote), ratios-ttm and key-metrics-ttm rows on the whole
     company's cap. They are restated together: a multiple and the cap beside it must be about the
     same shares, and `market_cap_currency` divides one row's cap by the other's.
 
-    The trailing-year rows carry a cap of their own. In the price's currency its own count says
-    whether FMP left the class out there too; in another currency (``same_money`` False) it cannot be
-    read, so they follow the profile: with 8 ordinary shares per US share, 7.8 Hong Kong dollars to
-    the US one look like a count FMP has put right already. With no profile to follow (its read
-    failed) their figures are left out."""
+    The trailing-year rows carry a cap of their own, and its own count says whether FMP left the class
+    out there too. Only in the price's currency: one that is not in it (``same_money`` False) belongs to
+    a foreign company, and its rows can rest on a listing at home (`_us_share_factor`, which is what
+    ``rate`` is for). With no profile to go by (its read failed) their figures are left out."""
     if whole is None:
         return profile, ratios, key_metrics
     row = whole_quote_row(profile, whole, price_of)
+    if whole.us_shares or not same_money:
+        right = _positive(next((row[k] for k in _CAP_KEYS if k in row), None)) if row else None
+        own = _row_cap(ratios, key_metrics, row_count(profile))
+        factor = _us_share_factor(whole, own, _sent_cap(profile), right,
+                                  _newer_rate(ratios, profile, rate), same_money)
+        return (row, *whole_ttm_rows(ratios, key_metrics, factor, cap=own,
+                                     moves=_per_share_moves(whole, ratios, factor)))
     price = _positive(profile.get("price")) if isinstance(profile, Mapping) else None
     metrics = key_metrics if isinstance(key_metrics, Mapping) else {}
     own_cap = _positive(metrics.get("marketCap"))
-    own_count = own_cap / price if same_money and own_cap is not None and price is not None else None
+    own_count = own_cap / price if own_cap is not None and price is not None else None
 
     factor: Optional[float] = 1.0
     if own_cap and own_count and price and whole.describes(own_count):
@@ -956,13 +1103,4 @@ def whole_company_rows(
         elif WHOLE_KEY in row:
             value = _positive(next((row[k] for k in _CAP_KEYS if k in row), None))
             factor = value / sent if value is not None else None
-    multiples: Tuple[str, ...] = ()
-    yields: Tuple[str, ...] = ()
-    if whole.us_shares and whole.describes(statement_count_from_ttm(ratios, key_metrics)):
-        # These rows divide the earnings and the book value by FMP's wrong count as well. A P/E
-        # stays with the earnings per share shown beside it, off or not.
-        multiples = _BOOK_MULTIPLES if whole.eps_off else (*_BOOK_MULTIPLES, *_EARNINGS_MULTIPLES)
-        yields = () if whole.eps_off else _EARNINGS_YIELDS
-    ratios, key_metrics = whole_ttm_rows(
-        ratios, key_metrics, factor, multiples=multiples, yields=yields)
-    return row, ratios, key_metrics
+    return (row, *whole_ttm_rows(ratios, key_metrics, factor))

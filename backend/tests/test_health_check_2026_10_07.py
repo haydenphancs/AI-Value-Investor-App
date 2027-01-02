@@ -533,7 +533,7 @@ def _cached_row(version: int, metrics: List[Dict[str, Any]]) -> Dict[str, Any]:
             "cached_at": datetime.now(timezone.utc).isoformat(), "next_earnings_date": None}
 
 
-def test_payload_version_is_14_and_older_rows_are_rebuilt():
+def test_payload_version_is_15_and_older_rows_are_rebuilt():
     """A v4 row may hold a bank's three red liquidity rows and "sector" text over an
     industry median; a v5 row (2026-10-07 first pass, possibly written by a local run) a
     broker without interest coverage, or an exchange compared with the bank-pooled
@@ -548,17 +548,18 @@ def test_payload_version_is_14_and_older_rows_are_rebuilt():
     used its own bands; so is a v11 row (2026-12-20), whose Z may mix two currencies; so is
     a v12 row (2026-12-21), whose Z may sum a repeated quarter and whose D/E may trust a
     lagging ratio; so is a v13 row (2026-12-25), whose Z may rest on one of two share classes;
-    a v14 row is served. Mutation: leaving the version at 9 serves those."""
-    assert hc._HC_PAYLOAD_VERSION == 14
+    so is a v14 row (2027-01-01), whose P/E may rest on a foreign company's wrong cap; a v15 row is
+    served. Mutation: leaving the version at 9 serves those."""
+    assert hc._HC_PAYLOAD_VERSION == 15
     bank_row = {"type": "current_ratio", "value": 0.3, "comparison_value": 1.4,
                 "percent_difference": -78.6, "gauge_position": 0.11, "status": "negative",
                 "insight_text": "sector average. Constrained liquidity position.",
                 "highlighted_value": "79%", "highlighted_label": "well below"}
     svc = hc.HealthCheckService.__new__(hc.HealthCheckService)
-    for old in (4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
+    for old in (4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14):
         svc.supabase = _Rows([_cached_row(old, [bank_row])])
         assert svc._check_supabase_cache("C") is None, f"a v{old} row was served"
-    svc.supabase = _Rows([_cached_row(14, [dict(bank_row, type="pe_ratio",
+    svc.supabase = _Rows([_cached_row(15, [dict(bank_row, type="pe_ratio",
                                                peer_level="industry")])])
     served = svc._check_supabase_cache("C")
     assert served is not None and served.metrics[0].peer_level == "industry"

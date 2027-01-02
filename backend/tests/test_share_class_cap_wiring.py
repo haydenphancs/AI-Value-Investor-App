@@ -467,7 +467,7 @@ async def test_a_price_card_built_before_the_filing_was_read_is_not_stored(monke
 
 # ── the Altman Z ────────────────────────────────────────────────────────────
 
-_RATE = {"USD": 1.0, "CNY": 7.1}                      # the statements' currency, per dollar
+_RATE = {"USD": 1.0, "CNY": 6.67}                     # the statements' currency, per dollar
 _BALANCE = {"date": "2026-09-30", "totalAssets": 70e9,
             "totalLiabilities": 50e9, "totalCurrentAssets": 20e9, "totalCurrentLiabilities": 16e9,
             "retainedEarnings": 20e9, "totalStockholdersEquity": 20e9, "totalDebt": 24e9}

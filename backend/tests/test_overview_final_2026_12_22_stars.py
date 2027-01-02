@@ -54,7 +54,8 @@ def test_both_cards_bumped_their_payload_version_for_the_half_up_star():
     pre-fix-row tests below then SERVE the 2★ row."""
     assert ps._SNAPSHOT_PAYLOAD_VERSION == 9
     # 15 (2026-12-25): the multiples rest on a market cap that counts every share class.
-    assert vss._SNAPSHOT_PAYLOAD_VERSION == 15
+    # 16 (2027-01-01): those of a foreign company whose US shares FMP counts wrong, on the right cap.
+    assert vss._SNAPSHOT_PAYLOAD_VERSION == 16
 
 
 def _prof_row(version, *, rating=2, weighted=2.5, stamp=None):
@@ -100,7 +101,7 @@ def _price_row(version, *, rating=2, weighted=2.5):
 
 
 @pytest.mark.parametrize("version", [
-    _OLD_PRICE_VERSION, 14, 12, 1, 16, ..., "15", 15.5, None, True,
+    _OLD_PRICE_VERSION, 15, 14, 12, 1, 17, ..., "16", 16.5, None, True,
 ])
 def test_a_price_row_of_any_other_version_is_a_miss(version, monkeypatch):
     svc = _price_svc(monkeypatch, rows=_fresh(_price_row(version)))

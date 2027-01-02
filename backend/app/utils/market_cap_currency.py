@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Mapping, Optional, Set
 
 from app.utils.currency import currency_code
 
@@ -25,25 +25,30 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "currencies_differ",
+    "rough_rate",
     "statement_currency_market_cap",
     "statement_currency_rate",
     "statement_currencies",
     "trading_currency",
 ]
 
-# Rough units per US dollar, for a sanity check only — never a conversion. The rate derived
-# from FMP's two caps must sit within `_RATE_BAND` of it, so a key-metrics cap that is still in
-# dollars (rate ~1 for a TWD filer), in a third currency, or has a dropped digit is refused.
-# The band is wide on purpose, so ordinary currency moves never trip it. A currency with no
-# entry (ARS, TRY: they move too fast to list) is not checked.
+# Rough units per US dollar (the European Central Bank's of 2026-12-31, where it lists one), to tell
+# amounts apart only — never a conversion. The rate derived from FMP's two caps must sit within
+# `_RATE_BAND` of it, so a key-metrics cap that is still in dollars (rate ~1 for a TWD filer), in a
+# third currency, or has a dropped digit is refused. The band is wide on purpose, so ordinary currency
+# moves never trip it. A currency with no entry (ARS, TRY: they move too fast to list) is not checked.
 _UNITS_PER_USD: Dict[str, float] = {
-    "EUR": 0.9, "GBP": 0.77, "CHF": 0.86, "CAD": 1.38, "AUD": 1.5, "NZD": 1.7, "SGD": 1.32,
-    "CNY": 7.0, "HKD": 7.8, "TWD": 31.0, "JPY": 150.0, "KRW": 1400.0, "INR": 90.0,
-    "IDR": 16500.0, "PHP": 58.0, "THB": 33.0, "MYR": 4.3, "VND": 25500.0,
-    "DKK": 6.6, "SEK": 9.8, "NOK": 10.3, "PLN": 3.8, "ILS": 3.5, "ZAR": 17.8,
-    "BRL": 5.5, "MXN": 18.5, "CLP": 940.0, "COP": 4000.0, "PEN": 3.5,
+    "EUR": 0.94, "GBP": 0.79, "CHF": 0.87, "CAD": 1.44, "AUD": 1.54, "NZD": 1.87, "SGD": 1.3,
+    "CNY": 6.67, "HKD": 7.84, "TWD": 31.0, "JPY": 163.0, "KRW": 1330.0, "INR": 93.5,
+    "IDR": 18500.0, "PHP": 64.0, "THB": 34.0, "MYR": 4.2, "VND": 25500.0,
+    "DKK": 7.1, "SEK": 10.6, "NOK": 10.0, "PLN": 4.2, "ILS": 3.4, "ZAR": 18.0,
+    "BRL": 5.7, "MXN": 20.0, "CLP": 940.0, "COP": 4000.0, "PEN": 3.5,
 }
 _RATE_BAND = 3.0
+# For `rough_rate` alone, whose reader asks for no more than the distance between two caps allows
+# (`share_classes._us_share_factor`). YPF's are ten times apart: half or twice this rate still tells them
+# from each other. Argentina's wholesale rate of 2026-12-30.
+_FAST_UNITS_PER_USD: Dict[str, float] = {"ARS": 1630.0}
 
 
 def _first_dict(raw: Any) -> Dict[str, Any]:
@@ -103,13 +108,29 @@ def _single_statement_currency(
     return None
 
 
+def _table_rate(
+    trading: Optional[str], statement: str, units: Mapping[str, float] = _UNITS_PER_USD,
+) -> Optional[float]:
+    per_usd = units.get(statement)
+    base = 1.0 if trading == "USD" else units.get(trading or "")
+    return per_usd / base if per_usd is not None and base is not None else None
+
+
+def rough_rate(profile: Any, statements: Any) -> Optional[float]:
+    """About how many units of the statements' currency make one of the trading currency: 1.0 when
+    both are known and the same, None when one is not known, the rows name several, or the tables
+    above have no entry. It tells two amounts apart; it never converts one."""
+    trading, codes = trading_currency(profile), statement_currencies(statements)
+    if trading is None or len(codes) != 1:
+        return None
+    if codes == {trading}:
+        return 1.0
+    return _table_rate(trading, next(iter(codes)), {**_UNITS_PER_USD, **_FAST_UNITS_PER_USD})
+
+
 def _plausible_rate(rate: float, trading: Optional[str], statement: str) -> bool:
-    per_usd = _UNITS_PER_USD.get(statement)
-    base = 1.0 if trading == "USD" else _UNITS_PER_USD.get(trading or "")
-    if per_usd is None or base is None:
-        return True
-    expected = per_usd / base
-    return expected / _RATE_BAND <= rate <= expected * _RATE_BAND
+    expected = _table_rate(trading, statement)
+    return expected is None or expected / _RATE_BAND <= rate <= expected * _RATE_BAND
 
 
 def statement_currency_rate(

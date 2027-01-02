@@ -2324,18 +2324,50 @@ like a class left out:
 - **Never after a split.** A ratio that really went from 10 to 100 since the cover looks exactly like one
   applied twice. So the ADS's price history since that day is read before every repair (`changed_since`).
   A split in it, a jump nobody has written down yet, or no history: FMP's figure stands.
-- **What moves besides the cap.** P/B, P/E and the earnings yield too, where FMP's trailing rows divide by
-  the same wrong count (Sumitomo Mitsui's P/E: 11.6, not 13.8). Not the P/E of the 19 converted twice:
-  their earnings per share are wrong in FMP's statements as well, and a P/E stays with the earnings shown
-  beside it. The free float (below), every percentage on the Holders tab, which asks before it divides
-  (BeOne's CEO: 0.38%, not 0.54%), and the payout card, whose history is checked against this count. Its
-  share line is put right for those 19, quarter by quarter: RERE's statements read 242M shares, then 362M
-  for the same 242M (`WholeCount.own_count`). The report leaves their past years of P/B, P/S, P/FCF,
-  EV/EBITDA and Altman Z out: FMP's past counts are off as well, and beside today's repaired figures they
-  would show a jump that never was.
-- **In another currency the trailing rows follow the profile.** Their cap ÷ the price tells which shares
-  FMP counted only when both are in one money. In another it is a count times the exchange rate, and with 8
-  ordinary shares to the ADS, 7.8 Hong Kong dollars to the US one look like a count put right already.
+- **What moves besides the cap.** The price multiples (the next four points), the free float (below), every
+  percentage on the Holders tab, which asks before it divides (BeOne's CEO: 0.38%, not 0.54%), and the
+  payout card, whose history is checked against this count. Its share line is put right for those 19,
+  quarter by quarter: RERE's statements read 242M shares, then 362M for the same 242M
+  (`WholeCount.own_count`). Sumitomo Mitsui's count ordinary shares up to 2025 and cannot judge a cap of US
+  shares: one that stands on the very count FMP has wrong today is rebuilt, any other is left alone. The
+  report leaves the 19's past years of P/B, P/S, P/FCF, EV/EBITDA and Altman Z out: FMP's past counts are
+  off as well, and beside today's repaired figures they would show a jump that never was.
+- **The trailing rows have a cap of their own, and it can be right (`_us_share_factor`).** FMP takes
+  `ratios-ttm` and `key-metrics-ttm` from the company's listing at home where it has one, else from the
+  profile. Which cap to expect there follows from what FMP has wrong:
+  - *How many ordinary shares make a US one.* A listing at home knows nothing of US shares, so the row is
+    right. Sumitomo Mitsui's is the price in Tokyo times the shares there; its P/E of 13.8 stands beside the
+    wrong profile (moved with it, it would read 11.6).
+  - *A count converted twice.* None of those 19 trades at home: the row follows the profile.
+  - *Shares left out.* That tells nothing. BeOne's are missing in Shanghai too, where the share is a fifth
+    dearer; Hesai's and Pony AI's are not missing in Hong Kong; and a cap from there can come in Hong Kong
+    dollars, as Alibaba's of 2026-10-09. Such a row has to be measured, or its multiples are left out.
+- **How a row is measured.** In the price's currency by its own cap (BeOne's P/S: 6.74 from FMP, 7.88
+  right). In another one its cap ÷ the price is a count times the exchange rate, and a rough rate tells
+  which of the two counts it is (`rough_rate`, put right by FMP's own P/E where that is near it). Ordinary
+  shares counted as US ones are told apart where one count is more than 1.57 times the other: YPF's are ten
+  times apart, so half or twice the peso rate in the table is near enough. A cap more than twice too high or
+  too low for either count is in some other currency, and its multiples are left out. Without the
+  key-metrics row the P/B gives the cap: there FMP divides it by its own count of US shares. Seen to the
+  last digit, price at home times shares at home, on FMP's rows of Sumitomo Mitsui, TSMC, Toyota, Sony, SAP,
+  ASML and Infosys; the tests build the other companies' rows the same way. Every company that reports in
+  another currency than its share trades in goes this way, also one the rule for two classes speaks for:
+  Hesai's paper names both its classes. What is left out is logged, once a day and company
+  (`[share-classes] sym=… left out`).
+- **Past years need none of this.** FMP builds those on the statement's own average count, not on the one it
+  has wrong today: BeOne's caps of 2022 and 2024 are its US closing price times that count, to the last
+  digit. Only the 19 converted twice have it wrong there as well (above).
+- **A multiple of a figure per share can be off by itself (`_per_share_moves`).** FMP divides the cap by its
+  own count of US shares, and the book value by the statement's. BeOne's P/B was a price on 80M shares over
+  a book value on 114M: 10.87, for 8.99. So P/B, P/E, P/OCF and the earnings yield move with the cap and
+  with the one count over the other. Not the P/E of the 19 converted twice: their earnings per share are
+  wrong in FMP's statements as well, and a P/E stays with the earnings shown beside it. Key Statistics and
+  the quote ask the same rule, for the companies whose P/E is FMP's (statements in another currency), so a
+  screen has one P/E. The quote never waits for the filing.
+- **The exchange rate comes out of the repaired rows.** The Altman Z and the payout card get it from FMP's
+  two caps, one over the other. With one of them on the wrong count that is no rate: 138 yen to the dollar
+  at Sumitomo Mitsui, for 163. The payout card decides once which count it uses, for the cap and the rate
+  alike: the filing can be read while the card is being built.
 - **No figure from before beside one from after.** A page waits for the filing at most three seconds, from
   the moment the read began, so one with six cards waits once. What was built without the answer is served
   and not stored, and the 5-minute memory of the six cards on the cap has the count in its key
@@ -2347,7 +2379,8 @@ like a class left out:
   years at the three with a small ratio, and two for the price history before a repair.
 - **What stays wrong.** Companies whose paper does not print the ratio (Immutep, Jumia, Andina, Santander
   Brasil), counts that would have to rise by 10% to 15% (17 Education, WeRide), and gaps without a second
-  sign (Silence Therapeutics, Zai Lab). The earnings per share FMP sends: those of the 19, and BeOne's, 13
+  sign (Silence Therapeutics, Zai Lab). The payout card's share line of Sumitomo Mitsui: ordinary shares up
+  to 2025 beside US ones since read like a rise by two thirds. The earnings per share FMP sends: those of the 19, and BeOne's, 13
   times too high in three of four quarters. Lists are right once somebody has opened the company; peers,
   themes and medians keep FMP's cap. One way to a wrong repair is left: a company that reports twice a year
   and cancelled 13% of its shares or more since, when FMP knows first. Its cover and its newest statement
@@ -12832,6 +12865,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2027-01-01 | Two figures of foreign companies in the wrong unit (§7.1 "A foreign company's free float is counted in the same shares as the company" and "A line filed with what all its shares were worth gets the price of one"; `free_float._in_one_unit`, `_insider_common.prices_per_share`; Holders payload 17, Overview card 9). "Insiders" and short interest are right for eleven companies whose float FMP counts in other shares (Mizuho reads 0.0%, not 80.0%; CCU 67.4%, not 34.8%), and unknown for Zhihu and for over-the-counter US shares with at most half free. Mizuho's 18 filed lines show $48.16 a share, not $86929.24. | Checked on real data of 26 foreign companies. Owner: "Yes, fix them" | Taking the home listing's row for every company (its percentage can be the wrong one); one factor for all shares traded over the counter (only 138 of 365 agree with the ordinary share's row); leaving the prices as filed |
 | 2027-01-01 | At 43 foreign companies with a large owner the free float's percentage is that of FMP's row of the home listing, and five more have none (§7.1 "What a large owner holds is not free"; `free_float.read_float_row`, `_HOME_LISTING`; Holders payload 18, Overview card 10). NetEase's insiders read 45.2%, not 0.0% | Owner: "Fix those too". FMP's row of the US share calls almost all of it free, whoever holds it | The home listing for everybody with one (wrong at Weibo, ZTO, Kaspi, Cibest and Grifols, and worse than the US row at Bradesco, Cemig and Cresud); the owners' own percentages, written down (old after the next sale, and FMP's row at home moves with it); Honda (shares companies in Japan hold in each other) |
 | 2027-01-01 | A foreign company's market value is built on the US shares its own filing gives: the ordinary shares on the cover ÷ those one US share stands for (§7.1 "The US shares of a foreign company"; `app/utils/depositary_shares.py`; `RULE_VERSION` 4; no migration, no payload bump). Only where FMP's count is a tenth or more off and a second sign agrees, never after a split since the cover. 27 of 352 companies move: YPF $151.1B → $15.1B, Sumitomo Mitsui $165.2B → $139.1B, Telefônica Brasil $39.7B → $19.8B, BeOne $36.8B → $52.3B, and 23 smaller ones. The percentages built on the count, and the free float beside it, move too | Owner: "Yes, build it". Found while the insiders of 26 foreign companies were checked on real data. FMP converts some counts of ordinary shares twice and some not at all | The paper alone (it can be a year old; one page counts its shares ten times too low; FMP knew Toyota's buyback first, hence no repair upward under 1.15 times); FMP's quarterly count alone (it has the same fault at 19 of the 27); a list of companies kept by hand (FMP's mistakes come and go with the filings); FMP's `shares-float` counts (off too, and at four of the 27 its percentage instead); guessing a ratio the paper does not print |
+| 2027-01-01 | The price multiples of those 27 companies rest on the right cap whatever FMP's trailing rows rest on (§7.1 "The trailing rows have a cap of their own", "A multiple of a figure per share can be off by itself"; `share_classes._us_share_factor`, `_per_share_moves`; `market_cap_currency.rough_rate`; Price card payload 16, Health Check payload 15). BeOne: P/E 57.0, P/B 8.99, P/S 7.88, P/FCF 36.4, EV/EBITDA 32.9. Sumitomo Mitsui's stay as FMP sends them (P/E 13.8). The Health Check, Key Statistics and the quote print the repaired P/E, and the payout card's exchange rate comes out of the repaired pair | Seen on the live server the evening the count was repaired. That repair took for granted that the trailing rows have the profile's count: BeOne's P/S, P/FCF and EV/EBITDA went from 15% too low to 21% too high, and Sumitomo Mitsui's right multiples would have read 16% too low | Every row follows the profile (wrong where the company is listed at home); every row that is not converted twice stands (wrong for a company with no other listing); reading the home listing itself (one more FMP request, and FMP does not say which symbol it is); leaving the multiples out (the row shows what it rests on at most of the 27); one fixed tolerance for every exchange rate (the peso moves more in a year, and taking YPF's row on trust would make its P/B ten times too high if it rests on the profile) |
 
 ---
 

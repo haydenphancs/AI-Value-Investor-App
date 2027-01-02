@@ -708,9 +708,9 @@ async def test_the_real_build_renders_orcls_cr_and_qr_alike(monkeypatch):
 def test_an_older_health_check_row_is_a_miss(monkeypatch):
     """The insight text is stored in the row. Mutation: leaving the version at 10."""
     monkeypatch.setattr(hc, "_stamp_by_key", {})
-    assert hc._HC_PAYLOAD_VERSION == 14
+    assert hc._HC_PAYLOAD_VERSION == 15
     svc = hc.HealthCheckService.__new__(hc.HealthCheckService)
-    for version, served in ((10, False), (11, False), (12, False), (13, False), (14, True)):
+    for version, served in ((10, False), (11, False), (12, False), (13, False), (14, False), (15, True)):
         row = _hc_row(None)
         row["response_json"]["payload_version"] = version
         svc.supabase = _Rows([row])

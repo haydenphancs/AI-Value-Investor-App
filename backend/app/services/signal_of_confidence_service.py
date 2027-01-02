@@ -1511,8 +1511,9 @@ class SignalOfConfidenceService:
         #
         # It counts every share class, where FMP's can leave one out (its history does not). The two
         # rows themselves stay as FMP sent them: the currency rate and the counts behind the history
-        # below are read out of FMP's own pairs. Only where FMP counts a foreign company's US shares
-        # wrong, its history can too: that one is judged by the count that took its place.
+        # below are read out of FMP's own pairs. Not where FMP counts a foreign company's US shares
+        # wrong: its history can be wrong as well, and is judged by the count that took its place, and
+        # the rate comes out of the repaired pair.
         quote_data = as_sent(quote_data)
         whole = await get_company_shares_service().company_rows(
             ticker, profile=quote_data if _positive_finite(quote_data, "marketCap") else profile,
@@ -1520,6 +1521,8 @@ class SignalOfConfidenceService:
         )
         current_market_cap = _positive_finite(whole.profile, "marketCap", "mktCap")
         shares_now = self._shares_behind(profile) or self._shares_behind(quote_data)
+        # One answer for the whole card: the filing can be read a moment later, between this cap and the
+        # rate it is multiplied by.
         counted = get_company_shares_service().peek(ticker)
         if counted is not None and counted.us_shares:
             shares_now = counted.total
@@ -1537,7 +1540,7 @@ class SignalOfConfidenceService:
         quarterly_cashflow = self._newest_currency_run(ticker, quarterly_cashflow)
         cap_rate, cap_rate_failed = await self._statement_currency_cap_rate(
             ticker, profile, quarterly_cashflow,
-            profile_failed=profile_failed, quote=quote_data,
+            profile_failed=profile_failed, quote=quote_data, counted=counted,
         )
         # What the amounts are in (2026-12-21, SOC-B-1): labelled, never converted. Rows in two
         # currencies (2026-12-22) name none AND say so: "mixed" is not "no code", which keeps "$".
@@ -1972,7 +1975,7 @@ class SignalOfConfidenceService:
 
     async def _statement_currency_cap_rate(
         self, ticker: str, profile: Dict[str, Any], quarterly_cashflow: List[Any],
-        *, profile_failed: bool = False, quote: Any = None,
+        *, profile_failed: bool = False, quote: Any = None, counted: Optional[WholeCount] = None,
     ) -> Tuple[Optional[float], bool]:
         """``(rate, failed)``: what a trading-currency market cap is multiplied by to be in the
         currency of the cash-flow rows the yields are summed from.
@@ -1982,6 +1985,7 @@ class SignalOfConfidenceService:
         (`statement_currency_rate`); ``None`` when that gives no safe rate — the yields are
         then unknown. ``failed`` is True only when the call failed transiently (the build must
         not be persisted); a usable answer with no cap, or a permanent refusal, is not.
+        ``counted``: the company's own share count, as the caller's cap has it.
         """
         rows = [r for r in quarterly_cashflow if isinstance(r, dict)]
         # Only the rows the yields can read: an older currency change must not cost them.
@@ -1995,7 +1999,7 @@ class SignalOfConfidenceService:
         if trading_currency(profile) is None:
             quote_row = quote if isinstance(quote, dict) else {}
             if trading_currency(quote_row) is not None:
-                profile = {"currency": quote_row.get("currency"),
+                profile = {"currency": quote_row.get("currency"), "price": quote_row.get("price"),
                            "marketCap": quote_row.get("marketCap")}
             elif profile_failed:
                 codes = statement_currencies(rows)
@@ -2023,6 +2027,12 @@ class SignalOfConfidenceService:
                 "; this build is served from memory only, not persisted" if failed else "",
             )
             key_metrics = []
+        if counted is not None and counted.us_shares:
+            # FMP's two caps give the rate only while they count the same shares, and a foreign
+            # company's can be wrong in the profile alone: 138 yen to the dollar at Sumitomo, for 163.
+            whole = await get_company_shares_service().company_rows(
+                ticker, profile=profile, key_metrics=next(iter(key_metrics), None), reported=rows)
+            profile, key_metrics = whole.profile, whole.key_metrics
         return statement_currency_rate(profile, rows, key_metrics, ticker=ticker), failed
 
     async def _spinoff_in_window(self, ticker: str, oldest_period_end: str) -> Optional[bool]:
@@ -2943,6 +2953,7 @@ class SignalOfConfidenceService:
         closes_by_date: Dict[str, float],
         shares_now: Optional[float],
         ticker: str = "",
+        counted: Optional[WholeCount] = None,
     ) -> Dict[str, Optional[float]]:
         """``caps`` (``{period end: market cap}`` of the displayed quarters), with every cap FMP
         struck on a wrong share count replaced by that day's close x the quarter's own count.
@@ -2957,7 +2968,9 @@ class SignalOfConfidenceService:
         Judged only while the newest count is also the one behind TODAY's cap (``shares_now``): with
         an ADR's terms, a second share class or a split that one side has not restated, the two are
         on different bases and neither is wrong. For the same reason a quarter whose counts are
-        `_OTHER_TERMS` times apart from the newest is left alone.
+        `_OTHER_TERMS` times apart from the newest is left alone, unless its cap stands on the very
+        count FMP has wrong today (``counted``, a foreign company's US shares): Sumitomo Mitsui's
+        statements count ordinary shares up to 2025, and its US shares since.
 
         Measured 2026-12-25 on the eight charted quarters of 322 companies: 12 companies, each a
         vendor error (five Canadian banks x0.72, UBS x1.22, GSK x0.5 for a quarter, BRK-B x1.73,
@@ -2977,12 +2990,15 @@ class SignalOfConfidenceService:
             close = _robust_market_cap_on(end, closes_by_date, ticker, what="close")
             if cap is None or close is None or not near:
                 continue
-            if max(near) > newest * _OTHER_TERMS or min(near) * _OTHER_TERMS < newest:
-                continue
             behind = cap / close
-            if min(near) * (1.0 - _WRONG_COUNT) <= behind <= max(near) * (1.0 + _WRONG_COUNT):
+            if max(near) > newest * _OTHER_TERMS or min(near) * _OTHER_TERMS < newest:
+                if counted is None or not counted.us_shares or not counted.describes(behind):
+                    continue
+                count = counted.total
+            elif min(near) * (1.0 - _WRONG_COUNT) <= behind <= max(near) * (1.0 + _WRONG_COUNT):
                 continue
-            count = counts[end] or sum(near) / len(near)
+            else:
+                count = counts[end] or sum(near) / len(near)
             out[end] = close * count
             rebuilt.append(f"{end} {behind / 1e6:,.1f}M -> {count / 1e6:,.1f}M")
         if rebuilt:
@@ -3348,7 +3364,7 @@ class SignalOfConfidenceService:
         caps = self._recounted_market_caps(
             {d: _robust_market_cap_on(d, mcap_by_date, ticker) for d, _lbl, _r in recent},
             {d: n and own(n) for d, n in counts.items()},
-            closes_by_date or {}, shares_now, tag,
+            closes_by_date or {}, shares_now, tag, counted,
         )
         label_by_cf: Dict[str, str] = {}
         results: List[SignalOfConfidenceDataPointSchema] = []

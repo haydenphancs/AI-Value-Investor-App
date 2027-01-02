@@ -194,6 +194,21 @@ async def test_a_class_nobody_can_place_leaves_the_cap_out_and_says_so(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_multiples_left_out_are_named_in_the_log_once_a_day(monkeypatch, caplog):
+    """A "—" on a card has its reason in the log. Here nobody knows the whole company's value."""
+    service, now = install(monkeypatch, _page()), css._utcnow()
+    for days in (0, 0, 1):
+        monkeypatch.setattr(css, "_utcnow", lambda: now + timedelta(days=days))
+        with caplog.at_level(logging.WARNING, logger=css.__name__):
+            rows = await service.company_rows(
+                "TWO", profile=_profile(), statements=statement(800e6), key_metrics={"marketCap": 75.2e9},
+                ratios={"priceToSalesRatioTTM": 1.0, "priceToEarningsRatioTTM": 15.0})
+        assert rows.ratios == {"priceToSalesRatioTTM": None, "priceToEarningsRatioTTM": 15.0}
+    told = [line for line in caplog.messages if "sym=TWO left out" in line]
+    assert len(told) == 2 and all(line.endswith(": marketCap, priceToSalesRatioTTM") for line in told)
+
+
+@pytest.mark.asyncio
 async def test_a_class_with_its_own_ticker_is_valued_at_that_price(monkeypatch):
     page = cover_html([(CLASS_A, 201.6e6, "FOXA"), (CLASS_B, 220.2e6, "FOX")])
     prices = FakePrices(FOX=55.0)

@@ -591,8 +591,9 @@ async def test_the_network_build_round_trips_through_the_current_cache_shape(mon
     json.dumps(stored, allow_nan=False)
     # 12 (2026-12-20): the Z's market cap is in the statements' currency; 13 (2026-12-21):
     # the TTM rows, the D/E witness, liquidity 0s and the no-peer wording; 14 (2026-12-25):
-    # the Z's market cap counts every share class.
-    assert hc._HC_PAYLOAD_VERSION == 14
+    # the Z's market cap counts every share class; 15 (2027-01-01): the P/E of a foreign company
+    # whose US shares FMP counts wrong.
+    assert hc._HC_PAYLOAD_VERSION == 15
 
     class _Rows:
         def __init__(self, rows):

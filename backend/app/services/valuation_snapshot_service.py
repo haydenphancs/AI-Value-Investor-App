@@ -150,7 +150,9 @@ _CACHE_TTL = 300  # 5 minutes
 #     held half-to-even stars (a 2.5 weighted mean stored 2★ "Soft", rebuilt it is 3★).
 # 15 (2026-12-25): P/S, P/FCF and EV/EBITDA rest on a market cap that counts every share class
 #     (`company_shares_service`). A v14 row of a two-class company could rest on one class.
-_SNAPSHOT_PAYLOAD_VERSION = 15
+# 16 (2027-01-01): the multiples of a foreign company whose US shares FMP counts wrong rest on the
+#     right cap (`share_classes._us_share_factor`). A v15 row of BeOne held a P/S of 9.58, for 7.88.
+_SNAPSHOT_PAYLOAD_VERSION = 16
 _VERSION_KEY = "_schema_v"
 # The earnings calendar's next pending date ("yyyy-MM-dd" or None), stored in the row JSON and
 # popped on read — not a response field. Every writer since v13 stores it (None included), so a

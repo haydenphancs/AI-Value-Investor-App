@@ -6957,7 +6957,9 @@ def _build_fundamentals_history(out: "CollectedTickerData") -> Dict[str, Dict[st
 
     # Where FMP converted a foreign company's shares twice, its past caps are off as well, and not
     # always by as much (RERE: 242M, then 362M for 220M shares). Beside today's repaired multiples
-    # they would show a jump that never was, so those years are left out (2027-01-01).
+    # they would show a jump that never was, so those years are left out (2027-01-01). Every other
+    # company's stand: FMP builds them on the statement's own count, not on the one it has wrong today
+    # (BeOne's of 2022 and 2024 are its US closing price times that count, to the last digit).
     left_out = _HISTORY_ON_THE_CAP if getattr(out, "past_caps_off", False) else frozenset()
     if left_out:
         logger.info("[report-history-count-off] %s: FMP's past share counts are wrong too — no history "

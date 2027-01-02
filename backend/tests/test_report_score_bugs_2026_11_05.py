@@ -916,8 +916,8 @@ def test_the_overview_card_reads_the_holders_flag(monkeypatch):
 
 
 def test_the_ownership_snapshot_version_moved_with_holders():
-    # 8 (2026-12-31) moved with Holders v13 (institutions as a share of the company's own count).
-    assert snapshot._SNAPSHOT_PAYLOAD_VERSION == 8
+    # 9 (2027-01-01) moved with Holders v17 (the free float in the shares the company is counted in).
+    assert snapshot._SNAPSHOT_PAYLOAD_VERSION == 9
 
 
 # ── end to end ───────────────────────────────────────────────────────────────

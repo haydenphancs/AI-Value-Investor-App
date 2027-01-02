@@ -1038,6 +1038,36 @@ def insider_row_shares(
 _BASIS_UP, _BASIS_DOWN = 1.2, 0.84
 #: No nameable split moves a price this far (the classifier stops at 1-for-100).
 _BASIS_UNNAMED = 50.0
+
+
+def prices_per_share(
+    rows: Any, close_on: Callable[[str], Optional[float]], symbol: object = "",
+    ads_ratio: Optional[float] = 1.0,
+) -> List[Dict[str, Any]]:
+    """The rows, with the price of ONE share on a line filed with what all its shares were worth.
+
+    Mizuho's page read "1,805 shares at $86929.24": each was worth $48.16. Such a price is further off
+    the day's close than any split explains, and it is the line's total only when it lands near that
+    close once divided by the line's shares. Of 26,553 stored lines of 12 months that holds for
+    Mizuho's 18 and no other (2027-01-01). A line of under about fifty shares stays as filed: a split
+    could explain it as well.
+
+    `close_on` is `close_lookup(split-adjusted closes)`, a price per US share; `ads_ratio` is how many
+    of these shares one of those is (`read_ads_ratio`), and None, nobody knows, changes nothing. Every
+    other row comes back as the very object handed in."""
+    out: List[Dict[str, Any]] = []
+    for row in rows if isinstance(rows, (list, tuple)) else []:
+        price = _finite_number(row.get("price")) or 0.0
+        shares = abs(_finite_number(row.get("securitiesTransacted")) or 0.0)
+        close = close_on(insider_row_date(row)) if ads_ratio and shares and price > 0 else None
+        if close:
+            worth = close * share_class_multiple(symbol, row.get("securityName")) / ads_ratio
+            if price > worth * _BASIS_UNNAMED and _BASIS_DOWN < price / shares / worth < _BASIS_UP:
+                row = {**row, "price": price / shares}
+        out.append(row)
+    return out
+
+
 #: The families filed at the day's market price. An award's or a gift's price is 0, an exercise's
 #: the option's strike.
 _MARKET_PRICED = frozenset({

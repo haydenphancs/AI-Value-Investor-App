@@ -69,7 +69,9 @@ _CACHE_TTL = 300  # 5 minutes
 #:     unknown: BRK-B printed "99.9%" insiders, NuScale's was a share of an old share count.
 #: 8 → (2026-12-31, Holders v13) the institutions' percentage is a share of the company's own
 #:     count: Tesla printed 51.9% for 42.5%, NuScale "—" for 60.6%.
-_SNAPSHOT_PAYLOAD_VERSION = 8
+#: 9 → (2027-01-01, Holders v17) the free float is counted in the same shares as the company: Mizuho
+#:     printed "80.0%" insiders.
+_SNAPSHOT_PAYLOAD_VERSION = 9
 _VERSION_KEY = "_schema_v"
 
 

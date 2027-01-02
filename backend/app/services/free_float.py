@@ -12,6 +12,8 @@ Another page said 77.44%, on a float row that knew less than half of the company
   100%, on a float larger than the company itself or a hundredth of it, and, when it is very high,
   on a float row that counts far fewer shares than the company's market value does.
 * `ownership_scale` keeps the ownership percentages on the company's own count (2026-12-31).
+* Where FMP counts a foreign company's float in other shares than the company, every reader gets the
+  row in one unit, or without a float (`_in_one_unit`, 2027-01-01).
 
 No I/O: the callers read FMP. Process memory only: after a restart the first reader fills it.
 """
@@ -19,6 +21,7 @@ No I/O: the callers read FMP. Process memory only: after a restart the first rea
 from __future__ import annotations
 
 import math
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Mapping, NamedTuple, Optional, Tuple
@@ -66,6 +69,39 @@ _HIGH_PERCENT = 40.0
 #: is a quarter's average, so a few percent is normal: of 84 stored 13F totals (2026-12-31) 73 lie
 #: within this or above it, and in each of the other 11 FMP counts far fewer shares than there are.
 _OWNERSHIP_COUNT_KNOWN = 0.9
+
+#: US shares whose free float FMP counts in other shares than the company. One US share stands for
+#: several ordinary shares or for a part of one; the float is in the one and the total in the other, or
+#: converted twice. Mizuho read "Insiders 80%": 2,437.6M free ORDINARY shares of 12,189.8M US shares.
+#: BP read 83%, and CCU, two thirds of which one family's company holds, 35% (2027-01-01).
+#: (the real percentage is FMP's times this, about what it is): the second by FMP's own row of the home
+#: listing, for DDI by its large holders. It says which of the two the row holds, so a row that FMP has
+#: put right by now is left alone.
+#: Found with every row FMP has (`shares-float-all`, 19 requests). Never add one for how its number looks:
+#: DRDGOLD's float really is half of it, and so is that of many companies without any such ratio.
+_FLOAT_UNITS: Dict[str, Tuple[float, float]] = {
+    "BBAR": (1 / 3, 34.0),
+    "BP": (6.0, 98.0),
+    "CCU": (1 / 2, 33.0),
+    "DDI": (20.0, 26.0),
+    "FANUY": (2.0, 93.0),
+    "KEP": (1 / 2, 48.0),
+    "MFG": (5.0, 94.0),
+    "MNSO": (1 / 4, 28.0),
+    "SIM": (1 / 3, 16.0),
+    "SKM": (9 / 5, 69.0),
+    "TME": (1 / 2, 35.0),
+    "ZH": (3.0, 58.0),
+}
+#: Neither of the two this near, in points: nobody knows, so no float. Zhihu's is 33.3% or 99.9%, and
+#: 58% in Hong Kong.
+_FLOAT_NEAR = 15.0
+#: A US share that trades over the counter: five letters, the last one Y, as only three listed companies
+#: have them. Nothing FMP sends tells its ratio, and most are a part of one ordinary share. Where at
+#: most half of the company is free, only 138 of 365 agree with the row of the ordinary share itself
+#: (2027-01-01).
+_OTC_US_SHARE = re.compile(r"(?!CRESY|FORTY|RYAAY)[A-Z]{4}Y")
+_OTC_DOUBTED = 50.5
 
 _MAX_ROWS = 5_000
 #: How long a remembered row still stands in for a read that failed.
@@ -115,6 +151,28 @@ def _stamp(row: Mapping[str, Any]) -> Optional[datetime]:
 # ── One reading ────────────────────────────────────────────────────────
 
 
+def _in_one_unit(key: str, row: Dict[str, Any]) -> Dict[str, Any]:
+    """``row`` with its float counted in the same shares as the company, as a copy, or without a float
+    where nobody can tell; the same object when nothing speaks against it. Twice changes nothing: a
+    page's stored row comes back here."""
+    percent = _positive(row.get("freeFloat"))
+    if percent is None:
+        return row
+    times, real = _FLOAT_UNITS.get(key, (1.0, None))
+    if real is None:
+        known = percent > _OTC_DOUBTED or not _OTC_US_SHARE.fullmatch(key)
+    else:
+        times = min((1.0, times), key=lambda n: abs(percent * n - real))
+        known = abs(percent * times - real) <= _FLOAT_NEAR
+    if not known:
+        return {**row, "freeFloat": None, "floatShares": None}
+    if times == 1.0:
+        return row
+    free = _positive(row.get("floatShares"))
+    return {**row, "freeFloat": min(percent * times, 100.0),
+            "floatShares": round(free * times) if free is not None else None}
+
+
 def newest_float_row(symbol: Any, row: Any = None) -> Dict[str, Any]:
     """The newest shares-float row known for ``symbol``: the caller's own ``row`` (which can come
     out of a day-old bundle), or one another screen has read since. Remembers ``row``.
@@ -123,11 +181,13 @@ def newest_float_row(symbol: Any, row: Any = None) -> Dict[str, Any]:
     has no float at all (a failed read). A failed, empty or zero float is never remembered."""
     key = _key(symbol)
     mine = row if isinstance(row, dict) else {}
-    if not key:
-        return mine
+    return _in_one_unit(key, _newest(key, mine)) if key else mine
+
+
+def _newest(key: str, mine: Dict[str, Any]) -> Dict[str, Any]:
     known = _rows.get(key)
     if _positive(mine.get("floatShares")) is None:
-        return remembered_float_row(key, _STANDS_IN_SECONDS) or mine
+        return _remembered(key, _STANDS_IN_SECONDS) or mine
     dated = _stamp(mine)
     if known is not None:
         if known.dated is not None and dated is not None and known.dated > dated:
@@ -144,7 +204,13 @@ def newest_float_row(symbol: Any, row: Any = None) -> Dict[str, Any]:
 def remembered_float_row(symbol: Any, max_age_seconds: float) -> Optional[Dict[str, Any]]:
     """The row in memory for a reader that has none, while it was noted within
     ``max_age_seconds``; else None, and the caller reads FMP."""
-    known = _rows.get(_key(symbol))
+    key = _key(symbol)
+    row = _remembered(key, max_age_seconds)
+    return None if row is None else _in_one_unit(key, row)
+
+
+def _remembered(key: str, max_age_seconds: float) -> Optional[Dict[str, Any]]:
+    known = _rows.get(key)
     if known is None or not 0 <= time.time() - known.noted_at < max_age_seconds:
         return None
     return known.row

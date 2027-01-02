@@ -650,7 +650,7 @@ def _with_newest_float(sym: str, resp: Any, short_interest: Any, *, looked: bool
         changed: Dict[str, Any] = {}
         if problem is None and getattr(breakdown, "insiders_unknown", False):
             counted = row.get("outstandingShares")
-            if same_count(counted, detail.company_shares):
+            if row.get("freeFloat") and same_count(counted, detail.company_shares):
                 # A newer reading, of today's company: the build refused an older one.
                 changed["shareholder_breakdown"] = breakdown.model_copy(
                     update={"insiders_unknown": False})

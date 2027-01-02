@@ -161,6 +161,7 @@ from app.services._insider_common import (
     _display_name,
     normalize_insider_name,
     prepare_insider_rows,
+    prices_per_share,
     priced_close_lookup,
     read_ads_ratio,
     restated_share_count,
@@ -3561,6 +3562,8 @@ class TickerReportDataCollector:
         split_close_on = close_lookup(
             (row.get("date"), row.get("close")) for row in closes if isinstance(row, dict)
         )
+        ads_ratio = _ads_ratio_of(out, insider_rows, split_close_on)
+        insider_rows = prices_per_share(insider_rows, split_close_on, out.ticker, ads_ratio)
         insider_data, insider_vital_partial = _build_insider_sections(
             insider_rows, unavailable=bool(getattr(out, "insider_unavailable", False)),
             symbol=out.ticker, close_on=close_on,
@@ -3596,7 +3599,7 @@ class TickerReportDataCollector:
             splits=splits,
             percent_base=_holders_percent_base(out),
             every_class_counted=_holders_detail(out, "every_class_counted"),
-            ads_ratio=_ads_ratio_of(out, insider_rows, split_close_on),
+            ads_ratio=ads_ratio,
         )
 
         # ── Price action: deterministic earnings + news-catalyst event ──

@@ -63,6 +63,7 @@ from app.services._insider_common import (
     needs_close,
     _display_name,
     prepare_insider_rows,
+    prices_per_share,
     priced_close_lookup,
     read_ads_ratio,
     restated_share_count,
@@ -493,7 +494,10 @@ _SUPABASE_CACHE_TTL_HOURS = 24
 #:     holds both. A v14 row had SES AI's CEO at 1.55%, the Class A shares alone, instead of 12.93%.
 #: 16 → (2027-01-01) eleven more ADRs have their number written down (`_ADS_KNOWN`): a v15 row lists no
 #:     insider for Honda, Takeda or Mizuho.
-_HOLDERS_PAYLOAD_VERSION = 16
+#: 17 → (2027-01-01) a float in other shares than the company's (`free_float._in_one_unit`) and a trade
+#:     filed with what all its shares were worth (`prices_per_share`) are put right: a v16 row reads
+#:     "Insiders 80.0%" and "1,805 shares at $86929.24" at Mizuho.
+_HOLDERS_PAYLOAD_VERSION = 17
 _VERSION_KEY = "payload_version"
 
 #: Degraded reasons of the Institutions 2-year flow (`_build_hedge_fund_smart_money`): a quarter
@@ -1312,19 +1316,6 @@ class HoldersService:
         )
         raw_insider_rows = insider_trading
         insider_trading, foreign = prepare_insider_rows(insider_trading, issuer_cik)
-        # Each insider's balance after their latest transactions, for Ask Cay AI — from EVERY
-        # prepared row, before the 12-month trim below: the fetch returns whole pages, so a
-        # light filer's older rows are here too, and a person's newest rows are always in
-        # whatever span arrived (the feed is newest first). Pure CPU over up to five pages
-        # of rows, so off the event loop. Stamped with when the filings were read (`now`, the
-        # start of this build) and what the newest of them was, for the chat's freshness probe.
-        ownership_detail = await asyncio.to_thread(
-            self._ownership_detail,
-            ticker, insider_trading, degraded, data_year, data_quarter, issuer_cik=issuer_cik,
-            built_at=now.isoformat(timespec="seconds"), raw_rows=raw_insider_rows,
-            float_row=shares_float, company_shares=company_shares,
-            close_on=close_lookup((dp.date, dp.price) for dp in daily_prices),
-        )
         # The list is "Last 12 Months" too, like the chart and the summary card: a 1000-row
         # page reaches back years, and the old 100-row pager's ~99-row overshoot became up to
         # thousands of out-of-window rows under that label. Supersession has already run.
@@ -1366,6 +1357,22 @@ class HoldersService:
         close_on, splits, every_split_read, ads_ratio = await self._insider_basis(
             ticker, insider_trading, daily_prices, stock_splits, is_adr, bars, filed_on,
             company_shares / counted if company_shares and counted else None, every_insider_row)
+        # A line filed with the worth of all its shares gets the price of one (Mizuho, 2027-01-01).
+        closes = close_lookup((dp.date, dp.price) for dp in daily_prices)
+        every_insider_row = prices_per_share(every_insider_row, closes, ticker, ads_ratio)
+        insider_trading = [r for r in every_insider_row if insider_row_date(r) >= insider_cutoff]
+        # Each insider's balance after their latest transactions, for Ask Cay AI — from EVERY
+        # prepared row, before the 12-month trim: the fetch returns whole pages, so a
+        # light filer's older rows are here too, and a person's newest rows are always in
+        # whatever span arrived (the feed is newest first). Pure CPU over up to five pages
+        # of rows, so off the event loop. Stamped with when the filings were read (`now`, the
+        # start of this build) and what the newest of them was, for the chat's freshness probe.
+        ownership_detail = await asyncio.to_thread(
+            self._ownership_detail,
+            ticker, every_insider_row, degraded, data_year, data_quarter, issuer_cik=issuer_cik,
+            built_at=now.isoformat(timespec="seconds"), raw_rows=raw_insider_rows,
+            float_row=shares_float, company_shares=company_shares, close_on=closes,
+        )
         # Answered from that same look.
         split_possible = quote_data.get("isAdr") is not True and (not bars or (
             every_split_read and await corporate_actions_source(self).get_running_split_rows(

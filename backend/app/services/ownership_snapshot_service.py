@@ -28,6 +28,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.database import get_supabase
+from app.services.company_shares_service import get_company_shares_service
 from app.utils.inflight import fail_shared_future
 from app.utils.snapshot_rating import star_rating
 from app.utils.snapshot_stamp import snapshot_data_time
@@ -275,7 +276,7 @@ class OwnershipSnapshotService:
         a snapshot computed from a stale-served holders row, or ``["status_unknown"]`` (fail
         closed) for a Tier-1 value with no record."""
         ticker = _validate_ticker(ticker)
-        cache_key = f"ownership_snapshot:{ticker}"
+        cache_key = f"ownership_snapshot:{ticker}" + get_company_shares_service().count_key(ticker)
 
         # ── Tier 1: in-memory cache ──
         cached = _cache_get(cache_key)
@@ -379,7 +380,7 @@ class OwnershipSnapshotService:
         A failed Supabase read RAISES (logged), never reads as a miss: a caller that never
         builds (the weekly digest) counts it Not known, never Not rated."""
         ticker = _validate_ticker(ticker)
-        cache_key = f"ownership_snapshot:{ticker}"
+        cache_key = f"ownership_snapshot:{ticker}" + get_company_shares_service().count_key(ticker)
         cached = _cache_get(cache_key)
         if cached is not None:
             status = _status_of(cache_key, cached)

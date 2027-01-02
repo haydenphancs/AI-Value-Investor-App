@@ -49,7 +49,9 @@ only — every fact comes from the documents themselves, never from a search hit
   - ``get_filing_document(..., max_bytes=)``: the finder reads prospectuses and S-1s, and the
     report's competitor map (``services/competitor_map_service.py``) reads whole annual reports,
     up to ``MAX_DISCOVERY_DOCUMENT_BYTES``; without ``max_bytes`` the cap stays
-    ``MAX_DOCUMENT_BYTES``.
+    ``MAX_DOCUMENT_BYTES``. ``start_only=True`` answers the part up to the cap instead of
+    refusing a longer document: the share count check (``services/company_shares_service.py``)
+    needs the first page of an annual report of any length.
 
 Behaviour:
   - ``settings.SEC_EDGAR_USER_AGENT`` blank, or not printable ASCII →
@@ -893,7 +895,8 @@ class SECEdgarClient:
         return data
 
     async def get_filing_document(
-        self, cik: Any, accession: Any, document: Any, *, max_bytes: Optional[int] = None
+        self, cik: Any, accession: Any, document: Any, *, max_bytes: Optional[int] = None,
+        start_only: bool = False,
     ) -> Optional[str]:
         """One document of one filing, as raw text (HTML stays HTML — the caller converts).
 
@@ -902,6 +905,8 @@ class SECEdgarClient:
         held in memory. The cap is ``MAX_DOCUMENT_BYTES`` unless ``max_bytes`` (keyword-only,
         an int in [1, ``MAX_DISCOVERY_DOCUMENT_BYTES``]) says otherwise — the stake finder
         raises it to read whole prospectuses, the competitor map to read whole annual reports.
+        ``start_only``: a longer document is not refused, its first bytes up to the cap are the
+        answer, and the rest is never downloaded.
 
         Returns the text on 200, None on 404 (no such filing or document).
 
@@ -912,7 +917,7 @@ class SECEdgarClient:
             SECConfigException / SECRateLimitException / SECUnavailableException /
                 SECException: as ``get_submissions``.
             SECEdgarDocumentTooLargeException: the document is over the cap
-                (``limit_bytes`` is the cap this call used).
+                (``limit_bytes`` is the cap this call used); never with ``start_only``.
         """
         cik10 = normalize_cik(cik)
         if cik10 is None:
@@ -961,7 +966,8 @@ class SECEdgarClient:
                 # A gzip body's Content-Length is its COMPRESSED size: over the cap it is
                 # certainly too large; under it, the streaming count below still decides.
                 if (
-                    declared.isascii()
+                    not start_only
+                    and declared.isascii()
                     and declared.isdigit()
                     and int(declared) > limit
                 ):
@@ -975,6 +981,12 @@ class SECEdgarClient:
                 body = bytearray()
                 async for chunk in resp.aiter_bytes():
                     body.extend(chunk)
+                    if len(body) > limit and start_only:
+                        del body[limit:]
+                        # Never half a character: one would turn the whole text into cp1252.
+                        while body and body[-1] >= 0x80:
+                            body.pop()
+                        break
                     if len(body) > limit:
                         raise SECEdgarDocumentTooLargeException(
                             f"SEC EDGAR: {what} ran past the {limit}-byte cap "

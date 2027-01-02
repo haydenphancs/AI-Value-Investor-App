@@ -78,6 +78,7 @@ from app.services.asset_class import detect_asset_class, uses_coingecko_price
 from app.services.company_shares_service import get_company_shares_service
 from app.services.session_pricing import change_is_current, publish_priced_session
 from app.services.split_day_closes import settled_previous_closes
+from app.utils.depositary_shares import may_be_ads
 from app.utils.market_hours import (
     SESSION_CLOSED,
     SESSION_PREMARKET,
@@ -754,6 +755,10 @@ class PriceService:
         # insider's ordinary shares for a split of the ADS, and asked the same profile again for it.
         if row.get("isAdr") is True:
             out["isAdr"] = True
+        # FMP counts some foreign companies' US shares wrong, and does not mark every depositary one
+        # as an ADR. The Holders tab finds the filing that counts them by these two.
+        if may_be_ads(row):
+            out["country"], out["cik"] = row.get("country"), row.get("cik")
         # FMP's "not actively trading" flag, carried ONLY for a profile that says so (absent
         # otherwise, so the fixed key set of every live quote is unchanged, like `currency`).
         # `listing_status_service` reads it from the quote a surface already holds: the

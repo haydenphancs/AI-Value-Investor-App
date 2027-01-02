@@ -97,6 +97,7 @@ from app.services._whale_common import (
     restate_prev_shares_for_split,
     SPLIT_SUPPRESS,
 )
+from app.utils.depositary_shares import may_be_ads
 from app.utils.market_hours import session_trading_date
 from app.utils.period_labels import latest_filed_13f_quarter
 from app.services.entitlements import (
@@ -886,7 +887,7 @@ class HoldersService:
         ticker = _validate_ticker(ticker)
         if force_refresh:
             allow_stale = False
-        cache_key = f"holders:{ticker}"
+        cache_key = f"holders:{ticker}" + get_company_shares_service().count_key(ticker)
         flight_key = _forced_flight_key(cache_key) if force_refresh else cache_key
 
         # Tier 1: in-memory
@@ -1134,12 +1135,20 @@ class HoldersService:
 
     # ── Build holders data from FMP ───────────────────────────────
 
-    async def _quote(self, ticker: str) -> Dict[str, Any]:
-        """The quote, or an error when it could not be read. `get_quote` answers {} for that as for
-        a symbol without a price, and a tab without a price, or without the company's own share
-        count, was kept for a day."""
+    async def _quote(self, ticker: str) -> Tuple[Dict[str, Any], bool]:
+        """(the quote, whether its share count is final), or an error when it could not be read.
+        `get_quote` answers {} for that as for a symbol without a price, and a tab without a price,
+        or without the company's own share count, was kept for a day.
+
+        FMP counts some foreign companies' shares wrong (2027-01-01), and every percentage here
+        divides by that count. The quote itself knows better only once the filing was read, and the
+        stock page can still be waiting for that while this tab is built."""
         source = price_source(self)
-        return await source.get_quote(ticker) or await source.get_quote_strict(ticker)
+        quote = await source.get_quote(ticker) or await source.get_quote_strict(ticker)
+        if not may_be_ads(quote):
+            return quote, True
+        rows = await get_company_shares_service().company_rows(ticker, profile=quote)
+        return rows.profile, rows.settled
 
     async def _build_holders(
         self, ticker: str
@@ -1247,7 +1256,9 @@ class HoldersService:
             )
             if "Shares float" not in degraded:
                 degraded.append("Shares float")
-        quote_data = _unwrap(quote_data, "Quote", {}, critical=True)
+        quote_data, count_is_final = _unwrap(quote_data, "Quote", ({}, True), critical=True)
+        if not count_is_final:
+            degraded.append("Share count")
         institutional_holders = _unwrap(
             institutional_holders, "Institutional holders", [], critical=True
         )

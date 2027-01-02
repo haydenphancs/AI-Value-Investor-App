@@ -1502,7 +1502,8 @@ class HealthCheckService:
         served under ``allow_stale`` (the detail route ONLY), which is never noted, never
         enters Tier 1, and is rebuilt in the background."""
         ticker = _validate_ticker(ticker)
-        cache_key = f"health_check:{ticker}"
+        stamp_key = f"health_check:{ticker}"
+        cache_key = stamp_key + get_company_shares_service().count_key(ticker)
 
         # ── Tier 1: in-memory cache ──
         cached = _cache_get(cache_key)
@@ -1615,7 +1616,7 @@ class HealthCheckService:
             _cache_set(cache_key, result)
             # Noted BEFORE set_result: an in-flight joiner resumes after it, and the
             # snapshot reads the stamp of the object it received (`next_earnings_for`).
-            _note_stamp(cache_key, result, next_earnings)
+            _note_stamp(stamp_key, result, next_earnings)
             if not future.done():
                 future.set_result(result)
             return result

@@ -90,6 +90,7 @@ from app.services.financials_metric_gate import (
 )
 from app.services._earnings_common import eps_digit_shift_suspect
 from app.services.company_shares_service import get_company_shares_service
+from app.utils.depositary_shares import may_be_ads
 from app.utils.share_classes import least_cap
 from app.services.price_volatility import (  # noqa: E402  (import-after-import block)
     _BASELINE_DAYS,
@@ -801,15 +802,15 @@ def _is_transient_fetch_failure(exc: BaseException) -> bool:
 # Holders sources whose failure changes what the REPORT shows from `holders_response`: the
 # insider flow chart + recent-transactions list (insider rows, the issuer filter), the
 # chart's price line, the quote its largest holder's percentage needs (without the company's own
-# share count Van Eck reads 17.1% of NuScale on 6.8%), and the congressional trades the Hidden
-# Market Signals module copies (a lost congress page truncates that set). A build degraded on one
-# of them is used for this delivery but keeps the collection and the report out of every shared
-# cache.
+# share count Van Eck reads 17.1% of NuScale on 6.8%), an ADR's share count that was not checked yet,
+# and the congressional trades the Hidden Market Signals module copies (a lost congress page
+# truncates that set). A build degraded on one of them is used for this delivery but keeps the
+# collection and the report out of every shared cache.
 _HOLDERS_CONGRESS_FEEDS = frozenset({
     "Senate latest", "House latest", "Senate disclosure", "House disclosure",
 })
 _HOLDERS_REPORT_CRITICAL = frozenset({
-    "Insider trading", "Issuer CIK", "Historical prices", "Quote",
+    "Insider trading", "Issuer CIK", "Historical prices", "Quote", "Share count",
 }) | _HOLDERS_CONGRESS_FEEDS
 
 
@@ -987,24 +988,52 @@ def _settle_caydex_dcf_failure(out: Any, result: BaseException, ticker: str) -> 
 _SHARE_COUNT_WAIT_SECONDS: float = 10.0
 
 
-async def _count_every_share_class(out: Any) -> None:
-    """Put the report's own market cap, and the trailing multiples built on it, on every class of
-    stock (`company_shares_service`): FMP's current cap can leave one out. The three rows are
-    restated together. The rivals' caps stay FMP's: they only choose and order the rivals."""
-    ratios = out.ratios_ttm if isinstance(out.ratios_ttm, list) else []
+async def _share_count_known(
+    ticker: str, profile: "asyncio.Future[Any]", income_q: "asyncio.Future[Any]",
+) -> bool:
+    """Wait for two reads of pass 1, then ask for the company's own share count. False: the filing
+    could not be read in time. Never raises (pass 1 lands a failed read itself)."""
+    await asyncio.wait({profile, income_q})
+    row, statements = (
+        None if read.cancelled() or read.exception() else read.result() for read in (profile, income_q))
     rows = await get_company_shares_service().company_rows(
+        ticker, profile=row, statements=statements, wait=_SHARE_COUNT_WAIT_SECONDS)
+    return rows.settled
+
+
+async def _once_known(known: "asyncio.Future[bool]", build: Any) -> Any:
+    """A card that divides by the company's share count, built once that is known: one on FMP's
+    wrong count would stand in the report beside the right market cap."""
+    await asyncio.wait({known})
+    return await build()
+
+
+async def _count_every_share_class(out: Any) -> None:
+    """Put the report's own market cap, and the trailing multiples built on it, on the company's
+    own share count (`company_shares_service`): FMP's can leave a class out, or count a foreign
+    company's shares wrong. The three rows are restated together. The rivals' caps stay FMP's: they
+    only choose and order the rivals."""
+    ratios = out.ratios_ttm if isinstance(out.ratios_ttm, list) else []
+    service = get_company_shares_service()
+    rows = await service.company_rows(
         out.ticker, profile=out.profile, ratios=_first_dict_row(ratios) or None,
         key_metrics=out.focal_km_ttm or None, statements=getattr(out, "income_q", None),
         wait=_SHARE_COUNT_WAIT_SECONDS,
     )
     out.profile = rows.profile
+    counted = service.peek(out.ticker)
+    if counted is not None and may_be_ads(out.quote, out.profile):
+        # Pass 1 read the quote before the filing was. Its Holders build divides by the filing's count at
+        # a foreign company only, and the two must agree (`_share_count_not_confirmed`).
+        out.quote = service.quote_row(out.quote, out.ticker)
+        out.past_caps_off = counted.eps_off          # read by `_build_fundamentals_history`
     out.focal_km_ttm = rows.key_metrics or {}
     if rows.ratios:
         out.ratios_ttm = [rows.ratios, *ratios[1:]]
-    if not rows.settled:
-        logger.warning("[report-degraded-section] %s: the share count could not be checked — FMP's "
-                       "market cap is used, and the report is kept out of every shared cache",
-                       out.ticker)
+    if not (rows.settled and getattr(out, "cards_on_checked_count", True)):
+        logger.warning("[report-degraded-section] %s: the share count could not be checked in time — "
+                       "figures on FMP's count are used, and the report is kept out of every shared "
+                       "cache", out.ticker)
         out.degraded_sections.append("share_count:transient")
 
 
@@ -1963,13 +1992,17 @@ class TickerReportDataCollector:
         # are unaffected — a further-back `from` only appends older rows at the tail.
         hist_from = date(datetime.now(timezone.utc).year - 6, 1, 1).isoformat()
 
+        profile = asyncio.ensure_future(self.fmp.get_company_profile(ticker))
+        income_q = asyncio.ensure_future(self.fmp.get_income_statement(ticker, "quarter", 40))
+        count_known = asyncio.ensure_future(_share_count_known(ticker, profile, income_q))
+
         # Each entry: (attribute_name, awaitable, default_on_failure)
         tasks: List[Tuple[str, Any, Any]] = [
-            ("profile", self.fmp.get_company_profile(ticker), {}),
+            ("profile", profile, {}),
             # FMP's DCF is RETIRED while settings.DCF_ENABLED: the Caydex Fair Value Estimate
             # (documents/research/dcf-methodology-v2.md) drives fair value instead.
-            (("caydex_dcf", _caydex_dcf(ticker), None) if settings.DCF_ENABLED
-             else ("dcf", self.fmp.get_dcf(ticker), {})),
+            (("caydex_dcf", _once_known(count_known, lambda: _caydex_dcf(ticker)), None)
+             if settings.DCF_ENABLED else ("dcf", self.fmp.get_dcf(ticker), {})),
             ("quote", price_source(self).get_quote(ticker), {}),
             # 10y annual depth (was 5) so the Fundamentals & Growth cards'
             # tap-to-expand history charts a full decade. All downstream
@@ -1991,7 +2024,7 @@ class TickerReportDataCollector:
             # quarters (~10y) → a horizontally-scrollable Quarterly chart with
             # plenty of columns (and more positive-FCF periods for P/FCF).
             # Read later via getattr(out, "<name>", []).
-            ("income_q", self.fmp.get_income_statement(ticker, "quarter", 40), []),
+            ("income_q", income_q, []),
             ("balance_q", self.fmp.get_balance_sheet(ticker, "quarter", 40), []),
             ("cash_flow_q", self.fmp.get_cash_flow_statement(ticker, "quarter", 40), []),
             ("key_metrics_q", self.fmp.get_key_metrics(ticker, "quarter", 40), []),
@@ -2036,14 +2069,17 @@ class TickerReportDataCollector:
             # collection (`_settle_holders_result`).
             (
                 "holders_response",
-                _await_with_status(lambda: holders_service.get_holders_with_status(ticker)),
+                _once_known(count_known, lambda: holders_service.get_holders_with_status(ticker)),
                 None,
             ),
             # Capital Allocation (buybacks + dividends) — same service the
             # Financials tab's "Signal of Confidence" uses (own 2-tier cache).
             (
                 "signal_of_confidence",
-                get_signal_of_confidence_service().get_signal_of_confidence(ticker),
+                _once_known(
+                    count_known,
+                    lambda: get_signal_of_confidence_service().get_signal_of_confidence(ticker),
+                ),
                 None,
             ),
             # Earnings beat/miss track record — structured quarterly surprises.
@@ -2071,8 +2107,9 @@ class TickerReportDataCollector:
             ),
             (
                 "snap_health",
-                _await_with_status(
-                    lambda: get_health_snapshot_service().get_health_snapshot_with_status(ticker)
+                _once_known(
+                    count_known,
+                    lambda: get_health_snapshot_service().get_health_snapshot_with_status(ticker),
                 ),
                 None,
             ),
@@ -2105,9 +2142,10 @@ class TickerReportDataCollector:
             ),
             (
                 "snap_valuation",
-                _await_with_status(
+                _once_known(
+                    count_known,
                     lambda: get_valuation_snapshot_service()
-                    .get_valuation_snapshot_with_status(ticker)
+                    .get_valuation_snapshot_with_status(ticker),
                 ),
                 None,
             ),
@@ -2136,12 +2174,16 @@ class TickerReportDataCollector:
             ("fred_indicators", self._fetch_fred_indicators(), []),
         ]
 
-        results = await asyncio.gather(
-            *(t[1] for t in tasks), return_exceptions=True
-        )
+        try:
+            results = await asyncio.gather(
+                *(t[1] for t in tasks), return_exceptions=True
+            )
+        finally:
+            count_known.cancel()  # nothing to do unless this report was given up
 
         for (attr, _coro, default), result in zip(tasks, results):
             _settle_pass1_result(out, attr, result, default, ticker)
+        out.cards_on_checked_count = count_known.result()  # read by `_count_every_share_class`
         _note_partial_macro(out, ticker)
 
         out.earnings_rows = _clean_earnings_rows(getattr(out, "earnings_rows", None), ticker)
@@ -6207,6 +6249,10 @@ _HISTORY_KEY_BY_LABEL_PREFIX: List[Tuple[str, str]] = [
     ("Quick Ratio", "quick_ratio"),
 ]
 
+# The past figures that are built on a market cap. Not the P/E and its yield: they are built on the
+# earnings per share, like the card's own.
+_HISTORY_ON_THE_CAP = frozenset({"pb", "ps", "pfcf", "ev_ebitda", "altman_z"})
+
 # iOS chart axis/value formatting per key: "percent" → "42.1%",
 # "x" → "35.8x", "score" → "12.5".
 _HISTORY_UNITS: Dict[str, str] = {
@@ -6909,8 +6955,16 @@ def _build_fundamentals_history(out: "CollectedTickerData") -> Dict[str, Dict[st
         profile, quarterly=True, key_metrics_ttm=km_ttm,
     ))
 
+    # Where FMP converted a foreign company's shares twice, its past caps are off as well, and not
+    # always by as much (RERE: 242M, then 362M for 220M shares). Beside today's repaired multiples
+    # they would show a jump that never was, so those years are left out (2027-01-01).
+    left_out = _HISTORY_ON_THE_CAP if getattr(out, "past_caps_off", False) else frozenset()
+    if left_out:
+        logger.info("[report-history-count-off] %s: FMP's past share counts are wrong too — no history "
+                    "of %s", getattr(out, "ticker", "?"), ", ".join(sorted(left_out)))
+
     result: Dict[str, Dict[str, Any]] = {}
-    for key in {k for _, k in _HISTORY_KEY_BY_LABEL_PREFIX}:
+    for key in {k for _, k in _HISTORY_KEY_BY_LABEL_PREFIX} - left_out:
         a = annual.get(key, [])
         q = quarterly.get(key, [])
         if not _has_history_value(a) and not _has_history_value(q):

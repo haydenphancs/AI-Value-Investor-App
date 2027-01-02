@@ -14,6 +14,8 @@ Another page said 77.44%, on a float row that knew less than half of the company
 * `ownership_scale` keeps the ownership percentages on the company's own count (2026-12-31).
 * Where FMP counts a foreign company's float in other shares than the company, every reader gets the
   row in one unit, or without a float (`_in_one_unit`, 2027-01-01).
+* Where FMP counts a foreign company's US shares wrong, every reader gets the float on the count that
+  takes the place of FMP's (2027-01-01).
 
 No I/O: the callers read FMP. Process memory only: after a restart the first reader fills it.
 """
@@ -26,6 +28,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Mapping, NamedTuple, Optional, Tuple
 
+from app.services.company_shares_service import get_company_shares_service
 from app.utils.share_classes import row_count, shares_beside_cap
 
 __all__ = [
@@ -69,6 +72,11 @@ _HIGH_PERCENT = 40.0
 #: is a quarter's average, so a few percent is normal: of 84 stored 13F totals (2026-12-31) 73 lie
 #: within this or above it, and in each of the other 11 FMP counts far fewer shares than there are.
 _OWNERSHIP_COUNT_KNOWN = 0.9
+#: Where FMP's count of the US shares is wrong but its FLOAT does count them: the float stays there, not
+#: the percentage. By the annual reports of 2026: RERE's float is its class A shares, to 0.3%; at HERE and
+#: PONY FMP counts class A alone, and its percentage says nothing of the founders' class; the three
+#: largest holders of MSC leave 17.0M US shares, FMP's float is 13.8M, its percentage would be 60.2M.
+_FLOAT_COUNTS_US_SHARES = frozenset({"HERE", "MSC", "PONY", "RERE"})
 
 #: US shares whose free float FMP counts in other shares than the company. One US share stands for
 #: several ordinary shares or for a part of one; the float is in the one and the total in the other, or
@@ -173,6 +181,22 @@ def _in_one_unit(key: str, row: Dict[str, Any]) -> Dict[str, Any]:
             "floatShares": round(free * times) if free is not None else None}
 
 
+def _in_us_shares(key: str, row: Dict[str, Any]) -> Dict[str, Any]:
+    """``row`` on the company's own count, as a copy, where FMP counts its US shares wrong; else the
+    same object. FMP's percentage is kept, not its two counts, which need not even fit each other:
+    Sumitomo Mitsui's 99.95% were 3.87B of 7.58B shares, beside the 6.38B there are. Four companies
+    are the other way round (`_FLOAT_COUNTS_US_SHARES`)."""
+    whole, counted = get_company_shares_service().peek(key), row.get("outstandingShares")
+    if whole is None or not whole.us_shares or not row or (
+            same_count(counted, whole.total) and not whole.describes(counted)):
+        return row
+    free, percent = _positive(row.get("floatShares")), _positive(row.get("freeFloat"))
+    if key in _FLOAT_COUNTS_US_SHARES and free is not None and free <= whole.total:
+        return {**row, "outstandingShares": round(whole.total), "freeFloat": free / whole.total * 100}
+    return {**row, "outstandingShares": round(whole.total), "floatShares": (
+        round(whole.total * percent / 100) if percent is not None and percent <= 100 else None)}
+
+
 def newest_float_row(symbol: Any, row: Any = None) -> Dict[str, Any]:
     """The newest shares-float row known for ``symbol``: the caller's own ``row`` (which can come
     out of a day-old bundle), or one another screen has read since. Remembers ``row``.
@@ -181,7 +205,7 @@ def newest_float_row(symbol: Any, row: Any = None) -> Dict[str, Any]:
     has no float at all (a failed read). A failed, empty or zero float is never remembered."""
     key = _key(symbol)
     mine = row if isinstance(row, dict) else {}
-    return _in_one_unit(key, _newest(key, mine)) if key else mine
+    return _in_us_shares(key, _in_one_unit(key, _newest(key, mine))) if key else mine
 
 
 def _newest(key: str, mine: Dict[str, Any]) -> Dict[str, Any]:
@@ -206,7 +230,7 @@ def remembered_float_row(symbol: Any, max_age_seconds: float) -> Optional[Dict[s
     ``max_age_seconds``; else None, and the caller reads FMP."""
     key = _key(symbol)
     row = _remembered(key, max_age_seconds)
-    return None if row is None else _in_one_unit(key, row)
+    return None if row is None else _in_us_shares(key, _in_one_unit(key, row))
 
 
 def _remembered(key: str, max_age_seconds: float) -> Optional[Dict[str, Any]]:

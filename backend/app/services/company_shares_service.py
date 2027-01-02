@@ -1,19 +1,29 @@
-"""Which companies' market cap FMP builds on too few shares, and the whole count (2026-12-25).
+"""Which companies' market cap FMP builds on the wrong share count, and the right one (2026-12-25).
 
-The rule is pure and lives in ``app/utils/share_classes.py``. This service puts one company's
-question to it, reads the answer out of the company's own filing, and remembers it:
+The rules are pure: ``app/utils/share_classes.py`` (a class left out, an old count) and, for a
+foreign company whose US share stands for some number of ordinary ones,
+``app/utils/depositary_shares.py`` (2027-01-01). This service puts one company's question to them,
+reads the answer out of the company's own filing, and remembers it:
 
   1. In memory: one verdict per symbol, loaded from the table below (`load`, at boot).
   2. Supabase ``public.share_class_cache`` (migration 226), one row per symbol. COUNTS only, never
      a price or a cap. Without the table everything works from memory.
   3. SEC EDGAR: the newest 10-Q / 10-K / 20-F / 40-F and its cover page (``R1.htm``), two small
      reads. Only when FMP's count looks old, the earlier cover counts: one more read for a company
-     with one class, the covers of the year before (three or four) for one with several.
+     with one class, the covers of the year before (three or four) for one with several. Only when
+     the cover names a depositary share without saying what it stands for, the first page of the
+     report itself.
 
-SEC is asked only when the newest statement has more shares than FMP's count (`count_looks_short`,
-about one company in nine), once per company and quarter. FMP is never asked for a count: each one
-comes out of a row the caller already holds. A class that trades under its own ticker is valued at
-that ticker's price, which the price service nearly always has in memory (`_class_prices`).
+SEC is asked when the newest statement has more shares than FMP's count (`count_looks_short`,
+about one company in nine), and about every foreign company (`may_be_ads`): its statement can have
+FMP's own fault, and its count can be too high. Once per company and quarter, or month.
+
+FMP is hardly asked for a count: each one comes out of a row the caller already holds. Only about a
+foreign company: its newest quarterly statement, when the verdict hangs on it and the caller has
+none, or the one of the filing's own quarter (one request each), and before a repair its price
+history (two requests), to rule out a split since the filing. A class that trades under its own
+ticker is valued at that ticker's price, which the price service nearly always has in memory
+(`_class_prices`).
 
 Two kinds of reader:
 
@@ -30,13 +40,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
+from functools import partial
 from typing import (
-    Any, Callable, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple,
+    Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple,
 )
 
 from app.database import get_supabase
+from app.integrations.fmp import FMPException, get_fmp_client
 from app.integrations.sec_edgar import (
     SECEdgarClient,
     SECEdgarDocumentTooLargeException,
@@ -46,6 +58,22 @@ from app.integrations.sec_edgar import (
     normalize_cik,
     user_agent_configured,
 )
+from app.services.corporate_actions_service import corporate_actions_source, window_for_range
+from app.utils.depositary_shares import (
+    CONVERTED_TWICE,
+    NO_COUNT_THEN,
+    NO_STATEMENT,
+    US_SHARE_REPAIRS,
+    ads_titles,
+    changed_since,
+    judge_us_shares,
+    may_be_ads,
+    one_for_one,
+    ratio_in_document,
+    shares_per_ads,
+    statement_is_recent,
+)
+from app.utils.market_cap_currency import currencies_differ
 from app.utils.share_classes import (
     OLD_COUNT_WINDOW,
     CountedClass,
@@ -71,14 +99,13 @@ __all__ = ["CompanyRows", "CompanySharesService", "get_company_shares_service"]
 
 _TABLE = "share_class_cache"
 _PAGE_ROWS = 1000  # PostgREST's own cap on one answer
-#: Raise it whenever `share_classes.judge` can answer differently, and name in `_ASKED_AGAIN` the
-#: reasons of older rows that it may now answer another way. Those rows are ignored; the others
-#: stay, or every list shows FMP's count again until somebody opens the company's page.
+#: Raise it whenever a rule can answer differently. An older row that says "FMP's figure stands" is
+#: then ignored, and the company asked about again. One with another count stays as long as today's
+#: rules give it, or every list shows FMP's count again until somebody opens the company's page.
 #: 2 (2026-12-28): an old count is also shown for a company with several classes.
 #: 3 (2026-12-30): the listed class is also known when only the page's part about the company names it.
-RULE_VERSION = 3
-_CLASS_NOT_KNOWN = frozenset({"no_class_matches", "two_classes_match"})
-_ASKED_AGAIN: Dict[int, FrozenSet[str]] = {1: _CLASS_NOT_KNOWN, 2: _CLASS_NOT_KNOWN}
+#: 4 (2027-01-01): the US shares of a foreign company (`depositary_shares`).
+RULE_VERSION = 4
 
 #: A verdict is asked again after this long, or as soon as a newer statement is in hand...
 FRESH_FOR = timedelta(days=30)
@@ -91,7 +118,8 @@ _SAME_COUNT = 0.015
 #: statements, and each would ask again after the other.
 _ASK_AGAIN_AFTER = timedelta(days=1)
 
-#: How long a page waits for the filing. A cold verdict takes two SEC reads, well under a second.
+#: How long a page waits for the filing, from the moment its read began: a page with several cards
+#: on the market cap waits once. A cold verdict takes two SEC reads, well under a second.
 CHECK_WAIT_SECONDS = 3.0
 _LOAD_WAIT_SECONDS = 10.0
 _RETRY_SECONDS = 600.0
@@ -103,13 +131,19 @@ _COVER_FORMS = frozenset({"10-Q", "10-K", "10-QT", "10-KT", "20-F", "40-F"})
 #: Covers read to see how a company's count moved over the year: one per quarter, and one spare.
 _MAX_EARLIER_COVERS = 5
 _COUNT_TAG = "EntityCommonStockSharesOutstanding"
+#: Two years of FMP's quarterly statements, for the one of a cover's own quarter.
+_QUARTERS, _SAME_QUARTER = 8, timedelta(days=46)
 
 
 def _still_answers(row: Mapping[str, Any]) -> bool:
     """Whether today's rules give the stored row's answer."""
     version = row.get("rule_version")
     return version == RULE_VERSION or (
-        version in _ASKED_AGAIN and row.get("reason") not in _ASKED_AGAIN[version])
+        version in range(1, RULE_VERSION) and row.get("classes") is not None)
+
+
+class _NotRead(Exception):
+    """Something a verdict needs could not be had just now."""
 
 
 class CompanyRows(NamedTuple):
@@ -126,6 +160,22 @@ class _Filing(NamedTuple):
     accession: str
     form: str
     filed: date
+    document: Optional[str] = None  # the report itself
+
+
+@dataclass(frozen=True)
+class _Asked:
+    """What one reader holds about a company. ``statement`` without a ``period_end`` was read out
+    of FMP's trailing rows. ``foreign``: its US share may be a depositary one."""
+
+    listed: float
+    statement: Optional[float]
+    period_end: Optional[date]
+    foreign: bool = False
+
+    @property
+    def looks_short(self) -> bool:
+        return count_looks_short(self.listed, self.statement)
 
 
 @dataclass(frozen=True)
@@ -146,21 +196,24 @@ class _Record:
     def usable(self, now: datetime) -> bool:
         return -_CLOCK_SKEW <= now - self.checked_at < USABLE_FOR
 
-    def answers(
-        self, listed: float, statement: float, period_end: Optional[date], now: datetime,
-    ) -> bool:
+    def answers(self, asked: _Asked, now: datetime) -> bool:
         """True when this verdict still speaks for the company, so nothing need be read."""
         age = now - self.checked_at
-        if not -_CLOCK_SKEW <= age < FRESH_FOR:
-            return False
-        if age < _ASK_AGAIN_AFTER:
-            return True
-        moved = abs(statement / self.statement - 1) > _SAME_COUNT
-        if self.whole is None:
-            return not moved and abs(listed / self.listed - 1) <= _SAME_COUNT
-        dated = period_end is not None and self.period_end is not None
-        newer = period_end > self.period_end if dated else moved
-        return not newer and self.whole.describes(listed)
+        return -_CLOCK_SKEW <= age < FRESH_FOR and (age < _ASK_AGAIN_AFTER or self.covers(asked))
+
+    def covers(self, asked: _Asked) -> bool:
+        """True when the counts it was reached on are those of ``asked``, or newer ones."""
+        same = (self.whole.describes(asked.listed) if self.whole is not None
+                else abs(asked.listed / self.listed - 1) <= _SAME_COUNT)
+        dated = asked.period_end is not None and self.period_end is not None
+        if asked.foreign:
+            # Readers with a statement and without one ask about the same verdict: one newer than its
+            # own, or the first there is, is a reason to look again.
+            return same and (asked.period_end is None or (
+                self.period_end is not None and asked.period_end <= self.period_end))
+        moved = abs(asked.statement / self.statement - 1) > _SAME_COUNT
+        newer = asked.period_end > self.period_end if dated and self.whole is not None else moved
+        return same and not newer
 
 
 def _utcnow() -> datetime:
@@ -182,13 +235,16 @@ def _cover_filings(submissions: Any) -> List[_Filing]:
         if isinstance(recent, Mapping) else []
     if not columns or any(not isinstance(c, list) for c in columns):
         return []
+    documents = recent.get("primaryDocument")
+    if not isinstance(documents, list) or len(documents) != len(columns[0]):
+        documents = [None] * len(columns[0])
     found = []
-    for accession, form, filed in zip(*columns):
+    for accession, form, filed, document in zip(*columns, documents):
         if form not in _COVER_FORMS:
             continue
         acc, day = normalize_accession(accession), iso_day(filed)
         if acc is not None and day is not None:
-            found.append(_Filing(acc, form, day))
+            found.append(_Filing(acc, form, day, document if isinstance(document, str) else None))
     return sorted(found, key=lambda f: f.filed, reverse=True)
 
 
@@ -241,7 +297,9 @@ def _from_row(row: Any) -> Optional[_Record]:
                 CountedClass(float(c["shares"]), c["matched"] is True, c["symbol"] or None)
                 for c in row["classes"]
             )
-            whole = WholeCount(listed=listed, classes=classes, known=row["known"] is True)
+            whole = WholeCount(
+                listed=listed, classes=classes, known=row["known"] is True,
+                us_shares=row["reason"] in US_SHARE_REPAIRS, eps_off=row["reason"] == CONVERTED_TWICE)
         record = _Record(
             symbol=_symbol(row["symbol"]),
             listed=listed,
@@ -259,8 +317,9 @@ def _from_row(row: Any) -> Optional[_Record]:
     counts = [listed, statement, *(c.shares for c in whole.classes)] if whole else [listed, statement]
     if not record.symbol or not all(0 < n < float("inf") for n in counts):
         return None
-    # A "whole" count no larger than FMP's is not one: it would lower a cap.
-    return record if whole is None or whole.total > listed else None
+    # A "whole" count no larger than FMP's is not one: it would lower a cap. Only a count of US
+    # shares may do that.
+    return record if whole is None or whole.us_shares or whole.total > listed else None
 
 
 # ── Service ────────────────────────────────────────────────────────────
@@ -269,14 +328,20 @@ def _from_row(row: Any) -> Optional[_Record]:
 class CompanySharesService:
     def __init__(
         self, *, client: Optional[SECEdgarClient] = None, supabase: Any = None, prices: Any = None,
+        fmp: Any = None, corporate_actions: Any = None,
     ) -> None:
-        # All three resolved lazily: building the singleton must never touch SEC or Supabase.
+        # All resolved lazily: building the singleton must never touch SEC or Supabase.
         self._client = client
         self._supabase = supabase
         self._price_service = prices
+        self._fmp = fmp
+        self.corporate_actions = corporate_actions  # see `corporate_actions_source`
         self._records: Dict[str, _Record] = {}
         self._inflight: Dict[str, "asyncio.Task[Optional[_Record]]"] = {}
-        self._retry_at: Dict[str, float] = {}
+        self._reading_since: Dict[str, float] = {}
+        # Kept apart for the readers that hold a dated statement: what FMP would not say to the
+        # others, they bring along.
+        self._retry_at: Dict[Tuple[str, bool], float] = {}
         self._loaded = False
         self._loading: Optional["asyncio.Task[None]"] = None
         self._load_again_at = 0.0
@@ -306,6 +371,12 @@ class CompanySharesService:
             return None
         return record.whole
 
+    def count_key(self, symbol: Any) -> str:
+        """Belongs in the memory key of every answer built on the market cap: it changes once the
+        filing has given another count, so that an answer from before is not handed out with it."""
+        whole = self.peek(symbol)
+        return "" if whole is None else f":{whole.total:.0f}"
+
     def quote_row(self, row: Any, symbol: Any = None) -> Any:
         """``row`` (a quote, a profile, a screener row) with the whole company's cap, from memory
         only. The same object when FMP's figure stands."""
@@ -324,25 +395,33 @@ class CompanySharesService:
         ratios: Any = None,
         key_metrics: Any = None,
         statements: Any = None,
+        company: Any = None,
+        reported: Any = None,
         cik: Any = None,
         wait: float = CHECK_WAIT_SECONDS,
     ) -> CompanyRows:
         """One company's profile (or quote), ratios-ttm and key-metrics-ttm rows with the whole
-        company's cap in all three, after asking the filing when their count looks short.
+        company's cap in all three, after asking the filing when their count looks short, and
+        about a foreign company whatever it looks like.
 
         ``statements``: the quarterly income statements. Without them the statement's count is read
-        out of the trailing-year rows. Never raises; the same objects when FMP's figures stand."""
+        out of the trailing-year rows. ``company``: FMP's profile, when ``profile`` is a quote: a
+        quote names no country. ``reported``: any statement rows, which name the currency of the
+        trailing-year rows, from a caller without ``statements``. Never raises; the same objects when
+        FMP's figures stand."""
         try:
             raw = as_sent(profile)
             statement, period_end, filed_by = newest_statement(statements)
             if statement is None:
                 statement, period_end = statement_count_from_ttm(ratios, key_metrics), None
+            known_ciks = [row.get("cik") for row in (raw, company) if isinstance(row, Mapping)]
             whole, settled = await self.check(
                 symbol,
                 listed=row_count(raw),
                 statement=statement,
                 period_end=period_end,
-                cik=cik or filed_by or (raw.get("cik") if isinstance(raw, Mapping) else None),
+                foreign=may_be_ads(raw, company),
+                cik=cik or filed_by or next(filter(None, known_ciks), None),
                 wait=wait,
             )
             if whole is None:
@@ -350,6 +429,7 @@ class CompanySharesService:
             rows = whole_company_rows(
                 whole, await self._class_prices(whole),
                 profile=raw, ratios=ratios, key_metrics=key_metrics,
+                same_money=not currencies_differ(raw, statements or reported),
             )
             return CompanyRows(*rows, settled)
         except Exception as exc:  # noqa: BLE001 — one figure, never the page
@@ -374,20 +454,26 @@ class CompanySharesService:
         listed: Optional[float],
         statement: Optional[float],
         period_end: Optional[date] = None,
+        foreign: bool = False,
         cik: Any = None,
         wait: float = CHECK_WAIT_SECONDS,
     ) -> Tuple[Optional[WholeCount], bool]:
-        """(the whole count that ``listed`` leaves shares out of, settled). None: FMP's figure
-        stands, for good when ``settled``, else only until the filing can be read."""
+        """(the count that takes the place of ``listed``, settled). None: FMP's figure stands, for
+        good when ``settled``, else only until the filing can be read.
+
+        ``foreign``: the US share may be a depositary one. Then the filing is asked whatever the
+        statement says, and also without one: FMP's own statement can have the same fault."""
         sym = _symbol(symbol)
         if not sym or not user_agent_configured():
             return None, True
         if listed is None:
             return self.peek(sym), True  # a row without a price: what is remembered must do
-        if statement is None:
-            return self._remembered(sym, listed), True
         record = self._records.get(sym)
-        if not count_looks_short(listed, statement):
+        asked = _Asked(listed, statement, period_end,
+                       foreign or (record is not None and record.reason in US_SHARE_REPAIRS))
+        if statement is None and not asked.foreign:
+            return self._remembered(sym, listed), True
+        if not asked.looks_short and not asked.foreign:
             older = self._remembered(sym, listed)
             if older is None:
                 return None, True
@@ -399,24 +485,26 @@ class CompanySharesService:
             self._keep(_Record(sym, listed, statement, "statement_agrees", _utcnow(),
                                period_end=period_end, cik=record.cik))
             return None, True
-        if record is not None and record.answers(listed, statement, period_end, _utcnow()):
+        if record is not None and record.answers(asked, _utcnow()):
             return self._remembered(sym, listed), True
 
         filer = normalize_cik(cik)
         if filer is None:
             return self._remembered(sym, listed), True  # not an SEC filer: nothing to read
-        if time.monotonic() >= self._retry_at.get(sym, 0.0):
-            task = self._look_up(sym, filer, listed, statement, period_end)
+        if time.monotonic() >= self._retry_at.get((sym, period_end is None), 0.0):
+            task = self._look_up(sym, filer, asked)
             # `wait` never cancels: a caller that gives up leaves the read running.
-            done, _ = await asyncio.wait({task}, timeout=wait)
+            left = wait - (time.monotonic() - self._reading_since[sym])
+            done, _ = await asyncio.wait({task}, timeout=max(0.0, left))
             if not done:
                 logger.warning("[share-classes] sym=%s not read within %.0f s — the read goes on",
                                sym, wait)
             elif not task.cancelled() and task.exception() is None and task.result() is not None:
                 whole = task.result().whole
                 return (whole if whole is not None and whole.describes(listed) else None), True
-        older = self._remembered(sym, listed)
-        return older, older is not None
+        older, record = self._remembered(sym, listed), self._records.get(sym)
+        return older, older is not None or (
+            record is not None and record.usable(_utcnow()) and record.covers(asked))
 
     def _remembered(self, sym: str, listed: float) -> Optional[WholeCount]:
         whole = self.peek(sym)
@@ -444,53 +532,54 @@ class CompanySharesService:
     # ── the read ──
 
     def _look_up(
-        self, sym: str, cik: str, listed: float, statement: float, period_end: Optional[date],
+        self, sym: str, cik: str, asked: _Asked,
     ) -> "asyncio.Task[Optional[_Record]]":
         """The one read in flight for ``sym``, shared by every caller."""
         task = self._inflight.get(sym)
         if task is not None and task.get_loop() is asyncio.get_running_loop():
             return task
-        task = asyncio.ensure_future(self._read(sym, cik, listed, statement, period_end))
-        self._inflight[sym] = task
+        task = asyncio.ensure_future(self._read(sym, cik, asked))
+        self._inflight[sym], self._reading_since[sym] = task, time.monotonic()
 
         def _done(finished: "asyncio.Task[Optional[_Record]]") -> None:
             if self._inflight.get(sym) is finished:
-                self._inflight.pop(sym, None)
+                del self._inflight[sym], self._reading_since[sym]
             if not finished.cancelled() and finished.exception() is not None:  # marks it retrieved
                 logger.error("[share-classes] sym=%s read raised %r", sym, finished.exception())
 
         task.add_done_callback(_done)
         return task
 
-    async def _read(
-        self, sym: str, cik: str, listed: float, statement: float, period_end: Optional[date],
-    ) -> Optional[_Record]:
+    async def _read(self, sym: str, cik: str, asked: _Asked) -> Optional[_Record]:
         """The verdict: the table's when it covers these counts, else the filing's. None when
         neither could be read."""
         if not self._loaded:
             await self.load()
             stored = self._records.get(sym)
-            if stored is not None and stored.answers(listed, statement, period_end, _utcnow()):
+            if stored is not None and stored.answers(asked, _utcnow()):
                 return stored
         try:
-            verdict, filing = await self._judge_filing(sym, cik, listed, statement)
+            verdict, filing, asked = await self._judge_filing(sym, cik, asked)
         except Exception as exc:  # noqa: BLE001 — FMP's figure stands; tried again later
-            self._retry_at[sym] = time.monotonic() + _RETRY_SECONDS
-            log = logger.warning if isinstance(exc, SECException) else logger.exception
+            self._retry_at[sym, asked.period_end is None] = time.monotonic() + _RETRY_SECONDS
+            log = logger.warning if isinstance(
+                exc, (SECException, FMPException, _NotRead)) else logger.exception
             log("[share-classes] sym=%s CIK%s: the filing could not be read (%s: %s) — next try "
                 "in %.0f min", sym, cik, type(exc).__name__, exc, _RETRY_SECONDS / 60)
             return None
-        self._retry_at.pop(sym, None)
+        for undated in (True, False):
+            self._retry_at.pop((sym, undated), None)
         record = _Record(
-            sym, listed, statement, verdict.reason, _utcnow(), whole=verdict.whole,
-            period_end=period_end, cik=cik,
+            # Nobody has a statement of some foreign companies; the table wants a count.
+            sym, asked.listed, asked.statement or asked.listed, verdict.reason, _utcnow(),
+            whole=verdict.whole, period_end=asked.period_end, cik=cik,
             accession=filing.accession if filing else None, form=filing.form if filing else None,
         )
         whole = verdict.whole
         log = logger.warning if whole is not None and not whole.known else logger.info
-        log("[share-classes] sym=%s %s: FMP counts %.0f, the statement %.0f, every class %s (%s %s)",
-            sym, verdict.reason, listed, statement, "%.0f" % whole.total if whole else "—",
-            record.form, record.accession)
+        log("[share-classes] sym=%s %s: FMP counts %.0f, the statement %s, the filing %s (%s %s)",
+            sym, verdict.reason, asked.listed, "%.0f" % asked.statement if asked.statement else "—",
+            "%.0f" % whole.total if whole else "—", record.form, record.accession)
         self._keep(record)
         return record
 
@@ -509,23 +598,108 @@ class CompanySharesService:
         return page, filing, filings
 
     async def _judge_filing(
-        self, sym: str, cik: str, listed: float, statement: float,
-    ) -> Tuple[Verdict, Optional[_Filing]]:
+        self, sym: str, cik: str, asked: _Asked,
+    ) -> Tuple[Verdict, Optional[_Filing], _Asked]:
+        """(the verdict, the filing it rests on, ``asked`` with the statement it rests on)."""
         page, filing, filings = await self._newest_page(cik)
         if filing is None:
-            return Verdict(None, "no_filing"), None
+            return Verdict(None, "no_filing"), None, asked
+        if page is None:
+            return Verdict(None, "no_cover_page"), filing, asked
+        titles = ads_titles(page, sym)
+        ratio = await self._shares_per_ads(cik, filing, titles) if titles else None
+        if ratio is None or one_for_one(ratio):
+            # What the page counts is what trades in the US, as far as anyone can tell.
+            if asked.foreign:
+                asked = await self._with_statement(sym, asked)
+            verdict = (await self._judge_classes(sym, cik, asked, page, filing, filings)
+                       if asked.looks_short
+                       else Verdict(None, "no_ads_ratio" if titles else "not_an_ads"))
+            if ratio is None or verdict.whole is not None:
+                return verdict, filing, asked
+        verdict, asked = await self._judge_us_shares(sym, asked, page, ratio)
+        return verdict, filing, asked
+
+    async def _judge_classes(
+        self, sym: str, cik: str, asked: _Asked, page: CoverPage, filing: _Filing,
+        filings: Sequence[_Filing],
+    ) -> Verdict:
+        """`share_classes.judge`, with the earlier covers when the verdict hangs on them."""
+        listed, statement = asked.listed, asked.statement
         verdict = judge(sym, listed=listed, statement=statement, page=page, form=filing.form)
-        if verdict.reason != "too_few_covers" or page is None:
-            return verdict, filing
+        if verdict.reason != "too_few_covers":
+            return verdict
         if not cover_is_recent(page, _utcnow().date()):
-            return Verdict(None, "cover_too_old"), filing
+            return Verdict(None, "cover_too_old")
         if len(page.classes) == 1:
             history = _earlier_counts(
                 await self._sec().get_company_concept(cik, _COUNT_TAG, taxonomy="dei"))
         else:
             history = await self._earlier_totals(cik, page, filings[filings.index(filing) + 1:])
         return judge(sym, listed=listed, statement=statement, page=page, form=filing.form,
-                     earlier=history), filing
+                     earlier=history)
+
+    async def _judge_us_shares(
+        self, sym: str, asked: _Asked, page: CoverPage, ratio: float,
+    ) -> Tuple[Verdict, _Asked]:
+        """`depositary_shares.judge_us_shares`, and that the ADS was not split since the cover."""
+        today = _utcnow().date()
+        rule = partial(judge_us_shares, listed=asked.listed, page=page, ratio=ratio, today=today)
+        verdict = rule()
+        if verdict.reason == NO_COUNT_THEN:
+            rule = partial(rule, then=await self._count_of_quarter(sym, page.as_of) or 0.0)
+            verdict = rule()
+        if verdict.reason == NO_STATEMENT:
+            asked = await self._with_statement(sym, asked)
+            if statement_is_recent(asked.period_end, today):
+                verdict = rule(statement=asked.statement)
+        if verdict.whole is not None:
+            closes = await corporate_actions_source(self).get_daily_basis_or_none(
+                sym, *window_for_range(page.as_of.isoformat(), today.isoformat()))
+            if closes is None:
+                raise _NotRead("the price history")
+            changed = changed_since(page.as_of, closes)
+            if changed is not False:
+                verdict = Verdict(None, "split_since_cover" if changed else "no_price_history")
+        return verdict, asked
+
+    async def _with_statement(self, sym: str, asked: _Asked) -> _Asked:
+        """``asked`` with the newest quarterly count, read from FMP when the caller had none. An
+        undated one, out of the trailing-year rows, must not settle a foreign company's verdict
+        for the readers that do hold the statement."""
+        if asked.period_end is not None:
+            return asked
+        fmp = self._fmp if self._fmp is not None else get_fmp_client()
+        statement, period_end, _ = newest_statement(
+            await fmp.get_income_statement(sym, period="quarter", limit=1))
+        if statement is None:
+            return asked
+        return replace(asked, statement=statement, period_end=period_end)
+
+    async def _count_of_quarter(self, sym: str, day: date) -> Optional[float]:
+        """FMP's count in its statement of the quarter that ended about ``day``."""
+        fmp = self._fmp if self._fmp is not None else get_fmp_client()
+        rows = await fmp.get_income_statement(sym, period="quarter", limit=_QUARTERS)
+        counts = [(abs(end - day), count) for count, end, _ in (
+            newest_statement([row]) for row in rows or ()) if count is not None and end is not None]
+        away, count = min(counts, default=(timedelta.max, None))
+        return count if away <= _SAME_QUARTER else None
+
+    async def _shares_per_ads(
+        self, cik: str, filing: _Filing, titles: Sequence[str],
+    ) -> Optional[float]:
+        """The ordinary shares one ADS stands for: by its title on the cover, else by the first
+        page of the report itself."""
+        printed = {shares_per_ads(title) for title in titles}
+        ratio = printed.pop() if len(printed) == 1 else None
+        if ratio is not None or not filing.document:
+            return ratio
+        try:
+            report = await self._sec().get_filing_document(
+                cik, filing.accession, filing.document, start_only=True)
+        except ValueError:  # a file name the client does not ask for
+            return None
+        return await asyncio.to_thread(ratio_in_document, report) if report else None
 
     async def _cover(self, cik: str, filing: _Filing) -> Optional[CoverPage]:
         """A filing's cover page, or None when it has none that can be read."""

@@ -1,4 +1,4 @@
-"""Stand-ins for SEC EDGAR, the table and the price service, for the share-class suites.
+"""Stand-ins for SEC EDGAR, the table, the price service and FMP, for the share-class suites.
 
 Not a test module. `cover_html` writes a cover page in SEC's own markup (compare
 ``fixtures/share_classes/UPS.htm``, a genuine one); `install` puts a real `CompanySharesService`
@@ -27,8 +27,8 @@ def genuine_page(symbol: str) -> str:
     return (FIXTURES / f"{symbol}.htm").read_text(encoding="utf-8")
 
 
-def recorded() -> Dict[str, Any]:
-    return json.loads((FIXTURES / "recorded_2026_12_23.json").read_text(encoding="utf-8"))
+def recorded(name: str = "recorded_2026_12_23") -> Dict[str, Any]:
+    return json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
 
 
 def _row(definition: str, label: str, cells: Sequence[str]) -> str:
@@ -83,13 +83,14 @@ def one_class(shares: float, *, symbol: str = "ONE", **kwargs: Any) -> str:
 
 class FakeSec:
     """`SECEdgarClient`'s three reads. ``pages``: the answer per accession, newest filing first; a
-    raised one is an exception. ``gate``: an event every read waits for."""
+    raised one is an exception. ``report``: the newest filing's own document (``report.htm``).
+    ``gate``: an event every read waits for."""
 
     def __init__(self, *pages: Any, form: str = "10-Q", history: Sequence[Tuple[str, float]] = (),
                  filed: str = "2026-11-05", fail: Optional[BaseException] = None,
-                 gate: Optional[asyncio.Event] = None) -> None:
+                 gate: Optional[asyncio.Event] = None, report: Any = None) -> None:
         self.pages, self.form, self.history, self.filed = list(pages), form, history, filed
-        self.fail, self.gate = fail, gate
+        self.fail, self.gate, self.report = fail, gate, report
         self.calls: List[Tuple[str, ...]] = []
 
     async def _answer(self, *call: str) -> None:
@@ -107,6 +108,7 @@ class FakeSec:
         return {"filings": {"recent": {
             "accessionNumber": accessions,
             "form": ["8-K"] + [self.form] * len(self.pages),
+            "primaryDocument": ["news.htm"] + ["report.htm"] * len(self.pages),
             "filingDate": ["2026-12-01"] + [
                 (datetime.fromisoformat(self.filed) - timedelta(days=90 * i)).date().isoformat()
                 for i in range(len(self.pages))],
@@ -114,9 +116,12 @@ class FakeSec:
 
     async def get_filing_document(
         self, cik: str, accession: str, document: str, *, max_bytes: Optional[int] = None,
+        start_only: bool = False,
     ) -> Optional[str]:
-        await self._answer("page", cik, accession, document)
-        page = self.pages[int(accession[-2:])]
+        # A cover page is small and read whole, a report can have any length.
+        assert start_only is (document != "R1.htm") and (max_bytes is None) is start_only
+        await self._answer("report" if start_only else "page", cik, accession, document)
+        page = self.report if start_only else self.pages[int(accession[-2:])]
         if isinstance(page, BaseException):
             raise page
         return page
@@ -207,6 +212,39 @@ class FakePrices:
         return {s: {"symbol": s, "price": self.live[s]} for s in symbols if s in self.live}
 
 
+class FakeFmp:
+    """The one FMP read of the share count service: the newest quarterly statement."""
+
+    def __init__(self, rows: Any = (), *, fail: Optional[BaseException] = None) -> None:
+        self.rows, self.fail = rows, fail
+        self.asked: List[Tuple[Any, ...]] = []
+
+    async def get_income_statement(
+        self, symbol: str, period: str = "annual", limit: int = 5,
+    ) -> Any:
+        self.asked.append((symbol, period, limit))
+        if self.fail is not None:
+            raise self.fail
+        return self.rows
+
+
+#: A share price without a split: (day, close as traded, close on today's share count).
+NO_SPLIT = tuple((f"{year}-{month:02d}-15", 100.0, 100.0)
+                 for year in (2025, 2026) for month in range(1, 13))
+
+
+class FakeActions:
+    """The corporate actions service's price history. ``closes`` None: it could not be read."""
+
+    def __init__(self, closes: Any = NO_SPLIT) -> None:
+        self.closes = closes
+        self.asked: List[Tuple[str, str, str]] = []
+
+    async def get_daily_basis_or_none(self, symbol: str, from_date: str, to_date: str) -> Any:
+        self.asked.append((symbol, from_date, to_date))
+        return None if self.closes is None else list(self.closes)
+
+
 class Clock:
     """The service's wall clock, moved by hand."""
 
@@ -220,7 +258,8 @@ class Clock:
 def install(
     monkeypatch: Any, *pages: Any, sec: Optional[FakeSec] = None,
     table: Optional[FakeTable] = None, prices: Optional[FakePrices] = None,
-    clock: Optional[Clock] = None, **sec_kwargs: Any,
+    clock: Optional[Clock] = None, fmp: Optional[FakeFmp] = None,
+    actions: Optional[FakeActions] = None, **sec_kwargs: Any,
 ) -> css.CompanySharesService:
     """A real service on stand-ins, switched on, behind `get_company_shares_service`."""
     monkeypatch.setattr(settings, "SEC_EDGAR_USER_AGENT", "test-agent test@example.com")
@@ -229,6 +268,8 @@ def install(
         client=sec or FakeSec(*pages, **sec_kwargs),
         supabase=table if table is not None else FakeTable(),
         prices=prices or FakePrices(),
+        fmp=fmp or FakeFmp(),
+        corporate_actions=actions or FakeActions(),
     )
     monkeypatch.setattr(css, "_service", service)
     return service

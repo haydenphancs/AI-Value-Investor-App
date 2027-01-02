@@ -25,6 +25,7 @@ from app.integrations.sec_edgar import (
 )
 from app.services import company_shares_service as css
 from app.utils import share_classes as sc
+from app.utils.share_classes import CountedClass, WholeCount
 
 from _share_class_fakes import (
     CLASS_A, CLASS_B, NOW, Clock, FakePrices, FakeSec, FakeTable, cover_html, genuine_page, install,
@@ -610,11 +611,12 @@ async def test_a_large_table_is_read_in_pages(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("version", [1, 2, 3])
 async def test_what_an_earlier_rule_could_not_see_is_asked_again(monkeypatch, version):
     """Until 2026-12-28 an old count of a company with two classes was stored as "no class
     matches", good for a month, and so was NuScale's by the second rule. A row of those rules is
-    not read, so SEC is asked again."""
+    not read, so SEC is asked again. So is every row of an earlier rule that left FMP's count
+    alone: which of them today's rule sees more in, nobody can tell from the row (2027-01-01)."""
     clock = Clock()
     record = css._Record("SMR", 298_177_938, 410_458_377, "no_class_matches", clock.now)
     first = dict(css._to_row(record), rule_version=version)
@@ -624,22 +626,28 @@ async def test_what_an_earlier_rule_could_not_see_is_asked_again(monkeypatch, ve
     assert (await _ask_smr(service)).profile["mktCap"] == pytest.approx(410_568_229 * 100)
     await settled_writes(service)
     stored = service._supabase.rows["SMR"]
-    assert (stored["rule_version"], stored["reason"]) == (3, "old_count")
+    assert (stored["rule_version"], stored["reason"]) == (css.RULE_VERSION, "old_count")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("version, reason, kept", [
     (1, "class_left_out", True), (1, "unclear", True), (1, "no_class_matches", False),
     (1, "two_classes_match", False), (2, "two_classes_match", False), (2, "no_class_matches", False),
-    (2, "old_count", True), (2, "class_left_out", True), (2, "cover_agrees", True),
+    (2, "old_count", True), (2, "class_left_out", True), (2, "cover_agrees", False),
+    (3, "old_count", True), (3, "class_left_out", True), (3, "unclear", True),
+    (3, "foreign_cover", False), (3, "depositary_count", False),
     (css.RULE_VERSION, "no_class_matches", True), (css.RULE_VERSION, "class_left_out", True),
     (0, "class_left_out", False), (None, "class_left_out", False),
 ])
 async def test_an_older_rows_answer_stays_while_todays_rules_give_it(monkeypatch, version, reason, kept):
     """Lists only look in memory: with every older row ignored, Home and Tracking showed FMP's
-    wrong cap again after a deploy, until somebody opened the company's page."""
+    wrong cap again after a deploy, until somebody opened the company's page. Without the rows that
+    leave FMP's figure alone they show the same as with them."""
     clock = Clock()
-    row = dict(css._to_row(css._Record("UPS", 720e6, 850e6, reason, clock.now)), rule_version=version)
+    whole = WholeCount(720e6, (CountedClass(130e6, False), CountedClass(720e6, True)), reason != "unclear")
+    row = dict(css._to_row(css._Record(
+        "UPS", 720e6, 850e6, reason, clock.now,
+        whole if reason in ("class_left_out", "unclear", "old_count") else None)), rule_version=version)
     service = install(monkeypatch, table=FakeTable([row]), clock=clock)
     await service.load()
     assert set(service._records) == ({"UPS"} if kept else set())

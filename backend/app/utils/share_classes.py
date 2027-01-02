@@ -28,6 +28,9 @@ but no share in the earnings (an "Up-C") keeps FMP's cap: its own statement leav
 too. When the page shows a class of 5% or more missing and STATEMENT sides with neither count,
 nobody can say what the company is worth from these counts: the cap is LEFT OUT, never guessed.
 
+A company whose US share is a depositary one counts other shares on its cover than FMP does.
+`depositary_shares` judges those; the verdict, and the rows repaired with it, are these here.
+
 What is remembered is counts, never a price or a cap. `WholeCount.cap` values them at the price
 of the row in hand, so a list, a quote and a cached card each repair their own row, and a row FMP
 has fixed in the meantime no longer matches LISTED and is left as it is.
@@ -175,6 +178,11 @@ class CoverPage:
     symbols: FrozenSet[str]  # `symbol_key` of every ticker that is common stock (or the company)
     as_of: Optional[date]  # the date the counts are given for
     problem: Optional[str] = None  # why these counts cannot be added up, when they cannot
+    # For `depositary_shares`: (`symbol_key` of its ticker, its title) of each American depositary
+    # share the page lists, and the ordinary shares alone, which a line of depositary ones leaves
+    # countable.
+    ads: Tuple[Tuple[str, str], ...] = ()
+    ordinary: Optional[float] = None
 
 
 # A heading ("this block is about class A") carries its dimension and member in the link's id.
@@ -202,10 +210,14 @@ _NOT_COMMON_RE = re.compile(
     r"|partner(?:ship)?s?\s+interests?",
     re.I,
 )
+_PREFERRED_RE = re.compile(r"prefer(?:red|ence)", re.I)
 # "(Note 15)" after a class's name points at a footnote; the class is still a class.
 _FOOTNOTE_RE = re.compile(r"\(\s*notes?\s+\d[\d,\s&]*(?:and\s+\d+\s*)?\)", re.I)
 # A depositary share stands for some number of ordinary ones, so its count cannot be added.
 _DEPOSITARY_RE = re.compile(r"depositar|\bAD[SR]s?\b", re.I)
+# ...and this is the one US investors buy of a foreign company. A bank's own depositary shares
+# stand for its preferred stock.
+_AMERICAN_DEPOSITARY_RE = re.compile(r"american\s*deposit|\bAD[SR]s?\b", re.I)
 _CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _CLASS_LETTER_RE = re.compile(r"\b(?:class|series)\s+([A-Z])(?:[- ]?(\d))?\b", re.I)
 # An R1.htm is ~60 KB; the cover table is its first 10-50 KB.
@@ -371,7 +383,11 @@ def _cover_page(blocks: Sequence[_Block]) -> CoverPage:
 
     def page(classes: Sequence[CoverClass], problem: Optional[str]) -> CoverPage:
         days = [b.as_of for b in counted if b.as_of is not None]
-        return CoverPage(tuple(classes), symbols, max(days) if days else None, problem)
+        return CoverPage(
+            tuple(classes), symbols, max(days) if days else None, problem,
+            ads=tuple((symbol_key(s), t) for b in blocks for s in b.symbols for t in b.titles
+                      if _AMERICAN_DEPOSITARY_RE.search(t)),
+            ordinary=_ordinary_shares(counted, common))
 
     if any(not b.readable for b in counted):
         return page((), "unreadable_count")
@@ -382,6 +398,19 @@ def _cover_page(blocks: Sequence[_Block]) -> CoverPage:
         return page((), "no_count")
     return page([CoverClass(b.label, float(b.shares or 0), _own_ticker(b, kept, common))
                  for b in kept], None)
+
+
+def _ordinary_shares(counted: Sequence[_Block], common: Sequence[_Block]) -> Optional[float]:
+    """Every ordinary share on the page, or None when its lines cannot be added up: one that is not
+    a number, a count of preferred stock, or one without a heading beside the classes that is not
+    their sum."""
+    if any(not b.readable or _PREFERRED_RE.search(b.text) for b in counted):
+        return None
+    kept = _without_total_line(
+        [b for b in counted if b in common and not _DEPOSITARY_RE.search(b.text)])
+    if len(kept) > 1 and any(not b.axis for b in kept):
+        return None
+    return sum(b.shares or 0 for b in kept) or None
 
 
 def _without_total_line(blocks: List[_Block]) -> List[_Block]:
@@ -458,17 +487,32 @@ class WholeCount:
     """Every class of one company, and the count FMP was using when that was judged.
 
     ``known`` False: a class is missing from FMP's count, but whether it belongs in the value
-    cannot be told. Such a cap is left out: `cap` and `shares` answer None."""
+    cannot be told. Such a cap is left out: `cap` and `shares` answer None.
+
+    ``us_shares``: the count of a foreign company's US shares (`depositary_shares`), one class
+    that can be smaller than ``listed``. FMP's figures per share can then be built on the wrong
+    count as well, which they never are for a class left out. ``eps_off``: so are the earnings per
+    share in its statements."""
 
     listed: float
     classes: Tuple[CountedClass, ...]
     known: bool = True
+    us_shares: bool = False
+    eps_off: bool = False
 
     @property
     def total(self) -> float:
         """All the shares, with FMP's own figure for the class it counts."""
         kept = sum(c.shares for c in self.classes if not c.matched)
         return kept + (self.listed if any(c.matched for c in self.classes) else 0.0)
+
+    def own_count(self, count: float) -> float:
+        """A share count out of FMP's statements, in this company's US shares. Where the earnings per
+        share are off so are these counts, but not in every quarter (RERE: 242M, then 362M for the
+        same 242M): one nearer the right count than the wrong one stands."""
+        wrong = self.eps_off and (
+            (count < math.sqrt(self.listed * self.total)) == (self.listed < self.total))
+        return count * self.total / self.listed if wrong else count
 
     def describes(self, count: Any) -> bool:
         """True when a row built on ``count`` is one FMP left shares out of."""
@@ -698,7 +742,14 @@ def cover_is_recent(page: CoverPage, today: date) -> bool:
 
 _CAP_KEYS = ("marketCap", "mktCap")
 # FMP's trailing-twelve-month rows. P/E, P/B, the earnings yield and the dividend yield are
-# built per share there (checked on 13 companies' rows, 2026-12-25), so they are right already.
+# built per share there (checked on 13 companies' rows, 2026-12-25), so they are right already:
+# all but those of a foreign company whose figures per share count the wrong US shares too.
+_BOOK_MULTIPLES = ("priceToBookRatio", "priceToFairValue")
+_EARNINGS_MULTIPLES = (
+    "priceToEarningsRatio", "priceToEarningsDilutedRatio", "priceToEarningsGrowthRatio",
+    "priceToEarningsDilutedGrowthRatio", "forwardPriceToEarningsGrowthRatio",
+)
+_EARNINGS_YIELDS = ("earningsYield",)
 _CAP_MULTIPLES = (
     "priceToSalesRatio", "priceToFreeCashFlowRatio", "priceToFreeCashFlowsRatio",
     "priceToOperatingCashFlowRatio", "marketCap",
@@ -823,12 +874,14 @@ def _spellings(names: Iterable[str]) -> Tuple[str, ...]:
 
 def whole_ttm_rows(
     ratios: Any, key_metrics: Any, factor: Optional[float],
+    *, multiples: Sequence[str] = (), yields: Sequence[str] = (),
 ) -> Tuple[Any, Any]:
     """FMP's ratios-ttm and key-metrics-ttm rows on the whole company's cap, as copies.
 
     ``factor``: the whole cap over the one FMP sent for the same row, or None when the whole cap
     is unknown; every figure built on the cap is then left out. Both rows are restated together,
-    so a reader that divides one by the other (the currency rate) reads what it did before."""
+    so a reader that divides one by the other (the currency rate) reads what it did before.
+    ``multiples`` and ``yields``: figures per share that are off by the same factor."""
     if factor == 1.0:
         return ratios, key_metrics
     metrics = key_metrics if isinstance(key_metrics, Mapping) else {}
@@ -846,11 +899,11 @@ def whole_ttm_rows(
             out.append(row)
             continue
         new = dict(row)
-        for key in _spellings(_CAP_MULTIPLES):
+        for key in _spellings((*_CAP_MULTIPLES, *multiples)):
             value = _finite(new.get(key))
             if value is not None:
                 new[key] = value * factor if factor is not None else None
-        for key in _spellings(_CAP_YIELDS):
+        for key in _spellings((*_CAP_YIELDS, *yields)):
             value = _finite(new.get(key))
             if value is not None:
                 new[key] = value / factor if factor is not None else None
@@ -873,21 +926,24 @@ def whole_company_rows(
     profile: Any,
     ratios: Any = None,
     key_metrics: Any = None,
+    same_money: bool = True,
 ) -> Tuple[Any, Any, Any]:
     """One company's profile (or quote), ratios-ttm and key-metrics-ttm rows on the whole
     company's cap. They are restated together: a multiple and the cap beside it must be about the
     same shares, and `market_cap_currency` divides one row's cap by the other's.
 
     The trailing-year rows carry a cap of their own. In the price's currency its own count says
-    whether FMP left the class out there too; in another currency it cannot be read, so they
-    follow the profile. With no profile to follow (its read failed) their figures are left out."""
+    whether FMP left the class out there too; in another currency (``same_money`` False) it cannot be
+    read, so they follow the profile: with 8 ordinary shares per US share, 7.8 Hong Kong dollars to
+    the US one look like a count FMP has put right already. With no profile to follow (its read
+    failed) their figures are left out."""
     if whole is None:
         return profile, ratios, key_metrics
     row = whole_quote_row(profile, whole, price_of)
     price = _positive(profile.get("price")) if isinstance(profile, Mapping) else None
     metrics = key_metrics if isinstance(key_metrics, Mapping) else {}
     own_cap = _positive(metrics.get("marketCap"))
-    own_count = own_cap / price if own_cap is not None and price is not None else None
+    own_count = own_cap / price if same_money and own_cap is not None and price is not None else None
 
     factor: Optional[float] = 1.0
     if own_cap and own_count and price and whole.describes(own_count):
@@ -900,5 +956,13 @@ def whole_company_rows(
         elif WHOLE_KEY in row:
             value = _positive(next((row[k] for k in _CAP_KEYS if k in row), None))
             factor = value / sent if value is not None else None
-    ratios, key_metrics = whole_ttm_rows(ratios, key_metrics, factor)
+    multiples: Tuple[str, ...] = ()
+    yields: Tuple[str, ...] = ()
+    if whole.us_shares and whole.describes(statement_count_from_ttm(ratios, key_metrics)):
+        # These rows divide the earnings and the book value by FMP's wrong count as well. A P/E
+        # stays with the earnings per share shown beside it, off or not.
+        multiples = _BOOK_MULTIPLES if whole.eps_off else (*_BOOK_MULTIPLES, *_EARNINGS_MULTIPLES)
+        yields = () if whole.eps_off else _EARNINGS_YIELDS
+    ratios, key_metrics = whole_ttm_rows(
+        ratios, key_metrics, factor, multiples=multiples, yields=yields)
     return row, ratios, key_metrics

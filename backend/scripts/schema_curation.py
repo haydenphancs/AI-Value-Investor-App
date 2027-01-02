@@ -739,9 +739,11 @@ CURATION: dict[str, TableDoc] = {
         key=("symbol", "reason", "listed_shares", "statement_shares", "classes", "known",
              "checked_at"),
         note="classes NULL = FMP's figure stands; known=false = a class is missing but cannot be "
-             "judged, so the app leaves the cap out. Share counts only, never a price or a cap. "
-             "Asked again after 30 days or a newer quarter. Owner: company_shares_service.py; the "
-             "rule is app/utils/share_classes.py."),
+             "judged, so the app leaves the cap out. For a foreign company whose US share stands for "
+             "some number of ordinary ones, classes holds its US shares as one line, which can be "
+             "fewer than FMP counts. Share counts only, never a price or a cap. Asked again after "
+             "30 days or a newer quarter. Owner: company_shares_service.py; the rules are "
+             "app/utils/share_classes.py and depositary_shares.py."),
     "public.earnings_filing_cache": T("market-cache",
         purpose="What each company's own 8-K earnings release said, so a restart neither loses a "
                 "live earnings figure nor reads the filing again.",

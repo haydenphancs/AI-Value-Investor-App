@@ -797,7 +797,9 @@ async def test_the_stored_answers_are_read_before_homes_first_warm(monkeypatch):
 @pytest.mark.asyncio
 async def test_ownership_percentages_keep_the_count_their_rows_are_a_share_of(monkeypatch):
     """A holder's shares, and the count they are divided by, come from one FMP answer: a holder of
-    75M of the 752M listed shares has 10%, however many shares the other class has."""
+    75M of the 752M listed shares has 10%, however many shares the other class has. Not so at a
+    foreign company, where FMP's count can be one of other shares than the holder's (2027-01-01:
+    test_us_shares_of_foreign_companies_2027_01_01)."""
     from app.services import chat_ownership_tool, holders_service
 
     install(monkeypatch, _page())
@@ -810,9 +812,12 @@ async def test_ownership_percentages_keep_the_count_their_rows_are_a_share_of(mo
         assert "shares_beside_cap" not in vars(module)
     assert "get_company_shares_service" not in vars(chat_ownership_tool)
     # The Holders build asks it which classes there are, before it adds up what one person holds of
-    # two (2027-01-01), and takes no count and no cap from it.
+    # two (2027-01-01), and takes no count and no cap from it. A count it takes for a foreign company
+    # only.
     asked = re.findall(r"get_company_shares_service\(\)\.?(\w*)", inspect.getsource(holders_service))
-    assert asked == ["newest_cover"]
+    assert asked == ["count_key", "company_rows", "newest_cover"]
+    quote = inspect.getsource(holders_service.HoldersService._quote)
+    assert quote.index("if not may_be_ads(quote):\n            return quote, True") < quote.index("company_rows(")
 
 
 @pytest.mark.asyncio

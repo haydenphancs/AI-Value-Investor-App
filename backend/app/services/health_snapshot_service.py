@@ -608,10 +608,11 @@ class HealthSnapshotService:
         A failed Supabase read RAISES (logged), never reads as a miss: a caller that never
         builds (the weekly digest) counts it Not known, never Not rated."""
         ticker = _validate_ticker(ticker)
-        cache_key = f"health_snapshot:{ticker}"
+        notes_key = f"health_snapshot:{ticker}"
+        cache_key = notes_key + get_company_shares_service().count_key(ticker)
         cached = _cache_get(cache_key)
         if cached is not None:
-            degraded = _degraded_of(cache_key, cached)
+            degraded = _degraded_of(notes_key, cached)
             return cached, (degraded if degraded is not None else [_STATUS_UNKNOWN])
         db_cached = await asyncio.to_thread(self._check_supabase_cache, ticker,
                                             raise_errors=True)
@@ -620,7 +621,7 @@ class HealthSnapshotService:
         logger.info(f"Health snapshot Supabase HIT (peek) for {ticker}")
         _cache_set(cache_key, db_cached)
         # Only clean builds are persisted, so a Tier-2 row is clean by construction.
-        _note_degraded(cache_key, db_cached, [])
+        _note_degraded(notes_key, db_cached, [])
         return db_cached, []
 
     async def get_health_snapshot(self, ticker: str) -> SnapshotItemResponse:
@@ -629,7 +630,8 @@ class HealthSnapshotService:
         Every value it hands out has its build status noted (`_note_degraded`), which
         `get_health_snapshot_with_status` reads back."""
         ticker = _validate_ticker(ticker)
-        cache_key = f"health_snapshot:{ticker}"
+        notes_key = f"health_snapshot:{ticker}"
+        cache_key = notes_key + get_company_shares_service().count_key(ticker)
 
         # ── Tier 1: in-memory cache ──
         cached = _cache_get(cache_key)
@@ -643,7 +645,7 @@ class HealthSnapshotService:
             logger.info(f"Health snapshot Supabase HIT for {ticker}")
             _cache_set(cache_key, db_cached)
             # Only clean builds are persisted, so a Tier-2 row is clean by construction.
-            _note_degraded(cache_key, db_cached, [])
+            _note_degraded(notes_key, db_cached, [])
             return db_cached
 
         # ── In-flight deduplication ──
@@ -659,7 +661,7 @@ class HealthSnapshotService:
             logger.info(f"Health snapshot cache MISS for {ticker} — computing")
             result, degraded = await self._compute_with_status(ticker)
             # No await since the build returned: the note describes this object.
-            next_earnings = _take_build_stamp(cache_key, result)
+            next_earnings = _take_build_stamp(notes_key, result)
 
             # NEVER persist a degraded build. HealthCheckService refuses to persist a
             # result with no metrics; this card would turn it into "Financial Health —"
@@ -690,7 +692,7 @@ class HealthSnapshotService:
 
             _cache_set(cache_key, result)
             # Noted BEFORE set_result: a joiner reads it when it resumes.
-            _note_degraded(cache_key, result, degraded)
+            _note_degraded(notes_key, result, degraded)
             if not future.done():
                 future.set_result(result)
             return result

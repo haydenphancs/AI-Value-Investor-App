@@ -221,7 +221,10 @@ of the newest 10-Q, 10-K, 20-F or 40-F and, when FMP's count looks old, the cove
 company's earlier filings: `get_company_concept` (taxonomy `dei`) with one class, their own cover
 pages (at most five) with several, for which SEC keeps no such history. Since 2027-01-01 the Holders
 build asks for that newest cover page too, where somebody listed holds two share classes (§7.1 "Every
-share class of one insider").
+share class of one insider"). Since the same day the check reads the cover page of every foreign company
+somebody opens and, where that page does not say what one US share stands for, the start of the report
+itself: `get_filing_document(start_only=True)` ends the download at the cap instead of refusing a longer
+document (§7.1 "The US shares of a foreign company").
 
 And `apple_id` (Sign in with Apple's REST API, 2026-11-26, SOC-04): `/auth/token` to exchange the
 single-use authorization code an app ≥ 1.04 sends with `/auth/oauth`, and `/auth/revoke` at account
@@ -2288,9 +2291,71 @@ filing to the next, so nothing keeps a list of companies. The rule is pure
 It costs no FMP call, except one shared price lookup when a second class's own ticker is not in the
 price table. Pinned by `tests/test_share_classes.py` (the rule, on SEC's own pages),
 `tests/test_share_class_cap_wiring.py` (every reader of a cap) and the service's own test file.
-Raise `RULE_VERSION` with any change that can answer differently, and name in `_ASKED_AGAIN` the reasons
-of older rows the new rule may answer another way: those rows are not read and SEC is asked again. The
-others stay, or every list would show FMP's count until somebody opens the company's page.
+Raise `RULE_VERSION` with any change that can answer differently. An older row that says FMP's figure
+stands is then not read, and SEC is asked again. One that holds another count stays while today's rules
+give it, or every list would show FMP's count until somebody opens the company's page.
+
+**The US shares of a foreign company are counted from its own paper (2027-01-01,
+`app/utils/depositary_shares.py`).** The US share of most foreign companies (an ADS) stands for some
+number of ordinary shares: 13 at BeOne, 1.2 at Sumitomo Mitsui, two thirds of one at RERE. FMP's market
+cap is a price times a count of US shares that FMP works out itself, and at 27 of the 352 companies
+checked on 2027-01-01 that count was wrong: YPF read $151B for $15B, Sumitomo Mitsui $165B for $139B,
+BeOne $37B for $52B. The right count is the ordinary shares on the newest filing's cover, divided by the
+ordinary shares one ADS stands for. The same paper says how many: in the title of the security, else on
+the first page of the report. `company_shares_service` asks `judge_us_shares` and remembers the answer
+like a class left out:
+
+- **When it looks.** At every company that FMP marks `isAdr` or places in another country (`may_be_ads`;
+  FMP does not mark every ADS), and at any other one whose statement has more shares, as above: once in 30
+  days or for a newer statement. Nothing FMP sends about a foreign company can spare the look: its
+  statements often have the same fault as its cap. While SEC cannot be read, an older answer holds for the
+  counts it was given, for 200 days.
+- **When it repairs.** Only when FMP's count is a tenth or more off the paper's AND a second sign agrees,
+  because the paper can be a year old, and one page counts its shares ten times too low. Converted twice
+  (19 companies): FMP's count times the ratio gives the paper's again, within a tenth, because FMP can have
+  counted the listed class alone (Studio City). Where one ADS stands for less than two shares and more than
+  half of one, a large issue or buyback since the paper leaves the same gap, so there FMP's count for the
+  paper's own quarter must have been wrong too (`then`: RERE, GOTU, SY). Not converted (3): FMP counts the
+  ordinary shares themselves or a round number of times them, and its newest quarterly count is the
+  paper's. Too few (4): the paper has 1.15 to 1.5 times as many, and so has the quarterly count. Under 1.15
+  FMP can be the one that is up to date: Toyota bought back a tenth of its shares within months of its
+  annual report, and a quarterly count is an average that lags. Over 1.5 a real split of the ADS is as
+  likely. (The 27th is Hesai, one ADS for one share, where the older rule finds a class left out.)
+- **Never after a split.** A ratio that really went from 10 to 100 since the cover looks exactly like one
+  applied twice. So the ADS's price history since that day is read before every repair (`changed_since`).
+  A split in it, a jump nobody has written down yet, or no history: FMP's figure stands.
+- **What moves besides the cap.** P/B, P/E and the earnings yield too, where FMP's trailing rows divide by
+  the same wrong count (Sumitomo Mitsui's P/E: 11.6, not 13.8). Not the P/E of the 19 converted twice:
+  their earnings per share are wrong in FMP's statements as well, and a P/E stays with the earnings shown
+  beside it. The free float (below), every percentage on the Holders tab, which asks before it divides
+  (BeOne's CEO: 0.38%, not 0.54%), and the payout card, whose history is checked against this count. Its
+  share line is put right for those 19, quarter by quarter: RERE's statements read 242M shares, then 362M
+  for the same 242M (`WholeCount.own_count`). The report leaves their past years of P/B, P/S, P/FCF,
+  EV/EBITDA and Altman Z out: FMP's past counts are off as well, and beside today's repaired figures they
+  would show a jump that never was.
+- **In another currency the trailing rows follow the profile.** Their cap ÷ the price tells which shares
+  FMP counted only when both are in one money. In another it is a count times the exchange rate, and with 8
+  ordinary shares to the ADS, 7.8 Hong Kong dollars to the US one look like a count put right already.
+- **No figure from before beside one from after.** A page waits for the filing at most three seconds, from
+  the moment the read began, so one with six cards waits once. What was built without the answer is served
+  and not stored, and the 5-minute memory of the six cards on the cap has the count in its key
+  (`count_key`; nothing is added while FMP's count stands), so it is not handed out once the filing has
+  been read. The report asks for the count first and builds those cards after it (`_once_known`, at most
+  ten seconds).
+- **What it costs.** Two or three reads of SEC per company and month. Of FMP one request, for the newest
+  quarterly statement, where the verdict hangs on it and the caller has none, one for the quarters of two
+  years at the three with a small ratio, and two for the price history before a repair.
+- **What stays wrong.** Companies whose paper does not print the ratio (Immutep, Jumia, Andina, Santander
+  Brasil), counts that would have to rise by 10% to 15% (17 Education, WeRide), and gaps without a second
+  sign (Silence Therapeutics, Zai Lab). The earnings per share FMP sends: those of the 19, and BeOne's, 13
+  times too high in three of four quarters. Lists are right once somebody has opened the company; peers,
+  themes and medians keep FMP's cap. One way to a wrong repair is left: a company that reports twice a year
+  and cancelled 13% of its shares or more since, when FMP knows first. Its cover and its newest statement
+  then agree on the old count.
+
+Pinned by `tests/test_depositary_shares.py` (the rule) and
+`tests/test_us_shares_of_foreign_companies_2027_01_01.py` (the look-up, every reader, and the recorded
+counts of 283 companies, of which exactly these 27 move).
 
 **One free float, one short-interest percentage (2026-12-28, `app/services/free_float.py`).** Home and
 the stock page divided the same FINRA count by FMP's float, each by its own copy of it, from
@@ -2302,6 +2367,13 @@ refused above 100%, on a float larger than the company's own share count, and, f
 that counts less than two thirds of the shares behind the market cap (it is from before new shares
 were issued): the page then says "N/A", Home leaves the stock out and the chat states no figure.
 Pinned by `tests/test_app_check_2026_12_28_short_interest.py`.
+Where FMP counts a foreign company's US shares wrong (above), every reader gets the float on the company's
+own count (2027-01-01, `_in_us_shares`). FMP's percentage is kept for that, not its two counts, which need
+not even fit each other: Sumitomo Mitsui's 99.95% stood beside 3.87B of 7.58B shares. At HERE, MSC, PONY
+and RERE it is the float that stays (`_FLOAT_COUNTS_US_SHARES`). There it does count US shares, and the
+percentage is one of a wrong count or of one class: RERE read "Insiders 60%" for 40%. Which of the two is
+right, only the holders table of the annual report tells: a fifth company needs that proof. Where the
+percentage is wrong whatever the count (IH reads 98.9% free, and its founder holds 56%), it stays wrong.
 Since 2026-12-31 the insiders' share on the Holders tab, in the report and in Ask Cay AI (100 − free
 float) obeys the same rule, which also refuses a free float under 1% (`FLOAT_TOO_SMALL`): Berkshire's
 row has 1.23M of 1.40B shares free, less than one day's trading, and read "insiders 99.9%", NuScale's
@@ -2432,7 +2504,8 @@ Mizuho 0.2, MUFG 1, NIO 1, NetEase 5, PDD 4, Takeda 0.5, Trip.com 1, UMC 5. Thei
 number needs two proofs, and the test has the second one of each: the company's own document of the year,
 and its count of ordinary shares over FMP's count of US shares. One is not enough: the cover of Mizuho's
 20-F of March 2026 still says "two shares", which ended in October 2020. Sumitomo Mitsui (1.2 since October
-1, 2026) is left out, because what FMP counts there is the ordinary shares.
+1, 2026) is left out, because what FMP counts there is the ordinary shares. (The app's own count is one of
+US shares since the repair in "The US shares of a foreign company", so nothing keeps that number out now.)
 
 Each has the day it was looked up, and a split after that day ends it. One of the ADS is known
 (`ads_splits`). One at home, which the ADS does not follow, shows in no price there, but in what people
@@ -3383,7 +3456,10 @@ grounding, §2 "No Google Search grounding"; a stored `tam_scope='global'` row r
   unmeasured; `yields_known: false` tells every reader to print a dash.
 - **One share count per cap.** The report's market cap, its trailing multiples and its FCF yield are put
   on every share class together, once pass 2 has the TTM rows (§7.1 "The market cap counts every share
-  class"). An unknown cap reads "N/A" in the prompt, never $0.
+  class"). An unknown cap reads "N/A" in the prompt, never $0. Where FMP counts a foreign company's US
+  shares wrong, the quote read in pass 1 is restated as well: the Holders build already divides by the
+  right count, and the two must agree. A Holders build that could not check its count (`Share count`)
+  keeps the report out of every shared cache.
 - **One share basis per count.** FINRA rows stay raw in the cache and are restated into today's shares
   on read (`short_interest_basis.py`); insider share totals the same way (`_insider_common.py`), dollars
   never. A jump only decides whether the split history is read; it is never proof of a split. After one
@@ -12720,6 +12796,7 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2027-01-01 | An insider who holds two share classes is listed with both, on the page, in the report and in Ask Cay AI (§7.1 "Every share class of one insider"; `_insider_holdings.every_class`; Holders payload 15). SES AI's CEO reads 12.93%, not 1.55%, and Sergey Brin 5.91%, not 2.96%. Where the company's count leaves a class out, or SEC could not be asked, the list reads as before | Owner: "Count all classes". Only the class a person trades was listed, so a founder who controls the company stood there with a sliver of it | A note beside the old figure (which stays wrong); adding every line without asking which classes the company's count holds (twice too much where it is of the listed class alone); reading 13D/13G on the page as well (one more FMP request per company and build; open) |
 | 2027-01-01 | Eleven more ADRs have the number of ordinary shares behind one US share written down, with its day and source (§7.1 "Twelve numbers are written down"; `_insider_common._ADS_KNOWN`; Holders payload 16): ASE, Honda, Itaú, Mizuho, MUFG, NIO, NetEase, PDD, Takeda, Trip.com, UMC. A split after that day ends a number: one of the US share, or one at home, seen in what people hold (`_split_at_home`). | Checked on real data of 26 foreign companies: 9 lists were right and 17 empty, because their insiders file no market price. Owner: "Yes, add them". | Ending every number after a year (twelve lists empty on one day, and a split at home unnoticed until then); waiting for a second person to show a split (the first one reads too high meanwhile, and no false one was found); Sumitomo Mitsui's 1.2, whose count at FMP is one of ordinary shares; numbers for five whose lists stay empty with one (ICICI, Petrobras, América Móvil and Telkom file names like "Equity Shares" and "Series B Shares", which these lists do not count; at JD nearly every line counts US shares) |
 | 2027-01-01 | Two figures of foreign companies in the wrong unit (§7.1 "A foreign company's free float is counted in the same shares as the company" and "A line filed with what all its shares were worth gets the price of one"; `free_float._in_one_unit`, `_insider_common.prices_per_share`; Holders payload 17, Overview card 9). "Insiders" and short interest are right for eleven companies whose float FMP counts in other shares (Mizuho reads 0.0%, not 80.0%; CCU 67.4%, not 34.8%), and unknown for Zhihu and for over-the-counter US shares with at most half free. Mizuho's 18 filed lines show $48.16 a share, not $86929.24. |
+| 2027-01-01 | A foreign company's market value is built on the US shares its own filing gives: the ordinary shares on the cover ÷ those one US share stands for (§7.1 "The US shares of a foreign company"; `app/utils/depositary_shares.py`; `RULE_VERSION` 4; no migration, no payload bump). Only where FMP's count is a tenth or more off and a second sign agrees, never after a split since the cover. 27 of 352 companies move: YPF $151.1B → $15.1B, Sumitomo Mitsui $165.2B → $139.1B, Telefônica Brasil $39.7B → $19.8B, BeOne $36.8B → $52.3B, and 23 smaller ones. The percentages built on the count, and the free float beside it, move too | Owner: "Yes, build it". Found while the insiders of 26 foreign companies were checked on real data. FMP converts some counts of ordinary shares twice and some not at all | The paper alone (it can be a year old; one page counts its shares ten times too low; FMP knew Toyota's buyback first, hence no repair upward under 1.15 times); FMP's quarterly count alone (it has the same fault at 19 of the 27); a list of companies kept by hand (FMP's mistakes come and go with the filings); FMP's `shares-float` counts (off too, and at four of the 27 its percentage instead); guessing a ratio the paper does not print |
 
 ---
 

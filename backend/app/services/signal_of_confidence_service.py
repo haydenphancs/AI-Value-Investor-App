@@ -62,7 +62,7 @@ from app.utils.market_cap_currency import (
     trading_currency,
 )
 from app.utils.period_labels import annual_fiscal_year, quarterly_period_label
-from app.utils.share_classes import as_sent
+from app.utils.share_classes import WholeCount, as_sent
 from app.schemas.signal_of_confidence import (
     AnnualDividendSchema,
     DividendInfoSchema,
@@ -859,7 +859,7 @@ class SignalOfConfidenceService:
         row if `_stale_while_revalidate.classify_row` allows it and rebuild in the background.
         A stale value never enters Tier 1, so every other caller stays strict."""
         ticker = _validate_ticker(ticker)
-        cache_key = f"signal_of_confidence:{ticker}"
+        cache_key = f"signal_of_confidence:{ticker}" + get_company_shares_service().count_key(ticker)
 
         # ── Tier 1: in-memory cache ──
         cached = _cache_get(cache_key)
@@ -1511,13 +1511,18 @@ class SignalOfConfidenceService:
         #
         # It counts every share class, where FMP's can leave one out (its history does not). The two
         # rows themselves stay as FMP sent them: the currency rate and the counts behind the history
-        # below are read out of FMP's own pairs.
+        # below are read out of FMP's own pairs. Only where FMP counts a foreign company's US shares
+        # wrong, its history can too: that one is judged by the count that took its place.
         quote_data = as_sent(quote_data)
         whole = await get_company_shares_service().company_rows(
             ticker, profile=quote_data if _positive_finite(quote_data, "marketCap") else profile,
-            statements=quarterly_income, cik=profile.get("cik"),
+            statements=quarterly_income, company=profile,
         )
         current_market_cap = _positive_finite(whole.profile, "marketCap", "mktCap")
+        shares_now = self._shares_behind(profile) or self._shares_behind(quote_data)
+        counted = get_company_shares_service().peek(ticker)
+        if counted is not None and counted.us_shares:
+            shares_now = counted.total
         if not whole.settled:
             logger.warning("[share-classes] sym=%s step=signal_of_confidence: share count not "
                            "checked yet — served from memory, NOT persisted", ticker)
@@ -1582,7 +1587,8 @@ class SignalOfConfidenceService:
             annual_share_counts=annual_share_counts,
             annual_cashflow=_as_list(annual_cashflow),
             closes_by_date=closes_by_date,
-            shares_now=self._shares_behind(profile) or self._shares_behind(quote_data),
+            shares_now=shares_now,
+            counted=counted,
         )
 
         # Only the newest fiscal-Q4 quarter's missing annual weighted average stood between it
@@ -3002,6 +3008,7 @@ class SignalOfConfidenceService:
         annual_cashflow: Optional[List[Dict[str, Any]]] = None,
         closes_by_date: Optional[Dict[str, float]] = None,
         shares_now: Optional[float] = None,
+        counted: Optional[WholeCount] = None,
     ) -> Tuple[List[SignalOfConfidenceDataPointSchema], _QuarterDiagnostics]:
         """Build per-quarter data points from FMP data, plus what could not be measured.
 
@@ -3015,7 +3022,8 @@ class SignalOfConfidenceService:
 
         ``closes_by_date`` (in the caps' currency) and ``shares_now`` (the count behind today's
         cap) let `_recounted_market_caps` replace a cap FMP struck on a wrong share count;
-        without them every cap stands.
+        without them every cap stands. ``counted``: a foreign company whose US shares FMP counts
+        wrong. Its statements' counts can be off too: the line and the caps get `own_count`.
 
         **Yields are TRAILING TWELVE MONTHS** (owner decision, 2026-09-30): the gated cash
         of this quarter and the three before it, over the market cap at THIS quarter's
@@ -3117,6 +3125,7 @@ class SignalOfConfidenceService:
                 tag, len(share_glitches), "; ".join(g.detail for g in share_glitches.values()),
             )
         # Each quarter's count as judged: reported, a refusal's own estimate, or None.
+        own = counted.own_count if counted is not None else float
         counts: Dict[str, Optional[float]] = {}
         for date, _label, rec in quarters:
             reported = _safe_float(rec, "weightedAverageShsOut")
@@ -3338,7 +3347,8 @@ class SignalOfConfidenceService:
         # Market cap AT EACH QUARTER'S PERIOD END (point-in-time).
         caps = self._recounted_market_caps(
             {d: _robust_market_cap_on(d, mcap_by_date, ticker) for d, _lbl, _r in recent},
-            counts, closes_by_date or {}, shares_now, tag,
+            {d: n and own(n) for d, n in counts.items()},
+            closes_by_date or {}, shares_now, tag,
         )
         label_by_cf: Dict[str, str] = {}
         results: List[SignalOfConfidenceDataPointSchema] = []
@@ -3359,7 +3369,7 @@ class SignalOfConfidenceService:
                 # A refused newest count, replaced by its own EPS-implied count (above).
                 shares_raw = newest_shares_override[date]
             shares_outstanding = (
-                round(shares_raw / 1_000_000, 2)
+                round(own(shares_raw) / 1_000_000, 2)
                 if (shares_raw is not None and shares_raw > 0
                     and (date in newest_shares_override or date not in share_glitches))
                 else None

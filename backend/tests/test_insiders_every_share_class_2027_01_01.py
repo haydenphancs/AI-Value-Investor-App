@@ -475,12 +475,14 @@ def test_a_foreign_companys_classes_are_ordinary_shares(monkeypatch):
 
 
 def test_a_second_class_brings_no_amount_back(monkeypatch):
-    """Nobody knows how many ordinary shares the US share is: no list, no value and no percent."""
+    """Nobody knows how many ordinary shares the US share is: no list, no value and no percent. SEC
+    is asked once, for the company's share count (test_us_shares_of_foreign_companies_2027_01_01),
+    and not for its classes."""
     sec = _sec(monkeypatch)
     page, reports, _, answer = _pat_everywhere(monkeypatch, _company(adr=True))
     assert page is None and answer.shareholder_breakdown.top_10_owners.insiders == []
     assert reports == [(None, "—")] * 2
-    assert "all_classes" not in _in_the_chat(answer) and sec.calls == []
+    assert "all_classes" not in _in_the_chat(answer) and sec.kinds() == ["submissions", "page"]
 
 
 class _Counting(_Adr):

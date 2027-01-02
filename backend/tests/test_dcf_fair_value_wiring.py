@@ -299,9 +299,9 @@ def _code(path: Path) -> str:
 
 def test_collector_swaps_the_fetch_and_the_fair_value_source():
     code = re.sub(r"\s+", " ", _code(_COLLECTOR))
-    assert re.search(
-        r'\( "caydex_dcf" , _caydex_dcf \( ticker \) , None \) if settings \. DCF_ENABLED '
-        r'else \( "dcf" , self \. fmp \. get_dcf \( ticker \) , \{ \} \)', code)
+    assert re.search(                       # the estimate divides by the share count, so it waits for that
+        r'\( "caydex_dcf" , _once_known \( count_known , lambda : _caydex_dcf \( ticker \) \) , None \) '
+        r'if settings \. DCF_ENABLED else \( "dcf" , self \. fmp \. get_dcf \( ticker \) , \{ \} \)', code)
     assert re.search(r'if settings \. DCF_ENABLED : est = out \. caydex_dcf', code)
     assert re.search(r'getattr \( est , "status" , None \) == "ok" else None', code)
     assert re.search(

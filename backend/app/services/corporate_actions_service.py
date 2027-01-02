@@ -1109,8 +1109,8 @@ class CorporateActionsService:
         self, symbol: str, from_date: str, to_date: str
     ) -> Optional[List[Tuple[str, float, float]]]:
         """``(date, close as it traded, close on today's share count)`` per session, oldest first;
-        ``None`` when it could not be read. Two price-series calls and no cache: the one caller
-        (`price_alert_splits`) asks rarely and keeps its own memo.
+        ``None`` when it could not be read. Two price-series calls and no cache: both callers
+        (`price_alert_splits`, `company_shares_service`) ask rarely and keep what they made of it.
 
         For a caller that must not depend on WHICH day a split is dated: measured 2026-12-19, the
         traded closes OLDER than the last session before a split can be divided twice (ZYN, WFF), so

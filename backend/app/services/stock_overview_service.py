@@ -164,13 +164,13 @@ async def _on_every_share_class(
     ticker: str, quote: Dict[str, Any], fund: Dict[str, Any],
 ) -> Tuple[Dict[str, Any], Dict[str, Any], bool]:
     """(the live quote, the fundamentals bundle, settled) with the whole company's market cap when
-    FMP's leaves a share class out (`company_shares_service`). The bundle's profile follows the
+    FMP counts the wrong shares (`company_shares_service`). The bundle's profile follows the
     quote: a fallback to it must not bring FMP's cap back. The bundle is shared by reference with
     the cache, so a changed one is a copy. Not settled: the filing could not be read in time."""
     profile = fund.get("profile") if isinstance(fund.get("profile"), dict) else {}
     rows = await get_company_shares_service().company_rows(
         ticker, profile=quote or profile, statements=fund.get("income_quarterly"),
-        cik=profile.get("cik"),
+        company=profile,
     )
     whole = with_cap_of(profile, rows.profile)
     if whole is not profile:

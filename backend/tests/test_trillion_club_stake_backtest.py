@@ -204,8 +204,9 @@ class FakeSEC:
         value = self._subs.get(cik)
         return copy.deepcopy(value) if value is not None else None
 
-    async def get_filing_document(self, cik: Any, accession: Any, document: Any, *, max_bytes: Optional[int] = None
-                                  ) -> Optional[str]:
+    async def get_filing_document(self, cik: Any, accession: Any, document: Any, *, max_bytes: Optional[int] = None,
+                                  start_only: bool = False) -> Optional[str]:
+        assert not start_only, "the finder reads a document whole"
         self.calls.append(("get_filing_document", (sec_edgar.normalize_cik(cik), accession, document, max_bytes)))
         self._take_failure("get_filing_document")
         if (accession, document) in self._docs:

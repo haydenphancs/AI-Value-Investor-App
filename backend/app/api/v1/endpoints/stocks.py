@@ -77,7 +77,7 @@ from app.services.analyst_service import get_analyst_service
 from app.services.company_shares_service import get_company_shares_service
 from app.services.free_float import (
     company_count, filed_count, float_row_problem, newest_float_row, ownership_count, ownership_scale,
-    same_count, short_percent_of_float,
+    read_float_row, same_count, short_percent_of_float,
 )
 from app.services.earnings_service import get_earnings_service
 from app.schemas.earnings import EarningsResponse
@@ -630,7 +630,7 @@ async def get_stock_details(ticker: str):
         # in-flight merge usually answers both with one request.
         results = await asyncio.gather(
             fmp.get_company_profile(ticker),
-            fmp.get_shares_float(ticker),
+            read_float_row(fmp, ticker),
             fmp.get_analyst_estimates(ticker, period="annual", limit=ANALYST_ESTIMATE_ROWS),
             fmp.get_institutional_ownership_summary(ticker),
             get_short_interest(ticker),
@@ -886,7 +886,7 @@ async def get_stock_quote(ticker: str):
         results = await asyncio.gather(
             price_source().get_quote(ticker),
             fmp.get_income_statement(ticker, period="quarter", limit=4),
-            fmp.get_shares_float(ticker),
+            read_float_row(fmp, ticker),
             fmp.get_company_profile(ticker),
             return_exceptions=True,
         )

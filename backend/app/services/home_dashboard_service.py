@@ -62,6 +62,7 @@ from app.services.free_float import (
     company_count,
     float_problem,
     newest_float_row,
+    read_float_row,
     remembered_float_row,
     short_percent_of_float,
 )
@@ -3511,7 +3512,7 @@ class HomeDashboardService:
         if row is not None:
             return row
         try:
-            row = await self.fmp.get_shares_float(ticker)
+            row = await read_float_row(self.fmp, ticker)
         except Exception as exc:
             logger.warning("Shares float for %s failed: %s: %s", ticker, type(exc).__name__, exc)
         return newest_float_row(ticker, row)

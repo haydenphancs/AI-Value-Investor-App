@@ -81,6 +81,7 @@ from app.services.free_float import (
     filed_count,
     float_row_problem,
     newest_float_row,
+    read_float_row,
     short_percent_of_float,
 )
 from app.services.price_service import (
@@ -2025,7 +2026,7 @@ class StockOverviewService:
                                              limit=ANNUAL_GROWTH_ROWS),
             self.fmp.get_analyst_estimates(                                      # 6
                 ticker, period="annual", limit=ANALYST_ESTIMATE_ROWS),
-            self.fmp.get_shares_float(ticker),                                   # 7
+            read_float_row(self.fmp, ticker),                                    # 7
             self.fmp.get_institutional_ownership_summary(ticker),                # 8
             self.fmp.get_income_statement(ticker, period="quarter", limit=4),    # 9
             _short_interest_today(ticker, get_short_interest),                   # 10

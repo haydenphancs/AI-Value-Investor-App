@@ -91,7 +91,7 @@ def test_a_float_that_fits_nothing_is_no_figure():
 @pytest.mark.parametrize("symbol,percent,shown", [
     ("ADDYY", 46.30954, False), ("RHHBY", 10.137, False), ("BMWYY", 50.4, False),      # over the counter
     ("BASFY", 94.96063, True), ("TCEHY", 100.0, True), ("NSRGY", 50.6, True),
-    ("CRESY", 50.44467, True), ("FORTY", 33.0, True), ("RYAAY", 12.0, True),           # listed on Nasdaq
+    ("CRESY", 50.44467, True), ("RYAAY", 12.0, True),  # on Nasdaq, as FORTY (test_large_owners_at_home_2027_01_01)
     ("DRD", 49.946277651001175, True),                # a US share of ten, and half of it really is free
     ("SONY", 40.0, True), ("EBAY", 5.0, True), ("BRK-B", 20.0, True), ("ACMEYY", 20.0, True), ("7203.T", 30.0, True),
 ])

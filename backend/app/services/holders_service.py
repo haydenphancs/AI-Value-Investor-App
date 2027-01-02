@@ -79,7 +79,7 @@ from app.services._insider_holdings import (
 from app.services.company_shares_service import get_company_shares_service
 from app.services.free_float import (
     company_count, counts_far_fewer, float_row_problem, newest_float_row, ownership_count,
-    ownership_scale, same_count,
+    ownership_scale, read_float_row, same_count,
 )
 from app.services.corporate_actions_service import (
     effective_window_for_quarter,
@@ -498,7 +498,9 @@ _SUPABASE_CACHE_TTL_HOURS = 24
 #: 17 → (2027-01-01) a float in other shares than the company's (`free_float._in_one_unit`) and a trade
 #:     filed with what all its shares were worth (`prices_per_share`) are put right: a v16 row reads
 #:     "Insiders 80.0%" and "1,805 shares at $86929.24" at Mizuho.
-_HOLDERS_PAYLOAD_VERSION = 17
+#: 18 → (2027-01-01) the free float of 43 foreign companies with a large owner is their home listing's
+#:     (`free_float._HOME_LISTING`): a v17 row reads "Insiders 0.0%" at NetEase, whose founder has 45%.
+_HOLDERS_PAYLOAD_VERSION = 18
 _VERSION_KEY = "payload_version"
 
 #: Degraded reasons of the Institutions 2-year flow (`_build_hedge_fund_smart_money`): a quarter
@@ -1192,7 +1194,7 @@ class HoldersService:
             house_disclosure,
             stock_splits,
         ) = await asyncio.gather(
-            self.fmp.get_shares_float(ticker),
+            read_float_row(self.fmp, ticker),
             self._quote(ticker),
             self.fmp.get_institutional_holder(ticker, limit=20),
             self.fmp.get_institutional_ownership_summary(ticker),

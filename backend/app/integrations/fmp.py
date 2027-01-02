@@ -2283,7 +2283,9 @@ class FMPClient:
         which pins its result in a 24 h cache, checks ``fetch_failed`` and marks the build
         degraded: a 429 here used to read as "insiders own 0%" and was stored for a day
         (2026-12-21 Overview deep check). Duck-typed on purpose (``getattr(row,
-        "fetch_failed", False)``), so a caller's own fake client needs no new parameter."""
+        "fetch_failed", False)``), so a caller's own fake client needs no new parameter.
+        `free_float.read_float_row` puts the share count into one where only the percentage
+        could not be read."""
 
         fetch_failed = True
 

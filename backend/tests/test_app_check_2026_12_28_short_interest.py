@@ -393,7 +393,7 @@ def _fallback(monkeypatch, profile, row, shares, whole=None):
 
     class _RouteFmp:
         get_company_profile = staticmethod(lambda t: answer(dict(profile)))
-        get_shares_float = staticmethod(lambda t: answer(row))
+        get_shares_float = staticmethod(lambda t: answer(row(t) if callable(row) else row))
         get_analyst_estimates = staticmethod(lambda t, **k: answer([]))
         get_institutional_ownership_summary = staticmethod(lambda t: answer([]))
         get_income_statement = staticmethod(lambda t, **k: answer([]))

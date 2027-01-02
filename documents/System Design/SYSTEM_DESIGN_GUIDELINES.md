@@ -2373,7 +2373,8 @@ not even fit each other: Sumitomo Mitsui's 99.95% stood beside 3.87B of 7.58B sh
 and RERE it is the float that stays (`_FLOAT_COUNTS_US_SHARES`). There it does count US shares, and the
 percentage is one of a wrong count or of one class: RERE read "Insiders 60%" for 40%. Which of the two is
 right, only the holders table of the annual report tells: a fifth company needs that proof. Where the
-percentage is wrong whatever the count (IH reads 98.9% free, and its founder holds 56%), it stays wrong.
+percentage is wrong whatever the count (IH reads 98.9% free, and its founder holds 56%), it stays wrong,
+unless the share at home is on the list below.
 Since 2026-12-31 the insiders' share on the Holders tab, in the report and in Ask Cay AI (100 − free
 float) obeys the same rule, which also refuses a free float under 1% (`FLOAT_TOO_SMALL`): Berkshire's
 row has 1.23M of 1.40B shares free, less than one day's trading, and read "insiders 99.9%", NuScale's
@@ -2399,12 +2400,45 @@ neither, nobody knows, and there is no float: the insiders are unknown, "Short %
 of it free: of those only 138 of 365 agree with the row of the ordinary share itself. Never add one for
 how its number looks: half of DRDGOLD really is free, one US share being ten. The repair is made on the
 way out of `newest_float_row` and `remembered_float_row`, so every reader has it, and twice changes
-nothing. Left as it is, because a source is the owner's choice: FMP's US row often says "almost all free"
-where a parent company holds a lot, so "Insiders" reads too low there (NetEase 99.99%, in Hong Kong 54.8%;
-Enel Chile 100%, at home 35%; 35 of 151 compared are more than 15 points off). And 62 of 7,958 listed rows
-contradict themselves, their percentage and their two counts: "Insiders" follows the percentage, "Short %
-of Float" the count (HDFC Bank 99.7% and 33.2%), and the row does not say which is right.
+nothing. Left as it is: 62 of 7,958 listed rows contradict themselves, their percentage and their two
+counts. "Insiders" follows the percentage, "Short % of Float" the count (HDFC Bank 99.7% and 33.2%), and the
+row does not say which is right.
 Pinned by `tests/test_share_units_2027_01_01.py`.
+
+**What a large owner holds is not free (2027-01-01, `free_float.read_float_row` and `_as_at_home`).** FMP
+counts the US shares of many foreign companies as almost all free, whoever holds them: NetEase read
+"Insiders 0.0%", and its founder has 45%. FMP's row of the same company's share at home knows the large
+owner. So 43 companies take the percentage from there (`_HOME_LISTING`): NetEase reads 45.2%, Telefônica
+Brasil 77.9% (was 1.0%), Ambev 73.8% (2.8%), YPF 51.6% (0.1%), Eni 40.8% (0.5%), AB InBev 46.6% (12.9%).
+Five more have no figure (Weibo, ZTO, Kaspi, Cibest, Grifols), because neither row fits their owners.
+
+- **Who is on the list.** A company whose two rows are at least 15 points apart, and whose large owners leave
+  what the row at home says, to 8 points. They were looked up one by one (filings, exchange notices, the
+  company's own pages, else a page that collects them) and stand beside its line. The two rows alone never
+  tell: Weibo's at home knows Sina's 36% and not Alibaba's 28%, and at Bradesco, Cemig's common share and
+  Cresud the US row is the better one. Honda is left out: shares that Japan's banks and companies hold in
+  each other are not free either at home.
+- **Which percentage is believed.** One within 10 points of what the owners leave. The one from home goes
+  first: a page's stored answer can hold yesterday's, and every screen has to show the same. While nobody
+  knows that one, the row's own stands if it fits: FMP has put the US row right, or it is the one from home
+  out of a stored answer. If not, there is no figure.
+- **Only the percentage comes from home.** The free shares of the US row shrink with it, so they stay US
+  shares. The percentage times FMP's count would be ten times too much at YPF. Where the company's own count
+  is known (above), both figures are then put on that.
+- **What it costs.** One more FMP request a day for each of these companies, beside the first, when its page,
+  a report or Home's list of shorted stocks asks. The day counts from the read, not from FMP's stamp: FMP can
+  send the same row for weeks (Cadeler's in Oslo was a month old). Every reader calls `read_float_row`, never
+  `get_shares_float` itself: it would have no figure here.
+- **When home does not tell it.** The last one that fitted stands in for two days after its read. Without one,
+  a failed read (429, 5xx, network) is a failed read for the page too. It still has the share count, and the
+  float of a remembered row stands in as at every stock; the page is not stored, and the next reader asks
+  again. Any other answer is FMP's, as for every float row: no such listing any more, no percentage, or one
+  that does not fit. The page is stored without the figure, FMP is asked again ten minutes later at the
+  earliest, and the log says `[float-home-refused]`: look the owners up again, or the listing's new name.
+- **What stays wrong.** Companies listed only in the US: FMP has no second row for them (it says 99.7% of ARM
+  is free). Their owners were not looked up.
+
+Pinned by `tests/test_large_owners_at_home_2027_01_01.py`.
 
 **An ownership percentage is a share of the company as it is today (2026-12-31, the owner's decision);
 only the insiders' total stays 100 minus FMP's free float.** The count is the company's own
@@ -12795,7 +12829,8 @@ split. `app/models/` exists but is empty: adding an ORM there would violate CLAU
 | 2026-12-31 | After a stock split the page, Ask Cay AI and the report show short interest as the right percentage of the float, or none (§7.1 "Short interest as a percentage of the float after a split"; `short_interest_basis.on_one_share_basis`). The splits come from the one look a day; FMP's float row is held against its count behind the 13F filings | The newest settlement counts the old shares until the next one is published: 0.22% for 2.22% after a 10-for-1 | Restating the short count alone (beside a float row that is late too, a right figure became wrong by the ratio); checking the float against the company's own count (late together, the two agree); a price window of its own (the owner: one call per stock and day) |
 | 2027-01-01 | An insider who holds two share classes is listed with both, on the page, in the report and in Ask Cay AI (§7.1 "Every share class of one insider"; `_insider_holdings.every_class`; Holders payload 15). SES AI's CEO reads 12.93%, not 1.55%, and Sergey Brin 5.91%, not 2.96%. Where the company's count leaves a class out, or SEC could not be asked, the list reads as before | Owner: "Count all classes". Only the class a person trades was listed, so a founder who controls the company stood there with a sliver of it | A note beside the old figure (which stays wrong); adding every line without asking which classes the company's count holds (twice too much where it is of the listed class alone); reading 13D/13G on the page as well (one more FMP request per company and build; open) |
 | 2027-01-01 | Eleven more ADRs have the number of ordinary shares behind one US share written down, with its day and source (§7.1 "Twelve numbers are written down"; `_insider_common._ADS_KNOWN`; Holders payload 16): ASE, Honda, Itaú, Mizuho, MUFG, NIO, NetEase, PDD, Takeda, Trip.com, UMC. A split after that day ends a number: one of the US share, or one at home, seen in what people hold (`_split_at_home`). | Checked on real data of 26 foreign companies: 9 lists were right and 17 empty, because their insiders file no market price. Owner: "Yes, add them". | Ending every number after a year (twelve lists empty on one day, and a split at home unnoticed until then); waiting for a second person to show a split (the first one reads too high meanwhile, and no false one was found); Sumitomo Mitsui's 1.2, whose count at FMP is one of ordinary shares; numbers for five whose lists stay empty with one (ICICI, Petrobras, América Móvil and Telkom file names like "Equity Shares" and "Series B Shares", which these lists do not count; at JD nearly every line counts US shares) |
-| 2027-01-01 | Two figures of foreign companies in the wrong unit (§7.1 "A foreign company's free float is counted in the same shares as the company" and "A line filed with what all its shares were worth gets the price of one"; `free_float._in_one_unit`, `_insider_common.prices_per_share`; Holders payload 17, Overview card 9). "Insiders" and short interest are right for eleven companies whose float FMP counts in other shares (Mizuho reads 0.0%, not 80.0%; CCU 67.4%, not 34.8%), and unknown for Zhihu and for over-the-counter US shares with at most half free. Mizuho's 18 filed lines show $48.16 a share, not $86929.24. |
+| 2027-01-01 | Two figures of foreign companies in the wrong unit (§7.1 "A foreign company's free float is counted in the same shares as the company" and "A line filed with what all its shares were worth gets the price of one"; `free_float._in_one_unit`, `_insider_common.prices_per_share`; Holders payload 17, Overview card 9). "Insiders" and short interest are right for eleven companies whose float FMP counts in other shares (Mizuho reads 0.0%, not 80.0%; CCU 67.4%, not 34.8%), and unknown for Zhihu and for over-the-counter US shares with at most half free. Mizuho's 18 filed lines show $48.16 a share, not $86929.24. | Checked on real data of 26 foreign companies. Owner: "Yes, fix them" | Taking the home listing's row for every company (its percentage can be the wrong one); one factor for all shares traded over the counter (only 138 of 365 agree with the ordinary share's row); leaving the prices as filed |
+| 2027-01-01 | At 43 foreign companies with a large owner the free float's percentage is that of FMP's row of the home listing, and five more have none (§7.1 "What a large owner holds is not free"; `free_float.read_float_row`, `_HOME_LISTING`; Holders payload 18, Overview card 10). NetEase's insiders read 45.2%, not 0.0% | Owner: "Fix those too". FMP's row of the US share calls almost all of it free, whoever holds it | The home listing for everybody with one (wrong at Weibo, ZTO, Kaspi, Cibest and Grifols, and worse than the US row at Bradesco, Cemig and Cresud); the owners' own percentages, written down (old after the next sale, and FMP's row at home moves with it); Honda (shares companies in Japan hold in each other) |
 | 2027-01-01 | A foreign company's market value is built on the US shares its own filing gives: the ordinary shares on the cover ÷ those one US share stands for (§7.1 "The US shares of a foreign company"; `app/utils/depositary_shares.py`; `RULE_VERSION` 4; no migration, no payload bump). Only where FMP's count is a tenth or more off and a second sign agrees, never after a split since the cover. 27 of 352 companies move: YPF $151.1B → $15.1B, Sumitomo Mitsui $165.2B → $139.1B, Telefônica Brasil $39.7B → $19.8B, BeOne $36.8B → $52.3B, and 23 smaller ones. The percentages built on the count, and the free float beside it, move too | Owner: "Yes, build it". Found while the insiders of 26 foreign companies were checked on real data. FMP converts some counts of ordinary shares twice and some not at all | The paper alone (it can be a year old; one page counts its shares ten times too low; FMP knew Toyota's buyback first, hence no repair upward under 1.15 times); FMP's quarterly count alone (it has the same fault at 19 of the 27); a list of companies kept by hand (FMP's mistakes come and go with the filings); FMP's `shares-float` counts (off too, and at four of the 27 its percentage instead); guessing a ratio the paper does not print |
 
 ---

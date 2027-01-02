@@ -177,7 +177,7 @@ from app.services.corporate_actions_service import (
     corporate_actions_source, history_in_todays_shares, with_live_bar,
 )
 from app.services.free_float import (
-    company_count, newest_float_row, same_count, short_percent_of_float,
+    company_count, newest_float_row, read_float_row, same_count, short_percent_of_float,
 )
 from app.services.short_interest_basis import on_one_share_basis, restate_short_interest_for_splits
 from app.services._insider_holdings import (
@@ -2089,7 +2089,7 @@ class TickerReportDataCollector:
             ("short_interest", get_short_interest(ticker), None),
             # Shares float — the canonical "% of float" divisor (matches the
             # Overview tab's Short % of Float). Cheap single FMP call.
-            ("shares_float", self.fmp.get_shares_float(ticker), {}),
+            ("shares_float", read_float_row(self.fmp, ticker), {}),
             # Snapshot services — same data the Financials tab shows in
             # TickerDetailView. Fetching here gives the report cards the
             # exact same numbers the user already sees on the other view.

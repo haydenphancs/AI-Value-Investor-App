@@ -226,15 +226,17 @@ def _isolate_price_cache():
 
 @pytest.fixture(autouse=True)
 def _isolate_free_float_rows():
-    """Clear `free_float`'s remembered shares-float rows between tests.
+    """Clear what `free_float` remembers of FMP's shares-float rows between tests.
 
     The same leak as the price cache above: a dated row one test left for a ticker beats an
     older one of a later test, and stands in for a float read that test makes fail on purpose.
     """
-    from app.services.free_float import _rows
+    from app.services.free_float import _at_home, _rows
     _rows.clear()
+    _at_home.clear()
     yield
     _rows.clear()
+    _at_home.clear()
 
 
 @pytest.fixture(autouse=True)

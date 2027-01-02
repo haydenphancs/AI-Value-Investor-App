@@ -72,7 +72,9 @@ _CACHE_TTL = 300  # 5 minutes
 #:     count: Tesla printed 51.9% for 42.5%, NuScale "—" for 60.6%.
 #: 9 → (2027-01-01, Holders v17) the free float is counted in the same shares as the company: Mizuho
 #:     printed "80.0%" insiders.
-_SNAPSHOT_PAYLOAD_VERSION = 9
+#: 10 → (2027-01-01, Holders v18) a parent, a state or a founder is not free float: NetEase printed
+#:     "0.0%" insiders, its founder has 45%.
+_SNAPSHOT_PAYLOAD_VERSION = 10
 _VERSION_KEY = "_schema_v"
 
 

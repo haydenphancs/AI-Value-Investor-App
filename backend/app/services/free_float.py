@@ -14,20 +14,26 @@ Another page said 77.44%, on a float row that knew less than half of the company
 * `ownership_scale` keeps the ownership percentages on the company's own count (2026-12-31).
 * Where FMP counts a foreign company's float in other shares than the company, every reader gets the
   row in one unit, or without a float (`_in_one_unit`, 2027-01-01).
+* Where FMP's row of the US share overlooks a large owner, the percentage is the home listing's
+  (`_as_at_home`, 2027-01-01). Every reader asks FMP through `read_float_row`, which knows them.
 * Where FMP counts a foreign company's US shares wrong, every reader gets the float on the count that
   takes the place of FMP's (2027-01-01).
 
-No I/O: the callers read FMP. Process memory only: after a restart the first reader fills it.
+No other I/O, and that one with the caller's client. Process memory only: after a restart the first
+reader fills it.
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import math
 import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Mapping, NamedTuple, Optional, Tuple
 
+from app.integrations.fmp import FMPClient
 from app.services.company_shares_service import get_company_shares_service
 from app.utils.share_classes import row_count, shares_beside_cap
 
@@ -43,10 +49,13 @@ __all__ = [
     "newest_float_row",
     "ownership_count",
     "ownership_scale",
+    "read_float_row",
     "remembered_float_row",
     "same_count",
     "short_percent_of_float",
 ]
+
+logger = logging.getLogger(__name__)
 
 #: Why a float row is not used. Its float is larger than its own share count...
 FLOAT_ABOVE_COMPANY = "float_above_company"
@@ -111,6 +120,71 @@ _FLOAT_NEAR = 15.0
 _OTC_US_SHARE = re.compile(r"(?!CRESY|FORTY|RYAAY)[A-Z]{4}Y")
 _OTC_DOUBTED = 50.5
 
+#: US shares FMP counts as almost all free, though a parent, a state or a founder holds much of the
+#: company: NetEase read "Insiders 0.0%", and its founder has 45% (2027-01-01). FMP's row of the home
+#: listing knows the large owners, so the percentage is taken from there.
+#: (the home listing, about what is free). Each is here because its large owners, looked up one by one,
+#: leave that much, to 8 points. Never add one without them: FMP's row at home can be the wrong one.
+#: None where it is: then there is no figure.
+#: Left out: Honda, because shares that Japan's banks and companies hold in each other are not free
+#: either; Bradesco, Cemig's common share and Cresud, where the US row is the better one.
+_HOME_LISTING: Dict[str, Tuple[Optional[str], float]] = {
+    "ABEV": ("ABEV3.SA", 26.0),        # AB InBev and the Zerrenner foundation 72%
+    "AEG": ("AGN.AS", 81.0),           # its association 18%
+    "ASR": ("ASURB.MX", 53.0),         # Chico Pardo and Grupo ADO 45%
+    "ATHM": ("2518.HK", 55.0),         # Haier and Ping An 49%
+    "BEKE": ("2423.HK", 63.0),         # the founders and Tencent 41%
+    "BMA": ("BMA.BA", 64.0),           # Carballo and the Brito family 37%
+    "BSAC": ("BSANTANDER.SN", 33.0),   # Santander 67%
+    "BUD": ("ABI.BR", 53.0),           # the founding families, Altria and Bevco 52%
+    "CDLR": ("CADLR.OL", 64.0),        # BW Altor and Scorpio 41%
+    "CHT": ("2412.TW", 61.0),          # the state 43%
+    "E": ("ENI.MI", 59.0),             # the state 33%, and 7% bought back
+    "ENIC": ("ENELCHILE.SN", 35.0),    # Enel 65%
+    "EVO": ("EVT.DE", 83.0),           # Triton and Mubadala 17%
+    "FMS": ("FME.DE", 75.0),           # Fresenius 20%, and 5% bought back
+    "FORTY": ("FORTY.TA", 62.0),       # Asseco and Bernstein 38%
+    "HCM": ("0013.HK", 61.0),          # CK Hutchison 38%
+    "HDL": ("9658.HK", 30.0),          # the founders 60%, and the trusts of the share plan
+    "HSAI": ("2525.HK", 76.0),         # the founders and Xiaomi 19%
+    "HTHT": ("1179.HK", 60.0),         # Ji, Zhao and Trip.com 38%
+    "KC": ("3896.HK", 56.0),           # Kingsoft and Xiaomi 43%
+    "LPL": ("034220.KS", 62.0),        # LG Electronics 37%
+    "LTM": ("LTM.SN", 75.0),           # Delta, Qatar Airways and the Cueto family 26%
+    "LU": ("6623.HK", 26.0),           # Ping An and Tun Kung 74%
+    "MT": ("MT.AS", 55.0),             # the Mittal family 45%
+    "NTES": ("9999.HK", 55.0),         # Ding 45%
+    "PAC": ("GAPB.MX", 65.0),          # the Diez family, Aena, Gallardo and Sanchez Navarro 35%
+    "PAM": ("PAMP.BA", 73.0),          # its managers 22%
+    "PHG": ("PHIA.AS", 81.0),          # Exor 19%
+    "RDY": ("DRREDDY.NS", 72.0),       # the founding family 27%
+    "SBS": ("SBSP3.SA", 67.0),         # the state of Sao Paulo and Equatorial 33%
+    "SID": ("CSNA3.SA", 48.0),         # Vicunha and the companies of its families 52%
+    "SKHY": ("000660.KS", 80.0),       # SK Square 20%
+    "STM": ("STMPA.PA", 72.0),         # France and Italy 28%
+    "SUZ": ("SUZB3.SA", 54.0),         # the Feffer family 49%
+    "TEF": ("TEF.MC", 67.0),           # the state, CriteriaCaixa and STC 30%
+    "TIMB": ("TIMS3.SA", 31.0),        # Telecom Italia 68%
+    "TS": ("TEN.MI", 32.0),            # San Faustin 69%
+    "TV": ("TLEVISACPO.MX", 48.0),     # Azcarraga, two managers, the staff's trust, Fintech and Tricio 47%
+    "UGP": ("UGPA3.SA", 59.0),         # Ultra and Parth 33%, and 4% bought back
+    "VIV": ("VIVT3.SA", 22.0),         # Telefonica 77%
+    "VOD": ("VOD.L", 85.0),            # e& 16%
+    "WRD": ("0800.HK", 69.0),          # Yutong, Renault and Nissan, Uber, the founders and Bosch 29%
+    "YPF": ("YPFD.BA", 48.0),          # the state 51%
+    "CIB": (None, 75.0),               # SURA 25%; FMP says 0%, at home 37%
+    "GRFS": (None, 81.0),              # the Grifols families 19%; 1% and 30%
+    "KSPI": (None, 57.0),              # its two founders 43%; 20% and 77%
+    "WB": (None, 37.0),                # Sina and Alibaba 63%; 0% and 37%
+    "ZTO": (None, 57.0),               # Lai and two other founders 42%; 1% and 30%
+}
+#: A percentage further from that, in points, is not believed. The US rows are about 15 away, or more.
+_HOME_NEAR = 10.0
+#: How long the home listing's percentage does before it is read again, and how long an answer without one
+#: that fits the large owners.
+_HOME_READ_SECONDS = 86_400
+_HOME_RETRY_SECONDS = 600
+
 _MAX_ROWS = 5_000
 #: How long a remembered row still stands in for a read that failed.
 _STANDS_IN_SECONDS = 2 * 86_400
@@ -125,6 +199,17 @@ class _Reading(NamedTuple):
 
 
 _rows: Dict[str, _Reading] = {}
+
+
+class _AtHome(NamedTuple):
+    """What FMP said of the home listing of a company in `_HOME_LISTING`. The clock is the read, not FMP's
+    stamp: FMP can send the same row for weeks."""
+    percent: Optional[float] = None  # the last one that fits the large owners...
+    read_at: float = -math.inf       # ...and when FMP sent it
+    refused_at: float = -math.inf    # the last answer without one
+
+
+_at_home: Dict[str, _AtHome] = {}
 
 
 def _positive(value: Any) -> Optional[float]:
@@ -159,6 +244,53 @@ def _stamp(row: Mapping[str, Any]) -> Optional[datetime]:
 # ── One reading ────────────────────────────────────────────────────────
 
 
+async def read_float_row(fmp: Any, symbol: Any) -> Dict[str, Any]:
+    """FMP's shares-float row of ``symbol`` (``fmp.get_shares_float``), for every reader. At a company of
+    `_HOME_LISTING` with the percentage of its home listing. Where that one is needed and its read failed,
+    the answer is a failed read which still has the share count, so a page that keeps its build for a day
+    does not keep this one. Where FMP has none that fits the large owners it is FMP's own row, to be
+    remembered: `newest_float_row` shows no float of it."""
+    key = _key(symbol)
+    home, _ = _HOME_LISTING.get(key, (None, None))
+    if home is None:
+        return await fmp.get_shares_float(symbol)
+    row, answered = await asyncio.gather(fmp.get_shares_float(symbol), _ask_at_home(fmp, key))
+    told = _as_at_home(key, row)
+    if told is row or told["freeFloat"] is not None:
+        return told
+    if answered:
+        return row
+    failed = FMPClient.SharesFloatAfterFailure(f"{home} could not be read")
+    failed.update(told)
+    return failed
+
+
+async def _ask_at_home(fmp: Any, key: str) -> bool:
+    """Read the home listing's percentage: once a day, or ten minutes after an answer without one that fits
+    the large owners. False when the read failed: the next reader asks again."""
+    now, known = time.time(), _at_home.get(key, _AtHome())
+    if 0 <= now - known.read_at < _HOME_READ_SECONDS or 0 <= now - known.refused_at < _HOME_RETRY_SECONDS:
+        return True
+    home, real = _HOME_LISTING[key]
+    row = await fmp.get_shares_float(home)
+    if getattr(row, "fetch_failed", False):
+        return False
+    percent, now = _positive(row.get("freeFloat")), time.time()
+    if percent is not None and abs(percent - real) <= _HOME_NEAR:
+        _at_home[key] = _AtHome(percent, now)
+    else:
+        _at_home[key] = known._replace(refused_at=now)
+        logger.warning("[float-home-refused] %s: FMP says %r%% of %s are free, and its large owners leave about "
+                       "%s%%. Not used: look them up again, or the listing's new name, and put _HOME_LISTING "
+                       "right", key, row.get("freeFloat"), home, real)
+    return True
+
+
+def _percent_at_home(key: str) -> Optional[float]:
+    known = _at_home.get(key, _AtHome())
+    return known.percent if 0 <= time.time() - known.read_at < _STANDS_IN_SECONDS else None
+
+
 def _in_one_unit(key: str, row: Dict[str, Any]) -> Dict[str, Any]:
     """``row`` with its float counted in the same shares as the company, as a copy, or without a float
     where nobody can tell; the same object when nothing speaks against it. Twice changes nothing: a
@@ -179,6 +311,28 @@ def _in_one_unit(key: str, row: Dict[str, Any]) -> Dict[str, Any]:
     free = _positive(row.get("floatShares"))
     return {**row, "freeFloat": min(percent * times, 100.0),
             "floatShares": round(free * times) if free is not None else None}
+
+
+def _as_at_home(key: str, row: Dict[str, Any]) -> Dict[str, Any]:
+    """``row`` of a company in `_HOME_LISTING` with the percentage of its home listing, as a copy; else the
+    same object. While nobody knows that one, the row's own percentage stands if it fits the large owners:
+    FMP has put it right, or it is the one from home out of a page's stored answer. If not, there is no
+    float. The known one goes first, because the stored one can be yesterday's, and every screen has to
+    show the same. The free shares move with the percentage, so they stay US shares."""
+    _, real = _HOME_LISTING.get(key, (None, None))
+    if real is None:
+        return row
+    percent, free = _positive(row.get("freeFloat")), _positive(row.get("floatShares"))
+    if percent is None and free is None:
+        return row
+    fits = percent is not None and abs(percent - real) <= _HOME_NEAR
+    told = _percent_at_home(key) or (percent if fits else None)
+    if told is None:
+        return {**row, "freeFloat": None, "floatShares": None}
+    if told == percent:
+        return row
+    return {**row, "freeFloat": told,
+            "floatShares": round(free * told / percent) if free is not None and percent is not None else None}
 
 
 def _in_us_shares(key: str, row: Dict[str, Any]) -> Dict[str, Any]:
@@ -205,7 +359,7 @@ def newest_float_row(symbol: Any, row: Any = None) -> Dict[str, Any]:
     has no float at all (a failed read). A failed, empty or zero float is never remembered."""
     key = _key(symbol)
     mine = row if isinstance(row, dict) else {}
-    return _in_us_shares(key, _in_one_unit(key, _newest(key, mine))) if key else mine
+    return _in_us_shares(key, _as_at_home(key, _in_one_unit(key, _newest(key, mine)))) if key else mine
 
 
 def _newest(key: str, mine: Dict[str, Any]) -> Dict[str, Any]:
@@ -230,7 +384,7 @@ def remembered_float_row(symbol: Any, max_age_seconds: float) -> Optional[Dict[s
     ``max_age_seconds``; else None, and the caller reads FMP."""
     key = _key(symbol)
     row = _remembered(key, max_age_seconds)
-    return None if row is None else _in_us_shares(key, _in_one_unit(key, row))
+    return None if row is None else _in_us_shares(key, _as_at_home(key, _in_one_unit(key, row)))
 
 
 def _remembered(key: str, max_age_seconds: float) -> Optional[Dict[str, Any]]:

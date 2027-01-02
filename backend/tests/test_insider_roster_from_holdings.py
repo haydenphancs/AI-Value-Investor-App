@@ -341,9 +341,9 @@ async def test_holdings_unavailable_gives_an_empty_sheet_never_the_raw_roster():
     assert resp.shareholder_breakdown.top_10_owners.insiders == []
 
 
-def test_the_payload_version_is_17():
+def test_the_payload_version_is_18():
     # 17 (2027-01-01): the free float in the company's own shares, and the price of one share.
-    assert hs._HOLDERS_PAYLOAD_VERSION == 17
+    assert hs._HOLDERS_PAYLOAD_VERSION == 18
 
 
 # ── source guards: neither builder reads the raw roster for holdings ──────────────────
